@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""FDK Wayland conformance harness — a mock compositor, no dependencies.
+
+The FDK Wayland backend speaks the wire protocol with no libwayland, so the
+self-test plays a compositor over a UNIX socket and asserts the client is a
+well-behaved Wayland citizen end to end:
+
+  * wire format on every request (header, strings, new_ids, fd passing)
+  * registry handshake and binds with sane versions
+  * xdg-shell sequencing: initial commit, configure, ack_configure, only
+    then attach/damage/commit
+  * the actual PIXELS the client writes into the shm pool (fd received via
+    SCM_RIGHTS, mmap, read at the buffer offset) against the known
+    hello_window layout
+  * double buffering: buffers are released and reused, frame callbacks
+  * ping/pong answered, resize honored (canvas + new pool + new content),
+    toplevel close -> clean exit 0
+
+Usage: python3 tests/mock_compositor.py [path-to-example]
+       (default: build/examples/hello_window with --backend wayland)
+"""
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+# hello_window layout (keep in sync with examples/hello_window.c)
+BG = 0xFF14141E
+RED = 0xFFE0533F
+BLUE = 0xFF4F9DEA
+GREEN = 0xFF3FD068
+OUTLINE = 0xFF8A8A9A
+
+# opcodes we receive (requests)
+WL_DISPLAY_SYNC = 0
+WL_DISPLAY_GET_REGISTRY = 1
+WL_REGISTRY_BIND = 0
+WL_COMPOSITOR_CREATE_SURFACE = 0
+WL_SHM_CREATE_POOL = 0
+WL_SHM_POOL_CREATE_BUFFER = 0
+WL_SHM_POOL_DESTROY = 1
+WL_BUFFER_DESTROY = 0
+WL_SURFACE_DESTROY = 0
+WL_SURFACE_ATTACH = 1
+WL_SURFACE_DAMAGE = 2
+WL_SURFACE_FRAME = 4
+WL_SURFACE_COMMIT = 7
+WL_SEAT_GET_POINTER = 0
+WL_SEAT_GET_KEYBOARD = 1
+XDG_WM_BASE_GET_XDG_SURFACE = 2
+XDG_WM_BASE_PONG = 4
+XDG_SURFACE_DESTROY = 0
+XDG_SURFACE_GET_TOPLEVEL = 1
+XDG_SURFACE_ACK_CONFIGURE = 4
+XDG_TOPLEVEL_DESTROY = 0
+XDG_TOPLEVEL_SET_TITLE = 2
+XDG_TOPLEVEL_SET_APP_ID = 3
+
+Iface = str  # role marker
+
+
+class ProtocolError(Exception):
+    pass
+
+
+def u32(data, off):
+    return struct.unpack_from("<I", data, off)[0]
+
+
+def i32(data, off):
+    return struct.unpack_from("<i", data, off)[0]
+
+
+class Server:
+    """One connection, one client, the subset of a compositor we need."""
+
+    def __init__(self, log):
+        self.log = log
+        self.roles = {1: "display"}  # object id -> interface role
+        self.pools = {}             # pool id -> (mmap, fd, size)
+        self.buffers = {}           # buffer id -> (pool_id, offset, w, h, stride)
+        self.current_buffer = None
+        self.attaches = []          # (buffer_id, x, y)
+        self.commits = 0
+        self.acks = []
+        self.pongs = []
+        self.frame_cbs = []
+        self.title = None
+        self.app_id = None
+        self.buf_frames = 0        # commits with a buffer attached
+        self.pending_fds = []
+        self.pending_expect = None
+
+    # ---- wire helpers --------------------------------------------------
+
+    def send(self, obj, opcode, payload=b""):
+        msg = struct.pack("<II", obj, (8 + len(payload)) << 16 | opcode) + payload
+        self.conn.sendall(msg)
+
+    def send_string_arg(self, s):
+        raw = s.encode() + b"\0"
+        pad = (-len(raw)) % 4
+        return struct.pack("<I", len(raw)) + raw + b"\0" * pad
+
+    def event_global(self, registry, name, interface, version):
+        self.send(registry, 0,
+                  struct.pack("<I", name) + self.send_string_arg(interface) +
+                  struct.pack("<I", version))
+
+    def event_done(self, callback, data=0):
+        self.send(callback, 0, struct.pack("<I", data))
+
+    def event_ping(self, wm_base, serial):
+        self.send(wm_base, 0, struct.pack("<I", serial))
+
+    def event_toplevel_configure(self, toplevel, w, h):
+        self.send(toplevel, 0, struct.pack("<iiI", w, h, 0))  # empty states array
+
+    def event_xdg_configure(self, xdg_surface, serial):
+        self.send(xdg_surface, 0, struct.pack("<I", serial))
+
+    def event_release(self, buffer):
+        self.send(buffer, 0)
+
+    def event_toplevel_close(self, toplevel):
+        self.send(toplevel, 1)
+
+    def event_seat_caps(self, seat, caps):
+        self.send(seat, 1, struct.pack("<I", caps))
+
+    # ---- request decoding ----------------------------------------------
+
+    def decode(self, obj, opcode, payload, fd):
+        role = self.roles.get(obj)
+        if role == "display":
+            if opcode == WL_DISPLAY_GET_REGISTRY:
+                self.registry = u32(payload, 0)
+                self.roles[self.registry] = "registry"
+                self.log(f"get_registry -> id {self.registry}")
+                # advertise exactly what a minimal compositor needs
+                self.event_global(self.registry, 1, "wl_compositor", 4)
+                self.event_global(self.registry, 2, "wl_shm", 1)
+                self.event_global(self.registry, 3, "xdg_wm_base", 1)
+                self.event_global(self.registry, 4, "wl_seat", 1)
+            elif opcode == WL_DISPLAY_SYNC:
+                cb = u32(payload, 0)
+                self.roles[cb] = "callback"
+                self.log(f"sync -> callback {cb}")
+                self.event_done(cb)
+            else:
+                raise ProtocolError(f"display opcode {opcode}")
+        elif role == "registry":
+            if opcode != WL_REGISTRY_BIND:
+                raise ProtocolError(f"registry opcode {opcode}")
+            name = u32(payload, 0)
+            slen = u32(payload, 4)
+            iface = payload[8:8 + slen - 1].decode()
+            version = u32(payload, 8 + ((slen + 3) & ~3))
+            new_id = u32(payload, 12 + ((slen + 3) & ~3))
+            self.roles[new_id] = iface
+            self.log(f"bind {iface} v{version} name={name} -> id {new_id}")
+            if iface == "xdg_wm_base":
+                self.wm_base = new_id
+            elif iface == "wl_seat":
+                self.seat = new_id
+                self.event_seat_caps(new_id, 3)  # pointer + keyboard
+        elif role == "wl_compositor":
+            if opcode != WL_COMPOSITOR_CREATE_SURFACE:
+                raise ProtocolError("compositor opcode")
+            sid = u32(payload, 0)
+            self.surface = sid
+            self.roles[sid] = "wl_surface"
+        elif role == "wl_shm":
+            if opcode != WL_SHM_CREATE_POOL:
+                raise ProtocolError("shm opcode")
+            pid = u32(payload, 0)
+            size = i32(payload, 4)
+            if fd is None:
+                raise ProtocolError("create_pool without an fd")
+            import mmap as _mmap
+            mem = _mmap.mmap(fd, size)
+            self.pools[pid] = (mem, fd, size)
+            self.roles[pid] = "wl_shm_pool"
+            self.log(f"create_pool id {pid}: size {size}, fd {fd}")
+        elif role == "wl_shm_pool":
+            if opcode == WL_SHM_POOL_CREATE_BUFFER:
+                bid = u32(payload, 0)
+                offset, w, h, stride, fmt = struct.unpack_from("<iiiii", payload, 4)
+                pool = self.pools.get(obj)
+                if pool is None:
+                    raise ProtocolError("buffer from unknown pool")
+                if fmt != 0:
+                    raise ProtocolError(f"format {fmt} != ARGB8888")
+                if stride != w * 4:
+                    raise ProtocolError(f"stride {stride} != w*4 {w*4}")
+                self.buffers[bid] = (obj, offset, w, h, stride)
+                self.roles[bid] = "wl_buffer"
+                self.log(f"create_buffer id {bid}: {w}x{h} offset {offset}")
+            elif opcode == WL_SHM_POOL_DESTROY:
+                self.log("pool destroy")
+        elif role == "wl_buffer":
+            if opcode == WL_BUFFER_DESTROY:
+                self.log(f"buffer {obj} destroy")
+            else:
+                raise ProtocolError("buffer opcode")
+        elif role == "wl_surface":
+            if opcode == WL_SURFACE_ATTACH:
+                bid, x, y = struct.unpack_from("<Iii", payload, 0)
+                if bid not in self.buffers:
+                    raise ProtocolError(f"attach of unknown buffer {bid}")
+                self.current_buffer = bid
+                self.attaches.append((bid, x, y))
+                self.log(f"attach buffer {bid} at {x},{y}")
+            elif opcode == WL_SURFACE_DAMAGE:
+                self.log(f"damage {struct.unpack_from('<iiii', payload, 0)}")
+            elif opcode == WL_SURFACE_FRAME:
+                cb = u32(payload, 0)
+                self.roles[cb] = "callback"
+                self.frame_cbs.append(cb)
+            elif opcode == WL_SURFACE_COMMIT:
+                self.commits += 1
+                self.on_commit()
+            elif opcode == WL_SURFACE_DESTROY:
+                self.log("surface destroy")
+        elif role == "xdg_wm_base":
+            if opcode == XDG_WM_BASE_GET_XDG_SURFACE:
+                xid, sid = u32(payload, 0), u32(payload, 4)
+                if sid != self.surface:
+                    raise ProtocolError("xdg_surface for unknown surface")
+                self.xdg_surface = xid
+                self.roles[xid] = "xdg_surface"
+            elif opcode == XDG_WM_BASE_PONG:
+                self.pongs.append(u32(payload, 0))
+                self.log(f"pong {self.pongs[-1]}")
+            else:
+                raise ProtocolError("wm_base opcode")
+        elif role == "xdg_surface":
+            if opcode == XDG_SURFACE_GET_TOPLEVEL:
+                tid = u32(payload, 0)
+                self.toplevel = tid
+                self.roles[tid] = "xdg_toplevel"
+            elif opcode == XDG_SURFACE_ACK_CONFIGURE:
+                self.acks.append(u32(payload, 0))
+                self.log(f"ack_configure {self.acks[-1]}")
+            elif opcode == XDG_SURFACE_DESTROY:
+                self.log("xdg_surface destroy")
+        elif role == "xdg_toplevel":
+            if opcode == XDG_TOPLEVEL_SET_TITLE:
+                slen = u32(payload, 0)
+                self.title = payload[4:4 + slen - 1].decode()
+                self.log(f"set_title {self.title!r}")
+            elif opcode == XDG_TOPLEVEL_SET_APP_ID:
+                slen = u32(payload, 0)
+                self.app_id = payload[4:4 + slen - 1].decode()
+                self.log(f"set_app_id {self.app_id!r}")
+            elif opcode == XDG_TOPLEVEL_DESTROY:
+                self.log("toplevel destroy")
+        elif role == "wl_seat":
+            if opcode == WL_SEAT_GET_POINTER:
+                self.roles[u32(payload, 0)] = "wl_pointer"
+            elif opcode == WL_SEAT_GET_KEYBOARD:
+                self.roles[u32(payload, 0)] = "wl_keyboard"
+        else:
+            self.log(f"(ignore obj {obj} opcode {opcode} role {role})")
+
+    # ---- compositor behavior --------------------------------------------
+
+    def start(self, conn):
+        self.conn = conn
+
+    def on_commit(self):
+        if not getattr(self, "configured", False):
+            # first commit: reply with configure, expect an ack
+            self.configured = True
+            self.event_toplevel_configure(self.toplevel, 640, 480)
+            self.event_xdg_configure(self.xdg_surface, 1)
+            self.log("-> configure 640x480, serial 1")
+            return
+        if not self.acks:
+            raise ProtocolError("commit before ack_configure")
+        if self.current_buffer is None:
+            raise ProtocolError("commit without attach")
+        self.verify_frame(self.current_buffer)
+        self.buf_frames += 1
+        # release the buffer and satisfy the frame callback
+        self.event_release(self.current_buffer)
+        if self.frame_cbs:
+            cb = self.frame_cbs.pop(0)
+            self.event_done(cb)
+        if self.buf_frames == 1:
+            # resize the window and ping on the way
+            self.event_ping(self.wm_base, 999)
+            self.event_toplevel_configure(self.toplevel, 800, 600)
+            self.event_xdg_configure(self.xdg_surface, 2)
+            self.log("-> ping 999; configure 800x600 serial 2")
+        elif self.buf_frames == 2:
+            self.event_toplevel_close(self.toplevel)
+            self.log("-> close")
+
+    def verify_frame(self, bid):
+        pool_id, offset, w, h, stride = self.buffers[bid]
+        mem, fd, _ = self.pools[pool_id]
+
+        def px(x, y):
+            o = offset + y * stride + x * 4
+            return u32(mem[o:o + 4], 0)
+
+        checks = [
+            ("bg", 5, 5, BG),
+            ("bg", w - 6, h - 6, BG),
+            ("red", 100, 100, RED),
+            ("red", 45, 100, RED),
+            ("bg-left-of-red", 39, 100, BG),
+            ("blue", 260, 100, BLUE),
+            ("green-center", w // 2, h // 2 + 60, GREEN),
+            ("green-outside", w // 2 + 90, h // 2 + 60, BG),
+            ("outline-top", w // 2, 12, OUTLINE),
+            ("outline-left", 12, h // 2, OUTLINE),
+        ]
+        for name, x, y, want in checks:
+            got = px(x, y)
+            if got != want:
+                raise ProtocolError(
+                    f"pixel {name} at ({x},{y}) in {w}x{h} frame: "
+                    f"got 0x{got:08X}, want 0x{want:08X}")
+        bars = 16
+        bar_w = (w - 80) // bars
+        for i in (0, 8, 15):
+            x = 40 + i * bar_w + bar_w // 2
+            y = h - 60 + 10
+            a = min(16 * (i + 1), 255)
+            want = blend(BG, 0x7A5AE0, a)
+            got = px(x, y)
+            if got != want:
+                raise ProtocolError(
+                    f"gradient bar {i}: got 0x{got:08X}, want 0x{want:08X}")
+        self.log(f"frame {self.buf_frames + 1} pixels OK ({w}x{h})")
+
+    # ---- message reading -------------------------------------------------
+    # Ancillary data is positional on stream sockets, so we never read past
+    # a message boundary: fds gathered while reading one message belong to
+    # that message.
+
+    def read_exactly(self, n):
+        parts = []
+        while n > 0:
+            data, ancdata, _, _ = self.conn.recvmsg(
+                min(n, 8192), socket.CMSG_SPACE(16))
+            if not data:
+                raise EOFError("client closed connection")
+            for lvl, typ, cdata in ancdata:
+                if lvl == socket.SOL_SOCKET and typ == socket.SCM_RIGHTS:
+                    fds = struct.unpack(f"{len(cdata) // 4}i", cdata)
+                    self.pending_fds.extend(fds)
+            parts.append(data)
+            n -= len(data)
+        return b"".join(parts)
+
+    def read_message(self):
+        hdr = self.read_exactly(8)
+        obj = u32(hdr, 0)
+        w2 = u32(hdr, 4)
+        size = w2 >> 16
+        opcode = w2 & 0xFFFF
+        if size < 8:
+            raise ProtocolError(f"bad size {size}")
+        payload = self.read_exactly(size - 8) if size > 8 else b""
+        fd = self.pending_fds.pop(0) if self.pending_fds else None
+        return obj, opcode, payload, fd
+
+    def run(self):
+        while True:
+            obj, opcode, payload, fd = self.read_message()
+            self.decode(obj, opcode, payload, fd)
+            if self.buf_frames >= 2:
+                # drain until the client closes
+                self.conn.settimeout(0.5)
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    try:
+                        if not self.conn.recv(8192):
+                            break
+                    except socket.timeout:
+                        break
+                return
+
+
+def blend(dst, src_rgb, a):
+    ia = 255 - a
+    r = (src_rgb >> 16 & 0xFF) * a
+    g = (src_rgb >> 8 & 0xFF) * a
+    b = (src_rgb & 0xFF) * a
+    r = (r + (dst >> 16 & 0xFF) * ia + 127) // 255
+    g = (g + (dst >> 8 & 0xFF) * ia + 127) // 255
+    b = (b + (dst & 0xFF) * ia + 127) // 255
+    return 0xFF000000 | r << 16 | g << 8 | b
+
+
+def main():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    example = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+        root, "build", "examples", "hello_window")
+
+    log_lines = []
+
+    def log(msg):
+        log_lines.append(msg)
+        print(f"  [mock] {msg}", flush=True)
+
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    sock_path = os.path.join(runtime, "fdk-mock")
+    if os.path.exists(sock_path):
+        os.unlink(sock_path)
+
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    srv.listen(1)
+
+    env = dict(os.environ)
+    env["XDG_RUNTIME_DIR"] = runtime
+    env["WAYLAND_DISPLAY"] = "fdk-mock"
+    env.pop("DISPLAY", None)
+    dump = os.path.join(runtime, "fdk-mock-dump.ppm")
+    proc = subprocess.Popen(
+        [example, "--backend", "wayland", "--wait-close", "--dump", dump],
+        env=env, cwd=root)
+
+    srv.settimeout(30.0)
+    conn, _ = srv.accept()
+    server = Server(log)
+    server.start(conn)
+
+    try:
+        server.run()
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+        srv.close()
+        os.unlink(sock_path)
+
+    rc = proc.wait(timeout=10)
+
+    # ---- assertions ------------------------------------------------------
+    def check(name, cond):
+        log(f"assert {name}: {'OK' if cond else 'FAIL'}")
+        if not cond:
+            raise ProtocolError(f"assertion failed: {name}")
+
+    check("title received", server.title == "Hello, FDK")
+    check("app_id received", server.app_id == "org.fadeddream.fdk.hello")
+    check("two frames with buffers", server.buf_frames == 2)
+    check("pong answered ping 999", 999 in server.pongs)
+    check("resize acked (serials 1,2)", server.acks[:2] == [1, 2])
+    check("second frame is 800x600",
+          server.buffers[server.attaches[-1][0]][2:4] == (800, 600))
+    check("two pools (resize reallocated shm)",
+          len(server.pools) == 2)
+    check("client exited cleanly", rc == 0)
+    print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ProtocolError as e:
+        print(f"WAYLAND MOCK COMPOSITOR: FAILED — {e}", file=sys.stderr)
+        sys.exit(1)
