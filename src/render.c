@@ -90,10 +90,11 @@ static inline fdk_color blend_pixel(fdk_color dst, fdk_color src)
     uint32_t oa = sa + FDK_DIV255(da * ia);
     if (oa == 0)
         return 0;
-    /* non-premultiplied "source over": out = (s*sa + d*da*ia) / oa */
-    uint32_t r = (fdk_color_r(src) * sa + FDK_DIV255(fdk_color_r(dst) * da * ia)) / oa;
-    uint32_t g = (fdk_color_g(src) * sa + FDK_DIV255(fdk_color_g(dst) * da * ia)) / oa;
-    uint32_t b = (fdk_color_b(src) * sa + FDK_DIV255(fdk_color_b(dst) * da * ia)) / oa;
+    /* non-premultiplied "source over": out = (s*sa + d*da*ia/255) / oa,
+     * final division rounded */
+    uint32_t r = (fdk_color_r(src) * sa + FDK_DIV255(fdk_color_r(dst) * da * ia) + oa / 2) / oa;
+    uint32_t g = (fdk_color_g(src) * sa + FDK_DIV255(fdk_color_g(dst) * da * ia) + oa / 2) / oa;
+    uint32_t b = (fdk_color_b(src) * sa + FDK_DIV255(fdk_color_b(dst) * da * ia) + oa / 2) / oa;
     return FDK_RGBA(r, g, b, oa);
 }
 
