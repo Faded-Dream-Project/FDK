@@ -66,6 +66,14 @@ yet; Wayland keyboard uses the built-in base US evdev table (full keymaps and
 modifiers arrive with Phase 2); single-threaded; no GPU path; damage is
 full-window.
 
+**Verified (2026-11-29):** builds clean with gcc 14 / clang-class strictness
+(`-Wall -Wextra -Werror`, C11); `make check` green 9/9 — canvas unit test,
+X11 examples under Xvfb with point-by-point pixel verification and a
+simulated 60-step animation, X11 resize + WM_DELETE_WINDOW close, Wayland
+protocol + pixels conformance against `tests/mock_compositor.py`; the raw
+wire encoder is byte-compared against reference libwayland
+(`tools/wire_check.py`).
+
 ## Phase 2 — Text, fonts, input
 
 **Goal:** real text rendering with the user's system fonts, no new dependencies.
