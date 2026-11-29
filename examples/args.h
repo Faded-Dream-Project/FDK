@@ -8,6 +8,8 @@
  *   --frames N              present N frames, then exit cleanly
  *   --dump FILE.ppm         write the final canvas as a PPM on exit
  *   --wait-close            ignore --frames and run until close is requested
+ *   --font PATH             load this font instead of the system default
+ *   --size N                font pixel height (default 32)
  */
 #ifndef FDK_EXAMPLE_ARGS_H
 #define FDK_EXAMPLE_ARGS_H
@@ -23,13 +25,15 @@ typedef struct {
     int frames;        /* <= 0: no frame limit */
     const char *dump;  /* PPM path or NULL */
     bool wait_close;
+    const char *font;  /* font path or NULL (system default) */
+    int font_size;     /* px per em */
 } fdk_example_args;
 
 static void fdk_example_usage(const char *prog)
 {
     fprintf(stderr,
             "usage: %s [--backend x11|wayland] [--frames N] [--dump FILE.ppm] "
-            "[--wait-close]\n",
+            "[--wait-close] [--font FILE.ttf] [--size N]\n",
             prog);
 }
 
@@ -39,6 +43,8 @@ static bool fdk_example_parse(fdk_example_args *a, int argc, char **argv)
     a->frames = 0;
     a->dump = NULL;
     a->wait_close = false;
+    a->font = NULL;
+    a->font_size = 32;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -57,6 +63,10 @@ static bool fdk_example_parse(fdk_example_args *a, int argc, char **argv)
                 fprintf(stderr, "unknown backend \"%s\"\n", v);
                 return false;
             }
+        } else if (strcmp(argv[i], "--font") == 0 && i + 1 < argc) {
+            a->font = argv[++i];
+        } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
+            a->font_size = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--wait-close") == 0) {
             a->wait_close = true;
         } else {

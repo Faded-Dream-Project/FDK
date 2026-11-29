@@ -243,8 +243,58 @@ void fdk_canvas_get_clip(fdk_canvas *cv, int *x, int *y, int *w, int *h);
  * Lets any FDK app prove its own rendering with zero dependencies. */
 int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path);
 
+/* ------------------------------------------------------------------ fonts */
+
+/*
+ * Fonts and text. FDK ships no fonts of its own — it renders with the
+ * fonts already installed on the system, discovered on its own (no
+ * fontconfig needed): standard font directories, XDG data dirs, and the
+ * FDK_FONT_PATH environment variable (colon-separated directories,
+ * searched first). Parsing and rasterization are built into FDK as raw C
+ * (TrueType outlines with gray antialiasing); no FreeType.
+ */
+
+typedef struct fdk_font fdk_font;
+
+typedef struct {
+    char path[512];   /* font file */
+    char family[96];  /* e.g. "DejaVu Sans" */
+    char style[32];   /* e.g. "Regular", "Bold" */
+} fdk_font_info;
+
+/* Enumerate the system fonts (recursive, deterministic order, capped at
+ * max_out entries; returns the total found). */
+int fdk_font_enumerate(fdk_font_info *out, int max_out);
+
+/* Load a font face at a pixel height (size in px per em). face_index
+ * selects a face inside a .ttc collection (use 0 otherwise). Returns NULL
+ * and sets fdk_last_error() on failure. */
+fdk_font *fdk_font_load(const char *path, int face_index, int pixel_height);
+
+/* The best sans-serif font found on the system (DejaVu Sans, Liberation
+ * Sans, Noto Sans, FreeSans, ... any). */
+fdk_font *fdk_font_load_default(int pixel_height);
+
+void fdk_font_destroy(fdk_font *font);
+
+/* Change the pixel height; clears the glyph cache. */
+int fdk_font_set_size(fdk_font *font, int pixel_height);
+
+int fdk_font_ascent(const fdk_font *font);   /* px above the baseline */
+int fdk_font_descent(const fdk_font *font);   /* px below the baseline */
+int fdk_font_line_height(const fdk_font *font);
+
+/* Draw UTF-8 text with the baseline at (x, y). len < 0 means NUL-
+ * terminated. Returns the pen position after the last glyph. */
+int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
+                         const char *utf8, int len, fdk_color color);
+
+/* Advance width of UTF-8 text in pixels (no drawing). */
+int fdk_text_width(const fdk_font *font, const char *utf8, int len);
+
 #ifdef __cplusplus
 }
 #endif
 
 #endif /* FDK_H */
+

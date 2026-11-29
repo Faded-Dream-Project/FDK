@@ -23,6 +23,9 @@ struct fdk_canvas {
 int fdk__canvas_alloc(fdk_canvas *cv, int w, int h);
 void fdk__canvas_free(fdk_canvas *cv);
 
+/* non-premultiplied "source over" blend (render.c; shared by font.c) */
+fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src);
+
 /* ------------------------------------------------------------------ window */
 
 struct fdk_window {

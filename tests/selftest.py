@@ -227,8 +227,12 @@ def suite_x11():
         rc = probe.returncode
         ok = (rc == 0 and "event=WINDOW_RESIZE width=800 height=600" in out
               and "event=WINDOW_CLOSE" in out and "backend: x11" in out)
-        return report("x11 events_probe (resize+close)", ok,
-                      f"rc={rc}, output: {out!r}")
+        if not report("x11 events_probe (resize+close)", ok,
+                      f"rc={rc}, output: {out!r}"):
+            return False
+
+        # --- text: deterministic glyphs from the generated test font
+        return suite_x11_text(env, tmp)
     finally:
         xvfb.terminate()
         try:
@@ -236,6 +240,75 @@ def suite_x11():
         except subprocess.TimeoutExpired:
             xvfb.kill()
     return True
+
+
+def suite_x11_text(env, tmp):
+    """Phase 2 text: the self-generated test font makes pixels exact."""
+    gen = os.path.join(ROOT, "tests", "gen_test_font.py")
+    fontdir = os.path.join(tmp, "fonts")
+    os.makedirs(fontdir, exist_ok=True)
+    ttf = os.path.join(fontdir, "fdktest.ttf")
+    if subprocess.run([sys.executable, gen, ttf],
+                      capture_output=True).returncode != 0:
+        return report("generate test font", False)
+
+    # discovery through FDK_FONT_PATH + enumeration output
+    tenv = dict(env, FDK_FONT_PATH=fontdir)
+    fonts = os.path.join(BUILD, "examples", "font_browser")
+    proc = subprocess.run([fonts, "--backend", "x11", "--frames", "2"],
+                          env=tenv, capture_output=True, text=True)
+    lines = [l for l in proc.stdout.splitlines() if l.strip()]
+    # FDK_FONT_PATH dirs are searched FIRST: the test font must be first
+    ok = (proc.returncode == 0 and lines and lines[0].startswith("fonts: ")
+          and len(lines) > 1 and "FDK Test" in lines[1])
+    if not report("text font discovery (FDK_FONT_PATH priority)", ok,
+                  f"rc={proc.returncode}, output: {proc.stdout[:300]!r}"):
+        return False
+
+    # text rendering, pixel-exact with the test font (scale 1.0 at 100px)
+    text = os.path.join(BUILD, "examples", "text_hello")
+    dump = os.path.join(tmp, "text.ppm")
+    proc = subprocess.run([text, "--backend", "x11", "--font", ttf,
+                           "--frames", "3", "--dump", dump],
+                          env=env, capture_output=True, text=True)
+    if proc.returncode != 0 or not report("text_hello runs", proc.returncode == 0,
+                                          proc.stdout + proc.stderr):
+        return False
+    BG = (0x14, 0x14, 0x20)
+    ACCENT = (0x53, 0xE0, 0xD3)
+    FG = (0xE8, 0xE8, 0xF0)
+    # marker geometry: pen 16, baselines 320 ("ABC") and 430 ("AC"); at
+    # scale 1.0 ink boxes are exact pixel ranges (see gen_test_font.py)
+    checks = [
+        ("A ink", 46, 270, ACCENT), ("left of A", 25, 270, BG),
+        ("gap A-B", 76, 270, BG), ("B triangle", 116, 285, ACCENT),
+        ("C ring left", 166, 270, ACCENT), ("C hole", 186, 280, BG),
+        ("C ring right", 210, 280, ACCENT),
+        ("AC A ink", 46, 390, FG),
+        ("kerned C ring", 86, 390, FG),  # BG here would mean kerning is off
+        ("kerned C hole", 106, 390, BG),
+        ("C right edge+1", 136, 390, BG),
+    ]
+    if not check_pixels("text_hello glyph pixels", dump, checks):
+        return False
+
+    # system default font: smoke — only if any font is installed at all
+    probe = subprocess.run([fonts, "--backend", "x11", "--frames", "2"],
+                           env=env, capture_output=True, text=True)
+    if "fonts: 0" in probe.stdout:
+        print("[skip] system default font: no system fonts installed")
+        return True
+    proc = subprocess.run([text, "--backend", "x11", "--frames", "3",
+                           "--dump", dump], env=env, capture_output=True,
+                          text=True)
+    if proc.returncode != 0:
+        return report("text_hello system default", False,
+                      proc.stdout + proc.stderr)
+    w, h, px = load_ppm(dump)
+    ink = sum(1 for y in range(0, h, 2) for x in range(0, w, 2)
+              if pix(px, w, x, y) != BG)
+    return report("text_hello system default", ink > 300,
+                  f"only {ink} ink pixels")
 
 
 # ------------------------------------------------------------ wayland suite
