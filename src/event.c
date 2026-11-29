@@ -1,0 +1,73 @@
+/*
+ * FDK — unified event queue. Backends call fdk__push_event(); applications
+ * pull with fdk_next_event / fdk_wait_event.
+ */
+#include "fdk_internal.h"
+
+#include <time.h>
+
+#define FDK_EVENT_QUEUE 256
+
+static fdk_event queue[FDK_EVENT_QUEUE];
+static unsigned head, count;
+
+void fdk__push_event(const fdk_event *ev)
+{
+    if (!ev)
+        return;
+    if (count == FDK_EVENT_QUEUE) {
+        /* full: drop the oldest event so the newest survives */
+        head = (head + 1) % FDK_EVENT_QUEUE;
+        count--;
+    }
+    unsigned tail = (head + count) % FDK_EVENT_QUEUE;
+    queue[tail] = *ev;
+    count++;
+}
+
+static bool pop(fdk_event *out)
+{
+    if (count == 0)
+        return false;
+    *out = queue[head];
+    head = (head + 1) % FDK_EVENT_QUEUE;
+    count--;
+    return true;
+}
+
+bool fdk_next_event(fdk_event *out)
+{
+    if (!out)
+        return false;
+    if (count == 0 && fdk__backend && fdk__backend->pump)
+        fdk__backend->pump(0); /* drain pending platform events, non-blocking */
+    return pop(out);
+}
+
+bool fdk_wait_event(fdk_event *out, int timeout_ms)
+{
+    if (!out)
+        return false;
+    if (count == 0) {
+        if (!fdk__backend || !fdk__backend->pump)
+            return false;
+        uint64_t deadline;
+        if (timeout_ms >= 0) {
+            deadline = fdk_time_ms() + (uint64_t)timeout_ms;
+        } else {
+            deadline = UINT64_MAX;
+        }
+        while (count == 0) {
+            int remaining = -1;
+            if (deadline != UINT64_MAX) {
+                uint64_t now = fdk_time_ms();
+                if (now >= deadline)
+                    return false;
+                uint64_t left = deadline - now;
+                remaining = (left > INT32_MAX) ? INT32_MAX : (int)left;
+            }
+            fdk__backend->pump(remaining);
+        }
+    }
+    return pop(out);
+}
