@@ -38,6 +38,11 @@ PLAT_SRCS := $(if $(HAVE_X11),src/platform_x11.c) $(if $(HAVE_WAYLAND),src/platf
 SRCS      := $(CORE_SRCS) $(PLAT_SRCS)
 OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)
 
+# Object files are compiled with the backend set; when that set changes
+# (a backend source appears or disappears) every object must rebuild, so
+# each object depends on a stamp named after the active backend set.
+BACKEND_STAMP := $(BUILD)/.flags$(if $(HAVE_X11),-x11)$(if $(HAVE_WAYLAND),-wayland)
+
 # Every .c file in examples/ is an app — that is the examples policy.
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%,$(wildcard examples/*.c))
 
@@ -50,7 +55,10 @@ examples: $(EXAMPLES)
 $(BUILD) $(BUILD)/examples:
 	mkdir -p $@
 
-$(BUILD)/%.o: src/%.c | $(BUILD)
+$(BACKEND_STAMP): | $(BUILD)
+	touch $@
+
+$(BUILD)/%.o: src/%.c $(BACKEND_STAMP) | $(BUILD)
 	$(CC) $(CFLAGS) $(BACKEND_FLAGS) -c $< -o $@
 
 $(LIB_A): $(OBJS)

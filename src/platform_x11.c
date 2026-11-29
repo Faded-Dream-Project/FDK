@@ -1,0 +1,468 @@
+/*
+ * FDK — X11 backend. The only dependency beyond libc is libX11, the
+ * display-server client library.
+ *
+ * Rendering: the canvas is an ARGB8888 buffer; it is wrapped directly in an
+ * XImage (zero copy) whenever the visual layout matches, otherwise a
+ * per-window scratch buffer converts on present. Input: keyboard text comes
+ * from XLookupString (Latin-1), keysyms are mapped to FDK symbols.
+ */
+#include "fdk_internal.h"
+
+#ifdef FDK_HAVE_X11
+
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    Window xid;
+    GC gc;
+    XImage *img;        /* points at canvas memory (shared path) */
+    uint32_t *convert;  /* scratch for visuals that need conversion */
+} x11_window;
+
+static Display *dpy;
+static int scr;
+static Visual *vis;
+static int vis_depth;
+static uint32_t vis_red, vis_green, vis_blue; /* masks of the chosen visual */
+static bool vis_default; /* vis is the screen default visual */
+static bool layout_shared; /* canvas pixels can back the XImage directly */
+static Atom atom_wm_protocols, atom_wm_delete;
+
+/* --------------------------------------------------------------------- init */
+
+static int x11_init(void)
+{
+    dpy = XOpenDisplay(NULL);
+    if (!dpy) {
+        fdk__set_error("x11: cannot open display (DISPLAY=%s)",
+                       getenv("DISPLAY") ? getenv("DISPLAY") : "");
+        return -1;
+    }
+    scr = DefaultScreen(dpy);
+    vis = DefaultVisual(dpy, scr);
+    vis_depth = DefaultDepth(dpy, scr);
+    vis_default = true;
+
+    /* We render into 32bpp images; we need a TrueColor visual at depth 24/32.
+     * Default first, else search for one (and pay for a private colormap). */
+    if (vis->class != TrueColor || (vis_depth != 24 && vis_depth != 32)) {
+        XVisualInfo want;
+        if (XMatchVisualInfo(dpy, scr, 24, TrueColor, &want) ||
+            XMatchVisualInfo(dpy, scr, 32, TrueColor, &want)) {
+            vis = want.visual;
+            vis_depth = want.depth;
+            vis_default = false;
+        } else {
+            fdk__set_error("x11: no TrueColor visual at depth 24/32");
+            XCloseDisplay(dpy);
+            dpy = NULL;
+            return -1;
+        }
+    }
+    vis_red = (uint32_t)vis->red_mask;
+    vis_green = (uint32_t)vis->green_mask;
+    vis_blue = (uint32_t)vis->blue_mask;
+
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (ImageByteOrder(dpy) != LSBFirst) {
+#else
+    if (ImageByteOrder(dpy) != MSBFirst) {
+#endif
+        fdk__set_error("x11: display byte order differs from host byte order");
+        XCloseDisplay(dpy);
+        dpy = NULL;
+        return -1;
+    }
+
+    /* Zero-copy path when the visual is the classic 8:8:8 TrueColor layout. */
+    layout_shared = vis_red == 0x00FF0000u && vis_green == 0x0000FF00u &&
+                    vis_blue == 0x000000FFu;
+
+    atom_wm_protocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
+    atom_wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+    return 0;
+}
+
+static void x11_shutdown(void)
+{
+    if (dpy) {
+        XCloseDisplay(dpy);
+        dpy = NULL;
+    }
+}
+
+/* ------------------------------------------------------------------ windows */
+
+static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
+{
+    x11_window *st = calloc(1, sizeof(*st));
+    if (!st) {
+        fdk__set_error("x11: out of memory");
+        return -1;
+    }
+    win->backend = st;
+
+    Window root = RootWindow(dpy, scr);
+    XSetWindowAttributes attrs;
+    attrs.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask |
+                       KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
+                       PointerMotionMask;
+    attrs.bit_gravity = NorthWestGravity; /* keep top-left on resize */
+
+    if (vis_default) {
+        st->xid = XCreateWindow(dpy, root, 0, 0, (unsigned)win->canvas.w,
+                                (unsigned)win->canvas.h, 0, CopyFromParent,
+                                InputOutput, CopyFromParent,
+                                CWEventMask | CWBitGravity, &attrs);
+    } else {
+        attrs.colormap = XCreateColormap(dpy, root, vis, AllocNone);
+        st->xid = XCreateWindow(dpy, root, 0, 0, (unsigned)win->canvas.w,
+                                (unsigned)win->canvas.h, 0, vis_depth, InputOutput,
+                                vis, CWEventMask | CWBitGravity | CWColormap,
+                                &attrs);
+    }
+    if (!st->xid) {
+        fdk__set_error("x11: XCreateWindow failed");
+        free(st);
+        return -1;
+    }
+
+    st->gc = XCreateGC(dpy, st->xid, 0, NULL);
+
+    XStoreName(dpy, st->xid, win->title);
+    XClassHint class;
+    class.res_name = (char *)(desc->app_id ? desc->app_id : "fdk");
+    class.res_class = (char *)"FDK";
+    XSetClassHint(dpy, st->xid, &class);
+    XSetWMProtocols(dpy, st->xid, &atom_wm_delete, 1);
+
+    XSizeHints hints;
+    memset(&hints, 0, sizeof(hints));
+    if (!win->resizable || win->min_w > 0 || win->min_h > 0) {
+        hints.flags |= PMinSize;
+        if (win->resizable) {
+            hints.min_width = win->min_w > 0 ? win->min_w : 1;
+            hints.min_height = win->min_h > 0 ? win->min_h : 1;
+        } else {
+            hints.min_width = win->canvas.w;
+            hints.min_height = win->canvas.h;
+            hints.flags |= PMaxSize;
+            hints.max_width = win->canvas.w;
+            hints.max_height = win->canvas.h;
+        }
+    }
+    if (hints.flags)
+        XSetWMNormalHints(dpy, st->xid, &hints);
+
+    XMapWindow(dpy, st->xid);
+    XFlush(dpy);
+    return 0;
+}
+
+static void x11_window_destroy(fdk_window *win)
+{
+    x11_window *st = win->backend;
+    if (!st)
+        return;
+    if (st->img) {
+        st->img->data = NULL; /* canvas memory is ours, not Xlib's */
+        XDestroyImage(st->img);
+    }
+    free(st->convert);
+    if (dpy) {
+        XFreeGC(dpy, st->gc);
+        XDestroyWindow(dpy, st->xid);
+        XFlush(dpy);
+    }
+    free(st);
+    win->backend = NULL;
+}
+
+static void x11_window_set_title(fdk_window *win, const char *title)
+{
+    x11_window *st = win->backend;
+    XStoreName(dpy, st->xid, title);
+    XFlush(dpy);
+}
+
+/* ------------------------------------------------------------------ present */
+
+/* Rebuild the XImage whenever the canvas changed size. */
+static int ensure_image(fdk_window *win)
+{
+    x11_window *st = win->backend;
+    fdk_canvas *cv = &win->canvas;
+
+    if (st->img &&
+        (st->img->width != cv->w || st->img->height != cv->h)) {
+        st->img->data = NULL;
+        XDestroyImage(st->img);
+        st->img = NULL;
+        free(st->convert);
+        st->convert = NULL;
+    }
+    if (st->img)
+        return 0;
+
+    size_t bytes = cv->stride * (size_t)cv->h;
+    uint8_t *data = (uint8_t *)cv->pixels;
+    if (!layout_shared) {
+        st->convert = malloc(bytes);
+        if (!st->convert) {
+            fdk__set_error("x11: out of memory for conversion buffer");
+            return -1;
+        }
+        data = (uint8_t *)st->convert;
+    }
+
+    XImage *img = calloc(1, sizeof(XImage));
+    if (!img) {
+        free(st->convert);
+        st->convert = NULL;
+        fdk__set_error("x11: out of memory");
+        return -1;
+    }
+    img->width = cv->w;
+    img->height = cv->h;
+    img->xoffset = 0;
+    img->format = ZPixmap;
+    img->data = (char *)data;
+    img->byte_order = ImageByteOrder(dpy);
+    img->bitmap_unit = BitmapUnit(dpy);
+    img->bitmap_bit_order = BitmapBitOrder(dpy);
+    img->bitmap_pad = 32;
+    img->depth = vis_depth;
+    img->bytes_per_line = (int)cv->stride;
+    img->bits_per_pixel = 32;
+    img->red_mask = vis_red;
+    img->green_mask = vis_green;
+    img->blue_mask = vis_blue;
+    if (XInitImage(img) == 0) {
+        fdk__set_error("x11: XInitImage rejected the image");
+        free(img);
+        free(st->convert);
+        st->convert = NULL;
+        return -1;
+    }
+    st->img = img;
+    return 0;
+}
+
+static void convert_pixels(fdk_window *win)
+{
+    x11_window *st = win->backend;
+    fdk_canvas *cv = &win->canvas;
+    size_t row = cv->stride / 4;
+
+    /* channel -> visual mask mapping */
+    uint32_t masks[3] = { vis_red, vis_green, vis_blue };
+    int shifts[3], widths[3];
+    for (int i = 0; i < 3; i++) {
+        shifts[i] = 0;
+        while ((masks[i] >> shifts[i] & 1u) == 0)
+            shifts[i]++;
+        widths[i] = 0;
+        for (uint32_t m = masks[i] >> shifts[i]; m; m >>= 1)
+            widths[i]++;
+    }
+    const uint8_t channels[3] = { 16, 8, 0 }; /* r, g, b bit positions */
+    size_t n = row * (size_t)cv->h;
+    for (size_t i = 0; i < n; i++) {
+        fdk_color c = cv->pixels[i];
+        uint32_t px = 0;
+        for (int k = 0; k < 3; k++) {
+            uint32_t v = (c >> channels[k]) & 0xFFu;
+            if (widths[k] != 8)
+                v = (v * ((1u << widths[k]) - 1u) + 127u) / 255u;
+            px |= v << shifts[k];
+        }
+        st->convert[i] = px;
+    }
+}
+
+static void x11_present(fdk_window *win)
+{
+    x11_window *st = win->backend;
+    if (!dpy || !st || !st->xid)
+        return;
+    if (ensure_image(win) != 0)
+        return;
+    if (st->convert)
+        convert_pixels(win);
+    fdk_canvas *cv = &win->canvas;
+    XPutImage(dpy, st->xid, st->gc, st->img, 0, 0, 0, 0, (unsigned)cv->w,
+              (unsigned)cv->h);
+    XFlush(dpy);
+}
+
+/* -------------------------------------------------------------------- input */
+
+static fdk_window *find_by_xid(Window xid)
+{
+    for (fdk_window *w = fdk__window_list; w; w = w->next)
+        if (((x11_window *)w->backend)->xid == xid)
+            return w;
+    return NULL;
+}
+
+static uint32_t keysym_to_fdk(KeySym k)
+{
+    switch (k) {
+    case XK_Escape: return FDK_KEY_ESCAPE;
+    case XK_Return: return FDK_KEY_ENTER;
+    case XK_BackSpace: return FDK_KEY_BACKSPACE;
+    case XK_Tab: return FDK_KEY_TAB;
+    case XK_Left: return FDK_KEY_LEFT;
+    case XK_Up: return FDK_KEY_UP;
+    case XK_Right: return FDK_KEY_RIGHT;
+    case XK_Down: return FDK_KEY_DOWN;
+    case XK_Home: return FDK_KEY_HOME;
+    case XK_End: return FDK_KEY_END;
+    case XK_Prior: return FDK_KEY_PAGE_UP;
+    case XK_Next: return FDK_KEY_PAGE_DOWN;
+    case XK_Delete: return FDK_KEY_DELETE;
+    case XK_F1: return FDK_KEY_F1;
+    case XK_F2: return FDK_KEY_F2;
+    case XK_F3: return FDK_KEY_F3;
+    case XK_F4: return FDK_KEY_F4;
+    case XK_F5: return FDK_KEY_F5;
+    case XK_F6: return FDK_KEY_F6;
+    case XK_F7: return FDK_KEY_F7;
+    case XK_F8: return FDK_KEY_F8;
+    case XK_F9: return FDK_KEY_F9;
+    case XK_F10: return FDK_KEY_F10;
+    case XK_F11: return FDK_KEY_F11;
+    case XK_F12: return FDK_KEY_F12;
+    default: return FDK_KEY_NONE;
+    }
+}
+
+static void push_close(fdk_window *win)
+{
+    win->should_close = true;
+    fdk_event ev = { .type = FDK_EVENT_WINDOW_CLOSE, .window = win };
+    fdk__push_event(&ev);
+}
+
+static void handle_event(XEvent *ev)
+{
+    fdk_window *win;
+    switch (ev->type) {
+    case Expose:
+        win = find_by_xid(ev->xexpose.window);
+        if (win && ev->xexpose.count == 0) {
+            fdk_event e = { .type = FDK_EVENT_WINDOW_EXPOSE, .window = win };
+            fdk__push_event(&e);
+        }
+        break;
+    case ConfigureNotify:
+        win = find_by_xid(ev->xconfigure.window);
+        if (win &&
+            (ev->xconfigure.width != win->canvas.w ||
+             ev->xconfigure.height != win->canvas.h)) {
+            fdk__window_resized(win, ev->xconfigure.width,
+                                ev->xconfigure.height);
+            fdk_event e = { .type = FDK_EVENT_WINDOW_EXPOSE, .window = win };
+            fdk__push_event(&e);
+        }
+        break;
+    case ClientMessage:
+        win = find_by_xid(ev->xclient.window);
+        if (win && ev->xclient.message_type == atom_wm_protocols &&
+            (Atom)ev->xclient.data.l[0] == atom_wm_delete)
+            push_close(win);
+        break;
+    case DestroyNotify: /* window manager or X client killed the window */
+        win = find_by_xid(ev->xdestroywindow.window);
+        if (win)
+            push_close(win);
+        break;
+    case ButtonPress:
+    case ButtonRelease:
+        win = find_by_xid(ev->xbutton.window);
+        if (win) {
+            fdk_event e = { .type = FDK_EVENT_POINTER_BUTTON, .window = win };
+            e.as.button.x = ev->xbutton.x;
+            e.as.button.y = ev->xbutton.y;
+            e.as.button.button = ev->xbutton.button;
+            e.as.button.down = (ev->type == ButtonPress);
+            fdk__push_event(&e);
+        }
+        break;
+    case MotionNotify:
+        win = find_by_xid(ev->xmotion.window);
+        if (win) {
+            fdk_event e = { .type = FDK_EVENT_POINTER_MOTION, .window = win };
+            e.as.motion.x = ev->xmotion.x;
+            e.as.motion.y = ev->xmotion.y;
+            fdk__push_event(&e);
+        }
+        break;
+    case KeyPress:
+    case KeyRelease:
+        win = find_by_xid(ev->xkey.window);
+        if (win) {
+            char buf[8];
+            KeySym sym = 0;
+            int n = XLookupString(&ev->xkey, buf, sizeof(buf) - 1, &sym, NULL);
+            fdk_event e = { .type = FDK_EVENT_KEY, .window = win };
+            e.as.key.sym = keysym_to_fdk(sym);
+            e.as.key.codepoint = 0;
+            e.as.key.down = (ev->type == KeyPress);
+            if (n > 0) { /* Latin-1: byte value == Unicode code point */
+                buf[n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1] = '\0';
+                e.as.key.codepoint = (unsigned char)buf[0];
+            }
+            fdk__push_event(&e);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void x11_pump(int timeout_ms)
+{
+    if (XPending(dpy) == 0) {
+        if (timeout_ms == 0)
+            return;
+        struct pollfd pfd = { .fd = ConnectionNumber(dpy), .events = POLLIN };
+        int rc = poll(&pfd, 1, timeout_ms < 0 ? -1 : timeout_ms);
+        if (rc <= 0)
+            return;
+    }
+    while (XPending(dpy)) {
+        XEvent ev;
+        XNextEvent(dpy, &ev);
+        handle_event(&ev);
+    }
+}
+
+/* ------------------------------------------------------------------ backend */
+
+static const fdk_backend x11_backend = {
+    .name = "x11",
+    .init = x11_init,
+    .shutdown = x11_shutdown,
+    .window_create = x11_window_create,
+    .window_destroy = x11_window_destroy,
+    .window_set_title = x11_window_set_title,
+    .present = x11_present,
+    .pump = x11_pump,
+};
+
+const fdk_backend *fdk__x11_backend(void)
+{
+    return &x11_backend;
+}
+
+#else
+typedef int fdk_x11_backend_disabled; /* backend compiled out */
+#endif /* FDK_HAVE_X11 */
