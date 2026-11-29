@@ -1,0 +1,14 @@
+# Build output
+build/
+*.o
+*.a
+*.so
+*.so.*
+
+# Dev tools built from tools/
+tools/wire_probe
+
+# Selftest artifacts
+*.ppm
+__pycache__/
+*.pyc

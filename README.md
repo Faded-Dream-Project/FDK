@@ -1,2 +1,133 @@
-# FDK
-Faded Dream Toolkit (FDK): a fast, reliable GUI toolkit for apps and software, built with minimal dependencies.
+# FDK — Faded Dream Toolkit
+
+FDK is a fast, reliable GUI toolkit for apps and software, built with minimal
+dependencies. It is a from-scratch alternative to GTK and Qt: one plain C
+library that lets you open a window, react to input and render a UI on X11
+and Wayland today — with Windows and macOS planned as the last platforms.
+
+The rule that shapes every design decision: **link FDK, and your app works
+without a hitch.** No grabbing 100 libraries along with it. FDK is a single
+library (`libfdk.a` / `libfdk.so`), written in raw C, that sustains itself:
+
+| Platform | Link-time dependencies of FDK |
+| --- | --- |
+| X11 | `libX11` only (the display-server client library) |
+| Wayland | **none** — FDK speaks the Wayland wire protocol itself, socket to socket |
+
+Everything else — windowing, the event loop, the 2D renderer — is built in
+raw C inside the one library. Not "avoid dependencies at all costs", just
+"never the dependency avalanche of GTK/Qt". If FDK can do it itself, FDK
+does it itself.
+
+## Status: Phase 1 (foundations)
+
+Working **today**, in this repository:
+
+- **Windows** on X11 and Wayland with one API (`fdk_window_create`, present, close, resize)
+- **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles, blending, clipping
+- **Unified event loop**: close, resize, expose, pointer motion/buttons, keys — one event
+  struct for every backend
+- **A raw Wayland client** — no `libwayland-client`, no `wayland-scanner`, no generated
+  code. FDK encodes and decodes the wire protocol itself (verified byte-for-byte against
+  the reference implementation, see `tools/wire_check.py`)
+- **Examples for every app**: everything FDK can do is a runnable example in `examples/`
+
+Planned next (details, acceptance criteria and progress: [Roadmap.md](Roadmap.md)):
+text via system fonts and a built-in TrueType rasterizer, the widget system, i18n,
+CPU (SIMD) and GPU (Vulkan) acceleration, the application APIs, then Windows and macOS last.
+
+## Design rules
+
+1. **Raw C only — no C++.** The whole toolkit, including future backends, is C11.
+   No exceptions, no ABI pitfalls, bindings stay trivial for any language.
+2. **One library, minimal dependencies.** On Wayland FDK needs *zero* libraries.
+   On X11, only `libX11`. No pthread requirement, no fontconfig, no xkbcommon,
+   no glib, no ICU — ever. Capabilities that would normally be a dependency
+   (font rendering, keymaps, Unicode, text shaping) get built into FDK instead.
+3. **No bundled fonts.** FDK ships no fonts of its own; it renders with the
+   fonts already installed on the user's system.
+4. **Every app is an example.** Each capability FDK gains lands together with a
+   runnable program in `examples/` that demonstrates it. FDK's own tools start
+   their life as examples too.
+5. **A phase ends when `make check` is green** — X11 exercised under Xvfb,
+   Wayland exercised against the conformance harness in `tests/`.
+
+## Quick start
+
+Requirements: a C11 compiler, `make`, and (only for the X11 backend) the X11
+client headers. Plain `make` — no cmake, no meson, no configuration step.
+
+```sh
+make            # -> build/libfdk.a, build/libfdk.so, all examples
+make check      # self-tests: X11 under Xvfb + Wayland against the mock compositor
+./build/examples/hello_window
+```
+
+Hello, FDK — a complete app:
+
+```c
+#include <fdk/fdk.h>
+
+int main(void) {
+    fdk_window_desc desc = {
+        .width = 640, .height = 480,
+        .title = "Hello, FDK",
+        .app_id = "org.fadeddream.hello",
+        .resizable = true,
+    };
+    fdk_init(FDK_PLATFORM_AUTO);
+    fdk_window *win = fdk_window_create(&desc);
+
+    fdk_event ev;
+    while (!fdk_window_should_close(win)) {
+        fdk_canvas *cv = fdk_window_canvas(win);
+        fdk_canvas_clear(cv, FDK_RGB(0x14, 0x14, 0x1E));
+        fdk_canvas_fill_rect(cv, 40, 40, 120, 120, FDK_RGB(0xE0, 0x53, 0x3F));
+        fdk_canvas_fill_circle(cv, 320, 240, 80, FDK_RGB(0x4F, 0x9D, 0xEA));
+        fdk_window_present(win);
+
+        fdk_wait_event(&ev, -1);
+    }
+
+    fdk_window_destroy(win);
+    fdk_shutdown();
+    return 0;
+}
+```
+
+`FDK_PLATFORM_AUTO` picks Wayland when `WAYLAND_DISPLAY` is set and falls
+back to X11 (set `FDK_BACKEND=x11|wayland` to force one).
+
+## Examples
+
+| Example | Shows |
+| --- | --- |
+| `hello_window` | the complete minimal app: window, clear, rects, circles, event loop |
+| `draw_primitives` | every renderer primitive, blending, clipping, checkerboards |
+| `anim_bounce` | smooth animation, double buffering, frame timing |
+| `events_probe` | prints every event FDK delivers — input, resize, close — live |
+
+Run any of them with `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`
+or `--wait-close` (used by the self-tests).
+
+## Repository layout
+
+```
+include/fdk/fdk.h      the entire public API — one header, C11
+src/                   core, window, events, renderer, X11 backend, Wayland backend
+examples/              every app is an example
+tests/                 self-tests: mock Wayland compositor, X11 close/resize helper
+tools/                 development utilities (wire-format probe vs. libwayland)
+Roadmap.md             the phased plan — what ships when
+```
+
+## License
+
+FDK is **semi-open** — half open source, half proprietary, by design (see
+[LICENSE](LICENSE), `LicenseRef-FDK-SOL-1.0`). The open half: use FDK in any
+application — open or closed, free or commercial, no royalties — and
+redistribute FDK itself freely with notices intact. The proprietary half:
+the "FDK" / "Faded Dream" names, removal of attribution, and derived
+toolkits built from FDK's source under a different name require written
+permission from the Faded Dream Project. It is not an OSI-approved license
+and is not meant to be.
