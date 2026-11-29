@@ -85,6 +85,9 @@ typedef struct fdk_backend {
      * timeout_ms (-1 forever, 0 non-blocking) when no data is ready.
      */
     void (*pump)(int timeout_ms);
+    /* clipboard (optional; NULL when the backend cannot do it) */
+    int (*clipboard_set)(const char *utf8, size_t len);
+    int (*clipboard_get)(char *buf, size_t cap, int timeout_ms);
 } fdk_backend;
 
 extern const fdk_backend *fdk__backend;
