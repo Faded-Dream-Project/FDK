@@ -1,0 +1,25 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev xvfb
+
+      - name: Build (strict, both backends)
+        run: make
+
+      - name: Self-test (canvas unit + X11 under Xvfb + Wayland mock compositor)
+        run: |
+          mkdir -p /tmp/fdk-runtime
+          XDG_RUNTIME_DIR=/tmp/fdk-runtime make check
