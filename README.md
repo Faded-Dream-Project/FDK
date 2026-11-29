@@ -9,15 +9,19 @@ The rule that shapes every design decision: **link FDK, and your app works
 without a hitch.** No grabbing 100 libraries along with it. FDK is a single
 library (`libfdk.a` / `libfdk.so`), written in raw C, that sustains itself:
 
-| Platform | Link-time dependencies of FDK |
+| Platform | Dependencies of FDK |
 | --- | --- |
 | X11 | `libX11` only (the display-server client library) |
-| Wayland | **none** — FDK speaks the Wayland wire protocol itself, socket to socket |
+| Wayland | `libwayland-client` only (runtime-loaded via dlopen — the compositor's own client library) |
 
-Everything else — windowing, the event loop, the 2D renderer — is built in
-raw C inside the one library. Not "avoid dependencies at all costs", just
-"never the dependency avalanche of GTK/Qt". If FDK can do it itself, FDK
-does it itself.
+Both are the platform's own client libraries — nothing beyond them, and
+nothing at build time. Everything else — windowing, the event loop, the 2D
+renderer — is built in raw C inside the one library. Not "avoid
+dependencies at all costs", just "never the dependency avalanche of
+GTK/Qt". If FDK can do it itself, FDK does it itself. And at the
+**FDK 2.0** milestone both drop away entirely: FDK will talk to the X
+server and the Wayland compositor directly over the socket
+([Roadmap.md](Roadmap.md), "Version strategy").
 
 ## Status: Phase 1 (foundations)
 
@@ -27,23 +31,26 @@ Working **today**, in this repository:
 - **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles, blending, clipping
 - **Unified event loop**: close, resize, expose, pointer motion/buttons, keys — one event
   struct for every backend
-- **A raw Wayland client** — no `libwayland-client`, no `wayland-scanner`, no generated
-  code. FDK encodes and decodes the wire protocol itself (verified byte-for-byte against
-  the reference implementation, see `tools/wire_check.py`)
+- **Wayland through libwayland-client** — runtime-loaded (`src/wayland_client.h`), so
+  building FDK needs no wayland headers and libfdk keeps no link-time dependency; the
+  wire conventions FDK relies on are verified against the reference implementation
+  (`tools/wire_check.py`, `tools/wire_check2.py`)
 - **Examples for every app**: everything FDK can do is a runnable example in `examples/`
 
 Planned next (details, acceptance criteria and progress: [Roadmap.md](Roadmap.md)):
 text via system fonts and a built-in TrueType rasterizer, the widget system, i18n,
-CPU (SIMD) and GPU (Vulkan) acceleration, the application APIs, then Windows and macOS last.
+CPU (SIMD) and GPU (OpenGL-first) acceleration, the application APIs, then Windows and
+macOS last.
 
 ## Design rules
 
 1. **Raw C only — no C++.** The whole toolkit, including future backends, is C11.
    No exceptions, no ABI pitfalls, bindings stay trivial for any language.
-2. **One library, minimal dependencies.** On Wayland FDK needs *zero* libraries.
-   On X11, only `libX11`. No pthread requirement, no fontconfig, no xkbcommon,
-   no glib, no ICU — ever. Capabilities that would normally be a dependency
-   (font rendering, keymaps, Unicode, text shaping) get built into FDK instead.
+2. **One library, minimal dependencies.** X11: `libX11`. Wayland:
+   `libwayland-client`, loaded at runtime. No pthread requirement, no
+   fontconfig, no xkbcommon, no glib, no ICU — ever. Capabilities that
+   would normally be a dependency (font rendering, keymaps, Unicode, text
+   shaping) get built into FDK instead.
 3. **No bundled fonts.** FDK ships no fonts of its own; it renders with the
    fonts already installed on the user's system.
 4. **Every app is an example.** Each capability FDK gains lands together with a
