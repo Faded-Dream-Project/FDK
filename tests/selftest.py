@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""FDK self-test — `make check`.
+
+Layers, from inside out:
+  1. canvas_test.c    — renderer unit test (no display needed)
+  2. X11 suite        — every example runs under Xvfb; rendered pixels are
+                        verified against the deterministic example layouts;
+                        events_probe is driven by tests/x11_helper.c
+                        (resize + WM_DELETE_WINDOW)
+  3. Wayland suite    — tests/mock_compositor.py runs the full conformance
+                        handshake, verifies protocol, fd passing and pixels
+
+Exits non-zero on the first failure. Xvfb/libX11 missing => the X11 suite
+is skipped with a warning (CI installs them).
+"""
+import os
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILD = os.path.join(ROOT, "build")
+
+passed = []
+failed = []
+
+
+def report(name, ok, detail=""):
+    (passed if ok else failed).append(name)
+    mark = "PASS" if ok else "FAIL"
+    print(f"[{mark}] {name}" + (f" — {detail}" if detail and not ok else ""),
+          flush=True)
+    return ok
+
+
+# ---------------------------------------------------------------- ppm utils
+
+def load_ppm(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:2] != b"P6":
+        raise ValueError("not a P6 PPM")
+    idx = data.index(b"255\n") + 4
+    w, h = map(int, data[3:idx].split(b"\n")[0].split())
+    px = data[idx:]
+    if len(px) != w * h * 3:
+        raise ValueError("truncated pixel data")
+    return w, h, px
+
+
+def pix(px, w, x, y):
+    off = (y * w + x) * 3
+    return (px[off], px[off + 1], px[off + 2])
+
+
+def blend(dst, src_rgb, a):
+    """Mirror of FDK blend_pixel() for an opaque destination."""
+    ia = 255 - a
+    return tuple((s * a + (d * ia * 255 + 127) // 255 + 127) // 255
+                 for s, d in zip(src_rgb, dst))
+
+
+def check_pixels(name, path, checks):
+    w, h, px = load_ppm(path)
+    for label, x, y, want in checks:
+        got = pix(px, w, x, y)
+        if got != want:
+            return report(name, False,
+                          f"{label} at ({x},{y}): want {want}, got {got}")
+    return report(name, True)
+
+
+# ------------------------------------------------------------- unit test
+
+def suite_canvas():
+    src = os.path.join(ROOT, "tests", "canvas_test.c")
+    exe = os.path.join(BUILD, "canvas_test")
+    # the static lib contains the X11 backend when it was built with one
+    libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
+    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                         "-I" + os.path.join(ROOT, "include"), src,
+                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                        capture_output=True, text=True)
+    if cc.returncode != 0:
+        return report("canvas unit test (compile)", False, cc.stderr)
+    rc = subprocess.run([exe]).returncode
+    return report("canvas unit test", rc == 0, f"exit {rc}")
+
+
+# --------------------------------------------------------------- X11 suite
+
+def wait_for_display(env, timeout=10.0):
+    """Probe with the toolkit itself: a 1-frame hello run must succeed."""
+    hello = os.path.join(BUILD, "examples", "hello_window")
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        rc = subprocess.run([hello, "--backend", "x11", "--frames", "1"],
+                            env=env, capture_output=True).returncode
+        if rc == 0:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def suite_x11():
+    if not shutil.which("Xvfb"):
+        print("[skip] X11 suite: Xvfb not installed")
+        return True
+
+    tmp = tempfile.mkdtemp(prefix="fdk-selftest-")
+    display = f":{os.getpid() % 400 + 100}"
+    xvfb = subprocess.Popen(
+        ["Xvfb", display, "-screen", "0", "1280x1024x24"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env = dict(os.environ, DISPLAY=display)
+    env.pop("WAYLAND_DISPLAY", None)
+    ok = wait_for_display(env)
+    if not ok:
+        xvfb.terminate()
+        return report("Xvfb startup", False)
+
+    try:
+        hello = os.path.join(BUILD, "examples", "hello_window")
+        prim = os.path.join(BUILD, "examples", "draw_primitives")
+        anim = os.path.join(BUILD, "examples", "anim_bounce")
+        events = os.path.join(BUILD, "examples", "events_probe")
+
+        # --- hello_window: the 14-point layout check
+        dump = os.path.join(tmp, "hello.ppm")
+        rc = subprocess.run([hello, "--backend", "x11", "--frames", "5",
+                             "--dump", dump], env=env).returncode
+        if rc != 0 or not report("x11 hello_window runs", rc == 0):
+            return False
+        BG, RED, BLUE, GREEN, OUT = (20, 20, 30), (224, 83, 63), (79, 157, 234), (63, 208, 104), (138, 138, 154)
+        bar_w = (640 - 80) // 16
+        checks = [
+            ("bg", 5, 5, BG), ("bg2", 638, 478, BG),
+            ("red", 100, 100, RED), ("red-edge", 45, 100, RED),
+            ("bg-of-red", 39, 100, BG),
+            ("blue", 260, 100, BLUE),
+            ("green", 320, 300, GREEN), ("green-out", 410, 300, BG),
+            ("outline", 320, 12, OUT), ("outline2", 12, 240, OUT),
+            ("bg3", 7, 7, BG),
+        ] + [(f"bar{i}", 40 + i * bar_w + bar_w // 2, 430,
+              blend(BG, (0x7A, 0x5A, 0xE0), min(16 * (i + 1), 255)))
+             for i in (0, 8, 15)]
+        if not check_pixels("x11 hello_window pixels", dump, checks):
+            return False
+
+        # --- draw_primitives
+        dump = os.path.join(tmp, "primitives.ppm")
+        rc = subprocess.run([prim, "--backend", "x11", "--frames", "3",
+                             "--dump", dump], env=env).returncode
+        if rc != 0 or not report("x11 draw_primitives runs", rc == 0):
+            return False
+        CHA, CHB = (0x1A, 0x1A, 0x24), (0x24, 0x24, 0x2E)
+        FAN, CIRC = (0x53, 0xE0, 0xD3), (0xE0, 0xA5, 0x3F)
+        FIL, OUTL = (0x9D, 0x4F, 0xEA), (0x8A, 0x8A, 0x9A)
+        CLIP = (0x33, 0x33, 0x44)
+        blend_pt = blend(blend((0, 0, 0), (255, 0, 0), 160), (0, 0, 255), 160)
+        checks = [
+            ("checkA", 4, 4, CHA), ("checkB", 12, 4, CHB),
+            ("fan-h", 420, 240, FAN), ("fan-v", 320, 100, FAN),
+            ("circle-rim", 160, 168, CIRC), ("circle-center", 160, 120, CHB),
+            ("filled", 480, 120, FIL), ("filled-out", 480, 175, CHB),
+            ("blend-stack", 300, 370, blend_pt),
+            ("outline", 220, 300, OUTL),
+            ("clip-inside", 65, 385, CLIP), ("clip-outside", 55, 385, CHA),
+        ]
+        if not check_pixels("x11 draw_primitives pixels", dump, checks):
+            return False
+
+        # --- anim_bounce: 60 deterministic physics steps, then ball pixels
+        dump = os.path.join(tmp, "anim.ppm")
+        rc = subprocess.run([anim, "--backend", "x11", "--frames", "60",
+                             "--dump", dump], env=env).returncode
+        if rc != 0 or not report("x11 anim_bounce runs", rc == 0):
+            return False
+        balls = [
+            dict(x=100, y=120, vx=5, vy=7, r=30, c=(0xE0, 0x53, 0x3F)),
+            dict(x=500, y=90, vx=-6, vy=4, r=24, c=(0x3F, 0xD0, 0x68)),
+            dict(x=300, y=300, vx=4, vy=-5, r=36, c=(0x4F, 0x9D, 0xEA)),
+        ]
+        for _ in range(60):
+            for b in balls:
+                b["x"] += b["vx"]
+                b["y"] += b["vy"]
+                if b["x"] < b["r"]:
+                    b["x"] = b["r"]
+                    b["vx"] = -b["vx"]
+                if b["x"] > 640 - b["r"]:
+                    b["x"] = 640 - b["r"]
+                    b["vx"] = -b["vx"]
+                if b["y"] < b["r"]:
+                    b["y"] = b["r"]
+                    b["vy"] = -b["vy"]
+                if b["y"] > 480 - b["r"]:
+                    b["y"] = 480 - b["r"]
+                    b["vy"] = -b["vy"]
+        checks = [(f"ball{i}", b["x"], b["y"], b["c"])
+                 for i, b in enumerate(balls)]
+        if not check_pixels("x11 anim_bounce physics", dump, checks):
+            return False
+
+        # --- events_probe driven by the X11 helper: resize + WM delete
+        helper = os.path.join(BUILD, "x11_helper")
+        hcc = subprocess.run(
+            ["cc", "-O2", os.path.join(ROOT, "tests", "x11_helper.c"),
+             "-lX11", "-o", helper], capture_output=True, text=True)
+        if hcc.returncode != 0:
+            return report("x11 helper (compile)", False, hcc.stderr)
+        probe = subprocess.Popen([events, "--backend", "x11",
+                                  "--wait-close"], env=env,
+                                 stdout=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        subprocess.run([helper, "FDK events", "800", "600"], env=env)
+        try:
+            out, _ = probe.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            probe.kill()
+            out, _ = probe.communicate()
+            return report("x11 events_probe + helper", False, "timed out")
+        rc = probe.returncode
+        ok = (rc == 0 and "event=WINDOW_RESIZE width=800 height=600" in out
+              and "event=WINDOW_CLOSE" in out and "backend: x11" in out)
+        return report("x11 events_probe (resize+close)", ok,
+                      f"rc={rc}, output: {out!r}")
+    finally:
+        xvfb.terminate()
+        try:
+            xvfb.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            xvfb.kill()
+    return True
+
+
+# ------------------------------------------------------------ wayland suite
+
+def suite_wayland():
+    mock = os.path.join(ROOT, "tests", "mock_compositor.py")
+    rc = subprocess.run([sys.executable, mock],
+                         capture_output=True, text=True, timeout=120)
+    return report("wayland conformance (mock compositor)", rc.returncode == 0,
+                  rc.stdout + rc.stderr)
+
+
+def main():
+    if not os.path.exists(os.path.join(BUILD, "libfdk.a")):
+        print("selftest: run `make` first", file=sys.stderr)
+        return 1
+
+    ok = True
+    ok &= suite_canvas()
+    ok &= suite_x11()
+    ok &= suite_wayland()
+
+    print(f"\n{len(passed)} passed, {len(failed)} failed")
+    if failed:
+        print("failed:", ", ".join(failed))
+    return 0 if ok and not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
