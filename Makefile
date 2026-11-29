@@ -34,7 +34,7 @@ else
 $(info FDK backends: none — the library builds but fdk_init() will fail)
 endif
 
-CORE_SRCS := src/core.c src/window.c src/event.c src/render.c
+CORE_SRCS := src/core.c src/window.c src/event.c src/render.c src/font.c
 PLAT_SRCS := $(if $(HAVE_X11),src/platform_x11.c) $(if $(HAVE_WAYLAND),src/platform_wayland.c)
 SRCS      := $(CORE_SRCS) $(PLAT_SRCS)
 OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)

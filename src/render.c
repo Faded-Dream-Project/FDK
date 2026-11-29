@@ -78,7 +78,7 @@ fdk_color *fdk_canvas_pixels(fdk_canvas *cv) { return cv ? cv->pixels : NULL; }
 /* Divide by 255 with rounding: (x + 127) / 255 in fixed point. */
 #define FDK_DIV255(x) (((x) + 127u) / 255u)
 
-static inline fdk_color blend_pixel(fdk_color dst, fdk_color src)
+fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src)
 {
     uint32_t sa = fdk_color_a(src);
     if (sa == 255)
@@ -106,7 +106,7 @@ static inline void plot(fdk_canvas *cv, int x, int y, fdk_color c)
         return;
     size_t row = cv->stride / 4;
     cv->pixels[(size_t)y * row + (size_t)x] =
-        (c >> 24) == 255 ? c : blend_pixel(cv->pixels[(size_t)y * row + (size_t)x], c);
+        (c >> 24) == 255 ? c : fdk__blend_pixel(cv->pixels[(size_t)y * row + (size_t)x], c);
 }
 
 /* -------------------------------------------------------------- primitives */
@@ -121,7 +121,7 @@ void fdk_canvas_clear(fdk_canvas *cv, fdk_color color)
             cv->pixels[i] = color;
     } else {
         for (size_t i = 0; i < n; i++)
-            cv->pixels[i] = blend_pixel(cv->pixels[i], color);
+            cv->pixels[i] = fdk__blend_pixel(cv->pixels[i], color);
     }
 }
 
@@ -150,7 +150,7 @@ void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
                 *line++ = color;
         } else {
             for (size_t i = 0; i < n; i++)
-                line[i] = blend_pixel(line[i], color);
+                line[i] = fdk__blend_pixel(line[i], color);
         }
     }
 }
