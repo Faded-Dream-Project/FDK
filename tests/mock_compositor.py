@@ -50,6 +50,12 @@ WL_SURFACE_FRAME = 4
 WL_SURFACE_COMMIT = 7
 WL_SEAT_GET_POINTER = 0
 WL_SEAT_GET_KEYBOARD = 1
+DDM_CREATE_DATA_SOURCE = 0
+DDM_GET_DATA_DEVICE = 1
+DATA_SOURCE_OFFER = 0
+DATA_SOURCE_DESTROY = 1
+DATA_DEVICE_SET_SELECTION = 1
+DATA_OFFER_RECEIVE = 0
 XDG_WM_BASE_GET_XDG_SURFACE = 2
 XDG_WM_BASE_PONG = 4
 XDG_SURFACE_DESTROY = 0
@@ -96,6 +102,10 @@ class Server:
         self.keyboard = None
         self.pointer = None
         self.keymap_fd = None
+        self.ddm = None
+        self.data_device = None
+        self.clip_source = None
+        self.clip_offered = False
 
     # ---- wire helpers --------------------------------------------------
 
@@ -155,6 +165,8 @@ class Server:
                 self.event_global(self.registry, 2, "wl_shm", 1)
                 self.event_global(self.registry, 3, "xdg_wm_base", 1)
                 self.event_global(self.registry, 4, "wl_seat", 1)
+                self.event_global(self.registry, 5,
+                                  "wl_data_device_manager", 1)
             elif opcode == WL_DISPLAY_SYNC:
                 cb = u32(payload, 0)
                 self.roles[cb] = "callback"
@@ -277,6 +289,43 @@ class Server:
             elif opcode == WL_SEAT_GET_KEYBOARD:
                 self.keyboard = u32(payload, 0)
                 self.roles[self.keyboard] = "wl_keyboard"
+        elif role == "wl_data_device_manager":
+            if opcode == DDM_CREATE_DATA_SOURCE:
+                self.clip_source = u32(payload, 0)
+                self.roles[self.clip_source] = "wl_data_source"
+                self.log("create_data_source")
+            elif opcode == DDM_GET_DATA_DEVICE:
+                self.data_device = u32(payload, 0)
+                self.roles[self.data_device] = "wl_data_device"
+                self.log("get_data_device")
+        elif role == "wl_data_source":
+            if opcode == DATA_SOURCE_OFFER:
+                slen = u32(payload, 0)
+                mime = payload[4:4 + slen - 1].decode()
+                if mime != "text/plain;charset=utf-8":
+                    raise ProtocolError(f"bad clipboard mime {mime!r}")
+                self.log(f"source offers {mime!r}")
+            elif opcode == DATA_SOURCE_DESTROY:
+                self.log("source destroy")
+        elif role == "wl_data_device":
+            if opcode == DATA_DEVICE_SET_SELECTION:
+                sid = u32(payload, 0)
+                if sid != self.clip_source:
+                    raise ProtocolError("set_selection: unknown source")
+                self.log("set_selection -> mock takes over the selection")
+                self.clipboard_takeover()
+        elif role == "wl_data_offer":
+            if opcode == DATA_OFFER_RECEIVE:
+                slen = u32(payload, 0)
+                mime = payload[4:4 + slen - 1].decode()
+                fd = self.take_fd()
+                if fd is None:
+                    raise ProtocolError("receive without an fd")
+                if mime != "text/plain;charset=utf-8":
+                    raise ProtocolError(f"receive: bad mime {mime!r}")
+                os.write(fd, b"from the mock compositor")
+                os.close(fd)
+                self.log("receive -> mock wrote its text")
         else:
             self.log(f"(ignore obj {obj} opcode {opcode} role {role})")
 
@@ -297,7 +346,7 @@ class Server:
             raise ProtocolError("commit before ack_configure")
         if self.current_buffer is None:
             raise ProtocolError("commit without attach")
-        if self.scenario == "hello":
+        if self.scenario in ("hello",):
             self.verify_frame(self.current_buffer)
         self.buf_frames += 1
         # release the buffer and satisfy the frame callback
@@ -317,6 +366,25 @@ class Server:
                 self.log("-> close")
         elif self.scenario == "keys" and self.buf_frames == 1:
             self.run_keyboard_script()
+        elif self.scenario == "clipboard" and self.buf_frames == 1:
+            self.event_toplevel_close(self.toplevel)
+            self.log("-> close")
+
+    def clipboard_takeover(self):
+        """The client set a selection; the mock announces its own so the
+        client's paste goes through the full receive() path."""
+        import tempfile
+        if not self.data_device:
+            raise ProtocolError("no data device")
+        # data_offer(new_id, [mimes]) then selection(offer)
+        offer_id = 0xf0000000
+        mimes = b"text/plain;charset=utf-8\0"
+        arr = struct.pack("<I", len(mimes)) + mimes + b"\0" * (-len(mimes) % 4)
+        self.send(self.data_device, 0,
+                  struct.pack("<I", offer_id) + arr)
+        self.roles[offer_id] = "wl_data_offer"
+        self.send(self.data_device, 1, struct.pack("<I", offer_id))
+        self.log("mock selection announced")
 
     # ---- keyboard scenario -----------------------------------------------
 
@@ -529,6 +597,8 @@ def main():
     if scenario == "keys":
         example = os.environ.get("FDK_MOCK_EXAMPLE") or os.path.join(
             root, "build", "examples", "keymap_probe")
+    elif scenario == "clipboard":
+        example = os.path.join(root, "build", "examples", "clipboard_demo")
 
     log_lines = []
 
@@ -550,7 +620,7 @@ def main():
     env["WAYLAND_DISPLAY"] = "fdk-mock"
     env.pop("DISPLAY", None)
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
-    out = subprocess.PIPE if scenario == "keys" else None
+    out = subprocess.PIPE if scenario in ("keys", "clipboard") else None
     proc = subprocess.Popen(
         [example, "--backend", "wayland", "--wait-close", "--dump", dump],
         env=env, cwd=root, stdout=out, text=out is not None)
@@ -583,6 +653,17 @@ def main():
         log(f"assert {name}: {'OK' if cond else 'FAIL'}")
         if not cond:
             raise ProtocolError(f"assertion failed: {name}")
+
+    if scenario == "clipboard":
+        check("backend: wayland", "backend: wayland" in client_out)
+        check("set acknowledged", "set: FDK clipboard! (ok)" in client_out)
+        check("paste through the mock selection",
+              "got: from the mock compositor" in client_out,
+              client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
 
     if scenario == "keys":
         got = []

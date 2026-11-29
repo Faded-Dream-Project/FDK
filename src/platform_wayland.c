@@ -87,6 +87,27 @@ enum {
     XDG_TOPLEVEL_SET_APP_ID = 3,
     XDG_TOPLEVEL_SET_MIN_SIZE = 8,
 };
+enum {
+    DDM_CREATE_DATA_SOURCE = 0,
+    DDM_GET_DATA_DEVICE = 1,
+};
+enum {
+    DATA_SOURCE_OFFER = 0,
+    DATA_SOURCE_DESTROY = 1,
+    DATA_SOURCE_EVENT_TARGET = 0,
+    DATA_SOURCE_EVENT_SEND = 1,
+    DATA_SOURCE_EVENT_CANCELLED = 2,
+};
+enum {
+    DATA_DEVICE_SET_SELECTION = 1,
+    DATA_DEVICE_EVENT_DATA_OFFER = 0,
+    DATA_DEVICE_EVENT_SELECTION = 1,
+};
+enum {
+    DATA_OFFER_RECEIVE = 0,
+    DATA_OFFER_DESTROY = 1,
+    DATA_OFFER_EVENT_OFFER = 0,
+};
 
 #define WL_SHM_ARGB8888 0
 #define WL_BTN_LEFT 0x110u
@@ -223,12 +244,12 @@ static const struct wl_interface *t_surface_frame[] = {
 static const struct wl_interface *t_surface_region[] = { &wl_region_interface };
 static const struct wl_message surface_requests[] = {
     { "destroy", "", NULL },
-    { "attach", "oii", t_surface_attach },
+    { "attach", "o?ii", t_surface_attach },
     { "damage", "iiii", NULL },
     { "damage_buffer", "iiii", NULL },
     { "frame", "n", t_surface_frame },
-    { "set_opaque_region", "o", t_surface_region },
-    { "set_input_region", "o", t_surface_region },
+    { "set_opaque_region", "o?", t_surface_region },
+    { "set_input_region", "o?", t_surface_region },
     { "commit", "", NULL },
     { "set_buffer_transform", "i", NULL },
     { "set_buffer_scale", "i", NULL },
@@ -329,7 +350,7 @@ static const struct wl_interface *t_pointer_cursor[] = {
     NULL, &wl_surface_interface, NULL, NULL
 };
 static const struct wl_message pointer_requests[] = {
-    { "set_cursor", "uoii", t_pointer_cursor },
+    { "set_cursor", "uo?ii", t_pointer_cursor },
     { "release", "", NULL },
 };
 static const struct wl_message pointer_events[] = {
@@ -420,7 +441,7 @@ static const struct wl_interface *t_toplevel_fullscreen[] = {
 };
 static const struct wl_message xdg_toplevel_requests[] = {
     { "destroy", "", NULL },
-    { "set_parent", "o", t_toplevel_parent },
+    { "set_parent", "o?", t_toplevel_parent },
     { "set_title", "s", NULL },
     { "set_app_id", "s", NULL },
     { "show_window_menu", "uouii", NULL },
@@ -430,7 +451,7 @@ static const struct wl_message xdg_toplevel_requests[] = {
     { "set_min_size", "ii", NULL },
     { "set_maximized", "", NULL },
     { "unset_maximized", "", NULL },
-    { "set_fullscreen", "o", t_toplevel_fullscreen },
+    { "set_fullscreen", "o?", t_toplevel_fullscreen },
     { "unset_fullscreen", "", NULL },
     { "set_minimized", "", NULL },
 };
@@ -442,6 +463,79 @@ static const struct wl_message xdg_toplevel_events[] = {
 };
 static const struct wl_interface xdg_toplevel_interface = {
     "xdg_toplevel", 1, 14, xdg_toplevel_requests, 4, xdg_toplevel_events,
+};
+
+/* wl_data_device_manager / wl_data_source / wl_data_device / wl_data_offer
+ * (clipboard). '?' marks nullable arguments. */
+static const struct wl_interface wl_data_source_interface,
+    wl_data_device_interface, wl_data_offer_interface;
+
+static const struct wl_interface *t_ddm_source[] = {
+    &wl_data_source_interface
+};
+static const struct wl_interface *t_ddm_device[] = {
+    &wl_data_device_interface, &wl_seat_interface
+};
+static const struct wl_message ddm_requests[] = {
+    { "create_data_source", "n", t_ddm_source },
+    { "get_data_device", "no", t_ddm_device },
+};
+static const struct wl_interface wl_data_device_manager_interface = {
+    "wl_data_device_manager", 1, 2, ddm_requests, 0, NULL,
+};
+
+static const struct wl_message data_source_requests[] = {
+    { "offer", "s", NULL },
+    { "destroy", "", NULL },
+};
+static const struct wl_message data_source_events[] = {
+    { "target", "?s", NULL },
+    { "send", "sh", NULL },
+    { "cancelled", "", NULL },
+    { "dnd_drop_performed", "u", NULL },
+    { "dnd_finished", "", NULL },
+    { "action", "u", NULL },
+};
+static const struct wl_interface wl_data_source_interface = {
+    "wl_data_source", 1, 2, data_source_requests, 6, data_source_events,
+};
+
+static const struct wl_interface *t_device_drag[] = {
+    &wl_surface_interface, &wl_surface_interface, &wl_seat_interface
+};
+static const struct wl_interface *t_device_selection[] = {
+    &wl_data_source_interface
+};
+static const struct wl_message data_device_requests[] = {
+    { "start_drag", "oo?ou", t_device_drag },
+    { "set_selection", "o?u", t_device_selection },
+    { "release", "", NULL },
+};
+static const struct wl_interface *t_device_offer[] = {
+    &wl_data_offer_interface
+};
+static const struct wl_interface *t_device_selection_ev[] = {
+    &wl_data_offer_interface
+};
+static const struct wl_message data_device_events[] = {
+    { "data_offer", "na", t_device_offer },
+    { "selection", "o?", t_device_selection_ev },
+};
+static const struct wl_interface wl_data_device_interface = {
+    "wl_data_device", 1, 3, data_device_requests, 2, data_device_events,
+};
+
+static const struct wl_message data_offer_requests[] = {
+    { "receive", "sh", NULL },
+    { "destroy", "", NULL },
+    { "finish", "", NULL },
+    { "set_actions", "uu", NULL },
+};
+static const struct wl_message data_offer_events[] = {
+    { "offer", "s", NULL },
+};
+static const struct wl_interface wl_data_offer_interface = {
+    "wl_data_offer", 1, 4, data_offer_requests, 1, data_offer_events,
 };
 
 /* ------------------------------------------------------------ state ------ */
@@ -484,6 +578,12 @@ static struct {
     fdk_window *ptr_focus, *kbd_focus;
     int ptr_x, ptr_y;
     uint32_t last_serial; /* most recent input serial */
+    struct wl_data_device_manager *ddm;
+    struct wl_data_device *data_device;
+    struct wl_data_source *clip_source; /* our offered text or NULL */
+    char *clip_text;                   /* owned copy of our offered text */
+    struct wl_data_offer *paste_offer; /* current selection, or NULL */
+    bool paste_offer_is_text;          /* the offer has a text/plain mime */
 } wl;
 
 static wl_window *wl_state(fdk_window *win)
@@ -1145,6 +1245,13 @@ static void registry_global(void *data, struct wl_registry *proxy,
             wl_proxy_add_listener((struct wl_proxy *)wl.wm_base,
                                   (void (**)(void))&wm_base_listener_impl,
                                   NULL);
+    } else if (strcmp(interface, "wl_data_device_manager") == 0 && !wl.ddm) {
+        wl.ddm = (struct wl_data_device_manager *)
+            wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
+                                        WL_REGISTRY_BIND,
+                                        &wl_data_device_manager_interface,
+                                        name, "wl_data_device_manager", 1u,
+                                        NULL);
     } else if (strcmp(interface, "wl_seat") == 0 && !wl.seat) {
         wl.seat = (struct wl_seat *)wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
@@ -1174,6 +1281,236 @@ static const struct wl_registry_listener {
 /* note: no listener on the wl_display proxy — libwayland keeps its own
  * internal one there; protocol errors surface through wl_display_get_error()
  * in wl_pump() */
+
+/* -------------------------------------------------------------- clipboard */
+
+static void wl_pump(int timeout_ms);
+
+static void data_source_target(void *data, struct wl_data_source *proxy,
+                               const char *mime)
+{
+    (void)data;
+    (void)proxy;
+    (void)mime; /* someone is about to read our text; nothing to do */
+}
+
+static void data_source_send(void *data, struct wl_data_source *proxy,
+                             const char *mime, int32_t fd)
+{
+    (void)data;
+    (void)proxy;
+    (void)mime; /* we only offer text/plain;charset=utf-8 */
+    if (fd < 0)
+        return;
+    if (wl.clip_text) {
+        size_t len = strlen(wl.clip_text);
+        size_t off = 0;
+        while (off < len) {
+            ssize_t n = write(fd, wl.clip_text + off, len - off);
+            if (n <= 0) {
+                if (n < 0 && errno == EINTR)
+                    continue;
+                break;
+            }
+            off += (size_t)n;
+        }
+    }
+    close(fd);
+}
+
+static void data_source_cancelled(void *data, struct wl_data_source *proxy);
+
+static const struct wl_data_source_listener {
+    void (*target)(void *data, struct wl_data_source *proxy, const char *mime);
+    void (*send)(void *data, struct wl_data_source *proxy, const char *mime,
+                 int32_t fd);
+    void (*cancelled)(void *data, struct wl_data_source *proxy);
+    void (*dnd_drop_performed)(void *data, struct wl_data_source *proxy);
+    void (*dnd_finished)(void *data, struct wl_data_source *proxy);
+    void (*action)(void *data, struct wl_data_source *proxy, uint32_t action);
+} data_source_listener_impl = {
+    data_source_target, data_source_send, data_source_cancelled, NULL, NULL,
+    NULL,
+};
+
+static void data_source_cancelled(void *data, struct wl_data_source *proxy)
+{
+    (void)data;
+    if (wl.clip_source == proxy) {
+        wl_proxy_destroy((struct wl_proxy *)proxy);
+        wl.clip_source = NULL;
+    }
+}
+
+static void data_offer_offer(void *data, struct wl_data_offer *proxy,
+                             const char *mime);
+
+static const struct wl_data_offer_listener {
+    void (*offer)(void *data, struct wl_data_offer *proxy, const char *mime);
+} data_offer_listener_impl = { data_offer_offer };
+
+static void data_offer_offer(void *data, struct wl_data_offer *proxy,
+                             const char *mime)
+{
+    (void)data;
+    (void)proxy;
+    /* any text/plain variant is good for the Phase 2 text clipboard */
+    if (mime && strncmp(mime, "text/plain", 10) == 0)
+        wl.paste_offer_is_text = true;
+}
+
+static void data_device_data_offer(void *data, struct wl_data_device *proxy,
+                                   struct wl_data_offer *offer,
+                                   struct wl_array *mimes);
+
+static void data_device_selection(void *data,
+                                  struct wl_data_device *proxy,
+                                  struct wl_data_offer *offer);
+
+static const struct wl_data_device_listener {
+    void (*data_offer)(void *data, struct wl_data_device *proxy,
+                       struct wl_data_offer *offer, struct wl_array *mimes);
+    void (*selection)(void *data, struct wl_data_device *proxy,
+                      struct wl_data_offer *offer);
+} data_device_listener_impl = { data_device_data_offer,
+                                     data_device_selection };
+
+static void data_device_data_offer(void *data, struct wl_data_device *proxy,
+                                   struct wl_data_offer *offer,
+                                   struct wl_array *mimes)
+{
+    (void)data;
+    (void)proxy;
+    if (!offer)
+        return;
+    /* the new selection: drop the previous offer and watch this one */
+    if (wl.paste_offer && wl.paste_offer != offer) {
+        wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_DESTROY);
+        wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
+    }
+    wl.paste_offer = offer;
+    wl.paste_offer_is_text = false;
+    wl_proxy_add_listener((struct wl_proxy *)offer,
+                          (void (**)(void))&data_offer_listener_impl, NULL);
+    /* mime types from the array, NUL separated */
+    if (mimes && mimes->data) {
+        const char *p = (const char *)mimes->data;
+        const char *end = p + mimes->size;
+        while (p < end) {
+            if (strncmp(p, "text/plain", 10) == 0) {
+                wl.paste_offer_is_text = true;
+                break;
+            }
+            p += strlen(p) + 1;
+        }
+    }
+}
+
+static void data_device_selection(void *data, struct wl_data_device *proxy,
+                                  struct wl_data_offer *offer)
+{
+    (void)data;
+    (void)proxy;
+    if (!offer) {
+        wl.paste_offer = NULL;
+        wl.paste_offer_is_text = false;
+    }
+}
+
+static int wl_clipboard_set(const char *utf8, size_t len)
+{
+    if (!wl.ddm || !wl.seat)
+        return -1;
+
+    char *copy = malloc(len + 1);
+    if (!copy)
+        return -1;
+    memcpy(copy, utf8, len + 1);
+    free(wl.clip_text);
+    wl.clip_text = copy;
+
+    if (wl.clip_source) {
+        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+                         DATA_SOURCE_DESTROY);
+        wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
+    }
+    wl.clip_source = (struct wl_data_source *)wl_proxy_marshal_constructor(
+        (struct wl_proxy *)wl.ddm, DDM_CREATE_DATA_SOURCE,
+        &wl_data_source_interface, NULL);
+    if (!wl.clip_source)
+        return -1;
+    wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
+                          (void (**)(void))&data_source_listener_impl, NULL);
+    wl_proxy_marshal((struct wl_proxy *)wl.clip_source, DATA_SOURCE_OFFER,
+                     "text/plain;charset=utf-8");
+    if (!wl.data_device)
+        wl.data_device = (struct wl_data_device *)wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.ddm, DDM_GET_DATA_DEVICE,
+            &wl_data_device_interface, NULL, wl.seat);
+    if (!wl.data_device)
+        return -1;
+    wl_proxy_marshal((struct wl_proxy *)wl.data_device,
+                     DATA_DEVICE_SET_SELECTION, wl.clip_source,
+                     wl.last_serial);
+    wl_display_flush(wl.display);
+    return 0;
+}
+
+static int wl_clipboard_get(char *buf, size_t cap, int timeout_ms)
+{
+    buf[0] = '\0';
+    uint64_t deadline =
+        fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000 : timeout_ms);
+    while (!wl.paste_offer || !wl.paste_offer_is_text) {
+        if (wl.fatal)
+            return 0;
+        uint64_t now = fdk_time_ms();
+        if (now >= deadline) {
+            /* nobody else: our own text if we own the selection */
+            if (wl.clip_text) {
+                int n = (int)strlen(wl.clip_text);
+                if ((size_t)n >= cap)
+                    n = (int)cap - 1;
+                memcpy(buf, wl.clip_text, (size_t)n);
+                buf[n] = '\0';
+                return n;
+            }
+            return 0;
+        }
+        wl_pump((int)(deadline - now));
+    }
+
+    int fds[2];
+    if (pipe(fds) != 0)
+        return 0;
+    int fl = fcntl(fds[0], F_GETFL);
+    fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
+    wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_RECEIVE,
+                     "text/plain;charset=utf-8", fds[1]);
+    wl_display_flush(wl.display);
+    close(fds[1]);
+
+    size_t total = 0;
+    while (total < cap - 1) {
+        struct pollfd pfd = { .fd = fds[0], .events = POLLIN };
+        uint64_t now = fdk_time_ms();
+        if (now >= deadline)
+            break;
+        int rc = poll(&pfd, 1, (int)(deadline - now));
+        if (rc < 0 && errno == EINTR)
+            continue;
+        if (rc <= 0)
+            break;
+        ssize_t n = read(fds[0], buf + total, cap - 1 - total);
+        if (n <= 0)
+            break; /* EOF (compositor closed) or nothing yet */
+        total += (size_t)n;
+    }
+    close(fds[0]);
+    buf[total] = '\0';
+    return (int)total;
+}
+
 
 /* ------------------------------------------------- backend implementation --- */
 
@@ -1215,6 +1552,16 @@ static int wl_backend_init(void)
                        "or xdg_wm_base");
         goto fail;
     }
+    if (wl.ddm && wl.seat) {
+        wl.data_device =
+            (struct wl_data_device *)wl_proxy_marshal_constructor(
+                (struct wl_proxy *)wl.ddm, DDM_GET_DATA_DEVICE,
+                &wl_data_device_interface, NULL, wl.seat);
+        if (wl.data_device)
+            wl_proxy_add_listener((struct wl_proxy *)wl.data_device,
+                                  (void (**)(void))&data_device_listener_impl,
+                                  NULL);
+    }
     wl_display_flush(wl.display);
     return 0;
 
@@ -1235,6 +1582,8 @@ static void wl_backend_shutdown(void)
         wl_display_disconnect(wl.display);
     fdk__keymap_free(wl_kbd.map);
     wl_kbd.map = NULL;
+    free(wl.clip_text);
+    wl.clip_text = NULL;
     memset(&wl, 0, sizeof(wl));
 }
 
@@ -1433,6 +1782,8 @@ static const fdk_backend wayland_backend = {
     .window_set_title = wl_window_set_title,
     .present = wl_present,
     .pump = wl_pump,
+    .clipboard_set = wl_clipboard_set,
+    .clipboard_get = wl_clipboard_get,
 };
 
 const fdk_backend *fdk__wayland_backend(void)

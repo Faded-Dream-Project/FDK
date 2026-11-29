@@ -292,6 +292,23 @@ int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
 /* Advance width of UTF-8 text in pixels (no drawing). */
 int fdk_text_width(const fdk_font *font, const char *utf8, int len);
 
+/* -------------------------------------------------------------- clipboard */
+
+/*
+ * UTF-8 text clipboard. set_text makes FDK the selection owner (both the
+ * CLIPBOARD and the X11 PRIMARY selection on X11); get_text reads the
+ * current selection, waiting up to timeout_ms. Text is capped at
+ * FDK_CLIPBOARD_MAX bytes (large transfers arrive with later phases).
+ */
+#define FDK_CLIPBOARD_MAX (256 * 1024)
+
+/* Returns 0 on success. */
+int fdk_clipboard_set_text(const char *utf8);
+
+/* Copy the current selection into buf (NUL-terminated). Returns the byte
+ * length copied, 0 when the clipboard is empty or unavailable. */
+int fdk_clipboard_get_text(char *buf, size_t cap, int timeout_ms);
+
 #ifdef __cplusplus
 }
 #endif

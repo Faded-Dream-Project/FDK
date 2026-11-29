@@ -34,6 +34,13 @@ static uint32_t vis_red, vis_green, vis_blue; /* masks of the chosen visual */
 static bool vis_default; /* vis is the screen default visual */
 static bool layout_shared; /* canvas pixels can back the XImage directly */
 static Atom atom_wm_protocols, atom_wm_delete;
+static Atom atom_clipboard, atom_utf8, atom_targets, atom_string, atom_text,
+    atom_sel_prop;
+
+/* clipboard state: owned text + a hidden window that owns the selection */
+static char *clip_text;
+static Window clip_win = None;
+static bool clip_got; /* SelectionNotify for our convert arrived */
 
 /* --------------------------------------------------------------------- init */
 
@@ -87,12 +94,24 @@ static int x11_init(void)
 
     atom_wm_protocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
     atom_wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+    atom_clipboard = XInternAtom(dpy, "CLIPBOARD", False);
+    atom_utf8 = XInternAtom(dpy, "UTF8_STRING", False);
+    atom_targets = XInternAtom(dpy, "TARGETS", False);
+    atom_string = XInternAtom(dpy, "STRING", False);
+    atom_text = XInternAtom(dpy, "TEXT", False);
+    atom_sel_prop = XInternAtom(dpy, "FDK_SELECTION", False);
     return 0;
 }
 
 static void x11_shutdown(void)
 {
     if (dpy) {
+        free(clip_text);
+        clip_text = NULL;
+        if (clip_win != None) {
+            XDestroyWindow(dpy, clip_win);
+            clip_win = None;
+        }
         XCloseDisplay(dpy);
         dpy = NULL;
     }
@@ -380,6 +399,43 @@ static void handle_event(XEvent *ev)
             (Atom)ev->xclient.data.l[0] == atom_wm_delete)
             push_close(win);
         break;
+    case SelectionRequest: {
+        /* someone pastes from us: answer TARGETS and the text targets */
+        const XSelectionRequestEvent *req = &ev->xselectionrequest;
+        XEvent reply;
+        memset(&reply, 0, sizeof(reply));
+        reply.xselection.type = SelectionNotify;
+        reply.xselection.requestor = req->requestor;
+        reply.xselection.selection = req->selection;
+        reply.xselection.target = req->target;
+        reply.xselection.time = req->time;
+        reply.xselection.property = req->property;
+        if (req->property == None)
+            reply.xselection.property = req->target; /* per ICCCM */
+        if (req->target == atom_targets) {
+            Atom targets[] = { atom_targets, atom_utf8, atom_string,
+                               atom_text };
+            XChangeProperty(dpy, req->requestor, reply.xselection.property,
+                            XA_ATOM, 32, PropModeReplace,
+                            (unsigned char *)targets, 4);
+        } else if (req->target == atom_utf8 || req->target == atom_string ||
+                   req->target == atom_text) {
+            XChangeProperty(dpy, req->requestor, reply.xselection.property,
+                            req->target, 8, PropModeReplace,
+                            (unsigned char *)(clip_text ? clip_text : ""),
+                            clip_text ? (int)strlen(clip_text) : 0);
+        } else {
+            reply.xselection.property = None; /* unsupported target */
+        }
+        XSendEvent(dpy, req->requestor, False, NoEventMask, &reply);
+        XFlush(dpy);
+        break;
+    }
+    case SelectionNotify:
+        /* the answer to our own paste request */
+        if (ev->xselection.selection == atom_clipboard)
+            clip_got = true;
+        break;
     case DestroyNotify: /* window manager or X client killed the window */
         win = find_by_xid(ev->xdestroywindow.window);
         if (win)
@@ -448,6 +504,86 @@ static void x11_pump(int timeout_ms)
 
 /* ------------------------------------------------------------------ backend */
 
+/* -------------------------------------------------------------- clipboard */
+
+static Window clip_window(void)
+{
+    if (clip_win != None)
+        return clip_win;
+    XSetWindowAttributes attrs;
+    attrs.override_redirect = True;
+    clip_win = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, 1, 1, 0,
+                             CopyFromParent, InputOnly, CopyFromParent,
+                             CWOverrideRedirect, &attrs);
+    XFlush(dpy);
+    return clip_win;
+}
+
+static int x11_clipboard_set(const char *utf8, size_t len)
+{
+    char *copy = malloc(len + 1);
+    if (!copy) {
+        fdk__set_error("x11: out of memory for clipboard text");
+        return -1;
+    }
+    memcpy(copy, utf8, len + 1);
+    free(clip_text);
+    clip_text = copy;
+
+    Window w = clip_window();
+    XSetSelectionOwner(dpy, atom_clipboard, w, CurrentTime);
+    XSetSelectionOwner(dpy, XA_PRIMARY, w, CurrentTime);
+    XFlush(dpy);
+    return 0;
+}
+
+static int x11_clipboard_get(char *buf, size_t cap, int timeout_ms)
+{
+    buf[0] = '\0';
+    if (XGetSelectionOwner(dpy, atom_clipboard) == None)
+        return 0; /* nobody owns it: empty clipboard */
+
+    /* Round-trip through the X server even when we own the selection —
+     * that exercises the same path real clients use. */
+    Window w = clip_window();
+    clip_got = false;
+    XConvertSelection(dpy, atom_clipboard, atom_utf8, atom_sel_prop, w,
+                      CurrentTime);
+    XFlush(dpy);
+
+    uint64_t deadline = fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000
+                                                          : timeout_ms);
+    while (!clip_got) {
+        uint64_t now = fdk_time_ms();
+        if (now >= deadline)
+            return 0;
+        x11_pump((int)(deadline - now));
+    }
+
+    Atom type;
+    int format;
+    unsigned long nitems, bytes_left;
+    unsigned char *data = NULL;
+    long offset = 0;
+    long length = FDK_CLIPBOARD_MAX / 4;
+    if (XGetWindowProperty(dpy, w, atom_sel_prop, offset, length, True,
+                          AnyPropertyType, &type, &format, &nitems,
+                          &bytes_left, &data) != Success) {
+        return 0;
+    }
+    int n = 0;
+    if (data && type == atom_utf8 && format == 8) {
+        n = (int)nitems;
+        if ((size_t)n >= cap)
+            n = (int)cap - 1;
+        memcpy(buf, data, (size_t)n);
+        buf[n] = '\0';
+    }
+    if (data)
+        XFree(data);
+    return n;
+}
+
 static const fdk_backend x11_backend = {
     .name = "x11",
     .init = x11_init,
@@ -457,6 +593,8 @@ static const fdk_backend x11_backend = {
     .window_set_title = x11_window_set_title,
     .present = x11_present,
     .pump = x11_pump,
+    .clipboard_set = x11_clipboard_set,
+    .clipboard_get = x11_clipboard_get,
 };
 
 const fdk_backend *fdk__x11_backend(void)

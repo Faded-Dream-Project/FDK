@@ -20,6 +20,12 @@ struct wl_display;
 struct wl_region;
 struct wl_output;
 
+struct wl_array {
+    size_t size;
+    size_t alloc;
+    void *data;
+};
+
 struct wl_message {
     const char *name;
     const char *signature;
