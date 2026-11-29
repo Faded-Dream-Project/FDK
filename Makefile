@@ -20,12 +20,13 @@ LIB_SO   := $(BUILD)/libfdk.so
 
 # --- backend selection ---------------------------------------------------
 # X11 needs the X11 client headers and links -lX11 (the display-server
-# client library). Wayland needs nothing: FDK speaks the wire protocol
-# itself. Backends activate automatically when their source is present.
+# client library). Wayland uses libwayland-client, loaded at runtime via
+# dlopen (see src/wayland_client.h), so only -ldl is needed here.
+# Backends activate automatically when their source is present.
 HAVE_X11      := $(shell test -f src/platform_x11.c && test -e /usr/include/X11/Xlib.h && echo 1)
 HAVE_WAYLAND  := $(shell test -f src/platform_wayland.c && echo 1)
 BACKEND_FLAGS := $(if $(HAVE_X11),-DFDK_HAVE_X11=1) $(if $(HAVE_WAYLAND),-DFDK_HAVE_WAYLAND=1)
-BACKEND_LIBS  := $(if $(HAVE_X11),-lX11)
+BACKEND_LIBS  := $(if $(HAVE_X11),-lX11) $(if $(HAVE_WAYLAND),-ldl)
 
 ifneq ($(HAVE_X11)$(HAVE_WAYLAND),)
 $(info FDK backends:$(if $(HAVE_X11), x11)$(if $(HAVE_WAYLAND), wayland))

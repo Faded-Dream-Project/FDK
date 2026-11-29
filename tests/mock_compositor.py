@@ -133,7 +133,7 @@ class Server:
 
     # ---- request decoding ----------------------------------------------
 
-    def decode(self, obj, opcode, payload, fd):
+    def decode(self, obj, opcode, payload):
         role = self.roles.get(obj)
         if role == "display":
             if opcode == WL_DISPLAY_GET_REGISTRY:
@@ -178,6 +178,7 @@ class Server:
                 raise ProtocolError("shm opcode")
             pid = u32(payload, 0)
             size = i32(payload, 4)
+            fd = self.take_fd()
             if fd is None:
                 raise ProtocolError("create_pool without an fd")
             import mmap as _mmap
@@ -227,7 +228,8 @@ class Server:
                 self.log("surface destroy")
         elif role == "xdg_wm_base":
             if opcode == XDG_WM_BASE_GET_XDG_SURFACE:
-                xid, sid = u32(payload, 0), u32(payload, 4)
+                # wire order follows the XML: surface, then the new_id
+                sid, xid = u32(payload, 0), u32(payload, 4)
                 if sid != self.surface:
                     raise ProtocolError("xdg_surface for unknown surface")
                 self.xdg_surface = xid
@@ -341,8 +343,11 @@ class Server:
 
     # ---- message reading -------------------------------------------------
     # Ancillary data is positional on stream sockets, so we never read past
-    # a message boundary: fds gathered while reading one message belong to
-    # that message.
+    # a message boundary. Received fds go into an ordered queue and are
+    # consumed by the decode of messages that carry an 'h' (fd) argument —
+    # the same semantics libwayland uses, which matters because libwayland
+    # batches requests: an fd's ancillary bytes can arrive while an earlier
+    # message of the same flush is still being read.
 
     def read_exactly(self, n):
         parts = []
@@ -368,13 +373,15 @@ class Server:
         if size < 8:
             raise ProtocolError(f"bad size {size}")
         payload = self.read_exactly(size - 8) if size > 8 else b""
-        fd = self.pending_fds.pop(0) if self.pending_fds else None
-        return obj, opcode, payload, fd
+        return obj, opcode, payload
+
+    def take_fd(self):
+        return self.pending_fds.pop(0) if self.pending_fds else None
 
     def run(self):
         while True:
-            obj, opcode, payload, fd = self.read_message()
-            self.decode(obj, opcode, payload, fd)
+            obj, opcode, payload = self.read_message()
+            self.decode(obj, opcode, payload)
             if self.buf_frames >= 2:
                 # drain until the client closes
                 self.conn.settimeout(0.5)

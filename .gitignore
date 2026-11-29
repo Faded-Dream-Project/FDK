@@ -6,7 +6,7 @@ build/
 *.so.*
 
 # Dev tools built from tools/
-tools/wire_probe
+tools/wire_probe*
 
 # Selftest artifacts
 *.ppm
