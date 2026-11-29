@@ -50,6 +50,22 @@ int fdk__window_resized(fdk_window *win, int new_w, int new_h);
 
 void fdk__push_event(const fdk_event *ev);
 
+/* ------------------------------------------------------------------ keymap */
+
+/*
+ * Built-in XKB keymap compiler (src/keymap.c) — parses the keymap text a
+ * Wayland compositor delivers over wl_keyboard.keymap and resolves
+ * keycode+modifier state to keysyms. No libxkbcommon.
+ */
+typedef struct fdk_keymap fdk_keymap;
+
+fdk_keymap *fdk__keymap_parse(const char *text, size_t len);
+void fdk__keymap_free(fdk_keymap *km);
+/* evdev keycode (the raw wl_keyboard.key value); keysym or 0 */
+uint32_t fdk__keymap_lookup(const fdk_keymap *km, uint32_t evdev_keycode,
+                            uint32_t mods_depressed, uint32_t mods_locked);
+int fdk__keymap_key_count(const fdk_keymap *km);
+
 /* ------------------------------------------------------------------ errors */
 
 void fdk__set_error(const char *fmt, ...);

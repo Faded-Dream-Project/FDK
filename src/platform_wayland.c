@@ -355,12 +355,12 @@ static const struct wl_message keyboard_requests[] = {
     { "release", "", NULL },
 };
 static const struct wl_message keyboard_events[] = {
-    { "keymap", "uh", NULL },
+    { "keymap", "uhu", NULL },
     { "enter", "uoa", t_keyboard_enter },
     { "leave", "uo", t_keyboard_enter },
     { "key", "uuuu", NULL },
     { "modifiers", "uuuuu", NULL },
-    { "repeat_info", "uu", NULL },
+    { "repeat_info", "ii", NULL },
 };
 static const struct wl_interface wl_keyboard_interface = {
     "wl_keyboard", 1, 1, keyboard_requests, 6, keyboard_events,
@@ -425,7 +425,7 @@ static const struct wl_message xdg_toplevel_requests[] = {
     { "set_app_id", "s", NULL },
     { "show_window_menu", "uouii", NULL },
     { "move", "uou", NULL },
-    { "resize", "uouui", NULL },
+    { "resize", "uou", NULL },
     { "set_max_size", "ii", NULL },
     { "set_min_size", "ii", NULL },
     { "set_maximized", "", NULL },
@@ -708,9 +708,9 @@ static void toplevel_configure(void *data, struct xdg_toplevel *proxy,
 static void toplevel_close(void *data, struct xdg_toplevel *proxy)
 {
     (void)proxy;
-    fdk_window *win = data;
-    win->should_close = true;
-    push_event(win, FDK_EVENT_WINDOW_CLOSE);
+    /* should_close takes effect when the app pops the event (src/event.c),
+     * so input queued ahead of the close is still delivered */
+    push_event(data, FDK_EVENT_WINDOW_CLOSE);
 }
 
 static const struct xdg_surface_listener {
@@ -878,9 +878,18 @@ static void pointer_button(void *data, struct wl_pointer *proxy,
 
 /* ------------------------------------------------------------- keyboard --- */
 /* wl_keyboard.key delivers raw Linux evdev keycodes (the +8 offset is an
- * xkb convention applied client-side, not on the wire). Until the Phase 2
- * keymap compiler lands, this is the base US layout, unshifted. */
+ * xkb convention applied client-side, not on the wire). Keysyms come from
+ * the compositor-delivered XKB keymap, parsed by the built-in compiler in
+ * src/keymap.c; the built-in base US table is the fallback when a
+ * compositor ships no keymap. */
 
+static struct {
+    fdk_keymap *map;       /* parsed wl_keyboard.keymap text or NULL */
+    uint32_t depressed, latched, locked; /* last modifiers event */
+} wl_kbd;
+
+/* built-in base US table — the fallback for compositors that deliver no
+ * keymap (rare, but must not leave the keyboard dead) */
 typedef struct {
     uint16_t code;
     uint32_t sym;
@@ -927,17 +936,27 @@ static const wl_key_entry wl_keys[] = {
     { 110, FDK_KEY_DELETE, 0 },
 };
 
+static uint32_t keysym_to_fdk(uint32_t ks);
+
 static void keyboard_keymap(void *data, struct wl_keyboard *proxy,
                             uint32_t format, int32_t fd, uint32_t size)
 {
     (void)data;
     (void)proxy;
-    (void)format;
-    (void)size;
-    /* Phase 2 replaces this with the built-in XKB keymap compiler
-     * (src/keymap.c); for now the fd must still be consumed. */
-    if (fd >= 0)
-        close(fd);
+    if (fd < 0)
+        return;
+    if (format == 1 && size > 0 && size < 32u * 1024u * 1024u) {
+        void *mem = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (mem != MAP_FAILED) {
+            fdk_keymap *km = fdk__keymap_parse((const char *)mem, size);
+            if (km) {
+                fdk__keymap_free(wl_kbd.map);
+                wl_kbd.map = km;
+            }
+            munmap(mem, size);
+        }
+    }
+    close(fd);
 }
 
 static void keyboard_enter(void *data, struct wl_keyboard *proxy,
@@ -971,15 +990,32 @@ static void keyboard_key(void *data, struct wl_keyboard *proxy,
     wl.last_serial = serial;
     if (!wl.kbd_focus)
         return;
+
+    uint32_t keysym = 0;
+    if (wl_kbd.map)
+        keysym = fdk__keymap_lookup(wl_kbd.map, key, wl_kbd.depressed,
+                                    wl_kbd.locked);
+
     fdk_event ev = { .type = FDK_EVENT_KEY, .window = wl.kbd_focus };
     ev.as.key.sym = FDK_KEY_NONE;
     ev.as.key.codepoint = 0;
     ev.as.key.down = (state == 1);
-    for (size_t i = 0; i < sizeof(wl_keys) / sizeof(wl_keys[0]); i++) {
-        if (wl_keys[i].code == key) {
-            ev.as.key.sym = wl_keys[i].sym;
-            ev.as.key.codepoint = wl_keys[i].cp;
-            break;
+
+    if (keysym) {
+        ev.as.key.sym = keysym_to_fdk(keysym);
+        /* Latin-1 keysyms are their own codepoint; 0x0100xxxx are Unicode */
+        if (keysym >= 0x20 && keysym < 0x100)
+            ev.as.key.codepoint = keysym;
+        else if ((keysym & 0xff000000u) == 0x01000000u)
+            ev.as.key.codepoint = keysym & 0x00ffffffu;
+    } else {
+        /* no keymap: built-in base US table */
+        for (size_t i = 0; i < sizeof(wl_keys) / sizeof(wl_keys[0]); i++) {
+            if (wl_keys[i].code == key) {
+                ev.as.key.sym = wl_keys[i].sym;
+                ev.as.key.codepoint = wl_keys[i].cp;
+                break;
+            }
         }
     }
     fdk__push_event(&ev);
@@ -993,11 +1029,43 @@ static void keyboard_modifiers(void *data, struct wl_keyboard *proxy,
     (void)data;
     (void)proxy;
     (void)serial;
-    (void)mods_depressed;
-    (void)mods_latched;
-    (void)mods_locked;
     (void)group;
-    /* consumed by the Phase 2 keymap compiler */
+    wl_kbd.depressed = mods_depressed;
+    wl_kbd.latched = mods_latched;
+    wl_kbd.locked = mods_locked;
+}
+
+/* X11-style keysym -> FDK symbol + printable codepoint */
+static uint32_t keysym_to_fdk(uint32_t ks)
+{
+    switch (ks) {
+    case 0xff1b: return FDK_KEY_ESCAPE;
+    case 0xff0d: return FDK_KEY_ENTER;
+    case 0xff08: return FDK_KEY_BACKSPACE;
+    case 0xff09: return FDK_KEY_TAB;
+    case 0xff50: return FDK_KEY_HOME;
+    case 0xff57: return FDK_KEY_END;
+    case 0xff55: return FDK_KEY_PAGE_UP;
+    case 0xff56: return FDK_KEY_PAGE_DOWN;
+    case 0xffff: return FDK_KEY_DELETE;
+    case 0xff51: return FDK_KEY_LEFT;
+    case 0xff52: return FDK_KEY_UP;
+    case 0xff53: return FDK_KEY_RIGHT;
+    case 0xff54: return FDK_KEY_DOWN;
+    case 0xffbe: return FDK_KEY_F1;
+    case 0xffbf: return FDK_KEY_F2;
+    case 0xffc0: return FDK_KEY_F3;
+    case 0xffc1: return FDK_KEY_F4;
+    case 0xffc2: return FDK_KEY_F5;
+    case 0xffc3: return FDK_KEY_F6;
+    case 0xffc4: return FDK_KEY_F7;
+    case 0xffc5: return FDK_KEY_F8;
+    case 0xffc6: return FDK_KEY_F9;
+    case 0xffc7: return FDK_KEY_F10;
+    case 0xffc8: return FDK_KEY_F11;
+    case 0xffc9: return FDK_KEY_F12;
+    default: return FDK_KEY_NONE;
+    }
 }
 
 static const struct wl_keyboard_listener {
@@ -1165,6 +1233,8 @@ static void wl_backend_shutdown(void)
 {
     if (wl.display)
         wl_display_disconnect(wl.display);
+    fdk__keymap_free(wl_kbd.map);
+    wl_kbd.map = NULL;
     memset(&wl, 0, sizeof(wl));
 }
 
@@ -1347,8 +1417,11 @@ static void wl_pump(int timeout_ms)
     return;
 
 err:
-    wl_fatal("wayland: connection error (%s)",
-             strerror(wl_display_get_error(wl.display)));
+    {
+        int err = wl_display_get_error(wl.display);
+        wl_fatal("wayland: connection error (%s)",
+                 err ? strerror(err) : "compositor closed the connection");
+    }
 }
 
 static const fdk_backend wayland_backend = {

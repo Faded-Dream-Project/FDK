@@ -77,8 +77,9 @@ def i32(data, off):
 class Server:
     """One connection, one client, the subset of a compositor we need."""
 
-    def __init__(self, log):
+    def __init__(self, log, scenario="hello"):
         self.log = log
+        self.scenario = scenario
         self.roles = {1: "display"}  # object id -> interface role
         self.pools = {}             # pool id -> (mmap, fd, size)
         self.buffers = {}           # buffer id -> (pool_id, offset, w, h, stride)
@@ -92,13 +93,22 @@ class Server:
         self.app_id = None
         self.buf_frames = 0        # commits with a buffer attached
         self.pending_fds = []
-        self.pending_expect = None
+        self.keyboard = None
+        self.pointer = None
+        self.keymap_fd = None
 
     # ---- wire helpers --------------------------------------------------
 
-    def send(self, obj, opcode, payload=b""):
+    def send(self, obj, opcode, payload=b"", fd=None):
         msg = struct.pack("<II", obj, (8 + len(payload)) << 16 | opcode) + payload
-        self.conn.sendall(msg)
+        if fd is None:
+            self.conn.sendall(msg)
+        else:
+            # the fd rides as SCM_RIGHTS ancillary data with these bytes
+            self.conn.sendmsg(
+                [msg],
+                [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                  struct.pack("i", fd))])
 
     def send_string_arg(self, s):
         raw = s.encode() + b"\0"
@@ -262,9 +272,11 @@ class Server:
                 self.log("toplevel destroy")
         elif role == "wl_seat":
             if opcode == WL_SEAT_GET_POINTER:
-                self.roles[u32(payload, 0)] = "wl_pointer"
+                self.pointer = u32(payload, 0)
+                self.roles[self.pointer] = "wl_pointer"
             elif opcode == WL_SEAT_GET_KEYBOARD:
-                self.roles[u32(payload, 0)] = "wl_keyboard"
+                self.keyboard = u32(payload, 0)
+                self.roles[self.keyboard] = "wl_keyboard"
         else:
             self.log(f"(ignore obj {obj} opcode {opcode} role {role})")
 
@@ -285,22 +297,117 @@ class Server:
             raise ProtocolError("commit before ack_configure")
         if self.current_buffer is None:
             raise ProtocolError("commit without attach")
-        self.verify_frame(self.current_buffer)
+        if self.scenario == "hello":
+            self.verify_frame(self.current_buffer)
         self.buf_frames += 1
         # release the buffer and satisfy the frame callback
         self.event_release(self.current_buffer)
         if self.frame_cbs:
             cb = self.frame_cbs.pop(0)
             self.event_done(cb)
-        if self.buf_frames == 1:
-            # resize the window and ping on the way
-            self.event_ping(self.wm_base, 999)
-            self.event_toplevel_configure(self.toplevel, 800, 600)
-            self.event_xdg_configure(self.xdg_surface, 2)
-            self.log("-> ping 999; configure 800x600 serial 2")
-        elif self.buf_frames == 2:
-            self.event_toplevel_close(self.toplevel)
-            self.log("-> close")
+        if self.scenario == "hello":
+            if self.buf_frames == 1:
+                # resize the window and ping on the way
+                self.event_ping(self.wm_base, 999)
+                self.event_toplevel_configure(self.toplevel, 800, 600)
+                self.event_xdg_configure(self.xdg_surface, 2)
+                self.log("-> ping 999; configure 800x600 serial 2")
+            elif self.buf_frames == 2:
+                self.event_toplevel_close(self.toplevel)
+                self.log("-> close")
+        elif self.scenario == "keys" and self.buf_frames == 1:
+            self.run_keyboard_script()
+
+    # ---- keyboard scenario -----------------------------------------------
+
+    KEYMAP = """
+xkb_keymap {
+    xkb_keycodes {
+        minimum = 8;
+        maximum = 255;
+        <ESC> = 9;
+        <AE01> = 10;
+        <RTRN> = 36;
+        <AD01> = 24;
+        <AD02> = 25;
+        <LFSH> = 50;
+        <RTSH> = 62;
+        <SPCE> = 65;
+        <CAPS> = 66;
+    };
+    xkb_types {
+        virtual_modifiers NumLock,AltGr;
+        type "TWO_LEVEL" { modifiers = Shift; map[Shift] = 2; };
+    };
+    xkb_compat { };
+    xkb_symbols {
+        name[Group1]= "US/ASCII";
+        key <ESC> { [ Escape ] };
+        key <AE01> { [ 1, exclam ] };
+        key <AD01> { [ q, Q ] };
+        key <AD02> { [ w, W, U00E9, U00C9 ] };
+        key <SPCE> { [ space ] };
+        key <RTRN> { [ Return ] };
+        key <LFSH> { [ Shift_L ] };
+        key <RTSH> { [ Shift_R ] };
+        modifier_map Shift { Shift_L, Shift_R };
+        modifier_map Lock { Caps_Lock };
+        modifier_map Mod5 { ISO_Level3_Shift };
+    };
+};
+"""
+
+    def run_keyboard_script(self):
+        """Deliver a keymap, then a scripted key sequence. The expected
+        codepoints are asserted in main() from the client's stdout."""
+        if not self.keyboard:
+            raise ProtocolError("keys scenario: client created no keyboard")
+        kb = self.keyboard
+        ser = 100
+        data = self.KEYMAP.encode()
+
+        # wl_keyboard.keymap(format=1, fd, size) — the fd rides with the msg
+        import tempfile
+        f = tempfile.TemporaryFile()
+        f.write(data)
+        f.flush()
+        self.send(kb, 0, struct.pack("<II", 1, len(data)), fd=f.fileno())
+        f.close()
+
+        # keyboard focus, then modifiers + keys
+        self.send(kb, 1, struct.pack("<III", ser, self.surface, 0))
+
+        def mods(dep=0, lock=0):
+            self.send(kb, 4,
+                      struct.pack("<IIIII", ser, dep, 0, lock, 0))
+
+        def key(code, down):
+            self.send(kb, 3, struct.pack("<IIII", ser, 1000, code, down))
+
+        mods(dep=0x01)   # Shift
+        key(16, 1)      # q -> Q (81)
+        key(16, 0)
+        mods()
+        key(16, 1)      # q -> q (113)
+        key(16, 0)
+        mods(lock=0x02)  # Caps Lock
+        key(16, 1)      # q -> Q (81)
+        key(16, 0)
+        mods()
+        key(2, 1)       # 1 -> '1' (49)
+        key(2, 0)
+        mods(dep=0x01)
+        key(2, 1)       # 1+Shift -> '!' (33)
+        key(2, 0)
+        mods()
+        mods(dep=0x80)  # Mod5 / level3
+        key(17, 1)      # w -> é (233) via U00E9
+        key(17, 0)
+        mods()
+        key(1, 1)       # Escape
+        key(1, 0)
+        self.event_toplevel_close(self.toplevel)
+        self.log("-> keys scripted, close")
 
     def verify_frame(self, bid):
         pool_id, offset, w, h, stride = self.buffers[bid]
@@ -390,7 +497,7 @@ class Server:
                     try:
                         if not self.conn.recv(8192):
                             break
-                    except socket.timeout:
+                    except (socket.timeout, ConnectionResetError):
                         break
                 return
 
@@ -408,8 +515,20 @@ def blend(dst, src_rgb, a):
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    example = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-        root, "build", "examples", "hello_window")
+    args = sys.argv[1:]
+    scenario = "hello"
+    example = os.path.join(root, "build", "examples", "hello_window")
+    i = 0
+    while i < len(args):
+        if args[i] == "--scenario" and i + 1 < len(args):
+            scenario = args[i + 1]
+            i += 2
+            continue
+        example = args[i]
+        i += 1
+    if scenario == "keys":
+        example = os.environ.get("FDK_MOCK_EXAMPLE") or os.path.join(
+            root, "build", "examples", "keymap_probe")
 
     log_lines = []
 
@@ -431,15 +550,17 @@ def main():
     env["WAYLAND_DISPLAY"] = "fdk-mock"
     env.pop("DISPLAY", None)
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
+    out = subprocess.PIPE if scenario == "keys" else None
     proc = subprocess.Popen(
         [example, "--backend", "wayland", "--wait-close", "--dump", dump],
-        env=env, cwd=root)
+        env=env, cwd=root, stdout=out, text=out is not None)
 
     srv.settimeout(30.0)
     conn, _ = srv.accept()
-    server = Server(log)
+    server = Server(log, scenario)
     server.start(conn)
 
+    client_out = ""
     try:
         server.run()
     finally:
@@ -451,12 +572,44 @@ def main():
         os.unlink(sock_path)
 
     rc = proc.wait(timeout=10)
+    if rc != 0:
+        log(f"client exit code: {rc} ({'SIGSEGV' if rc == -11 else 'signal' if rc < 0 else 'error'})")
+    if out is not None:
+        client_out = proc.stdout.read()
+        print("[client] " + client_out.replace("\n", "\n[client] "))
 
     # ---- assertions ------------------------------------------------------
     def check(name, cond):
         log(f"assert {name}: {'OK' if cond else 'FAIL'}")
         if not cond:
             raise ProtocolError(f"assertion failed: {name}")
+
+    if scenario == "keys":
+        got = []
+        for line in client_out.splitlines():
+            if not line.startswith("key "):
+                continue
+            parts = {}
+            for tok in line.split()[1:]:
+                k, _, v = tok.partition("=")
+                parts[k] = v
+            got.append((int(parts["sym"], 16), int(parts["codepoint"]),
+                        int(parts["down"])))
+        want = [
+            (0, 81, 1), (0, 81, 0),    # q + Shift -> 'Q'
+            (0, 113, 1), (0, 113, 0),  # q -> 'q'
+            (0, 81, 1), (0, 81, 0),    # q + Caps Lock -> 'Q'
+            (0, 49, 1), (0, 49, 0),    # 1 -> '1'
+            (0, 33, 1), (0, 33, 0),    # 1 + Shift -> '!'
+            (0, 233, 1), (0, 233, 0),  # w + level3 -> é (U00E9)
+            (1, 0, 1), (1, 0, 0),      # Escape -> FDK_KEY_ESCAPE
+        ]
+        check("keymap delivered and parsed", len(got) == len(want))
+        check("key event sequence (shift/caps/level3)", got == want)
+        check("backend: wayland", "backend: wayland" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
 
     check("title received", server.title == "Hello, FDK")
     check("app_id received", server.app_id == "org.fadeddream.fdk.hello")
