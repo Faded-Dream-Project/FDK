@@ -12,10 +12,10 @@ Wayland come first, and every phase lands on a green `make check`.
 1. **Raw C only, no C++.** All of FDK, including all backends, is C11. A C
    ABI is the only ABI worth keeping stable for decades.
 2. **One library, minimal dependencies.** FDK itself must keep running with
-   at most the platform's display-server client library (X11: `libX11`;
-   Wayland: none — the wire protocol is implemented inside FDK). Anything
-   that would normally be a third-party dependency — font parsing, keymaps,
-   Unicode tables, text shaping — is built into FDK as raw C code instead.
+   at most the platform's display-server client libraries (X11: `libX11`;
+   Wayland: `libwayland-client`, loaded at runtime). Anything that would
+   normally be a third-party dependency — font parsing, keymaps, Unicode
+   tables, text shaping — is built into FDK as raw C code instead.
 3. **No bundled fonts, ever.** FDK ships no fonts. It renders text with the
    fonts already installed on the user's system, discovered on its own
    (standard system font directories, `XDG_DATA_DIRS`, environment override).
@@ -29,6 +29,23 @@ Wayland come first, and every phase lands on a green `make check`.
    against the `tests/mock_compositor.py` conformance harness), the docs are
    updated, and the new capability has its example. No phase ships half a
    feature.
+
+## Version strategy
+
+- **FDK 1.x (now):** the pragmatic phase. FDK allows exactly the two
+  platform client libraries as dependencies — `libX11` on X11 and
+  `libwayland-client` on Wayland (runtime-loaded, see
+  `src/wayland_client.h`) — because they are the compositor's/server's own
+  libraries and are present wherever the platform is. Everything else stays
+  built in.
+- **FDK 2.0.0 (the "self-sustaining" milestone):** FDK talks to both the
+  Wayland compositor and the X server **directly over the socket** — no
+  `libwayland-client`, no `libX11`, nothing but libc. The Phase 1 raw
+  Wayland wire client (git commit 237484b, byte-verified against reference
+  libwayland) is the starting point; the X11 wire protocol gets the same
+  treatment. Until then, `tools/wire_check*.py` keep documenting the wire
+  formats so the 2.0 client can be validated against the reference
+  implementations from day one.
 
 ---
 
@@ -48,10 +65,13 @@ Wayland, with zero or one dependency.
       keys (keycode → FDK symbol + codepoint) — one struct, both backends
 - [x] X11 backend over `libX11`: XImage sharing the canvas memory, configure/
       expose handling, WM_DELETE_WINDOW, keyboard via `XLookupString`
-- [x] Wayland backend with **no libwayland**: raw wire protocol client
-      (registry, binds, xdg-shell toplevel, wl_shm double buffering,
-      frame callbacks, seat pointer/keyboard, ping/pong), byte-verified
-      against reference libwayland (`tools/wire_check.py`)
+- [x] Wayland backend on **libwayland-client** (runtime-loaded via dlopen,
+      no link-time dependency, no build-time wayland headers needed) —
+      registry, xdg-shell toplevel, wl_shm double buffering, frame
+      callbacks, seat pointer/keyboard, ping/pong. Phase 1 shipped a raw
+      wire-protocol client with zero dependencies; it moved to the 2.0
+      milestone (see "Version strategy") and remains in git history
+      (commit 237484b) as its starting point
 - [x] `examples/`: `hello_window`, `draw_primitives`, `anim_bounce`,
       `events_probe` — every app is an example
 - [x] Self-tests: `make check` — pixel-verified rendering under Xvfb; mock
@@ -128,12 +148,21 @@ wire encoder is byte-compared against reference libwayland
 
 ## Phase 6 — GPU acceleration
 
-**Goal:** same API, GPU speed.
+**Goal:** same API, GPU speed, on the widest possible hardware.
 
-- [ ] Vulkan 1.1+ render backend — no OpenGL, no EGL, no windowing extras
-- [ ] Zero-copy swapchain presentation on X11 and Wayland
+OpenGL first, deliberately: many perfectly capable machines — including
+long-supported GPUs and whole markets of desktops — have OpenGL drivers but
+no Vulkan ones. FDK's GPU path must run where its users are.
+
+- [ ] OpenGL render backend — GLX on X11, EGL on Wayland (the platform's
+      own GL entry points, not another toolkit layer); desktop GL 2.1 /
+      GL ES 2.0 class feature set as the baseline
+- [ ] Zero-copy buffer presentation on X11 and Wayland where available,
+      blit fallback where not
 - [ ] GPU-resident canvas abstraction: apps keep the same 2D API
-- [ ] Automatic GPU→CPU fallback if Vulkan is unavailable
+- [ ] Automatic GPU→CPU fallback if a usable GL context cannot be created
+- [ ] Vulkan backend later, as an *optional* accelerator for machines that
+      have it — never a requirement (see explicit non-goals)
 - Examples: `gpu_hello`, `gpu_anim` (same code as CPU, flipped backend)
 
 ## Phase 7 — Application APIs (complex app building)
@@ -174,4 +203,8 @@ wire encoder is byte-compared against reference libwayland
 - Bundling fonts, icon themes or theme engines
 - Pulling glib, Qt, Boost, ICU, HarfBuzz, FreeType, fontconfig or xkbcommon
   as *required* dependencies
-- An OpenGL/EGL dependency for GPU work (Vulkan is the chosen path)
+- A Vulkan requirement: OpenGL (GLX/EGL) is the GPU baseline because much
+  still-capable hardware has OpenGL but no Vulkan support; Vulkan stays an
+  optional accelerator, never a prerequisite
+- More than the platform's own display-server client libraries as
+  dependencies during 1.x — and in 2.0, none at all
