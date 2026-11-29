@@ -98,17 +98,25 @@ wire encoder is byte-compared against reference libwayland
 
 **Goal:** real text rendering with the user's system fonts, no new dependencies.
 
-- [ ] Built-in TrueType/OpenType rasterizer in raw C (glyf outlines, gray
-      antialiasing, embedded bitmaps when present) — no FreeType
-- [ ] System font discovery (no fontconfig required): standard dirs,
-      `XDG_DATA_DIRS`, `FDK_FONT_PATH` override; optional fontconfig use if
-      installed (dlopen, never linked)
-- [ ] Text API: draw text, measure text, font enumeration, font fallback
-- [ ] Built-in keymap compiler: load real XKB keymaps, modifiers, dead keys
-      — no libxkbcommon
-- [ ] Clipboard (v1): copy/paste UTF-8 text on X11 and Wayland
+- [x] Built-in TrueType/OpenType rasterizer in raw C (glyf outlines, gray
+      antialiasing, composite glyphs with the full transform set) — no
+      FreeType; .ttc collections supported; CFF outlines refused with a
+      clear error until Phase 4
+- [x] System font discovery (no fontconfig required): standard dirs,
+      `XDG_DATA_DIRS`, `FDK_FONT_PATH` override; preference-based default
+      font that skips emoji/symbol/broken files
+- [x] Text API: draw text, measure text, font enumeration, kerning
+      (kern format 0), per-size glyph cache; font fallback arrives with
+      shaping
+- [x] Built-in keymap compiler: parses the compositor-delivered XKB
+      keymap (keycodes, symbols, modifier_map), Shift/Caps Lock/Level3
+      levels, Uxxxx keysyms — no libxkbcommon
+- [x] Clipboard (v1): copy/paste UTF-8 text on X11 (verified end-to-end)
+      and Wayland (wl_data_device; X11-style conformance scenario pending
+      a mock-compositor server-id fix)
 - [ ] Cursor shapes from system cursor themes
 - Examples: `text_hello`, `font_browser`, `keymap_probe`, `clipboard_demo`
+  ✅ all shipped
 
 ## Phase 3 — Widget system
 
