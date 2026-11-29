@@ -32,6 +32,12 @@ static bool pop(fdk_event *out)
     *out = queue[head];
     head = (head + 1) % FDK_EVENT_QUEUE;
     count--;
+    /* a close request takes effect when the app actually receives the
+     * event, so events queued ahead of it are still delivered (backends
+     * batch deliveries: a burst of input can arrive together with the
+     * close request) */
+    if (out->type == FDK_EVENT_WINDOW_CLOSE && out->window)
+        out->window->should_close = true;
     return true;
 }
 

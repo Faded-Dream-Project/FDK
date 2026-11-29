@@ -88,7 +88,21 @@ def suite_canvas():
     if cc.returncode != 0:
         return report("canvas unit test (compile)", False, cc.stderr)
     rc = subprocess.run([exe]).returncode
-    return report("canvas unit test", rc == 0, f"exit {rc}")
+    if not report("canvas unit test", rc == 0, f"exit {rc}"):
+        return False
+
+    src = os.path.join(ROOT, "tests", "keymap_test.c")
+    exe = os.path.join(BUILD, "keymap_test")
+    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                         "-I" + os.path.join(ROOT, "include"),
+                         "-I" + os.path.join(ROOT, "src"), src,
+                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                        capture_output=True, text=True)
+    if cc.returncode != 0:
+        return report("keymap unit test (compile)", False, cc.stderr)
+    rc = subprocess.run([exe]).returncode
+    return report("keymap unit test (XKB parse, levels, U-keysyms)", rc == 0,
+                  f"exit {rc}")
 
 
 # --------------------------------------------------------------- X11 suite
@@ -317,8 +331,13 @@ def suite_wayland():
     mock = os.path.join(ROOT, "tests", "mock_compositor.py")
     rc = subprocess.run([sys.executable, mock],
                          capture_output=True, text=True, timeout=120)
-    return report("wayland conformance (mock compositor)", rc.returncode == 0,
-                  rc.stdout + rc.stderr)
+    ok = report("wayland conformance (mock compositor)", rc.returncode == 0,
+                rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "keys"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland keyboard conformance (keymap, shift/caps/level3)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
+    return ok
 
 
 def main():

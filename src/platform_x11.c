@@ -346,7 +346,8 @@ static uint32_t keysym_to_fdk(KeySym k)
 
 static void push_close(fdk_window *win)
 {
-    win->should_close = true;
+    /* should_close takes effect when the app pops the event (src/event.c),
+     * so input queued ahead of the close is still delivered */
     fdk_event ev = { .type = FDK_EVENT_WINDOW_CLOSE, .window = win };
     fdk__push_event(&ev);
 }

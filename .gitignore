@@ -5,8 +5,10 @@ build/
 *.so
 *.so.*
 
-# Dev tools built from tools/
-tools/wire_probe*
+# Dev tool binaries built from tools/ (sources are committed)
+tools/wire_probe
+tools/wire_probe2
+tools/wire_probe3
 
 # Selftest artifacts
 *.ppm
