@@ -1,0 +1,115 @@
+FDK Semi-Open License (FDK-SOL) — Version 1.0
+Copyright (c) 2026 Faded Dream Project. All rights reserved.
+
+SPDX-License-Identifier: LicenseRef-FDK-SOL-1.0
+
+Preamble
+
+FDK (the Faded Dream Toolkit) is deliberately semi-open: it is not an
+OSI-approved license and it does not try to be. The Open Half gives every
+developer — including commercial and closed-source application developers —
+free, perpetual, royalty-free rights to use, embed, modify and redistribute
+the toolkit. The Proprietary Half keeps the FDK name, the attribution, and
+the right to build competing toolkits out of FDK under the control of the
+Faded Dream Project. The goal is a toolkit that is free as in "your app just
+works", while the identity of FDK itself stays with its project.
+
+1. DEFINITIONS
+
+  "FDK" means the Faded Dream Toolkit source code, documentation, examples
+  and build files, in original or modified form.
+
+  "Application" means your own program that links to, loads, embeds or
+  otherwise uses FDK, and that is not itself a GUI toolkit.
+
+  "Derived Toolkit" means a GUI toolkit, widget library or rendering
+  framework created from FDK source code or presenting FDK's API under a
+  different name.
+
+  "Licensor" means the Faded Dream Project.
+  "You" means the recipient of FDK.
+
+2. THE OPEN HALF
+
+  Subject to the terms of this license, the Licensor grants You a worldwide,
+  perpetual, irrevocable, royalty-free license to:
+
+  2.1 Use, study, compile, run and modify FDK, for any purpose, including
+      commercial purposes.
+
+  2.2 Redistribute FDK, in source or binary form, modified or unmodified,
+      provided that:
+      (a) this license text and all original copyright notices are kept
+          intact and redistributed with FDK;
+      (b) Your modifications are clearly marked as such (for example, in
+          file headers, commit messages or a CHANGES file);
+      (c) recipients of Your redistribution receive FDK under the same terms
+          of this license.
+
+  2.3 Use FDK inside an Application, statically or dynamically linked,
+      distributed under any license You choose (open or closed source,
+      free or commercial), with no fee, royalty or attribution duty owed to
+      the Licensor, beyond the notice in 2.4.
+
+  2.4 Keep the FDK copyright notice and this license text available in the
+      documentation or "about" section of Your Application (a single
+      unobtrusive notice line is sufficient), as long as FDK is part of it.
+
+  2.5 A limited patent grant: the Licensor grants You the patents it owns
+      and has the right to license, to the extent necessary to make, use
+      and distribute FDK as permitted by this license.
+
+3. THE PROPRIETARY HALF
+
+  The following rights are reserved by the Licensor and require prior
+  written permission from the Faded Dream Project:
+
+  3.1 Marks. The names "FDK", "Faded Dream Toolkit", "Faded Dream Project",
+      and associated logos may not be used to promote a product other than
+      an Application genuinely built with FDK, nor in the name or branding
+      of a Derived Toolkit or any competing GUI toolkit.
+
+  3.2 Attribution removal. Removing or hiding the notice described in 2.4
+      from an Application or redistribution (for example, under a paid
+      relicense agreement) requires written permission. Such agreements are
+      available on request.
+
+  3.3 Derived Toolkits. Creating and distributing a Derived Toolkit — a
+      GUI toolkit, widget library or rendering framework built from FDK's
+      source code or presenting itself as a new toolkit — requires prior
+      written permission, and the Derived Toolkit must itself be released
+      under this license. Writing ordinary Applications, and porting
+      Applications between FDK and other toolkits, is unrestricted.
+
+  3.4 Charging for FDK itself. Selling, sublicensing or charging for
+      access to FDK as such (as opposed to Your own Application or Your own
+      services) requires written permission. Bundling FDK with a free
+      operating system distribution is explicitly allowed under 2.2.
+
+4. CONTRIBUTIONS
+
+  Contributions submitted to the Faded Dream Project are accepted under
+  this license, and You additionally grant the Faded Dream Project the right
+  to relicense Your contribution as part of FDK in the future. You retain
+  all rights to Your contribution outside FDK.
+
+5. NO WARRANTY
+
+  FDK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+  INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+  FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH FDK OR THE USE OR OTHER DEALINGS IN
+  FDK.
+
+6. GENERAL TERMS
+
+  6.1 If any provision of this license is held unenforceable, the remainder
+      continues to apply.
+  6.2 You are not required to accept this license to receive or run FDK;
+      nothing other than this license grants You the rights to distribute
+      or modify FDK.
+  6.3 Governing law: unless separately agreed in writing, this license is
+      governed by the law of the jurisdiction in which the Licensor is
+      established, without regard to conflict-of-law rules.
