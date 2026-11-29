@@ -1,0 +1,250 @@
+/*
+ * FDK — Faded Dream Toolkit
+ * Public C API. Phase 1: platform init, windows, events, 2D canvas.
+ *
+ * Design contract (see README "Design rules"):
+ *   - raw C11 only, no C++, one library, minimal dependencies;
+ *   - one header exposes the whole toolkit;
+ *   - everything is pull-based: draw into a canvas, then present.
+ *
+ * Typical application loop:
+ *
+ *     fdk_init(FDK_PLATFORM_AUTO);
+ *     fdk_window *win = fdk_window_create(&desc);
+ *     fdk_event ev;
+ *     while (!fdk_window_should_close(win)) {
+ *         fdk_canvas *cv = fdk_window_canvas(win);
+ *         ... draw ...
+ *         fdk_window_present(win);
+ *         if (!fdk_wait_event(&ev, -1)) break;
+ *     }
+ *     fdk_window_destroy(win);
+ *     fdk_shutdown();
+ */
+#ifndef FDK_H
+#define FDK_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---------------------------------------------------------------- version */
+
+#define FDK_VERSION_MAJOR 0
+#define FDK_VERSION_MINOR 1
+#define FDK_VERSION_PATCH 0
+
+/* "FDK 0.1.0 (x11)" style string, static storage. */
+const char *fdk_version_string(void);
+/* (major << 16) | (minor << 8) | patch */
+uint32_t fdk_version_number(void);
+
+/* ---------------------------------------------------------------- platform */
+
+typedef enum {
+    FDK_PLATFORM_AUTO = 0, /* Wayland when WAYLAND_DISPLAY is set, else X11 */
+    FDK_PLATFORM_X11,
+    FDK_PLATFORM_WAYLAND,
+} fdk_platform;
+
+/*
+ * Initialize FDK. Returns 0 on success, -1 on failure (see fdk_last_error()).
+ * `preferred` selects a backend; FDK_PLATFORM_AUTO probes Wayland first and
+ * falls back to X11. The FDK_BACKEND=x11|wayland environment variable
+ * overrides the argument. Calling twice is a no-op.
+ */
+int fdk_init(fdk_platform preferred);
+
+/* Destroy all windows and tear down the backend. Always safe to call. */
+void fdk_shutdown(void);
+
+/* "x11", "wayland" or "none" before fdk_init(). */
+const char *fdk_backend_name(void);
+
+/* Description of the most recent failure; "" when there was none. */
+const char *fdk_last_error(void);
+
+/* Monotonic milliseconds since fdk_init(); use for animation timing. */
+uint64_t fdk_time_ms(void);
+
+/* ----------------------------------------------------------------- colors */
+
+/* fdk_color is 0xAARRGGBB, always alpha-first regardless of display. */
+typedef uint32_t fdk_color;
+
+#define FDK_RGB(r, g, b)                                                    \
+    ((fdk_color)(255u) << 24 | (fdk_color)(uint8_t)(r) << 16 |              \
+     (fdk_color)(uint8_t)(g) << 8 | (fdk_color)(uint8_t)(b))
+#define FDK_RGBA(r, g, b, a)                                                 \
+    ((fdk_color)(uint8_t)(a) << 24 | (fdk_color)(uint8_t)(r) << 16 |        \
+     (fdk_color)(uint8_t)(g) << 8 | (fdk_color)(uint8_t)(b))
+
+static inline uint8_t fdk_color_a(fdk_color c) { return (uint8_t)(c >> 24); }
+static inline uint8_t fdk_color_r(fdk_color c) { return (uint8_t)(c >> 16); }
+static inline uint8_t fdk_color_g(fdk_color c) { return (uint8_t)(c >> 8); }
+static inline uint8_t fdk_color_b(fdk_color c) { return (uint8_t)c; }
+
+/* ----------------------------------------------------------------- window */
+
+typedef struct fdk_window fdk_window;
+typedef struct fdk_canvas fdk_canvas;
+
+typedef struct {
+    int width;             /* initial client size, >= 1 (default 640)       */
+    int height;            /* >= 1 (default 480)                            */
+    const char *title;     /* UTF-8; NULL -> "FDK"                           */
+    const char *app_id;    /* Wayland app-id / X11 WM_CLASS; NULL -> none   */
+    int min_width;         /* 0 = no constraint                              */
+    int min_height;        /* 0 = no constraint                              */
+    bool resizable;        /* default true                                   */
+} fdk_window_desc;
+
+/*
+ * Create and show a window. Returns NULL on failure (fdk_last_error()).
+ * The window starts with an all-black canvas sized width x height.
+ */
+fdk_window *fdk_window_create(const fdk_window_desc *desc);
+
+/* Destroy a window. NULL is a no-op. Windows are also destroyed by
+ * fdk_shutdown(). */
+void fdk_window_destroy(fdk_window *win);
+
+void fdk_window_set_title(fdk_window *win, const char *title);
+void fdk_window_get_size(fdk_window *win, int *width, int *height);
+
+/* True once the user (or the window manager) asked the window to close. */
+bool fdk_window_should_close(fdk_window *win);
+
+/* Ask the window to close, as if the user clicked the close button. */
+void fdk_window_request_close(fdk_window *win);
+
+/* The drawable canvas of this window; valid until the window is destroyed
+ * or resized (fetch it again after FDK_EVENT_WINDOW_RESIZE). */
+fdk_canvas *fdk_window_canvas(fdk_window *win);
+
+/* Push the current canvas contents to the screen. Cheap to call often;
+ * the whole canvas is flushed (fine-grained damage arrives in Phase 5). */
+void fdk_window_present(fdk_window *win);
+
+/* ----------------------------------------------------------------- events */
+
+typedef enum {
+    FDK_EVENT_NONE = 0,
+    FDK_EVENT_WINDOW_CLOSE,    /* user requested close; should_close is set */
+    FDK_EVENT_WINDOW_RESIZE,   /* canvas was resized; refetch fdk_window_canvas */
+    FDK_EVENT_WINDOW_EXPOSE,   /* content needs redrawing                    */
+    FDK_EVENT_POINTER_MOTION,
+    FDK_EVENT_POINTER_BUTTON,
+    FDK_EVENT_KEY,
+} fdk_event_type;
+
+/* Normalized pointer buttons (X11 buttons and Wayland evdev codes map here). */
+enum {
+    FDK_BUTTON_LEFT = 1,
+    FDK_BUTTON_MIDDLE = 2,
+    FDK_BUTTON_RIGHT = 3,
+};
+
+/* Portable key symbols for the non-printable keys; printable keys deliver
+ * their Unicode codepoint in `key.codepoint` (Latin-1 under X11, the base
+ * US layout under Wayland until Phase 2 ships real keymaps). */
+typedef enum {
+    FDK_KEY_NONE = 0,
+    FDK_KEY_ESCAPE,
+    FDK_KEY_ENTER,
+    FDK_KEY_BACKSPACE,
+    FDK_KEY_TAB,
+    FDK_KEY_SPACE,
+    FDK_KEY_LEFT,
+    FDK_KEY_UP,
+    FDK_KEY_RIGHT,
+    FDK_KEY_DOWN,
+    FDK_KEY_HOME,
+    FDK_KEY_END,
+    FDK_KEY_PAGE_UP,
+    FDK_KEY_PAGE_DOWN,
+    FDK_KEY_DELETE,
+    FDK_KEY_F1,
+    FDK_KEY_F2,
+    FDK_KEY_F3,
+    FDK_KEY_F4,
+    FDK_KEY_F5,
+    FDK_KEY_F6,
+    FDK_KEY_F7,
+    FDK_KEY_F8,
+    FDK_KEY_F9,
+    FDK_KEY_F10,
+    FDK_KEY_F11,
+    FDK_KEY_F12,
+} fdk_key;
+
+typedef struct {
+    fdk_event_type type;
+    fdk_window *window; /* the window this event belongs to */
+    union {
+        struct { int width, height; } resize;
+        struct { int x, y; } motion;
+        struct { int x, y; int button; bool down; } button;
+        struct { uint32_t codepoint; /* Unicode, 0 when non-printable */
+                 uint32_t sym;       /* fdk_key value, FDK_KEY_NONE when printable */
+                 bool down; } key;
+    } as;
+} fdk_event;
+
+/* Pop the next event. Returns false when the queue is empty (pending
+ * platform events are drained once, non-blocking). */
+bool fdk_next_event(fdk_event *out);
+
+/* Pop the next event, waiting up to timeout_ms (-1 = forever) for one to
+ * arrive. Returns false on timeout or backend failure. */
+bool fdk_wait_event(fdk_event *out, int timeout_ms);
+
+/* ----------------------------------------------------------------- canvas */
+
+/*
+ * Offscreen canvas: pure software, no backend or fdk_init() required.
+ * Useful for render-to-image and for tests.
+ */
+fdk_canvas *fdk_canvas_create(int width, int height);
+void fdk_canvas_destroy(fdk_canvas *cv);
+
+int fdk_canvas_width(const fdk_canvas *cv);
+int fdk_canvas_height(const fdk_canvas *cv);
+/* Row length in fdk_color units (bytes / 4). */
+size_t fdk_canvas_stride(const fdk_canvas *cv);
+/* Direct pixel access; ARGB8888, row stride as above. */
+fdk_color *fdk_canvas_pixels(fdk_canvas *cv);
+
+/* Fill everything (ignores the clip rect) with an opaque or blended color. */
+void fdk_canvas_clear(fdk_canvas *cv, fdk_color color);
+
+/* All primitives clip to the current clip rectangle. */
+void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
+                          fdk_color color);
+void fdk_canvas_draw_rect(fdk_canvas *cv, int x, int y, int w, int h,
+                          fdk_color color); /* 1 px outline */
+void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
+                          fdk_color color);
+void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
+                            fdk_color color); /* 1 px outline */
+void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
+                            fdk_color color);
+
+/* Intersect the clip rect with the given rectangle (canvas bounds when
+ * w/h <= 0). Every canvas starts fully clipped-in. */
+void fdk_canvas_set_clip(fdk_canvas *cv, int x, int y, int w, int h);
+void fdk_canvas_get_clip(fdk_canvas *cv, int *x, int *y, int *w, int *h);
+
+/* Write the canvas as a binary PPM (P6). Returns 0 on success.
+ * Lets any FDK app prove its own rendering with zero dependencies. */
+int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* FDK_H */

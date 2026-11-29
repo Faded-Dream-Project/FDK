@@ -1,0 +1,74 @@
+# FDK — Faded Dream Toolkit
+#
+# Plain make. No cmake, no meson, no configuration step.
+#   make            build libfdk.a + libfdk.so and all examples
+#   make check      run the self-tests (Xvfb + mock Wayland compositor)
+#   make install    PREFIX=/usr/local by default
+
+CC       ?= cc
+AR       ?= ar
+PREFIX   ?= /usr/local
+
+WARN     := -Wall -Wextra -Werror
+CSTD     := -std=c11
+OPT      ?= -O2
+CFLAGS   += $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -fPIC -Iinclude -D_GNU_SOURCE
+
+BUILD    := build
+LIB_A    := $(BUILD)/libfdk.a
+LIB_SO   := $(BUILD)/libfdk.so
+
+# --- backend selection ---------------------------------------------------
+# X11 needs the X11 client headers and links -lX11 (the display-server
+# client library). Wayland needs nothing: FDK speaks the wire protocol
+# itself. Backends activate automatically when their source is present.
+HAVE_X11      := $(shell test -f src/platform_x11.c && test -e /usr/include/X11/Xlib.h && echo 1)
+HAVE_WAYLAND  := $(shell test -f src/platform_wayland.c && echo 1)
+BACKEND_FLAGS := $(if $(HAVE_X11),-DFDK_HAVE_X11=1) $(if $(HAVE_WAYLAND),-DFDK_HAVE_WAYLAND=1)
+BACKEND_LIBS  := $(if $(HAVE_X11),-lX11)
+
+ifneq ($(HAVE_X11)$(HAVE_WAYLAND),)
+$(info FDK backends:$(if $(HAVE_X11), x11)$(if $(HAVE_WAYLAND), wayland))
+else
+$(info FDK backends: none — the library builds but fdk_init() will fail)
+endif
+
+CORE_SRCS := src/core.c src/window.c src/event.c src/render.c
+PLAT_SRCS := $(if $(HAVE_X11),src/platform_x11.c) $(if $(HAVE_WAYLAND),src/platform_wayland.c)
+SRCS      := $(CORE_SRCS) $(PLAT_SRCS)
+OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)
+
+# Every .c file in examples/ is an app — that is the examples policy.
+EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%,$(wildcard examples/*.c))
+
+.PHONY: all examples check clean install
+
+all: $(LIB_A) $(LIB_SO) examples
+
+examples: $(EXAMPLES)
+
+$(BUILD) $(BUILD)/examples:
+	mkdir -p $@
+
+$(BUILD)/%.o: src/%.c | $(BUILD)
+	$(CC) $(CFLAGS) $(BACKEND_FLAGS) -c $< -o $@
+
+$(LIB_A): $(OBJS)
+	$(AR) rcs $@ $^
+
+$(LIB_SO): $(OBJS)
+	$(CC) -shared -o $@ $^ $(BACKEND_LIBS)
+
+$(BUILD)/examples/%: examples/%.c $(LIB_A) | $(BUILD)/examples
+	$(CC) $(CFLAGS) $< $(LIB_A) $(BACKEND_LIBS) -o $@
+
+check:
+	@python3 tests/selftest.py
+
+clean:
+	rm -rf $(BUILD)
+
+install: $(LIB_A) $(LIB_SO)
+	mkdir -p $(DESTDIR)$(PREFIX)/include/fdk $(DESTDIR)$(PREFIX)/lib
+	cp include/fdk/fdk.h $(DESTDIR)$(PREFIX)/include/fdk/
+	cp $(LIB_A) $(LIB_SO) $(DESTDIR)$(PREFIX)/lib/

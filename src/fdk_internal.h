@@ -1,0 +1,78 @@
+/*
+ * FDK — internal shared declarations. Not installed, not public API.
+ */
+#ifndef FDK_INTERNAL_H
+#define FDK_INTERNAL_H
+
+#include "fdk/fdk.h"
+
+#include <stdarg.h>
+#include <stddef.h>
+
+/* ------------------------------------------------------------------ canvas */
+
+struct fdk_canvas {
+    int w, h;
+    size_t stride;        /* bytes; always w * 4 */
+    fdk_color *pixels;    /* ARGB8888, owned */
+    int clip_x, clip_y, clip_w, clip_h;
+};
+
+/* Allocate/resize/free the pixel buffer of a canvas. Realloc returns -1 on
+ * allocation failure and keeps the old buffer valid in that case. */
+int fdk__canvas_alloc(fdk_canvas *cv, int w, int h);
+void fdk__canvas_free(fdk_canvas *cv);
+
+/* ------------------------------------------------------------------ window */
+
+struct fdk_window {
+    fdk_window *prev, *next; /* global list, fdk__window_list */
+    fdk_canvas canvas;
+    char *title;             /* owned copy, never NULL */
+    bool should_close;
+    bool resizable;
+    int min_w, min_h;
+    void *backend;           /* backend-private state */
+};
+
+extern fdk_window *fdk__window_list;
+
+/*
+ * Called by backends when the window changed size. Reallocates the canvas
+ * and queues FDK_EVENT_WINDOW_RESIZE. Returns 0 on success.
+ */
+int fdk__window_resized(fdk_window *win, int new_w, int new_h);
+
+/* ------------------------------------------------------------------ events */
+
+void fdk__push_event(const fdk_event *ev);
+
+/* ------------------------------------------------------------------ errors */
+
+void fdk__set_error(const char *fmt, ...);
+
+/* ------------------------------------------------------------------ backend */
+
+typedef struct fdk_backend {
+    const char *name;
+    int (*init)(void);
+    void (*shutdown)(void);
+    int (*window_create)(fdk_window *win, const fdk_window_desc *desc);
+    void (*window_destroy)(fdk_window *win);
+    void (*window_set_title)(fdk_window *win, const char *title);
+    void (*present)(fdk_window *win);
+    /*
+     * Read pending platform input and queue FDK events. Blocks up to
+     * timeout_ms (-1 forever, 0 non-blocking) when no data is ready.
+     */
+    void (*pump)(int timeout_ms);
+} fdk_backend;
+
+extern const fdk_backend *fdk__backend;
+
+/* Registered by the backend translation units (weak stubs live in core.c so
+ * the library links even when a backend is compiled out). */
+const fdk_backend *fdk__x11_backend(void);
+const fdk_backend *fdk__wayland_backend(void);
+
+#endif /* FDK_INTERNAL_H */
