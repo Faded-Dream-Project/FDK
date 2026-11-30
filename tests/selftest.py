@@ -674,6 +674,46 @@ def suite_x11():
                       f"rc={rc}, output: {out!r}"):
             return False
 
+        # --- IME: the built-in compose engine drives dead keys + a
+        # Multi_key sequence through the full X11 stack
+        ctest = os.path.join(BUILD, "compose_test")
+        ccc = subprocess.run(
+            ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+             os.path.join(ROOT, "tests", "compose_test.c"),
+             os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o",
+             ctest], capture_output=True, text=True)
+        if ccc.returncode != 0:
+            return report("compose test (compile)", False, ccc.stderr)
+        cdir = os.path.join(tmp, "compose")
+        os.makedirs(cdir, exist_ok=True)
+        rc = subprocess.run([ctest], env={**env, "TESTDIR": cdir},
+                            capture_output=True, text=True)
+        if not report("compose engine (dead keys, Multi_key, resets)",
+                      rc.returncode == 0, rc.stdout + rc.stderr):
+            return False
+
+        ime = subprocess.Popen(
+            [os.path.join(BUILD, "examples", "ime_test"), "--frames", "500"],
+            env=env, stdout=subprocess.PIPE, text=True)
+        time.sleep(1.2)
+        subprocess.run([helper, "--keys", "FDK ime test", "dead_acute", "e"],
+                       env=env, capture_output=True)
+        time.sleep(0.6)
+        subprocess.run([helper, "--keys", "FDK ime test", "Multi_key", "a",
+                       "e"], env=env, capture_output=True)
+        try:
+            out, _ = ime.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            ime.kill()
+            out, _ = ime.communicate()
+            return report("x11 ime_test", False, "timed out")
+        ok = (ime.returncode == 0 and "edit: \u00e9" in out
+              and "edit: \u00e9\u00e6" in out)
+        if not report("x11 IME: dead_acute e -> \u00e9, Multi_key a e -> "
+                      "\u00e6 (end to end)", ok,
+                      f"rc={ime.returncode}, output: {out!r}"):
+            return False
+
         # --- text: deterministic glyphs from the generated test font
         return suite_x11_text(env, tmp)
     finally:

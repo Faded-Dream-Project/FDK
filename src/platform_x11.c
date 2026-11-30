@@ -8,6 +8,8 @@
  * from XLookupString (Latin-1), keysyms are mapped to FDK symbols.
  */
 #include "fdk_internal.h"
+#include "fdk/fdk_compose.h"
+#include "fdk/fdk_unicode.h"
 
 #ifdef FDK_HAVE_X11
 
@@ -16,6 +18,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#include <X11/Xlocale.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,9 +28,12 @@ typedef struct {
     GC gc;
     XImage *img;        /* points at canvas memory (shared path) */
     uint32_t *convert;  /* scratch for visuals that need conversion */
+    XIC ic;             /* input context (IME via XIM; NULL = built-in) */
 } x11_window;
 
 static Display *dpy;
+static XIM im;                /* the input method, when one is reachable */
+static struct fdk_compose *compose_engine; /* built-in dead keys */
 static int scr;
 static Visual *vis;
 static int vis_depth;
@@ -45,6 +51,14 @@ static bool clip_got; /* SelectionNotify for our convert arrived */
 
 /* --------------------------------------------------------------------- init */
 
+/* keysym-name resolver for the compose engine: KeySym is unsigned
+ * long on LP64, the engine works in uint32_t */
+static uint32_t x11_resolve_keysym(const char *name)
+{
+    KeySym ks = XStringToKeysym(name);
+    return (ks != NoSymbol && ks <= 0xFFFFFFFFu) ? (uint32_t)ks : 0;
+}
+
 static int x11_init(void)
 {
     dpy = XOpenDisplay(NULL);
@@ -53,6 +67,14 @@ static int x11_init(void)
                        getenv("DISPLAY") ? getenv("DISPLAY") : "");
         return -1;
     }
+    /* IME (XIM): the locale decides the input method; without a
+     * server the local method (Compose processing) is what most
+     * Xlib builds provide. The built-in engine below is the
+     * self-sufficient path when even that is missing. */
+    setlocale(LC_CTYPE, "");
+    if (XSetLocaleModifiers(""))
+        im = XOpenIM(dpy, NULL, NULL, NULL);
+    compose_engine = fdk_compose_open(x11_resolve_keysym);
     scr = DefaultScreen(dpy);
     vis = DefaultVisual(dpy, scr);
     vis_depth = DefaultDepth(dpy, scr);
@@ -162,6 +184,12 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
     }
 
     st->gc = XCreateGC(dpy, st->xid, 0, NULL);
+
+    /* the input context: rootless preedit — the composed text arrives
+     * through Xutf8LookupString; the window keeps focus */
+    if (im)
+        st->ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+                           XNClientWindow, st->xid, XNFocusWindow, st->xid, NULL);
 
     XStoreName(dpy, st->xid, win->title);
     XClassHint class;
@@ -490,14 +518,52 @@ static void handle_event(XEvent *ev)
     case KeyRelease:
         win = find_by_xid(ev->xkey.window);
         if (win) {
-            char buf[8];
+            x11_window *xw = (x11_window *)win->backend;
+            char buf[16];
             KeySym sym = 0;
-            int n = XLookupString(&ev->xkey, buf, sizeof(buf) - 1, &sym, NULL);
+            int n = 0;
+            bool have_cp = false;
             fdk_event e = { .type = FDK_EVENT_KEY, .window = win };
+            if (ev->type == KeyPress && xw->ic) {
+                /* IME (XIM): the composed UTF-8 arrives here —
+                 * dead keys, Multi_key, and an IM server's commits */
+                int status = 0;
+                n = Xutf8LookupString(xw->ic, &ev->xkey, buf, sizeof buf - 1,
+                                      &sym, &status);
+                if (n > 0 && (status == XLookupChars || status == XLookupBoth)) {
+                    buf[n] = '\0';
+                    size_t k = 0;
+                    e.as.key.codepoint = fdk_utf8_next(buf, &k);
+                    if (buf[k])
+                        e.as.key.codepoint = 0; /* multi-char commit: none */
+                    else
+                        have_cp = true;
+                }
+            } else if (ev->type == KeyPress) {
+                n = XLookupString(&ev->xkey, buf, sizeof(buf) - 1, &sym, NULL);
+            } else {
+                sym = XLookupKeysym(&ev->xkey, 0);
+            }
+            /* built-in compose engine (no IM, or the IC could not
+             * produce text): dead keys / Multi_key sequences on the
+             * keysym stream, exactly like XIM's local method */
+            if (ev->type == KeyPress && !have_cp && compose_engine) {
+                char res[8];
+                int cr = fdk_compose_feed(compose_engine, sym, res, sizeof res);
+                if (cr == FDK_COMPOSE_RESULT) {
+                    size_t k = 0;
+                    e.as.key.codepoint = fdk_utf8_next(res, &k);
+                    have_cp = true;
+                } else if (cr == FDK_COMPOSE_PARTIAL) {
+                    break; /* a dead key in flight: consume silently */
+                }
+            }
+            if (!have_cp)
+                n = ev->type == KeyPress && !xw->ic ? n : 0;
             e.as.key.sym = keysym_to_fdk(sym);
-            e.as.key.codepoint = 0;
+            e.as.key.codepoint = have_cp ? e.as.key.codepoint : 0;
             e.as.key.down = (ev->type == KeyPress);
-            if (n > 0) { /* Latin-1: byte value == Unicode code point */
+            if (!have_cp && n > 0) { /* Latin-1: byte value == Unicode code point */
                 buf[n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1] = '\0';
                 e.as.key.codepoint = (unsigned char)buf[0];
             } else if (!e.as.key.sym && sym >= 0xffb0 && sym <= 0xffb9) {
@@ -536,6 +602,8 @@ static void x11_pump(int timeout_ms)
     while (XPending(dpy)) {
         XEvent ev;
         XNextEvent(dpy, &ev);
+        if (im && XFilterEvent(&ev, None))
+            continue; /* the IM consumed it (a dead key in flight) */
         handle_event(&ev);
     }
 }

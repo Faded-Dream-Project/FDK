@@ -53,6 +53,10 @@ int fdk__window_resized(fdk_window *win, int new_w, int new_h);
 
 void fdk__push_event(const fdk_event *ev);
 
+/* the platform hook behind fdk_ime_enable/disable (window.c provides
+ * the no-op default; platform_wayland overrides it) */
+void fdk__ime_notify(fdk_window *win, bool enable);
+
 /* ------------------------------------------------------------------ keymap */
 
 /*
