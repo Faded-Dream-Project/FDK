@@ -122,6 +122,31 @@ bool fdk_window_should_close(fdk_window *win);
 /* Ask the window to close, as if the user clicked the close button. */
 void fdk_window_request_close(fdk_window *win);
 
+/*
+ * Mouse cursor shapes, loaded from the system cursor themes (no bundled
+ * cursors — same policy as fonts). XCURSOR_THEME / XCURSOR_SIZE select
+ * the theme and size, exactly like Xcursor; Inheritance= chains are
+ * followed. Returns 0, or -1 on a bad argument. Takes effect from the
+ * next pointer motion; per-widget cursors arrive with Phase 3.
+ */
+typedef enum {
+    FDK_CURSOR_DEFAULT = 0,  /* left arrow      */
+    FDK_CURSOR_NONE,          /* hidden          */
+    FDK_CURSOR_TEXT,          /* I-beam          */
+    FDK_CURSOR_POINTER,       /* hand (links)    */
+    FDK_CURSOR_CROSSHAIR,     /* +               */
+    FDK_CURSOR_WAIT,          /* busy            */
+    FDK_CURSOR_MOVE,          /* 4-way move      */
+    FDK_CURSOR_RESIZE_NS,     /* up-down         */
+    FDK_CURSOR_RESIZE_EW,     /* left-right      */
+    FDK_CURSOR_RESIZE_NWSE,   /* ↘               */
+    FDK_CURSOR_RESIZE_NESW,   /* ↗               */
+    FDK_CURSOR_NOT_ALLOWED,   /* slashed circle  */
+    FDK_CURSOR_COUNT
+} fdk_cursor;
+
+int fdk_window_set_cursor(fdk_window *win, fdk_cursor cursor);
+
 /* The drawable canvas of this window; valid until the window is destroyed
  * or resized (fetch it again after FDK_EVENT_WINDOW_RESIZE). */
 fdk_canvas *fdk_window_canvas(fdk_window *win);

@@ -113,6 +113,11 @@ back to X11 (set `FDK_BACKEND=x11|wayland` to force one).
 | `draw_primitives` | every renderer primitive, blending, clipping, checkerboards |
 | `anim_bounce` | smooth animation, double buffering, frame timing |
 | `events_probe` | prints every event FDK delivers — input, resize, close — live |
+| `text_hello` | real text from the system fonts: metrics, kerning, UTF-8 |
+| `font_browser` | font discovery: sorted, grouped, scrollable, clipped columns |
+| `keymap_probe` | the compositor-delivered XKB keymap compiled live |
+| `clipboard_demo` | UTF-8 clipboard copy/paste on both backends |
+| `cursor_demo` | cursor shapes from the system cursor themes, per-zone |
 
 Run any of them with `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`
 or `--wait-close` (used by the self-tests).

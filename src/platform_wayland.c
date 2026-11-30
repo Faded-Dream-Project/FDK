@@ -350,7 +350,7 @@ static const struct wl_interface *t_pointer_cursor[] = {
     NULL, &wl_surface_interface, NULL, NULL
 };
 static const struct wl_message pointer_requests[] = {
-    { "set_cursor", "uo?ii", t_pointer_cursor },
+    { "set_cursor", "u?oii", t_pointer_cursor },
     { "release", "", NULL },
 };
 static const struct wl_message pointer_events[] = {
@@ -584,7 +584,17 @@ static struct {
     char *clip_text;                   /* owned copy of our offered text */
     struct wl_data_offer *paste_offer; /* current selection, or NULL */
     bool paste_offer_is_text;          /* the offer has a text/plain mime */
+    /* cursor role surface: one pool, one buffer, rewritten in place */
+    struct wl_surface *cursor_surface;
+    fdk_wl_pool *cursor_pool;
+    struct wl_buffer *cursor_buffer;
+    uint32_t *cursor_mem;
+    int cursor_w, cursor_h;
+    fdk_cursor cursor_current;
+    bool cursor_ready; /* pool + buffer created */
 } wl;
+
+enum { WL_POINTER_SET_CURSOR = 0 };
 
 static wl_window *wl_state(fdk_window *win)
 {
@@ -1517,6 +1527,7 @@ static int wl_clipboard_get(char *buf, size_t cap, int timeout_ms)
 static int wl_backend_init(void)
 {
     memset(&wl, 0, sizeof(wl));
+    wl.cursor_current = (fdk_cursor)-1; /* 0 is FDK_CURSOR_DEFAULT */
 
     if (fdk__wayland_client_load() != 0)
         return -1; /* error already recorded */
@@ -1576,8 +1587,121 @@ fail:
     return -1;
 }
 
+/* ------------------------------------------------------------ cursors ---
+ * The theme image goes onto a cursor wl_surface: full ARGB (Wayland
+ * cursors are premultiplied-over), hotspot from the theme file. With
+ * no image the pointer falls back to the compositor default by sending
+ * a NULL surface. FDK_CURSOR_NONE sends a NULL surface with the
+ * pointer-leave-free convention: an empty (0x0) surface hides it.
+ */
+static bool cursor_pool_create(int w, int h)
+{
+    wl.cursor_pool = create_pool(w, h);
+    if (!wl.cursor_pool)
+        return false;
+    wl.cursor_buffer = (struct wl_buffer *)wl_proxy_marshal_constructor(
+        (struct wl_proxy *)wl.cursor_pool->proxy, WL_SHM_POOL_CREATE_BUFFER,
+        &wl_buffer_interface, NULL, (int32_t)0, (int32_t)w, (int32_t)h,
+        (int32_t)(w * 4), WL_SHM_ARGB8888, NULL);
+    if (!wl.cursor_buffer) {
+        destroy_pool(wl.cursor_pool);
+        wl.cursor_pool = NULL;
+        return false;
+    }
+    wl.cursor_surface = (struct wl_surface *)wl_proxy_marshal_constructor(
+        (struct wl_proxy *)wl.compositor, WL_COMPOSITOR_CREATE_SURFACE,
+        &wl_surface_interface, NULL);
+    if (!wl.cursor_surface) {
+        wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffer);
+        wl.cursor_buffer = NULL;
+        destroy_pool(wl.cursor_pool);
+        wl.cursor_pool = NULL;
+        return false;
+    }
+    wl.cursor_w = w;
+    wl.cursor_h = h;
+    wl.cursor_ready = true;
+    return true;
+}
+
+static void cursor_pool_destroy(void)
+{
+    if (wl.cursor_surface) {
+        wl_proxy_destroy((struct wl_proxy *)wl.cursor_surface);
+        wl.cursor_surface = NULL;
+    }
+    if (wl.cursor_buffer) {
+        wl_proxy_marshal((struct wl_proxy *)wl.cursor_buffer,
+                         WL_BUFFER_DESTROY);
+        wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffer);
+        wl.cursor_buffer = NULL;
+    }
+    if (wl.cursor_pool) {
+        destroy_pool(wl.cursor_pool);
+        wl.cursor_pool = NULL;
+    }
+    wl.cursor_ready = false;
+}
+
+static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
+{
+    (void)win;
+    if (!wl.pointer || wl.last_serial == 0)
+        return; /* no pointer enter yet: nothing to restyle */
+    if (shape == FDK_CURSOR_NONE) {
+        wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
+                         wl.last_serial, (struct wl_surface *)NULL,
+                         (int32_t)0, (int32_t)0);
+        wl.cursor_current = shape;
+        return;
+    }
+    if (wl.cursor_current == shape)
+        return; /* buffer already on the surface */
+
+    const fdk_cursor_image *img = fdk__cursor_load(shape);
+    if (!img) {
+        /* no theme image: compositor default */
+        wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
+                         wl.last_serial, (struct wl_surface *)NULL,
+                         (int32_t)0, (int32_t)0);
+        wl.cursor_current = shape;
+        return;
+    }
+    if (!wl.cursor_ready || wl.cursor_w != img->width
+        || wl.cursor_h != img->height) {
+        cursor_pool_destroy();
+        if (!cursor_pool_create(img->width, img->height))
+            return;
+    }
+    /* premultiply the straight-ARGB theme pixels into the pool */
+    uint32_t *dst = (uint32_t *)wl.cursor_pool->mem;
+    for (int i = 0; i < img->width * img->height; i++) {
+        uint32_t p = img->argb[i];
+        uint32_t a = p >> 24;
+        uint32_t r = (p >> 16 & 0xFF) * a / 255;
+        uint32_t g = (p >> 8 & 0xFF) * a / 255;
+        uint32_t b = (p & 0xFF) * a / 255;
+        dst[i] = a << 24 | r << 16 | g << 8 | b;
+    }
+    wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
+                     wl.last_serial, wl.cursor_surface,
+                     (int32_t)img->xhot, (int32_t)img->yhot);
+    wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
+                     WL_SURFACE_ATTACH, wl.cursor_buffer, (int32_t)0,
+                     (int32_t)0);
+    wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
+                     WL_SURFACE_DAMAGE, (int32_t)0, (int32_t)0,
+                     (int32_t)img->width, (int32_t)img->height);
+    wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
+                     WL_SURFACE_COMMIT);
+    wl.cursor_current = shape;
+}
+
 static void wl_backend_shutdown(void)
 {
+    /* cursor_pool_destroy marshals destroy requests: before the
+     * display goes away, not after */
+    cursor_pool_destroy();
     if (wl.display)
         wl_display_disconnect(wl.display);
     fdk__keymap_free(wl_kbd.map);
@@ -1780,6 +1904,7 @@ static const fdk_backend wayland_backend = {
     .window_create = wl_window_create,
     .window_destroy = wl_window_destroy,
     .window_set_title = wl_window_set_title,
+    .window_set_cursor = wl_set_cursor,
     .present = wl_present,
     .pump = wl_pump,
     .clipboard_set = wl_clipboard_set,

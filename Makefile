@@ -12,7 +12,7 @@ PREFIX   ?= /usr/local
 WARN     := -Wall -Wextra -Werror
 CSTD     := -std=c11
 OPT      ?= -O2
-CFLAGS   += $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -fPIC -Iinclude -D_GNU_SOURCE
+CFLAGS   += $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -fPIC -Iinclude -D_GNU_SOURCE -MMD -MP
 
 BUILD    := build
 LIB_A    := $(BUILD)/libfdk.a
@@ -35,7 +35,7 @@ $(info FDK backends: none — the library builds but fdk_init() will fail)
 endif
 
 CORE_SRCS := src/core.c src/window.c src/event.c src/render.c src/font.c \
-             src/keymap.c src/clipboard.c
+             src/keymap.c src/clipboard.c src/cursor.c
 PLAT_SRCS := $(if $(HAVE_X11),src/platform_x11.c) $(if $(HAVE_WAYLAND),src/platform_wayland.c)
 SRCS      := $(CORE_SRCS) $(PLAT_SRCS)
 OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)
@@ -71,6 +71,10 @@ $(LIB_SO): $(OBJS)
 
 $(BUILD)/examples/%: examples/%.c $(LIB_A) | $(BUILD)/examples
 	$(CC) $(CFLAGS) $< $(LIB_A) $(BACKEND_LIBS) -o $@
+
+# header dependencies (a vtable or struct change once shipped a stale
+# mixed-ABI build: new objects wrote one layout, old ones read another)
+-include $(OBJS:.o=.d) $(EXAMPLES:%=%.d)
 
 check:
 	@python3 tests/selftest.py

@@ -91,6 +91,16 @@ void fdk_window_destroy(fdk_window *win)
     free(win);
 }
 
+int fdk_window_set_cursor(fdk_window *win, fdk_cursor cursor)
+{
+    if (!win || !fdk__backend || !fdk__backend->window_set_cursor)
+        return -1;
+    if (cursor < 0 || cursor >= FDK_CURSOR_COUNT)
+        return -1;
+    fdk__backend->window_set_cursor(win, cursor);
+    return 0;
+}
+
 void fdk_window_set_title(fdk_window *win, const char *title)
 {
     if (!win || !title || !*title)

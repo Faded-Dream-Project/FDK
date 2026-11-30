@@ -79,6 +79,7 @@ typedef struct fdk_backend {
     int (*window_create)(fdk_window *win, const fdk_window_desc *desc);
     void (*window_destroy)(fdk_window *win);
     void (*window_set_title)(fdk_window *win, const char *title);
+    void (*window_set_cursor)(fdk_window *win, fdk_cursor cursor);
     void (*present)(fdk_window *win);
     /*
      * Read pending platform input and queue FDK events. Blocks up to
@@ -91,6 +92,21 @@ typedef struct fdk_backend {
 } fdk_backend;
 
 extern const fdk_backend *fdk__backend;
+
+/* ------------------------------------------------------------- cursors ---
+ * src/cursor.c — system cursor theme loading, shared by the backends. */
+
+typedef struct {
+    int width, height;
+    int xhot, yhot;
+    uint32_t *argb; /* straight (not premultiplied) ARGB, malloc'd */
+} fdk_cursor_image;
+
+/* The image for a shape from the current cursor theme (XCURSOR_THEME /
+ * XCURSOR_SIZE), or NULL when the theme has none. Cached per shape. */
+const fdk_cursor_image *fdk__cursor_load(fdk_cursor shape);
+/* Free the per-shape cache (called by fdk_shutdown). */
+void fdk__cursor_shutdown(void);
 
 /* Registered by the backend translation units (weak stubs live in core.c so
  * the library links even when a backend is compiled out). */
