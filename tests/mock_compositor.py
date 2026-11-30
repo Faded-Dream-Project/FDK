@@ -94,6 +94,9 @@ class Server:
     """One connection, one client, the subset of a compositor we need."""
 
     def __init__(self, log, scenario="hello"):
+        self.ti_manager = None
+        self.text_input = None
+        self.ime_enabled = False
         self.log = log
         self.scenario = scenario
         self.roles = {1: "display"}  # object id -> interface role
@@ -215,6 +218,8 @@ class Server:
                 self.event_global(self.registry, 4, "wl_seat", 1)
                 self.event_global(self.registry, 5,
                                   "wl_data_device_manager", 1)
+                self.event_global(self.registry, 7,
+                                  "zwp_text_input_manager_v3", 1)
                 if self.scenario == "scale":
                     # per-monitor scale: the client must bind v2 and
                     # grow its buffers before the first configure
@@ -245,9 +250,44 @@ class Server:
                     self.send(new_id, 3, struct.pack("<i", 2))
                     self.send(new_id, 2)
                     self.log("-> output scale 2")
+            elif iface == "zwp_text_input_manager_v3":
+                self.ti_manager = new_id
             elif iface == "wl_seat":
                 self.seat = new_id
                 self.event_seat_caps(new_id, 3)  # pointer + keyboard
+        elif role == "zwp_text_input_manager_v3":
+            # get_text_input (1): new_id, seat
+            if opcode != 1:
+                raise ProtocolError("ti_manager opcode")
+            tid = u32(payload, 0)
+            seat = u32(payload, 4)
+            self.text_input = tid
+            self.roles[tid] = "zwp_text_input_v3"
+            self.log(f"get_text_input seat {seat} -> id {tid}")
+        elif role == "zwp_text_input_v3":
+            if opcode == 1:  # enable
+                self.ime_enabled = True
+                self.log("text_input enable")
+            elif opcode == 2:  # disable
+                self.ime_enabled = False
+                self.log("text_input disable")
+            elif opcode == 3:  # set_surrounding_text: string, int, int
+                self.log("text_input set_surrounding_text")
+            elif opcode == 7:  # commit: the state batch takes effect
+                self.log("text_input commit")
+                if self.ime_enabled and self.scenario == "ime":
+                    # the scripted input method: enter + a preedit batch
+                    ti = self.text_input
+                    self.send(ti, 0, struct.pack("<I", self.surface or 0))
+                    self.send(ti, 2,
+                              self.send_string_arg("H\u00e9llo")
+                              + struct.pack("<ii", 0, 5))
+                    self.send(ti, 5, struct.pack("<I", 1))
+                    self.log("-> enter, preedit_string H\u00e9llo, done")
+            elif opcode in (0, 4, 5, 6):
+                pass  # destroy, change cause, content type, cursor rect
+            else:
+                raise ProtocolError(f"text_input opcode {opcode}")
         elif role == "wl_compositor":
             if opcode != WL_COMPOSITOR_CREATE_SURFACE:
                 raise ProtocolError("compositor opcode")
@@ -463,6 +503,16 @@ class Server:
         elif self.scenario == "clipboard" and self.buf_frames == 1:
             self.event_toplevel_close(self.toplevel)
             self.log("-> close")
+        elif self.scenario == "ime" and self.buf_frames == 1:
+            # the input method commits what it preedited
+            self.send(self.text_input, 3,
+                      self.send_string_arg("H\u00e9llo"))
+            self.send(self.text_input, 5, struct.pack("<I", 2))
+            self.log("-> commit_string H\u00e9llo, done")
+        elif self.scenario == "ime" and self.buf_frames == 2:
+            self.dump_buffer_ppm("/tmp/fdk-mock-ime.ppm")
+            self.log("-> ime window dumped")
+            self.event_toplevel_close(self.toplevel)
         elif self.scenario == "text" and self.buf_frames == 1:
             # dump what the compositor actually sees: the attached buffer
             self.dump_buffer_ppm("/tmp/fdk-mock-text.ppm")
@@ -978,6 +1028,8 @@ def main():
         example = os.path.join(root, "build", "examples", "cursor_demo")
     elif scenario == "scale":
         example = os.path.join(root, "build", "examples", "hello_window")
+    elif scenario == "ime":
+        example = os.path.join(root, "build", "examples", "ime_test")
     elif scenario == "widgets":
         example = os.path.join(root, "build", "examples", "widget_gallery")
     elif scenario == "calc":
@@ -1008,7 +1060,7 @@ def main():
     env.pop("DISPLAY", None)
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
-                                          "calc", "theme") else None
+                                          "calc", "theme", "ime") else None
     extra = []
     if scenario == "text":
         import tempfile as _tf
@@ -1100,6 +1152,33 @@ def main():
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 
+
+    if scenario == "ime":
+        # the scripted input method: preedit renders at the caret (a
+        # frame lands), then the commit inserts its text and the
+        # entry reports the edit
+        expected = ["preedit: H\u00e9llo", "commit: H\u00e9llo",
+                    "edit: H\u00e9llo"]
+        missing = [l for l in expected if l not in client_out]
+        ok = not missing and rc == 0
+        with open("/tmp/fdk-mock-ime.ppm", "rb") as f:
+            assert f.readline().strip() == b"P6"
+            line = f.readline()
+            while line.startswith(b"#"):
+                line = f.readline()
+            ww, hh = map(int, line.split())
+            assert f.readline().strip() == b"255"
+            data = f.read(ww * hh * 3)
+        ink = sum(1 for o in range(0, len(data), 3)
+                  if (data[o], data[o + 1], data[o + 2]) != (0, 0, 0))
+        ok = ok and ink > 30  # the committed text rendered
+        for m in missing:
+            print("ime missing output:", m)
+        print(f"ime: {ink} ink pixels, rc={rc}")
+        check("ime: text-input preedit + commit + rendered entry", ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
 
     if scenario == "calc":
         # clicks build "12", the keyboard appends 3, -, 1, = -> 123-1

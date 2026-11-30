@@ -253,9 +253,10 @@ static const struct wl_message ti_requests[] = {
     { "set_cursor_rectangle", "iiii", NULL },
     { "commit", "", NULL },
 };
+static const struct wl_interface *t_ti_surface[] = { &wl_surface_interface };
 static const struct wl_message ti_events[] = {
-    { "enter", "o", NULL },
-    { "leave", "o", NULL },
+    { "enter", "o", t_ti_surface },
+    { "leave", "o", t_ti_surface },
     { "preedit_string", "sii", NULL },
     { "commit_string", "s", NULL },
     { "delete_surrounding_text", "uu", NULL },
