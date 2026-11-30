@@ -153,7 +153,7 @@ int main(int argc, char **argv)
         if (args.frames > 0 && !args.wait_close
             && presented >= args.frames)
             break;
-        if (args.dump[0] && presented == 1) {
+        if (args.dump && args.dump[0] && presented == 1) {
             fdk_canvas_write_ppm(fdk_window_canvas(win), args.dump);
             break;
         }
