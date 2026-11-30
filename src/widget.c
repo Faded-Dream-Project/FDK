@@ -610,13 +610,28 @@ static void layout_root(fdk_window *win)
  * Pure ASCII (the common case) skips the reorder entirely. */
 static const char *display_text(const char *text, char *buf, size_t cap)
 {
+    /* Arabic shapes first (contextual presentation forms), then the
+     * RTL runs reorder; D8-DB lead bytes are the Arabic block */
+    bool non_ascii = false, arabic = false;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
         if (*p < 0x80)
             continue;
-        size_t n = fdk_bidi_reorder(text, buf, cap);
-        return n ? buf : text; /* 0 = overflow: fall back to logical */
+        non_ascii = true;
+        if (*p >= 0xD8 && *p <= 0xDB)
+            arabic = true;
     }
-    return text;
+    if (!non_ascii)
+        return text;
+    const char *work = text;
+    char shaped[TEXT_MAX];
+    if (arabic) {
+        size_t n = fdk_shape_arabic(text, shaped, sizeof shaped);
+        work = n ? shaped : text; /* 0 = overflow: unshaped */
+    }
+    size_t n = fdk_bidi_reorder(work, buf, cap);
+    /* 0 = overflow: fall back to the logical text (never the local
+     * shaped buffer — it dies with the call) */
+    return n ? buf : text;
 }
 
 static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,

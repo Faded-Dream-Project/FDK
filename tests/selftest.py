@@ -946,11 +946,18 @@ def suite_x11_text(env, tmp):
                            "--dump", b_dump],
                           capture_output=True, text=True, env=env)
     seq_ok = False
+    shaped_ok = False
     for line in proc.stdout.splitlines():
         if line.startswith("visual:") and "abc" in line:
             b = line.encode("utf-8", "surrogateescape")
             seq_ok = (b.find(b"\xD7\x9D\xD7\x95\xD7\x9C\xD7\xA9")
                       != -1)
+        if line.startswith("shaped:"):
+            # contextual presentation forms (FE70-FEFF = EF BA/EF BB
+            # leads) substituted for the raw Arabic (D8/D9 leads)
+            b = line.encode("utf-8", "surrogateescape")
+            shaped_ok = (b.find(b"\xEF\xBA") != -1
+                         or b.find(b"\xEF\xBB") != -1)
     try:
         w, h, px = load_ppm(b_dump)
         ink = sum(1 for y in range(0, h, 2) for x in range(0, w, 2)
@@ -959,7 +966,7 @@ def suite_x11_text(env, tmp):
         ink = 0
     return report(
         f"bidi_sample renders + prints the reorder ({ink} ink px)",
-        proc.returncode == 0 and seq_ok and ink > 300,
+        proc.returncode == 0 and seq_ok and shaped_ok and ink > 300,
         proc.stdout + proc.stderr)
 
 
