@@ -129,17 +129,32 @@ drives the pointer through all 12 zones and verifies every
 `wl_pointer.set_cursor` (serial, hotspot, premultiplied ARGB image
 bytes, hidden cursor with a NULL surface).
 
-## Phase 3 — Widget system
+## Phase 3 — Widget system (in progress)
 
 **Goal:** the first real applications become comfortable.
 
-- [ ] Retained widget tree with damage-driven redraw
-- [ ] Layout engine: stacks, boxes, grids, insets, alignment
-- [ ] Core widgets: button, label, entry (with IME-ready editor), checkbox,
-      radio, list, menu, scrollbar, text view
-- [ ] Theming: a default clean theme, theme description format
+- [x] Retained widget tree with damage-driven redraw (one root per
+      window; fdk_widget_dispatch feeds input, fdk_widget_frame
+      repaints dirty rects with the canvas clip confined to them)
+- [x] Layout engine: stacks, boxes, insets, alignment — vertical and
+      horizontal stacks, content-natural sizes, fixed sizes,
+      start/center/end/fill alignment (grids pending)
+- [ ] Core widgets: button, label, entry (with IME-ready editor),
+      checkbox, radio ✅ shipped — list, menu, scrollbar, text view
+      pending. The entry edits on UTF-8 boundaries (insert, Backspace,
+      Delete, Left/Right/Home/End, caret at the insertion point)
+- [x] Theming: a default clean theme and the `.fdktheme` description
+      format (`key = #rrggbb` over the defaults)
 - [ ] DPI / fractional scaling, per-monitor scale on Wayland
-- Examples: `widget_gallery`, `calculator`, `theme_preview`
+- Examples: `widget_gallery` ✅ shipped (`calculator`,
+      `theme_preview` pending)
+
+**First slice verified (2026-11-30):** `make check` green 31/31 —
+gallery pixel checks on X11 (buttons, entry, borders, layout), a
+`.fdktheme` color override run, and a mock-compositor widgets scenario
+that clicks a button, focuses the entry, types `qw` + BackSpace and
+toggles a checkbox and a radio group, asserting every callback line and
+the checked-state pixels (595 accent px).
 
 ## Phase 4 — i18n and accessibility
 

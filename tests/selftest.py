@@ -259,6 +259,49 @@ def suite_x11():
         if not check_pixels("x11 cursor_demo pixels", dump, checks):
             return False
 
+        # --- widget_gallery: retained tree, layout, damage redraw
+        gallery = os.path.join(BUILD, "examples", "widget_gallery")
+        dump = os.path.join(tmp, "gallery.ppm")
+        genpath = os.path.join(tmp, "fdktest.ttf")  # from the text suite
+        rc = subprocess.run([gallery, "--backend", "x11", "--font", genpath,
+                             "--frames", "2", "--dump", dump],
+                            env=env).returncode
+        if rc != 0 or not report("x11 widget_gallery runs", rc == 0):
+            return False
+        WBGC = (0x1C, 0x1C, 0x28)
+        BRDC = (0x50, 0x50, 0x64)
+        WINBG = (0x12, 0x12, 0x1A)
+        checks = [
+            ("hello button fill", 40, 74, WBGC),
+            ("world button fill", 108, 74, WBGC),
+            ("entry fill", 59, 120, WBGC),
+            ("entry border", 12, 120, BRDC),
+            ("window background", 250, 250, WINBG),
+        ]
+        if not check_pixels("x11 widget_gallery pixels (layout + paint)",
+                            dump, checks):
+            return False
+
+        # --- widget theming: a .fdktheme overrides the default colors
+        theme = os.path.join(tmp, "test.fdktheme")
+        with open(theme, "w") as f:
+            f.write("window_bg = #101010\nwidget_bg = #0000c8\n"
+                    "accent = #e03030\n")
+        dump2 = os.path.join(tmp, "gallery_theme.ppm")
+        tenv = dict(env, FDK_THEME=theme)
+        rc = subprocess.run([gallery, "--backend", "x11", "--font", genpath,
+                             "--frames", "2", "--dump", dump2],
+                            env=tenv).returncode
+        if rc != 0 or not report("x11 widget_gallery themed runs", rc == 0):
+            return False
+        checks = [
+            ("themed button fill", 40, 74, (0x00, 0x00, 0xC8)),
+            ("themed window bg", 250, 250, (0x10, 0x10, 0x10)),
+        ]
+        if not check_pixels("x11 widget_gallery .fdktheme colors",
+                            dump2, checks):
+            return False
+
         # --- events_probe driven by the X11 helper: resize + WM delete
         helper = os.path.join(BUILD, "x11_helper")
         hcc = subprocess.run(
@@ -522,6 +565,10 @@ def suite_wayland():
     rc = subprocess.run([sys.executable, mock, "--scenario", "cursor"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland cursor shapes (theme image, hotspot, serial)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "widgets"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland widgets (clicks, entry editing, check state)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
     return ok
 
