@@ -109,6 +109,14 @@ const fdk_cursor_image *fdk__cursor_load(fdk_cursor shape);
 /* Free the per-shape cache (called by fdk_shutdown). */
 void fdk__cursor_shutdown(void);
 
+/* platform_x11.c — testable cursor bitmap packing (X11 builds only) */
+#ifdef FDK_HAVE_X11
+/* pure 1-bit plane packing (order = LSBFirst/MSBFirst, testable
+ * without a display connection) */
+void fdk__x11_pack_bitmap(uint8_t *dst, int dst_stride, int order,
+                          const uint8_t *bits, int w, int h);
+#endif
+
 /* Registered by the backend translation units (weak stubs live in core.c so
  * the library links even when a backend is compiled out). */
 const fdk_backend *fdk__x11_backend(void);

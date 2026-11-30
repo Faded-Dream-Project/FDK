@@ -329,13 +329,16 @@ def suite_x11():
                           proc.stdout[-200:])
         cx = lambda k: rects[k][0] + rects[k][2] // 2
         cy = lambda k: rects[k][1] + rects[k][3] // 2
+        # sample the fill beside the text (left of the text inset):
+        # center hits glyph ink now that baselines sit correctly
+        fill_x = lambda k: rects[k][0] + 3
         WBGC = (0x1C, 0x1C, 0x28)
         BRDC = (0x50, 0x50, 0x64)
         WINBG = (0x12, 0x12, 0x1A)
         checks = [
-            ("hello button fill", cx("b1"), cy("b1"), WBGC),
-            ("world button fill", cx("b2"), cy("b2"), WBGC),
-            ("entry fill", cx("entry"), cy("entry"), WBGC),
+            ("hello button fill", fill_x("b1"), cy("b1"), WBGC),
+            ("world button fill", fill_x("b2"), cy("b2"), WBGC),
+            ("entry fill", fill_x("entry"), cy("entry"), WBGC),
             ("entry border", rects["entry"][0], cy("entry"), BRDC),
             ("window background", 250, 250, WINBG),
         ]
@@ -356,7 +359,8 @@ def suite_x11():
         if rc != 0 or not report("x11 widget_gallery themed runs", rc == 0):
             return False
         checks = [
-            ("themed button fill", cx("b1"), cy("b1"), (0x00, 0x00, 0xC8)),
+            ("themed button fill", fill_x("b1"), cy("b1"),
+             (0x00, 0x00, 0xC8)),
             ("themed window bg", 250, 250, (0x10, 0x10, 0x10)),
         ]
         if not check_pixels("x11 widget_gallery .fdktheme colors",
@@ -388,10 +392,15 @@ def suite_x11():
         WBGC = (0x1C, 0x1C, 0x28)
         WINBG = (0x12, 0x12, 0x1A)
         checks = [
-            ("calc display fill", rects["display"][0] + rects["display"][2] // 2,
-             rects["display"][1] + rects["display"][3] // 2, WBGC),
-            ("calc key0 fill", rects["key0"][0] + rects["key0"][2] // 2,
+            # the display is a label (no fill, text only): its content
+            # is pixel-verified by the mock-compositor calculator run
+            ("calc key0 fill", rects["key0"][0] + 3,
              rects["key0"][1] + rects["key0"][3] // 2, WBGC),
+            ("calc key15 fill", rects["key15"][0] + 3,
+             rects["key15"][1] + rects["key15"][3] // 2, WBGC),
+            ("calc display band is window bg (label)",
+             rects["display"][0] + rects["display"][2] - 6,
+             rects["display"][1] + rects["display"][3] // 2, WINBG),
             ("calc window bg", 285, 380, WINBG),
         ]
         if not check_pixels("x11 calculator pixels (grid layout)", dump,
@@ -462,6 +471,25 @@ def suite_x11():
         ]
         if not check_pixels("x11 theme_preview pixels (list, scrollbar)",
                             dump, checks):
+            return False
+
+        # --- cursor bitmap packing round-trip: the themed-cursor bug
+        # class (a stride mistake made real cursors render as a black
+        # box) verified on the live server, per pixel
+        bmp_test = os.path.join(BUILD, "x11_cursor_bitmap_test")
+        bcc = subprocess.run(
+            ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+             "-DFDK_HAVE_X11=1", os.path.join(ROOT, "tests",
+                                              "x11_cursor_bitmap_test.c"),
+             os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o",
+             bmp_test], capture_output=True, text=True)
+        if bcc.returncode != 0:
+            return report("x11 cursor bitmap test (compile)", False,
+                          bcc.stderr)
+        rc = subprocess.run([bmp_test], env=env, capture_output=True,
+                            text=True)
+        if not report("x11 cursor bitmap packing (readback per pixel)",
+                      rc.returncode == 0, rc.stdout + rc.stderr):
             return False
 
         # --- events_probe driven by the X11 helper: resize + WM delete
@@ -704,6 +732,59 @@ def suite_x11_text(env, tmp):
                   f"only {ink} ink pixels")
 
 
+# ------------------------------------------------------------ font speed
+
+def suite_font_speed(tmp):
+    # The default-font fast path: thousands of fonts must not cost a
+    # full enumeration parse on startup (apps once took seconds to
+    # open on large font systems).
+    fspeed = os.path.join(BUILD, "font_speed_test")
+    fcc = subprocess.run(
+        ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+         os.path.join(ROOT, "tests", "font_speed_test.c"),
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o", fspeed],
+        capture_output=True, text=True)
+    if fcc.returncode != 0:
+        return report("font speed test (compile)", False, fcc.stderr)
+    fontsdir = os.path.join(tmp, "fonts")
+    os.makedirs(fontsdir, exist_ok=True)
+    zpath = os.path.join(tmp, "z-speed.ttf")
+    g = subprocess.run([sys.executable,
+                        os.path.join(ROOT, "tests", "gen_test_font.py"),
+                        zpath, "DejaVu Sans", "Regular"],
+                       capture_output=True)
+    if g.returncode != 0:
+        return report("font speed test (gen font)", False, g.stderr)
+    zdata = open(zpath, "rb").read()
+    for i in range(2399):
+        with open(os.path.join(fontsdir, f"dummy{i:04d}.ttf"), "wb") as fh:
+            fh.write(zdata)
+    with open(os.path.join(fontsdir, "dejavu.ttf"), "wb") as fh:
+        fh.write(zdata)
+    import time as _t
+    # the override dir takes the full ordered scan: with 2400 fonts
+    # the pick must still be correct and fast enough
+    t0 = _t.time()
+    rc = subprocess.run([fspeed],
+                        env=dict(os.environ, FDK_FONT_PATH=fontsdir),
+                        capture_output=True, text=True)
+    dt = _t.time() - t0
+    full_ok = (rc.returncode == 0 and dt < 5.0
+               and "DejaVu Sans" in rc.stdout)
+    if not report(
+            f"font picker ordered scan (2400 fonts, {dt:.2f}s, "
+            f"DejaVu picked)", full_ok, rc.stdout + rc.stderr):
+        return False
+    # the real end-user case (no override): the dejavu fast path must
+    # not parse every font on the system
+    t0 = _t.time()
+    rc = subprocess.run([fspeed], capture_output=True, text=True)
+    dt = _t.time() - t0
+    return report(
+        f"font picker fast path (system dirs, {dt:.2f}s, {rc.stdout.strip()})",
+        rc.returncode == 0 and dt < 2.0, rc.stdout + rc.stderr)
+
+
 # ------------------------------------------------------------ wayland suite
 
 def suite_wayland():
@@ -751,6 +832,9 @@ def main():
     ok = True
     ok &= suite_canvas()
     ok &= suite_x11()
+    tmp = os.path.join(ROOT, "build", "selftest-tmp")
+    os.makedirs(tmp, exist_ok=True)
+    ok &= suite_font_speed(tmp)
     ok &= suite_wayland()
 
     print(f"\n{len(passed)} passed, {len(failed)} failed")

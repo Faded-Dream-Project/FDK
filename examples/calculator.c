@@ -15,6 +15,8 @@ static int pending; /* 0 none, '+', '-', '*', '/' */
 static bool fresh;  /* display shows a result, next digit restarts */
 static char buf[64];
 
+static void apply_key(const char *k);
+
 static void show(const char *s)
 {
     snprintf(buf, sizeof(buf), "%s", s);
@@ -36,6 +38,13 @@ static int key_op(const char *k)
         return '+';
     if (k[0] == '=' && !k[1])
         return '=';
+    /* the keyboard sends ASCII: the buttons send the UTF-8 shapes */
+    if (k[0] == '-' && !k[1])
+        return '-';
+    if (k[0] == '*' && !k[1])
+        return '*';
+    if (k[0] == '/' && !k[1])
+        return '/';
     if (strcmp(k, "\xC3\xB7") == 0)
         return '/'; /* ÷ */
     if (strcmp(k, "\xC3\x97") == 0)
@@ -47,8 +56,39 @@ static int key_op(const char *k)
 
 static void on_key(fdk_widget *w, void *user)
 {
-    const char *k = fdk_widget_text(w);
     (void)user;
+    apply_key(fdk_widget_text(w));
+}
+
+/* Backspace edits the entry directly (not a state machine step) */
+static void on_backspace(void)
+{
+    size_t len = strlen(buf);
+    if (len > 0 && strcmp(buf, "0") != 0) {
+        buf[len - 1] = '\0';
+        fdk_widget_set_text(display, buf);
+    }
+}
+
+static void on_keyboard(uint32_t codepoint, uint32_t sym)
+{
+    if (sym == FDK_KEY_ENTER) {
+        apply_key("=");
+    } else if (sym == FDK_KEY_ESCAPE) {
+        apply_key("C");
+    } else if (sym == FDK_KEY_BACKSPACE) {
+        on_backspace();
+    } else if (codepoint) {
+        char k[2] = { (char)codepoint, '\0' };
+        if ((codepoint >= '0' && codepoint <= '9') || codepoint == '.'
+            || codepoint == '+' || codepoint == '-' || codepoint == '*'
+            || codepoint == '/' || codepoint == '=')
+            apply_key(k);
+    }
+}
+
+static void apply_key(const char *k)
+{
 
     if (k[0] >= '0' && k[0] <= '9') {
         if (fresh) {
@@ -124,7 +164,9 @@ static void build(fdk_window *win)
 
     fdk_widget *top = fdk_widget_add(root, FDK_W_CONTAINER);
     fdk_widget_set_layout(top, FDK_DIR_H, FDK_ALIGN_FILL, 0, 8);
-    display = fdk_widget_add(top, FDK_W_ENTRY);
+    /* a label, not an entry: the keyboard drives the state machine,
+     * an entry would also edit the display text on every keypress */
+    display = fdk_widget_add(top, FDK_W_LABEL);
     fdk_widget_set_text(display, "0");
     /* the row is content-sized on its main axis: give the display its
      * share explicitly (window is 300 wide, pad 10, C 48, gap 8) */
@@ -216,9 +258,11 @@ int main(int argc, char **argv)
         if (!fdk_wait_event(&ev, timeout))
             continue;
         fdk_widget_dispatch(win, &ev);
-        if (ev.type == FDK_EVENT_KEY && ev.as.key.down
-            && ev.as.key.sym == FDK_KEY_ESCAPE)
-            break;
+        if (ev.type == FDK_EVENT_KEY && ev.as.key.down) {
+            if (ev.as.key.sym == FDK_KEY_ESCAPE)
+                break;
+            on_keyboard(ev.as.key.codepoint, ev.as.key.sym);
+        }
     }
 
     if (args.dump

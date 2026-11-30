@@ -42,7 +42,7 @@ static fdk_widget *g_title, *g_b1, *g_b2, *g_entry, *g_cb, *g_radios[3];
 static fdk_widget *build(fdk_window *win)
 {
     fdk_widget *root = fdk_widget_create(win);
-    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_START, 12, 10);
+    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_START, 12, 5);
 
     fdk_widget *title = fdk_widget_add(root, FDK_W_LABEL);
     fdk_widget_set_text(title, "FDK widgets");
