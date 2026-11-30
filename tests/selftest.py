@@ -1162,6 +1162,10 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland per-monitor scale (wl_output 2x buffers, pixels)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "ime"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland IME (zwp_text_input_v3 preedit + commit)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     return ok
 
 

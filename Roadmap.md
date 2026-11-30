@@ -235,7 +235,23 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       `include/fdk/fdk_i18n.h`, `examples/i18n_sample.c` +
       `examples/messages-ru.fdkmo`, unit-tested for all four rule
       families including the Russian one/few/many edges 11, 101, 111)
-- [ ] IME on Wayland (text-input protocol) and X11
+- [x] IME on Wayland (text-input protocol) and X11 (X11: XIM when a
+      server is reachable — per-window input contexts, XFilterEvent,
+      Xutf8LookupString — plus the built-in Compose engine
+      (`src/compose.c`, parses the system Compose file into a trie and
+      runs dead-key/Multi_key sequences with XIM's interruption
+      semantics) when it is not, driven end-to-end on Xvfb:
+      dead_acute e -> é, Multi_key a e -> æ through the full stack;
+      Wayland: zwp_text_input_v3 — wire layout exactly per the
+      official protocol XML, enable+set_surrounding+commit when an
+      entry gains focus, preedit_string/commit_string events feed
+      FDK_EVENT_IME (kind PREEDIT/COMMIT + utf8) which the focused
+      entry renders (preedit underlined at the caret) and commits
+      (inserted text fires on_edit); fdk_widget_focus /
+      fdk_ime_enable / fdk_ime_disable public; examples/ime_test +
+      a mock-compositor `ime` scenario scripting the input method —
+      enter, preedit batch, commit batch — asserting the printed
+      preedit/commit/edit lines and the rendered entry pixels)
 - [ ] Accessibility bridge (AT-SPI via optional dlopen; self-sufficient
       fallback: keyboard navigation everywhere)
 - Examples: `bidi_sample`, `ime_test`, `a11y_outline`

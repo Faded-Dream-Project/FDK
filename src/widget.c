@@ -1486,6 +1486,8 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         }
         mark_dirty(e);
         layout_root(win);
+        if (ev->as.ime.kind == FDK_IME_COMMIT && e->handlers.on_edit)
+            e->handlers.on_edit(e, e->user);
         return false; /* apps observe FDK_EVENT_IME too */
     }
     case FDK_EVENT_KEY: {
