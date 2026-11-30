@@ -1435,8 +1435,15 @@ static void clear_subtree(fdk_widget *w)
 static void repaint_dirty(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                           fdk_font *font)
 {
-    if (!w->dirty || !w->visible)
+    if (!w->visible)
         return;
+    if (!w->dirty)
+        /* a dirty child hides under clean parents: descend anyway
+         * (mark_dirty stops at the first covering ancestor, so a
+         * button inside a clean row once never repainted — hover and
+         * press states silently never rendered) */
+        for (int i = 0; i < w->n_children; i++)
+            repaint_dirty(cv, w->children[i], t, font);
     fdk_canvas_set_clip(cv, w->x, w->y, w->w, w->h);
     paint_widget(cv, w, t, font);
     fdk_canvas_set_clip(cv, 0, 0, 0, 0); /* clip-in-all */

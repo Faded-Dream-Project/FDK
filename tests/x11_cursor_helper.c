@@ -8,6 +8,7 @@
  *
  * Usage: x11_cursor_helper <window-title> <x> <y> [<x> <y> ...]
  *        X11_CLICK=1 env: also click (press + release) each point
+ *        X11_WHEEL=<n> env: also send n wheel-down notches per point
  *
  * Finds the window by title, then sends one MotionNotify per point.
  */
@@ -63,6 +64,11 @@ int main(int argc, char **argv)
         return 1;
     }
     int click = getenv("X11_CLICK") && getenv("X11_CLICK")[0] == '1';
+    int wheel = 0;
+    if (getenv("X11_WHEEL"))
+        wheel = atoi(getenv("X11_WHEEL"));
+    if (wheel < 0)
+        wheel = 0;
     for (int i = 2; i + 1 < argc; i += 2) {
         int x = atoi(argv[i]), y = atoi(argv[i + 1]);
         XEvent ev;
@@ -81,6 +87,22 @@ int main(int argc, char **argv)
         XSendEvent(dpy, win, False, PointerMotionMask, &ev);
         XSync(dpy, False);
         usleep(120 * 1000); /* let the app's event loop run per point */
+        for (int n = 0; n < wheel; n++) {
+            XEvent wev;
+            memset(&wev, 0, sizeof(wev));
+            wev.type = ButtonPress;
+            wev.xbutton.type = ButtonPress;
+            wev.xbutton.display = dpy;
+            wev.xbutton.window = win;
+            wev.xbutton.root = DefaultRootWindow(dpy);
+            wev.xbutton.button = 5; /* wheel down, press only */
+            wev.xbutton.x = x;
+            wev.xbutton.y = y;
+            wev.xbutton.same_screen = True;
+            XSendEvent(dpy, win, False, ButtonPressMask, &wev);
+            XSync(dpy, False);
+            usleep(120 * 1000);
+        }
         if (click) {
             for (int st = ButtonPress; st <= ButtonRelease; st++) {
                 XEvent bev;

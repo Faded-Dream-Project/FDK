@@ -367,6 +367,83 @@ def suite_x11():
                             dump2, checks):
             return False
 
+        # --- hover highlight: a real visible hover state (a +10 step
+        # once read as "no hover highlight"); motion over a button must
+        # leave it filled with the hover color in the exit dump (system
+        # font layout: b1 starts at (12,49), the fill left of its text)
+        hov_helper = os.path.join(BUILD, "x11_cursor_helper")
+        hov_dump = os.path.join(tmp, "gallery_hover.ppm")
+        with open(hov_dump, "w") as devnull:
+            proc = subprocess.Popen(
+                [gallery, "--backend", "x11", "--frames", "150",
+                 "--dump", hov_dump],
+                env=env, stdout=devnull, stderr=devnull)
+            time.sleep(1.0)
+            subprocess.run([hov_helper, "FDK widget gallery", "45", "65"],
+                           env=env, capture_output=True)
+            proc.wait(timeout=30)
+        if not report("x11 gallery hover run",
+                      proc.returncode == 0):
+            return False
+        hover_ok = False
+        try:
+            with open(hov_dump, "rb") as f:
+                assert f.readline().strip() == b"P6"
+                line = f.readline()
+                while line.startswith(b"#"):
+                    line = f.readline()
+                ww, hh = map(int, line.split())
+                assert f.readline().strip() == b"255"
+                data = f.read(ww * hh * 3)
+
+            def hpx(x, y):
+                o = (y * ww + x) * 3
+                return (data[o], data[o + 1], data[o + 2])
+
+            # the fill left of b1's text at its vertical center
+            hover_ok = hpx(15, 65) == (0x34, 0x34, 0x4A)
+            detail = f"b1 fill {hpx(15, 65)}"
+        except Exception as e:  # noqa: BLE001
+            detail = str(e)
+        if not report("x11 gallery hover fill (visible hover state)",
+                      hover_ok, detail):
+            return False
+
+        # --- wheel on X11: two notches over the list must scroll it
+        # (not click it — wheel-as-clicks once selected rows)
+        tprev2 = os.path.join(BUILD, "examples", "theme_preview")
+        out_path = os.path.join(tmp, "tprev_wheel.out")
+        # gen font: the row geometry is font-dependent; with it the
+        # list sits at (12,96) with 32px rows (same as the mock's
+        # wheel scenario), so (97,155) is row 1 before, row 3 after
+        # two notches
+        wfontdir = os.path.join(tmp, "wfonts")
+        os.makedirs(wfontdir, exist_ok=True)
+        wgen = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "tests",
+                                         "gen_test_font.py"),
+             os.path.join(wfontdir, "z-good.ttf"), "DejaVu Sans",
+             "Regular"], capture_output=True)
+        if wgen.returncode != 0:
+            return report("x11 wheel test (gen font)", False,
+                          wgen.stderr.decode())
+        wenv = dict(env, XDG_RUNTIME_DIR="/tmp", X11_CLICK="1",
+                   X11_WHEEL="2", FDK_FONT_PATH=wfontdir)
+        with open(out_path, "w") as out:
+            proc = subprocess.Popen([tprev2, "--backend", "x11",
+                                     "--frames", "200"],
+                                    env=wenv, stdout=out)
+            time.sleep(1.0)
+            subprocess.run([hov_helper, "FDK theme preview", "97",
+                            "155"], env=wenv, capture_output=True)
+            proc.wait(timeout=30)
+        got = open(out_path).read()
+        ok = ("select: widget_bg_active" in got
+              and "select: widget_bg\n" not in got)
+        if not report("x11 theme_preview wheel scroll (no clicks)",
+                      ok and proc.returncode == 0, got[-200:]):
+            return False
+
         # --- calculator: grid keypad renders; scale grows the metrics
         calc = os.path.join(BUILD, "examples", "calculator")
         dump = os.path.join(tmp, "calc.ppm")
