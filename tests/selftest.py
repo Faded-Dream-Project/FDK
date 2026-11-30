@@ -444,6 +444,45 @@ def suite_x11():
                       ok and proc.returncode == 0, got[-200:]):
             return False
 
+        # --- window resize: a resizable window must reflow (FILL root:
+        # the text view stretches, the window background stays at the
+        # margins)
+        rsz_dump = os.path.join(tmp, "tprev_resize.ppm")
+        rsz_env = dict(env, FDK_FONT_PATH=wfontdir)
+        proc = subprocess.Popen([tprev2, "--backend", "x11", "--frames",
+                                 "260", "--dump", rsz_dump],
+                                env=rsz_env,
+                                stdout=subprocess.DEVNULL)
+        time.sleep(1.0)
+        subprocess.run([hov_helper, "FDK theme preview", "200", "300"],
+                       env=dict(rsz_env, X11_RESIZE="700x640"),
+                       capture_output=True)
+        proc.wait(timeout=30)
+        try:
+            with open(rsz_dump, "rb") as f:
+                assert f.readline().strip() == b"P6"
+                line = f.readline()
+                while line.startswith(b"#"):
+                    line = f.readline()
+                ww, hh = map(int, line.split())
+                assert f.readline().strip() == b"255"
+                data = f.read(ww * hh * 3)
+
+            def rpx(x, y):
+                o = (y * ww + x) * 3
+                return (data[o], data[o + 1], data[o + 2])
+
+            ok = (ww == 700 and hh == 640
+                  and rpx(600, 300) == (0x1C, 0x1C, 0x28)  # tview fill
+                  and rpx(695, 300) == (0x12, 0x12, 0x1A))  # margin
+            detail = (f"{ww}x{hh}, tview {rpx(600, 300)}, "
+                      f"margin {rpx(695, 300)}")
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            detail = str(e)
+        if not report(f"x11 theme_preview resize reflow ({detail})", ok):
+            return False
+
         # --- calculator: grid keypad renders; scale grows the metrics
         calc = os.path.join(BUILD, "examples", "calculator")
         dump = os.path.join(tmp, "calc.ppm")
@@ -656,6 +695,37 @@ def suite_x11_text(env, tmp):
         ("C right edge+1", 136, 390, BG),
     ]
     if not check_pixels("text_hello glyph pixels", dump, checks):
+        return False
+
+    # antialiasing: 16x vertical supersampling must leave many
+    # distinct coverage shades on glyph edges (4x once left ~14
+    # shades — visibly banded, "letters look pixelated"; binary
+    # rendering would leave ~2)
+    aa_dump = os.path.join(tmp, "aa.ppm")
+    subprocess.run([text, "--backend", "x11", "--font", ttf,
+                   "--frames", "2", "--dump", aa_dump],
+                  env=env, capture_output=True, text=True)
+    shades = 0
+    try:
+        with open(aa_dump, "rb") as f:
+            assert f.readline().strip() == b"P6"
+            line = f.readline()
+            while line.startswith(b"#"):
+                line = f.readline()
+            ww, hh = map(int, line.split())
+            assert f.readline().strip() == b"255"
+            data = f.read(ww * hh * 3)
+        seen = set()
+        for o in range(0, len(data), 3):
+            px_ = (data[o], data[o + 1], data[o + 2])
+            if px_ not in (BG, ACCENT, FG):
+                seen.add(px_)
+        shades = len(seen)
+    except Exception:  # noqa: BLE001
+        shades = 0
+    if not report(
+            f"text antialiasing shades on glyph edges ({shades} > 40)",
+            shades > 40):
         return False
 
     # default-font picker: a symbols-named font placed FIRST must never

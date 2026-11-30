@@ -614,10 +614,18 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
 
     switch (w->type) {
     case FDK_W_CONTAINER:
-        /* containers paint the window background: a container repaint
-         * then erases children that hid or moved (a closed popup once
-         * left its pixels on screen) */
-        fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->window_bg);
+        if (w->popup) {
+            /* a menu paints a solid panel: the window background once
+             * showed through the padding and gaps between the items,
+             * so the content behind the menu peeked out around them */
+            fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->widget_bg);
+            fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
+        } else {
+            /* plain containers paint the window background: a
+             * container repaint then erases children that hid or moved
+             * (a closed popup once left its pixels on screen) */
+            fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->window_bg);
+        }
         break;
     case FDK_W_BUTTON:
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, bg);

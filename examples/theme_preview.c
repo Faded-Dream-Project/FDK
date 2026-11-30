@@ -112,7 +112,7 @@ int main(int argc, char **argv)
         .height = 560,
         .title = "FDK theme preview",
         .app_id = "org.fadeddream.fdk.themepreview",
-        .resizable = false,
+        .resizable = true,
     };
     g_win = fdk_window_create(&desc);
     if (!g_win) {

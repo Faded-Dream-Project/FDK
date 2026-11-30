@@ -687,11 +687,12 @@ static void rasterize(outline_t *o, double scale, glyph_bit *out)
 #undef FDK_EDGE_PUSH
     }
 
-    /* scan: 4 sub-scanlines per pixel row */
+    /* scan: 16 sub-scanlines per pixel row (4 once left horizontal
+     * edges with only four coverage levels — visibly banded) */
     for (int yy = 0; yy < h; yy++) {
         memset(accum, 0, (size_t)w * sizeof(int));
-        for (int s = 0; s < 4; s++) {
-            double y = (double)yy + (s + 0.5) / 4.0;
+        for (int s = 0; s < 16; s++) {
+            double y = (double)yy + (s + 0.5) / 16.0;
             /* crossings */
             double xs[512];
             int dirs[512];
@@ -739,13 +740,13 @@ static void rasterize(outline_t *o, double scale, glyph_bit *out)
                     double left = p > xa ? p : xa;
                     double right = p + 1 < xb ? p + 1 : xb;
                     if (right > left)
-                        accum[p] += (int)((right - left) * 4.0);
+                        accum[p] += (int)((right - left) * 16.0);
                 }
             }
         }
         for (int p = 0; p < w; p++) {
-            /* accum is out of 16 (4 sub-scanlines, each 0..4.0) */
-            int c = (accum[p] * 255 + 8) / 16;
+            /* accum is out of 256 (16 sub-scanlines, each 0..16.0) */
+            int c = (accum[p] * 255 + 128) / 256;
             if (c <= 0)
                 continue;
             if (c > 255)
