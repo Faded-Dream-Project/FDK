@@ -21,7 +21,11 @@ Usage: python3 tests/mock_compositor.py [path-to-example]
 """
 import os
 import socket
+import resource
 import struct
+# never leave core dumps behind: children inherit this rlimit, so a
+# crashing example under test cannot drop a `core` file into the repo
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 import subprocess
 import sys
 import tempfile

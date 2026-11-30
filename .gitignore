@@ -1,5 +1,9 @@
 # Build output
 build/
+
+# Core dumps (a crashing example drops one in the repo root)
+core
+core.*
 *.o
 *.a
 *.so

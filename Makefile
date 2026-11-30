@@ -45,6 +45,13 @@ OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)
 # each object depends on a stamp named after the active backend set.
 BACKEND_STAMP := $(BUILD)/.flags$(if $(HAVE_X11),-x11)$(if $(HAVE_WAYLAND),-wayland)
 
+# Every object and example also depends on both headers, not just on
+# the generated .d files: a build directory from before -MMD arrived
+# has no .d files at all, and when a struct or vtable changed there,
+# make kept five stale objects linking old layouts against new ones —
+# every example segfaulted in the event loop (the 583093d incident).
+LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h
+
 # Every .c file in examples/ is an app — that is the examples policy.
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%,$(wildcard examples/*.c))
 
@@ -60,7 +67,7 @@ $(BUILD) $(BUILD)/examples:
 $(BACKEND_STAMP): | $(BUILD)
 	touch $@
 
-$(BUILD)/%.o: src/%.c $(BACKEND_STAMP) | $(BUILD)
+$(BUILD)/%.o: src/%.c $(BACKEND_STAMP) $(LIB_HEADERS) | $(BUILD)
 	$(CC) $(CFLAGS) $(BACKEND_FLAGS) -c $< -o $@
 
 $(LIB_A): $(OBJS)
@@ -69,7 +76,7 @@ $(LIB_A): $(OBJS)
 $(LIB_SO): $(OBJS)
 	$(CC) -shared -o $@ $^ $(BACKEND_LIBS)
 
-$(BUILD)/examples/%: examples/%.c $(LIB_A) | $(BUILD)/examples
+$(BUILD)/examples/%: examples/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/examples
 	$(CC) $(CFLAGS) $< $(LIB_A) $(BACKEND_LIBS) -o $@
 
 # header dependencies (a vtable or struct change once shipped a stale

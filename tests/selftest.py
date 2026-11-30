@@ -20,7 +20,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+import resource
 import time
+# never leave core dumps behind: children inherit this rlimit, so a
+# crashing example under test cannot drop a `core` file into the repo
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
