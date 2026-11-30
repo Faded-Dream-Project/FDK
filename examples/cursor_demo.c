@@ -111,7 +111,9 @@ int main(int argc, char **argv)
             if (z >= 0 && z < NZONES && z != hover) {
                 hover = z;
                 if (fdk_window_set_cursor(win, zones[z].cursor) == 0)
-                    printf("cursor: %s\n", zones[z].label);
+                    printf("cursor: %s\n",
+                           zones[z].label); /* live: flushed below */
+                fflush(stdout);
             }
         } else if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
                    ev.as.key.sym == FDK_KEY_ESCAPE) {

@@ -624,14 +624,23 @@ static Cursor x11_font_cursor(fdk_cursor shape)
 /* pack a w*h bit-per-pixel plane; XCreateImage in XYBitmap format */
 static Pixmap bitmap_from_plane(const uint8_t *bits, int w, int h)
 {
+    /* pack in the server's bitmap bit order (LSBFirst on most servers,
+     * but MSBFirst servers exist and would mirror the plane) */
+    int order = BitmapBitOrder(dpy) == LSBFirst ? LSBFirst : MSBFirst;
     int stride = (w + 7) / 8;
     char *data = calloc((size_t)stride * h, 1);
     if (!data)
         return None;
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++)
-            if (bits[y * w + x])
-                data[y * stride + x / 8] |= 1u << (x % 8);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            if (!bits[y * w + x])
+                continue;
+            if (order == LSBFirst)
+                data[y * stride + x / 8] |= (char)(1u << (x % 8));
+            else
+                data[y * stride + x / 8] |= (char)(0x80u >> (x % 8));
+        }
+    }
     XImage *img = XCreateImage(dpy, DefaultVisual(dpy, scr),
                                1, XYBitmap, 0, data, (unsigned)w,
                                (unsigned)h, 8, 0);
@@ -639,7 +648,7 @@ static Pixmap bitmap_from_plane(const uint8_t *bits, int w, int h)
         free(data);
         return None;
     }
-    img->bitmap_bit_order = LSBFirst;
+    img->bitmap_bit_order = order;
     Pixmap pm = XCreatePixmap(dpy, DefaultRootWindow(dpy),
                               (unsigned)w, (unsigned)h, 1);
     GC gc = XCreateGC(dpy, pm, 0, NULL);

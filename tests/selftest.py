@@ -263,6 +263,45 @@ def suite_x11():
         if not check_pixels("x11 cursor_demo pixels", dump, checks):
             return False
 
+        # --- cursor_demo driven by synthetic motion: the real X11
+        # cursor-image path (theme image -> 1-bit shape/mask ->
+        # XCreatePixmapCursor) executes, zone by zone
+        icons = os.path.join(tmp, "icons")
+        gen_cur = os.path.join(ROOT, "tests", "gen_cursor_theme.py")
+        if subprocess.run([sys.executable, gen_cur, icons],
+                           capture_output=True).returncode != 0:
+            return report("x11 cursor theme generation", False)
+        helper_cur = os.path.join(BUILD, "x11_cursor_helper")
+        hcc = subprocess.run(
+            ["cc", "-O2", os.path.join(ROOT, "tests", "x11_cursor_helper.c"),
+             "-lX11", "-o", helper_cur], capture_output=True, text=True)
+        if hcc.returncode != 0:
+            return report("x11 cursor helper (compile)", False, hcc.stderr)
+        out_path = os.path.join(tmp, "cursor_motion.out")
+        cenv = dict(env, XCURSOR_PATH=icons, XCURSOR_THEME="FDKCursor",
+                   XCURSOR_SIZE="24")
+        with open(out_path, "w") as out:
+            proc = subprocess.Popen([cursor, "--backend", "x11"],
+                                    env=cenv, stdout=out)
+            time.sleep(1.0)  # wait for the window to map
+            # zone centers of the 3x4 grid (default, none, text, wait,
+            # resize ns)
+            for cx, cy in [(106, 60), (319, 60), (532, 60), (532, 180),
+                           (319, 300)]:
+                subprocess.run([helper_cur, "FDK cursors", str(cx), str(cy)],
+                               env=env, capture_output=True)
+            time.sleep(0.3)
+            proc.terminate()
+            proc.wait(timeout=5)
+        got = open(out_path).read()
+        want = ["cursor: default", "cursor: none", "cursor: text",
+                "cursor: wait", "cursor: resize ns"]
+        missing = [w for w in want if w not in got]
+        ok = not missing
+        if not report("x11 cursor_demo theme images under motion", ok,
+                      f"missing: {missing}"):
+            return False
+
         # --- widget_gallery: retained tree, layout, damage redraw
         gallery = os.path.join(BUILD, "examples", "widget_gallery")
         dump = os.path.join(tmp, "gallery.ppm")

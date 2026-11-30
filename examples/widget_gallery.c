@@ -11,12 +11,14 @@
 static void on_click(fdk_widget *w, void *user)
 {
     printf("click: %s\n", fdk_widget_text(w));
+    fflush(stdout); /* live output even through a pipe */
     (void)user;
 }
 
 static void on_edit(fdk_widget *w, void *user)
 {
     printf("edit: '%s'\n", fdk_widget_text(w));
+    fflush(stdout);
     (void)user;
 }
 
@@ -24,6 +26,7 @@ static void on_change(fdk_widget *w, void *user)
 {
     printf("toggle: %s = %d\n", fdk_widget_text(w),
            fdk_widget_checked(w));
+    fflush(stdout);
     (void)user;
 }
 
