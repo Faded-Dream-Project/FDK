@@ -36,7 +36,7 @@ endif
 
 CORE_SRCS := src/core.c src/window.c src/event.c src/render.c src/font.c \
              src/keymap.c src/clipboard.c src/cursor.c src/widget.c \
-             src/ucd.c src/i18n.c
+             src/ucd.c src/i18n.c src/hbshape.c
 PLAT_SRCS := $(if $(HAVE_X11),src/platform_x11.c) $(if $(HAVE_WAYLAND),src/platform_wayland.c)
 SRCS      := $(CORE_SRCS) $(PLAT_SRCS)
 OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)

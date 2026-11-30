@@ -988,6 +988,21 @@ def suite_unicode():
                   rc.returncode == 0, rc.stdout + rc.stderr):
         return False
 
+    # shaping: harfbuzz (when present) cross-validated against the
+    # built-in pipeline; the fallback path runs as a child
+    hb_bin = os.path.join(BUILD, "hbshape_test")
+    hcc = subprocess.run(
+        ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+         os.path.join(ROOT, "tests", "hbshape_test.c"),
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o", hb_bin],
+        capture_output=True, text=True)
+    if hcc.returncode != 0:
+        return report("hbshape test (compile)", False, hcc.stderr)
+    rc = subprocess.run([hb_bin], capture_output=True, text=True)
+    if not report("shaping (harfbuzz optional, fallback verified)",
+                  rc.returncode == 0, rc.stdout + rc.stderr):
+        return False
+
     return True
 
 

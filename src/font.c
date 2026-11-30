@@ -922,6 +922,97 @@ static uint32_t utf8_next(const char **p, const char *end)
     return cp;
 }
 
+/* harfbuzz bridge (src/hbshape.c): full shaping when the library is
+ * present; -1 = unavailable (fall back to the per-code-point path) */
+int fdk__hb_shape(const void *data, size_t size, double px,
+                  const char *utf8, int len, bool visual,
+                  fdk_shaped_glyph *out, size_t max);
+
+size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
+                      fdk_shaped_glyph *out, size_t max, int flags)
+{
+    if (!font || !utf8 || !out || max == 0)
+        return 0;
+    if (len < 0)
+        len = (int)strlen(utf8);
+    int n = fdk__hb_shape(font->ttf.data, font->ttf.size, font->px, utf8,
+                          len, (flags & FDK_SHAPE_VISUAL) != 0, out, max);
+    if (n >= 0)
+        return (size_t)n;
+    /* fallback: one glyph per code point, kern format-0 applied to
+     * the predecessor's advance */
+    size_t count = 0;
+    uint32_t prev = 0xFFFFFFFFu;
+    const char *p = utf8;
+    const char *end = utf8 + len;
+    while (count < max) {
+        const char *cluster = p;
+        uint32_t cp = utf8_next(&p, end);
+        if (cp == 0)
+            break;
+        uint32_t gid = cmap_lookup(&font->ttf, cp);
+        if (gid >= font->ttf.num_glyphs)
+            gid = 0;
+        if (prev != 0xFFFFFFFFu && count > 0)
+            out[count - 1].x_advance += font_kern(font, prev, gid);
+        out[count].gid = gid;
+        out[count].x_advance = scaled_advance((fdk_font *)font, gid);
+        out[count].x_offset = 0;
+        out[count].y_offset = 0;
+        out[count].cluster = (uint32_t)(cluster - utf8);
+        prev = gid;
+        count++;
+    }
+    return count;
+}
+
+int fdk_canvas_draw_shaped(fdk_canvas *cv, const fdk_font *font, int x,
+                           int y, const fdk_shaped_glyph *glyphs,
+                           size_t n, fdk_color color)
+{
+    if (!cv || !font || !glyphs)
+        return x;
+    int pen = x;
+    for (size_t i = 0; i < n; i++) {
+        const fdk_shaped_glyph *sg = &glyphs[i];
+        const fdk_cached_glyph *g = font_glyph((fdk_font *)font, sg->gid);
+        if (g->bitmap && g->w > 0 && g->h > 0) {
+            int gx = pen + sg->x_offset + g->xoff;
+            int gy = y - sg->y_offset - g->yoff;
+            int x0 = gx > cv->clip_x ? gx : cv->clip_x;
+            int y0 = gy > cv->clip_y ? gy : cv->clip_y;
+            int x1 = gx + g->w, y1 = gy + g->h;
+            if (x1 > cv->clip_x + cv->clip_w)
+                x1 = cv->clip_x + cv->clip_w;
+            if (y1 > cv->clip_y + cv->clip_h)
+                y1 = cv->clip_y + cv->clip_h;
+            if (x1 > cv->w)
+                x1 = cv->w;
+            if (y1 > cv->h)
+                y1 = cv->h;
+            size_t row = cv->stride / 4;
+            uint8_t ca = fdk_color_a(color);
+            for (int yy = y0; yy < y1; yy++) {
+                const uint8_t *line = g->bitmap + (size_t)(yy - gy) * g->w;
+                fdk_color *d = cv->pixels + (size_t)yy * row;
+                for (int xx = x0; xx < x1; xx++) {
+                    uint8_t a = line[xx - gx];
+                    if (!a)
+                        continue;
+                    uint8_t a2 =
+                        ca < 255 ? (uint8_t)((a * ca + 127) / 255) : a;
+                    fdk_color src =
+                        FDK_RGBA(fdk_color_r(color), fdk_color_g(color),
+                                 fdk_color_b(color), a2);
+                    d[xx] = fdk__blend_pixel(d[xx], src);
+                }
+            }
+        }
+        pen += sg->x_advance;
+    }
+    return pen;
+}
+
 int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
                          const char *utf8, int len, fdk_color color)
 {
@@ -929,6 +1020,30 @@ int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
         return x;
     if (len < 0)
         len = (int)strlen(utf8);
+    if (len == 0)
+        return x;
+    /* ASCII fast path: byte-wise drawing; anything else goes through
+     * the shaper (harfbuzz when present, per-code-point fallback) —
+     * the input is visual order by contract, so the direction is
+     * pinned LTR and harfbuzz never reverses it again */
+    bool ascii = true;
+    for (const unsigned char *p = (const unsigned char *)utf8;
+         p < (const unsigned char *)utf8 + len; p++)
+        if (*p >= 0x80) {
+            ascii = false;
+            break;
+        }
+    if (!ascii) {
+        fdk_shaped_glyph gs[256];
+        size_t n = fdk_font_shape(font, utf8, len, gs, 256,
+                                  FDK_SHAPE_VISUAL);
+        if (n > 0)
+            return fdk_canvas_draw_shaped(cv, font, x, y, gs, n, color);
+        if (n == 0 && len == 0)
+            return x;
+        if (len == 0)
+            return x;
+    }
     const char *p = utf8;
     const char *end = utf8 + len;
     int pen = x;
