@@ -44,7 +44,7 @@ static bool fdk_example_parse(fdk_example_args *a, int argc, char **argv)
     a->dump = NULL;
     a->wait_close = false;
     a->font = NULL;
-    a->font_size = 32;
+    a->font_size = 0; /* 0 = not given: the example picks its default */
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {

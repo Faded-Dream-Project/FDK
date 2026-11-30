@@ -257,9 +257,11 @@ int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path);
 typedef struct fdk_font fdk_font;
 
 typedef struct {
-    char path[512];   /* font file */
-    char family[96];  /* e.g. "DejaVu Sans" */
-    char style[32];   /* e.g. "Regular", "Bold" */
+    char path[512];    /* font file (symlinks resolved)                    */
+    char family[96];   /* e.g. "DejaVu Sans"                               */
+    char style[32];    /* e.g. "Regular", "Bold"                           */
+    int weight;        /* OS/2 usWeightClass (400 = regular), 0 = unknown  */
+    bool italic_face;  /* OS/2 fsSelection ITALIC bit                      */
 } fdk_font_info;
 
 /* Enumerate the system fonts (recursive, deterministic order, capped at

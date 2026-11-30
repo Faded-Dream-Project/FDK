@@ -11,9 +11,13 @@ Glyphs (font units, y-up):
   gid 2 'B'  triangle   (10,10)-(60,10)-(35,70)           advance 65
   gid 3 'C'  donut: outer (10,10)-(70,70), hole (30,30)-(50,50)
              (opposite winding, nonzero rule)            advance 85
-kern: 'A'|'C' = -15.
+  gid 4  fallback square for every other mapped codepoint (the picker's
+             latin probe must accept this font)           advance 60
+cmap covers 0x21-0x3A, 'A'-'C', 0x44-0x7A. kern: 'A'|'C' = -15.
+OS/2 carries weight/fsSelection derived from the style name, hhea has a
+line gap so line-height math is observable.
 
-Usage: python3 tests/gen_test_font.py OUT.ttf
+Usage: python3 tests/gen_test_font.py OUT.ttf [family] [style]
 """
 import struct
 import sys
@@ -25,8 +29,24 @@ GLYPHS = {
     2: [[(10, 10), (60, 10), (35, 70)]],
     3: [[(10, 10), (10, 70), (70, 70), (70, 10)],
         [(30, 30), (50, 30), (50, 50), (30, 50)]],  # hole, reversed winding
+    4: [[(20, 10), (50, 10), (50, 40), (20, 40)]],
+    5: [],  # space: empty outline, advance only
 }
-ADVANCES = {0: 60, 1: 65, 2: 65, 3: 85}
+ADVANCES = {0: 60, 1: 65, 2: 65, 3: 85, 4: 60, 5: 60}
+
+# sorted, non-overlapping segments; a "delta" segment maps cp to
+# gid_start + (cp - start) (contiguous gids), an "array" segment maps
+# every cp in the range to one gid through a glyphIdArray
+# (idRangeOffset) — the path real fonts use for many-to-one mappings
+CMAP_SEGMENTS = [
+    (0x20, 0x20, "delta", 5),  # space (empty glyph, advance only)
+    (0x21, 0x3A, "array", 4),  # ! # ... digits : (the picker probe chars)
+    (0x41, 0x43, "delta", 1),  # A B C
+    (0x44, 0x7A, "array", 4),  # D-z (F, K, a, z, ... as the square glyph)
+]
+
+# every codepoint the default-font probe asks for
+PROBE = "FDKaz09 :!"
 
 
 def be16(v):
@@ -37,9 +57,15 @@ def i16(v):
     return struct.pack(">h", v)
 
 
+def be32(v):
+    return struct.pack(">I", v)
+
+
 def glyf_entry(contours):
     """Encode a simple glyph: all points on-curve, i16 deltas."""
     ncont = len(contours)
+    if ncont == 0:  # e.g. the space glyph: no outline, no bbox
+        return i16(0) + i16(0) * 4
     pts = [p for c in contours for p in c]
     xs = [p[0] for p in pts]
     ys = [p[1] for p in pts]
@@ -64,8 +90,37 @@ def glyf_entry(contours):
     return out
 
 
+def build_os2(style):
+    bold = "bold" in style.lower()
+    italic = "italic" in style.lower() or "oblique" in style.lower()
+    weight = 700 if bold else 400
+    fs_sel = (0x01 if italic else 0) | (0x20 if bold else 0)
+    if not fs_sel:
+        fs_sel = 0x40  # REGULAR
+    os2 = be16(1)              # version 1
+    os2 += i16(500)            # xAvgCharWidth
+    os2 += be16(weight)        # usWeightClass
+    os2 += be16(5)             # usWidthClass (normal)
+    os2 += be16(0)             # fsType
+    os2 += b"\x00" * 20        # sub/superscript, strikeout
+    os2 += i16(0)              # sFamilyClass
+    os2 += b"\x02" + b"\x00" * 9   # panose: familyType 2 = text
+    os2 += be32(0) * 4         # ulUnicodeRange1-4
+    os2 += b"FDKT"             # achVendID
+    os2 += be16(fs_sel)        # fsSelection
+    os2 += be16(0x21)          # usFirstCharIndex
+    os2 += be16(0x7A)          # usLastCharIndex
+    os2 += i16(80)             # sTypoAscender
+    os2 += i16(-20)            # sTypoDescender
+    os2 += i16(20)             # sTypoLineGap
+    os2 += be16(80)            # usWinAscent
+    os2 += be16(20)            # usWinDescent
+    assert len(os2) == 78
+    return os2
+
+
 def build():
-    glyphs = [b"" for _ in range(4)]
+    glyphs = [b"" for _ in range(6)]
     for gid, cont in GLYPHS.items():
         glyphs[gid] = glyf_entry(cont)
     offsets = [0]
@@ -97,7 +152,7 @@ def build():
     hhea = struct.pack(
         ">IhhhHhhhhhhhhhhhH",
         0x00010000,  # version
-        80, -20, 0,  # ascender, descender, lineGap
+        80, -20, 20,  # ascender, descender, lineGap (gap is observable)
         85,          # advanceWidthMax
         10, -45, 60,  # minLSB, minRSB, xMaxExtent
         1, 0, 0,      # caret slope rise/run, caret offset
@@ -107,17 +162,53 @@ def build():
     )
     maxp = struct.pack(">IH", 0x00010000, num_glyphs)
 
-    # cmap: one format-4 subtable mapping 'A'..'C' -> gid 1..3
-    seg_count = 2
-    fmt4 = be16(4) + be16(32) + be16(0) + be16(seg_count * 2)
-    fmt4 += be16(4) + be16(1) + be16(0)  # searchRange, entrySelector, rangeShift
-    fmt4 += be16(0x0043) + be16(0xFFFF)  # endCode
-    fmt4 += be16(0)                      # reservedPad
-    fmt4 += be16(0x0041) + be16(0xFFFF)  # startCode
-    fmt4 += i16(1 - 0x41) + i16(1)       # idDelta
-    fmt4 += be16(0) + be16(0)            # idRangeOffset
-    cmap = be16(0) + be16(1) + be16(3) + be16(1) + struct.pack(">I", 4 * 2 + 4) + fmt4
-    # header: version, numTables, [platform 3, encoding 1, offset]
+    # cmap: format 4 with delta and glyphIdArray (idRangeOffset) segments
+    segs = CMAP_SEGMENTS
+    seg_count = len(segs) + 1  # + 0xFFFF sentinel segment
+    sr = 2
+    while sr * 2 <= seg_count * 2:
+        sr *= 2
+    end_codes = b"".join(be16(e) for _, e, _, _ in segs) + be16(0xFFFF)
+    start_codes = b"".join(be16(s) for s, _, _, _ in segs) + be16(0xFFFF)
+    def build(delta_values, range_values):
+        f = be16(4) + be16(0) + be16(0) + be16(seg_count * 2)
+        f += be16(sr) + be16(sr.bit_length() - 1)
+        f += be16(seg_count * 2 - sr)
+        f += end_codes + be16(0) + start_codes
+        f += delta_values + range_values
+        return f
+
+    # delta segments: gid = cp + delta; array segments: gid = array[k]
+    delta_vals = b""
+    for s, e, kind, gid in segs:
+        delta_vals += i16(gid - s) if kind == "delta" else i16(0)
+    delta_vals += be16(1)  # sentinel: 0xFFFF + 1 -> .notdef
+
+    # glyphIdArray chunks, appended after the idRangeOffset array
+    chunks = []
+    for i, (s, e, kind, gid) in enumerate(segs):
+        if kind == "array":
+            chunks.append((i, s, e, be16(gid) * (e - s + 1)))
+    fmt4 = build(delta_vals, b"")  # length probe: arrays first
+    arrays_off = 16 + 8 * seg_count  # glyphIdArray starts right after
+    range_vals = b""
+    pos = arrays_off
+    chunk_pos = {}
+    for i, s, e, data in chunks:
+        chunk_pos[i] = pos
+        pos += len(data)
+    for i, (s, e, kind, gid) in enumerate(segs):
+        if kind == "array":
+            # byte offset from &idRangeOffset[i] to this chunk
+            range_vals += be16(chunk_pos[i] - (16 + 6 * seg_count + 2 * i))
+        else:
+            range_vals += be16(0)
+    range_vals += be16(0)  # sentinel
+    fmt4 = build(delta_vals, range_vals)
+    for i, s, e, data in chunks:
+        fmt4 += data
+    fmt4 = fmt4[:2] + be16(len(fmt4)) + fmt4[4:]  # real length
+    cmap = be16(0) + be16(1) + be16(3) + be16(1) + be32(12) + fmt4
 
     # kern: format 0, one pair A|C = -15
     pair = be16(1) + be16(3) + i16(-15)
@@ -140,7 +231,10 @@ def build():
         records += be16(len(raw)) + be16(off)
     name = be16(0) + be16(count) + be16(6 + count * 12) + records + storage
 
+    os2 = build_os2(sty)
+
     tables = {
+        b"OS/2": os2,
         b"cmap": cmap,
         b"glyf": glyf,
         b"head": head,
@@ -167,7 +261,14 @@ def build():
         pad = (-len(data)) % 4
         body += data + b"\0" * pad
         offset += len(data) + pad
-    return header + directory + body
+
+    data = header + directory + body
+    # sanity: every probe codepoint must map to a real glyph
+    for ch in PROBE:
+        cp = ord(ch)
+        assert any(s <= cp <= e for s, e, _, _ in CMAP_SEGMENTS), \
+            f"probe {ch!r} unmapped"
+    return data
 
 
 def main():

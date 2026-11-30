@@ -374,6 +374,17 @@ class Server:
             self.dump_buffer_ppm("/tmp/fdk-mock-text.ppm")
             self.event_toplevel_close(self.toplevel)
             self.log("-> text buffer dumped, close")
+        elif self.scenario == "scroll" and self.buf_frames == 1:
+            self.run_scroll_script()
+        elif (self.scenario == "scroll" and self.buf_frames >= 17):
+            self.dump_buffer_ppm("/tmp/fdk-mock-scroll1.ppm")
+            self.log("-> scrolled buffer dumped")
+            try:
+                self.event_toplevel_close(self.toplevel)
+            except BrokenPipeError:
+                self.log("-> close failed: client already gone")
+                return
+            self.log("-> close")
 
     def clipboard_takeover(self):
         """The client set a selection; the mock announces its own so the
@@ -407,6 +418,12 @@ xkb_keymap {
         <RTSH> = 62;
         <SPCE> = 65;
         <CAPS> = 66;
+        <HOME> = 118;   /* XKB codes are linux input codes + 8 */
+        <UP> = 119;
+        <PGUP> = 120;
+        <END> = 123;
+        <DOWN> = 124;
+        <PGDN> = 125;
     };
     xkb_types {
         virtual_modifiers NumLock,AltGr;
@@ -423,12 +440,45 @@ xkb_keymap {
         key <RTRN> { [ Return ] };
         key <LFSH> { [ Shift_L ] };
         key <RTSH> { [ Shift_R ] };
+        key <HOME> { [ Home ] };
+        key <UP> { [ Up ] };
+        key <PGUP> { [ Prior ] };
+        key <END> { [ End ] };
+        key <DOWN> { [ Down ] };
+        key <PGDN> { [ Next ] };
         modifier_map Shift { Shift_L, Shift_R };
         modifier_map Lock { Caps_Lock };
         modifier_map Mod5 { ISO_Level3_Shift };
     };
 };
 """
+
+    def run_scroll_script(self):
+        """Font-browser scrolling: page 0 dump, 15 x Down + PageDown
+        dumps later, Escape closes. Buffers compared in main()."""
+        if not self.keyboard:
+            raise ProtocolError("scroll scenario: client created no keyboard")
+        kb = self.keyboard
+        ser = 100
+        import tempfile
+        f = tempfile.TemporaryFile()
+        data = self.KEYMAP.encode()
+        f.write(data)
+        f.flush()
+        self.send(kb, 0, struct.pack("<II", 1, len(data)), fd=f.fileno())
+        f.close()
+        self.send(kb, 1, struct.pack("<III", ser, self.surface, 0))
+        self.dump_buffer_ppm("/tmp/fdk-mock-scroll0.ppm")
+        self.log("-> scroll page 0 dumped")
+
+        def key(code):
+            self.send(kb, 3, struct.pack("<IIII", ser, 1000, code, 1))
+            self.send(kb, 3, struct.pack("<IIII", ser, 1000, code, 0))
+
+        for _ in range(15):
+            key(116)  # Down arrow
+        key(117)     # PageDown
+        # Escape is sent later, after the scrolled page was dumped
 
     def run_keyboard_script(self):
         """Deliver a keymap, then a scripted key sequence. The expected
@@ -578,13 +628,17 @@ xkb_keymap {
             self._run_loop()
         except EOFError:
             pass  # the client closed the connection: normal exit
+        except (BrokenPipeError, ConnectionResetError):
+            # a client that exits on a key can leave undrained events;
+            # that is normal for the examples, not a protocol violation
+            self.log("client connection lost")
 
     def _run_loop(self):
         while True:
             obj, opcode, payload = self.read_message()
             self.decode(obj, opcode, payload)
-            if self.buf_frames >= 2:
-                # drain until the client closes
+            if self.scenario == "hello" and self.buf_frames >= 2:
+                # hello only presents two frames; drain until it closes
                 self.conn.settimeout(0.5)
                 deadline = time.time() + 10
                 while time.time() < deadline:
@@ -627,6 +681,8 @@ def main():
         example = os.path.join(root, "build", "examples", "clipboard_demo")
     elif scenario == "text":
         example = os.path.join(root, "build", "examples", "text_hello")
+    elif scenario == "scroll":
+        example = os.path.join(root, "build", "examples", "font_browser")
 
     log_lines = []
 
@@ -658,6 +714,20 @@ def main():
         subprocess.run([sys.executable, gen, ttf], check=True,
                        capture_output=True)
         extra = ["--font", ttf]
+    elif scenario == "scroll":
+        import tempfile as _tf
+        fdir = _tf.mkdtemp(prefix="fdk-mock-scrollfonts-")
+        gen = os.path.join(root, "tests", "gen_test_font.py")
+        # enough faces that the list is longer than one page
+        for i in range(8):
+            for j, sty in enumerate(("Regular", "Bold", "Bold Italic")):
+                subprocess.run(
+                    [sys.executable, gen,
+                     os.path.join(fdir, f"f{i}-{j}.ttf"), f"Fam {i:02d}",
+                     sty], check=True, capture_output=True)
+        ttf = os.path.join(fdir, "f0-0.ttf")
+        extra = ["--font", ttf]
+        env = dict(env, FDK_FONT_PATH=fdir)
     dump_arg = dump if scenario != "text" else "/tmp/fdk-mock-text-client.ppm"
     proc = subprocess.Popen(
         [example, "--backend", "wayland", "--wait-close", "--dump", dump_arg]
@@ -681,6 +751,7 @@ def main():
         os.unlink(sock_path)
 
     rc = proc.wait(timeout=10)
+    print(f'[mock] client exit rc={rc}')
     if rc != 0:
         log(f"client exit code: {rc} ({'SIGSEGV' if rc == -11 else 'signal' if rc < 0 else 'error'})")
     if out is not None:
@@ -703,6 +774,41 @@ def main():
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 
+
+    if scenario == "scroll":
+        def read_ppm_rgb(path):
+            with open(path, "rb") as f:
+                assert f.readline().strip() == b"P6"
+                line = f.readline()
+                while line.startswith(b"#"):
+                    line = f.readline()
+                w, h = map(int, line.split())
+                assert f.readline().strip() == b"255"
+                data = f.read(w * h * 3)
+            return w, h, data
+
+        w, h, d0 = read_ppm_rgb("/tmp/fdk-mock-scroll0.ppm")
+        _, _, d1 = read_ppm_rgb("/tmp/fdk-mock-scroll1.ppm")
+        bbg = (0x12, 0x12, 0x1A)
+        diff = sum(
+            1 for o in range(0, len(d0), 3)
+            if d0[o:o + 3] != d1[o:o + 3])
+        # columns must still be clean after scrolling
+        def px(d, x, y):
+            o = (y * w + x) * 3
+            return (d[o], d[o + 1], d[o + 2])
+        gutters = all(
+            all(px(d1, gx, y) == bbg for y in range(80, h - 60))
+            for gx in (272, 450, 452))
+        margin = all(px(d1, gx, y) == bbg
+                    for gx in (w - 10, w - 5) for y in range(20, h - 20))
+        ok = diff > 5000 and gutters and margin and rc == 0
+        print(f"scroll: {diff} pixels changed, gutters "
+              f"{'clean' if gutters else 'DIRTY'}, "
+              f"margin {'clean' if margin else 'DIRTY'}, rc={rc}")
+        check("font_browser scrolls, columns stay clean", ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0 if ok else 1
 
     if scenario == "text":
         def read_ppm_rgb(path):

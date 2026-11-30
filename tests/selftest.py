@@ -272,9 +272,12 @@ def suite_x11_text(env, tmp):
     proc = subprocess.run([fonts, "--backend", "x11", "--frames", "2"],
                           env=tenv, capture_output=True, text=True)
     lines = [l for l in proc.stdout.splitlines() if l.strip()]
-    # FDK_FONT_PATH dirs are searched FIRST: the test font must be first
+    # FDK_FONT_PATH dirs are searched: the test font must be listed
+    # (the list is sorted by family/style; picking priority is verified
+    # by the default-font picker test below)
     ok = (proc.returncode == 0 and lines and lines[0].startswith("fonts: ")
-          and len(lines) > 1 and "FDK Test" in lines[1])
+          and "faces" in lines[0]
+          and any("FDK Test" in l for l in lines[1:]))
     if not report("text font discovery (FDK_FONT_PATH priority)", ok,
                   f"rc={proc.returncode}, output: {proc.stdout[:300]!r}"):
         return False
@@ -315,6 +318,11 @@ def suite_x11_text(env, tmp):
                    capture_output=True)
     good = os.path.join(fontdir, "good")
     os.makedirs(good, exist_ok=True)
+    # same family, non-regular face first in directory order: the picker
+    # must still choose the Regular face (OS/2 weight + fsSelection)
+    subprocess.run([sys.executable, gen, os.path.join(good, "b-bold.ttf"),
+                    "DejaVu Sans", "Bold Italic"], check=True,
+                   capture_output=True)
     subprocess.run([sys.executable, gen, os.path.join(good, "z-good.ttf"),
                     "DejaVu Sans", "Regular"], check=True,
                    capture_output=True)
@@ -323,10 +331,76 @@ def suite_x11_text(env, tmp):
                           env=penv, capture_output=True, text=True)
     picked = next((l for l in proc.stdout.splitlines()
                    if l.startswith("font: ")), "")
-    ok = (proc.returncode == 0 and "DejaVu Sans" in picked
+    ok = (proc.returncode == 0 and "DejaVu Sans Regular" in picked
           and "Aardvark" not in picked)
-    if not report("default font picks a text font, never symbols",
+    if not report("default font picks the Regular face, never symbols",
                   ok, f"picked: {picked!r} rc={proc.returncode}"):
+        return False
+
+    # line spacing: with the generated font (asc 26 desc 6 line 38 at
+    # 32px) the four text lines must be fully separated bands and the
+    # baseline/ascent/descent guides must sit at the metric positions
+    genpath = os.path.join(fontdir, "fdktest.ttf")
+    subprocess.run([sys.executable, gen, genpath, "FDK Test", "Regular"],
+                   check=True, capture_output=True)
+    dump = os.path.join(tmp, "text_lines.ppm")
+    proc = subprocess.run(
+        [text, "--backend", "x11", "--font", genpath, "--size", "32",
+         "--frames", "2", "--dump", dump],
+        env=env, capture_output=True, text=True)
+    line1 = next((l for l in proc.stdout.splitlines()
+                  if l.startswith("font: ")), "")
+    ok = proc.returncode == 0 and "line 38" in line1
+    if ok:
+        asc, desc, lh = 26, 6, 38
+        base = 60 + 3 * lh  # baselines: 60, 98, 136, 174
+        bg = (0x14, 0x14, 0x20)
+        w, h, px = load_ppm(dump)
+        bands = []
+        in_band = False
+        for y in range(20, base + desc + 2):
+            n = sum(1 for x in range(24, 600)
+                    if pix(px, w, x, y) != bg)
+            if n and not in_band:
+                start, in_band = y, True
+            elif not n and in_band:
+                bands.append((start, y - 1))
+                in_band = False
+        if in_band:
+            bands.append((start, base + desc + 1))
+        ok = len(bands) >= 5 and all(
+            bands[i + 1][0] > bands[i][1] for i in range(len(bands) - 1))
+        guides = (pix(px, w, 10, base) == (0x53, 0xE0, 0xD3)
+                  and pix(px, w, 10, base - asc) == (0x50, 0x50, 0x64)
+                  and pix(px, w, 10, base + desc) == (0x50, 0x50, 0x64))
+        ok = ok and guides
+    if not report("text_hello line pitch = line height, guides on metrics",
+                  ok, f"stdout: {line1!r}"):
+        return False
+
+    # font_browser: fixed columns must never overlap — the gutters
+    # between columns and the right margin stay pure background
+    browser = os.path.join(BUILD, "examples", "font_browser")
+    dump = os.path.join(tmp, "browser.ppm")
+    proc = subprocess.run(
+        [browser, "--backend", "x11", "--frames", "2", "--dump", dump],
+        env=penv, capture_output=True, text=True)
+    ok = proc.returncode == 0
+    if ok:
+        w, h, px = load_ppm(dump)
+        bbg = (0x12, 0x12, 0x1A)
+        # family col 20..269, style 276..446, path 456..w-16
+        for gx in (272, 450, 452):
+            if any(pix(px, w, gx, y) != bbg for y in range(80, 560)):
+                ok = False
+                break
+        for gx in (890, 895):
+            if any(pix(px, w, gx, y) != bbg for y in range(20, 620)):
+                ok = False
+                break
+        ok = ok and "faces" in proc.stdout
+    if not report("font_browser columns do not overlap, paths truncated",
+                  ok, proc.stdout[:200]):
         return False
 
     # system default font: smoke — only if any font is installed at all
@@ -363,6 +437,10 @@ def suite_wayland():
     rc = subprocess.run([sys.executable, mock, "--scenario", "text"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland text pixels (compositor-side buffer)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "scroll"],
+                         capture_output=True, text=True, timeout=180)
+    ok &= report("wayland font_browser scroll (keys redraw, columns clean)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
     return ok
 

@@ -20,6 +20,8 @@ int main(int argc, char **argv)
     fdk_example_args args;
     if (!fdk_example_parse(&args, argc, argv))
         return 1;
+    if (args.font_size <= 0)
+        args.font_size = 32;
     if (fdk_init(args.platform) != 0) {
         fprintf(stderr, "fdk: %s\n", fdk_last_error());
         return 1;
