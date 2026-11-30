@@ -705,20 +705,37 @@ def main():
 
 
     if scenario == "text":
-        from PIL import Image
-        im = Image.open("/tmp/fdk-mock-text.ppm").convert("RGB")
+        def read_ppm_rgb(path):
+            with open(path, "rb") as f:
+                assert f.readline().strip() == b"P6"
+                line = f.readline()
+                while line.startswith(b"#"):
+                    line = f.readline()
+                w, h = map(int, line.split())
+                assert f.readline().strip() == b"255"
+                data = f.read(w * h * 3)
+            return w, h, data
+
+        w, h, data = read_ppm_rgb("/tmp/fdk-mock-text.ppm")
+
+        def px(x, y):
+            o = (y * w + x) * 3
+            return (data[o], data[o + 1], data[o + 2])
+
         BG = (0x14, 0x14, 0x20)
         ACCENT = (0x53, 0xE0, 0xD3)
         FG = (0xE8, 0xE8, 0xF0)
         checks = [
-            ("Wayland A ink", 46, 270, ACCENT), ("Wayland left of A", 25, 270, BG),
-            ("Wayland B triangle", 116, 285, ACCENT), ("Wayland C hole", 186, 280, BG),
+            ("Wayland A ink", 46, 270, ACCENT),
+            ("Wayland left of A", 25, 270, BG),
+            ("Wayland B triangle", 116, 285, ACCENT),
+            ("Wayland C hole", 186, 280, BG),
             ("Wayland kerned C ring", 86, 390, FG),
             ("Wayland kerned C hole", 106, 390, BG),
         ]
         ok = True
         for name, x, y, want in checks:
-            got = im.getpixel((x, y))
+            got = px(x, y)
             if got != want:
                 log(f"pixel check FAIL {name}: want {want} got {got}")
                 ok = False
