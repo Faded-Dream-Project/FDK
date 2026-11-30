@@ -67,8 +67,12 @@ int main(int argc, char **argv)
         fdk_shutdown();
         return 1;
     }
-    printf("default font family: %s\n",
-           args.font ? args.font : "(from --font)");
+    if (font) {
+        fdk_font_info info;
+        fdk_font_get_info(font, &info);
+        printf("default font: %s %s (%s)\n", info.family, info.style,
+               info.path);
+    }
 
     fdk_window_desc desc = {
         .width = 900,

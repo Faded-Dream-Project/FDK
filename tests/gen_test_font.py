@@ -126,7 +126,9 @@ def build():
     kern = be16(0) + be16(1) + sub
 
     # name: Mac records for family/subfamily
-    strings = [(1, "FDK Test"), (2, "Regular")]
+    fam = sys.argv[2] if len(sys.argv) > 2 else "FDK Test"
+    sty = sys.argv[3] if len(sys.argv) > 3 else "Regular"
+    strings = [(1, fam), (2, sty)]
     count = len(strings)
     storage = b""
     records = b""

@@ -776,6 +776,9 @@ typedef struct {
 
 struct fdk_font {
     uint8_t *data;
+    char family[96];
+    char style[32];
+    char path[512];
     ttf_t ttf;
     double px;
     double scale;
@@ -1048,9 +1051,11 @@ static void font_names(const uint8_t *data, size_t size, char *family,
          * typographic IDs 16/17 win over 1/2 */
         int pref = 0;
         if (platform == 3 && enc == 1 && lang == 0x0409u)
-            pref = 3;
+            pref = 5; /* Windows Unicode, English: best */
+        else if (platform == 3 && enc == 1)
+            pref = 3; /* Windows Unicode, any language */
         else if (platform == 1 && enc == 0)
-            pref = 2;
+            pref = 2; /* Mac Roman */
         if (!pref)
             continue;
         if (name_id >= 16)
@@ -1201,9 +1206,11 @@ int fdk_font_enumerate(fdk_font_info *out, int max_out)
             memset(info, 0, sizeof(*info));
             FILE *fp = fopen(f.paths[i], "rb");
             if (fp) {
-                uint8_t *buf = malloc(65536);
+                /* the name table can live far into the file (DejaVu's is
+                 * at ~680KB), so read the whole thing, not a prefix */
+                uint8_t *buf = malloc(32u * 1024u * 1024u);
                 if (buf) {
-                    size_t n = fread(buf, 1, 65536, fp);
+                    size_t n = fread(buf, 1, 32u * 1024u * 1024u, fp);
                     font_names(buf, n, family, sizeof(family), style,
                                sizeof(style));
                     free(buf);
@@ -1284,6 +1291,14 @@ fdk_font *fdk_font_load(const char *path, int face_index, int pixel_height)
         return NULL;
     }
     f->data = data;
+    {
+        char family[96] = "", style[32] = "";
+        font_names(data, (size_t)size, family, sizeof(family), style,
+                   sizeof(style));
+        snprintf(f->family, sizeof(f->family), "%s", family);
+        snprintf(f->style, sizeof(f->style), "%s", style);
+    }
+    snprintf(f->path, sizeof(f->path), "%s", path);
     for (int i = 0; i < FDK_FONT_CACHE; i++)
         f->cache[i].gid = 0xFFFF;
     if (font_apply_size(f, pixel_height) != 0) {
@@ -1293,11 +1308,102 @@ fdk_font *fdk_font_load(const char *path, int face_index, int pixel_height)
     return f;
 }
 
+/* Families that render symbols, not prose. Picked blindly by directory
+ * order they once turned every letter into random glyphs. */
+static const char *fdk_non_text_families[] = {
+    "Emoji", "Symbol", "Dingbat", "Wingding", "Icon", "Ornament", "Music",
+    "Chess", "Braille", "Sign", "Webding", "Ancient", "Aegean", NULL,
+};
+
+/* PANOSE family type from OS/2 (offset 32): 2 = text, 3-5 = pictorial,
+ * 0/1 = unspecified. Returns true when the font is not a text font. */
+static bool font_is_pictorial(const char *path)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return true; /* cannot check: do not pick it */
+    uint8_t hdr[512];
+    size_t n = fread(hdr, 1, sizeof(hdr), fp);
+    fclose(fp);
+    if (n < 12)
+        return true;
+    uint16_t num = (uint16_t)((hdr[4] << 8) | hdr[5]);
+    if ((size_t)num * 16 > n - 12)
+        return true;
+    for (uint16_t i = 0; i < num; i++) {
+        const uint8_t *e = hdr + 12 + (size_t)i * 16;
+        if (memcmp(e, "OS/2", 4) == 0) {
+            uint32_t off = (uint32_t)e[8] << 24 | (uint32_t)e[9] << 16 |
+                           (uint32_t)e[10] << 8 | e[11];
+            /* panose sits at OS/2+32; the table is often past 512 bytes,
+             * so read it with a second seek */
+            FILE *f2 = fopen(path, "rb");
+            if (!f2)
+                return true;
+            uint8_t panose[10];
+            if (fseek(f2, (long)(off + 32), SEEK_SET) != 0 ||
+                fread(panose, 1, 10, f2) != 10) {
+                fclose(f2);
+                return false; /* no usable panose: do not reject */
+            }
+            fclose(f2);
+            return panose[0] >= 3 && panose[0] <= 5;
+        }
+    }
+    return false; /* no OS/2: rely on the family name only */
+}
+
+static bool font_is_text_font(const fdk_font_info *info)
+{
+    for (int i = 0; fdk_non_text_families[i]; i++)
+        if (strstr(info->family, fdk_non_text_families[i]) ||
+            strstr(info->style, fdk_non_text_families[i]))
+            return false;
+    if (font_is_pictorial(info->path))
+        return false;
+    return true;
+}
+
+/* the default font must actually render basic latin text */
+static bool font_renders_latin(const fdk_font *f)
+{
+    static const char probe[] = "FDKaz09 :!";
+    for (const char *c = probe; *c; c++) {
+        uint32_t gid = cmap_lookup(&f->ttf, (uint8_t)*c);
+        if (gid == 0)
+            return false;
+    }
+    return scaled_advance(f, cmap_lookup(&f->ttf, 'F')) > 0;
+}
+
+/* A candidate must be a text font (never a symbols/pictorial family)
+ * and must actually render basic latin. Loads are attempted, so broken
+ * files are skipped, not fatal. */
+static fdk_font *try_text_font(const fdk_font_info *info, int pixel_height)
+{
+    if (!font_is_text_font(info))
+        return NULL;
+    fdk_font *f = fdk_font_load(info->path, 0, pixel_height);
+    if (!f)
+        return NULL;
+    if (!font_renders_latin(f)) {
+        fdk_font_destroy(f);
+        return NULL;
+    }
+    return f;
+}
+
 fdk_font *fdk_font_load_default(int pixel_height)
 {
+    /* well-known text families, sans first, then mono, then serif */
     static const char *preferred[] = {
         "DejaVu Sans", "Liberation Sans", "Noto Sans", "FreeSans",
-        "Ubuntu", "Cantarell", "Roboto", "Arial", NULL,
+        "Ubuntu", "Cantarell", "Roboto", "Arial", "Noto Sans Display",
+        "Open Sans", "Source Sans", "Segoe UI",
+        "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono",
+        "Noto Serif", "DejaVu Serif", "Liberation Serif", "FreeSerif",
+        "Noto Serif Display", "Source Serif", "Times New Roman",
+        NULL,
     };
     fdk_font_info infos[256];
     int n = fdk_font_enumerate(infos, 256);
@@ -1309,40 +1415,35 @@ fdk_font *fdk_font_load_default(int pixel_height)
     if (n > 256)
         n = 256;
 
-    /* a font is only a candidate if it actually loads — bitmap-only and
-     * broken files are skipped, not fatal */
-    bool skip[256] = { false };
-    for (int i = 0; i < n; i++) {
-        if (strstr(infos[i].family, "Emoji") ||
-            strstr(infos[i].family, "Symbols") ||
-            strstr(infos[i].family, "Icons"))
-            skip[i] = true;
-    }
-
     for (int p = 0; preferred[p]; p++) {
         for (int i = 0; i < n; i++) {
-            if (skip[i] || strcasecmp(infos[i].family, preferred[p]) != 0)
+            if (strcasecmp(infos[i].family, preferred[p]) != 0)
                 continue;
-            fdk_font *f = fdk_font_load(infos[i].path, 0, pixel_height);
+            fdk_font *f = try_text_font(&infos[i], pixel_height);
             if (f)
                 return f;
         }
     }
-    for (int i = 0; i < n; i++) { /* any family with "Sans" in the name */
-        if (skip[i] || !strstr(infos[i].family, "Sans"))
-            continue;
-        fdk_font *f = fdk_font_load(infos[i].path, 0, pixel_height);
-        if (f)
-            return f;
+    /* families that say they are text fonts; prefer Regular style */
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < n; i++) {
+            const char *hay = infos[i].family;
+            if (!strstr(hay, "Sans") && !strstr(hay, "Serif") &&
+                !strstr(hay, "Mono"))
+                continue;
+            if (pass == 0 && strcmp(infos[i].style, "Regular") != 0)
+                continue;
+            fdk_font *f = try_text_font(&infos[i], pixel_height);
+            if (f)
+                return f;
+        }
     }
-    for (int i = 0; i < n; i++) {
-        if (skip[i])
-            continue;
-        fdk_font *f = fdk_font_load(infos[i].path, 0, pixel_height);
-        if (f)
-            return f;
-    }
-    fdk__set_error("font: no loadable font found on this system");
+    /* Nothing text-like on the system: refuse with a clear message
+     * instead of silently rendering garbage from an arbitrary font
+     * (directory order once picked a symbols font and every letter
+     * came out as random glyphs). */
+    fdk__set_error("font: no text font found on this system — install "
+                   "DejaVu, Liberation or Noto, or set FDK_FONT_PATH");
     return NULL;
 }
 
@@ -1375,6 +1476,18 @@ int fdk_font_descent(const fdk_font *font)
 int fdk_font_line_height(const fdk_font *font)
 {
     return font ? font->lineh : 0;
+}
+
+void fdk_font_get_info(const fdk_font *font, fdk_font_info *out)
+{
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    if (!font)
+        return;
+    snprintf(out->path, sizeof(out->path), "%s", font->path);
+    snprintf(out->family, sizeof(out->family), "%s", font->family);
+    snprintf(out->style, sizeof(out->style), "%s", font->style);
 }
 
 

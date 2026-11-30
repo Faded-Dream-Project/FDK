@@ -369,6 +369,11 @@ class Server:
         elif self.scenario == "clipboard" and self.buf_frames == 1:
             self.event_toplevel_close(self.toplevel)
             self.log("-> close")
+        elif self.scenario == "text" and self.buf_frames == 1:
+            # dump what the compositor actually sees: the attached buffer
+            self.dump_buffer_ppm("/tmp/fdk-mock-text.ppm")
+            self.event_toplevel_close(self.toplevel)
+            self.log("-> text buffer dumped, close")
 
     def clipboard_takeover(self):
         """The client set a selection; the mock announces its own so the
@@ -477,6 +482,21 @@ xkb_keymap {
         self.event_toplevel_close(self.toplevel)
         self.log("-> keys scripted, close")
 
+    def dump_buffer_ppm(self, path):
+        bid = self.current_buffer
+        pool_id, offset, w, h, stride = self.buffers[bid]
+        mem, fd, _ = self.pools[pool_id]
+        with open(path, "wb") as f:
+            f.write(f"P6\n{w} {h}\n255\n".encode())
+            for y in range(h):
+                row = bytearray()
+                for x in range(w):
+                    o = offset + y * stride + x * 4
+                    argb = mem[o:o + 4]
+                    row += bytes((argb[2], argb[1], argb[0]))
+                f.write(row)
+        self.log(f"buffer dumped to {path} ({w}x{h})")
+
     def verify_frame(self, bid):
         pool_id, offset, w, h, stride = self.buffers[bid]
         mem, fd, _ = self.pools[pool_id]
@@ -554,6 +574,12 @@ xkb_keymap {
         return self.pending_fds.pop(0) if self.pending_fds else None
 
     def run(self):
+        try:
+            self._run_loop()
+        except EOFError:
+            pass  # the client closed the connection: normal exit
+
+    def _run_loop(self):
         while True:
             obj, opcode, payload = self.read_message()
             self.decode(obj, opcode, payload)
@@ -599,6 +625,8 @@ def main():
             root, "build", "examples", "keymap_probe")
     elif scenario == "clipboard":
         example = os.path.join(root, "build", "examples", "clipboard_demo")
+    elif scenario == "text":
+        example = os.path.join(root, "build", "examples", "text_hello")
 
     log_lines = []
 
@@ -621,8 +649,19 @@ def main():
     env.pop("DISPLAY", None)
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
     out = subprocess.PIPE if scenario in ("keys", "clipboard") else None
+    extra = []
+    if scenario == "text":
+        import tempfile as _tf
+        fdir = _tf.mkdtemp(prefix="fdk-mock-fonts-")
+        gen = os.path.join(root, "tests", "gen_test_font.py")
+        ttf = os.path.join(fdir, "fdktest.ttf")
+        subprocess.run([sys.executable, gen, ttf], check=True,
+                       capture_output=True)
+        extra = ["--font", ttf]
+    dump_arg = dump if scenario != "text" else "/tmp/fdk-mock-text-client.ppm"
     proc = subprocess.Popen(
-        [example, "--backend", "wayland", "--wait-close", "--dump", dump],
+        [example, "--backend", "wayland", "--wait-close", "--dump", dump_arg]
+        + extra,
         env=env, cwd=root, stdout=out, text=out is not None)
 
     srv.settimeout(30.0)
@@ -664,6 +703,29 @@ def main():
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 
+
+    if scenario == "text":
+        from PIL import Image
+        im = Image.open("/tmp/fdk-mock-text.ppm").convert("RGB")
+        BG = (0x14, 0x14, 0x20)
+        ACCENT = (0x53, 0xE0, 0xD3)
+        FG = (0xE8, 0xE8, 0xF0)
+        checks = [
+            ("Wayland A ink", 46, 270, ACCENT), ("Wayland left of A", 25, 270, BG),
+            ("Wayland B triangle", 116, 285, ACCENT), ("Wayland C hole", 186, 280, BG),
+            ("Wayland kerned C ring", 86, 390, FG),
+            ("Wayland kerned C hole", 106, 390, BG),
+        ]
+        ok = True
+        for name, x, y, want in checks:
+            got = im.getpixel((x, y))
+            if got != want:
+                log(f"pixel check FAIL {name}: want {want} got {got}")
+                ok = False
+        check("wayland text pixels (glyphs, kerning, hole)", ok)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
 
     if scenario == "keys":
         got = []

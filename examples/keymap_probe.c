@@ -75,6 +75,14 @@ int main(int argc, char **argv)
         }
     }
 
+    if (args.dump &&
+        fdk_canvas_write_ppm(fdk_window_canvas(win), args.dump) != 0) {
+        fprintf(stderr, "fdk: %s\n", fdk_last_error());
+            if (font)
+            fdk_font_destroy(font);
+        fdk_shutdown();
+        return 1;
+    }
     fdk_window_destroy(win);
     if (font)
         fdk_font_destroy(font);

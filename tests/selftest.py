@@ -306,6 +306,29 @@ def suite_x11_text(env, tmp):
     if not check_pixels("text_hello glyph pixels", dump, checks):
         return False
 
+    # default-font picker: a symbols-named font placed FIRST must never
+    # be picked; the well-known family must win even from a later slot
+    trap = os.path.join(fontdir, "trap")
+    os.makedirs(trap, exist_ok=True)
+    subprocess.run([sys.executable, gen, os.path.join(trap, "a-trap.ttf"),
+                    "Aardvark Symbols", "Regular"], check=True,
+                   capture_output=True)
+    good = os.path.join(fontdir, "good")
+    os.makedirs(good, exist_ok=True)
+    subprocess.run([sys.executable, gen, os.path.join(good, "z-good.ttf"),
+                    "DejaVu Sans", "Regular"], check=True,
+                   capture_output=True)
+    penv = dict(env, FDK_FONT_PATH=fontdir)
+    proc = subprocess.run([text, "--backend", "x11", "--frames", "2"],
+                          env=penv, capture_output=True, text=True)
+    picked = next((l for l in proc.stdout.splitlines()
+                   if l.startswith("font: ")), "")
+    ok = (proc.returncode == 0 and "DejaVu Sans" in picked
+          and "Aardvark" not in picked)
+    if not report("default font picks a text font, never symbols",
+                  ok, f"picked: {picked!r} rc={proc.returncode}"):
+        return False
+
     # system default font: smoke — only if any font is installed at all
     probe = subprocess.run([fonts, "--backend", "x11", "--frames", "2"],
                            env=env, capture_output=True, text=True)
@@ -336,6 +359,10 @@ def suite_wayland():
     rc = subprocess.run([sys.executable, mock, "--scenario", "keys"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland keyboard conformance (keymap, shift/caps/level3)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "text"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland text pixels (compositor-side buffer)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
     return ok
 
