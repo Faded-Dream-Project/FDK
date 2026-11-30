@@ -11,6 +11,27 @@
 static fdk_event queue[FDK_EVENT_QUEUE];
 static unsigned head, count;
 
+/* the platform input-method hook: no-op default (X11 keeps XIM on per
+ * window; the built-in compose engine also needs no enabling);
+ * platform_wayland overrides this weak definition */
+__attribute__((weak)) void fdk__ime_notify(fdk_window *win, bool enable)
+{
+    (void)win;
+    (void)enable;
+}
+
+void fdk_ime_enable(fdk_window *win)
+{
+    if (win)
+        fdk__ime_notify(win, true);
+}
+
+void fdk_ime_disable(fdk_window *win)
+{
+    if (win)
+        fdk__ime_notify(win, false);
+}
+
 void fdk__push_event(const fdk_event *ev)
 {
     if (!ev)

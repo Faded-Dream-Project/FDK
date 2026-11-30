@@ -197,7 +197,8 @@ static const struct wl_interface wl_registry_interface,
     wl_shm_pool_interface, wl_seat_interface, wl_pointer_interface,
     wl_keyboard_interface, wl_touch_interface, wl_output_interface,
     xdg_wm_base_interface, xdg_positioner_interface, xdg_surface_interface,
-    xdg_toplevel_interface;
+    xdg_toplevel_interface, zwp_text_input_manager_v3_interface,
+    zwp_text_input_v3_interface;
 
 /* Note: wl_display needs no interface definition here — the display proxy
  * is created inside wl_display_connect and carries libwayland's own one;
@@ -225,6 +226,45 @@ static const struct wl_message callback_events[] = {
 static const struct wl_interface wl_callback_interface = {
     "wl_callback", 1, 0, NULL, 1, callback_events,
 };
+
+/* zwp_text_input_manager_v3 / zwp_text_input_v3 (IME, Phase 4):
+ * wire layout exactly as the official text-input-unstable-v3.xml —
+ * requests destroy(0) enable(1) disable(2) set_surrounding_text(3)
+ * set_text_change_cause(4) set_content_type(5) set_cursor_rectangle(6)
+ * commit(7); events enter(0) leave(1) preedit_string(2) commit_string(3)
+ * delete_surrounding_text(4) done(5) */
+static const struct wl_interface *t_manager_get_text_input[] = {
+    &zwp_text_input_v3_interface, &wl_seat_interface,
+};
+static const struct wl_message ti_manager_requests[] = {
+    { "destroy", "", NULL },
+    { "get_text_input", "no", t_manager_get_text_input },
+};
+static const struct wl_interface zwp_text_input_manager_v3_interface = {
+    "zwp_text_input_manager_v3", 1, 2, ti_manager_requests, 0, NULL,
+};
+static const struct wl_message ti_requests[] = {
+    { "destroy", "", NULL },
+    { "enable", "", NULL },
+    { "disable", "", NULL },
+    { "set_surrounding_text", "sii", NULL },
+    { "set_text_change_cause", "u", NULL },
+    { "set_content_type", "uu", NULL },
+    { "set_cursor_rectangle", "iiii", NULL },
+    { "commit", "", NULL },
+};
+static const struct wl_message ti_events[] = {
+    { "enter", "o", NULL },
+    { "leave", "o", NULL },
+    { "preedit_string", "sii", NULL },
+    { "commit_string", "s", NULL },
+    { "delete_surrounding_text", "uu", NULL },
+    { "done", "u", NULL },
+};
+static const struct wl_interface zwp_text_input_v3_interface = {
+    "zwp_text_input_v3", 1, 8, ti_requests, 6, ti_events,
+};
+
 
 /* wl_buffer */
 static const struct wl_message buffer_requests[] = {
@@ -606,6 +646,10 @@ static struct {
     struct wl_output *output;   /* first output: the scale source */
     int output_scale;          /* max wl_output.scale seen (>= 1) */
     struct wl_data_device_manager *ddm;
+    struct zwp_text_input_manager_v3 *ti_manager; /* input methods */
+    struct zwp_text_input_v3 *text_input;
+    bool ime_enabled;
+    fdk_window *ime_win; /* the window that enabled text input */
     struct wl_data_device *data_device;
     struct wl_data_source *clip_source; /* our offered text or NULL */
     char *clip_text;                   /* owned copy of our offered text */
@@ -1375,6 +1419,13 @@ static void registry_global(void *data, struct wl_registry *proxy,
             wl_proxy_add_listener((struct wl_proxy *)wl.output,
                                   (void (**)(void))&wl_output_listener_impl,
                                   NULL);
+    } else if (strcmp(interface, "zwp_text_input_manager_v3") == 0
+               && !wl.ti_manager) {
+        wl.ti_manager = (struct zwp_text_input_manager_v3 *)
+            wl_proxy_marshal_constructor(
+                (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+                &zwp_text_input_manager_v3_interface, name,
+                "zwp_text_input_manager_v3", 1u, NULL);
     } else if (strcmp(interface, "wl_seat") == 0 && !wl.seat) {
         wl.seat = (struct wl_seat *)wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
@@ -1383,6 +1434,94 @@ static void registry_global(void *data, struct wl_registry *proxy,
         if (wl.seat)
             wl_proxy_add_listener((struct wl_proxy *)wl.seat,
                                   (void (**)(void))&seat_listener_impl, NULL);
+    }
+}
+
+/* ---------------------------------------------------------- text input --- */
+
+static void ti_preedit_string(void *data, struct zwp_text_input_v3 *proxy,
+                              const char *text, int32_t cb, int32_t ce)
+{
+    (void)data;
+    (void)proxy;
+    (void)cb;
+    (void)ce;
+    fdk_event e = { .type = FDK_EVENT_IME, .window = wl.ime_win };
+    e.as.ime.kind = FDK_IME_PREEDIT;
+    snprintf(e.as.ime.utf8, sizeof e.as.ime.utf8, "%s", text ? text : "");
+    fdk__push_event(&e);
+}
+
+static void ti_commit_string(void *data, struct zwp_text_input_v3 *proxy,
+                             const char *text)
+{
+    (void)data;
+    (void)proxy;
+    fdk_event e = { .type = FDK_EVENT_IME, .window = wl.ime_win };
+    e.as.ime.kind = FDK_IME_COMMIT;
+    snprintf(e.as.ime.utf8, sizeof e.as.ime.utf8, "%s", text ? text : "");
+    fdk__push_event(&e);
+}
+
+static void ti_ignore(void *data, struct zwp_text_input_v3 *proxy)
+{
+    (void)data;
+    (void)proxy;
+}
+
+static void ti_ignore_uu(void *data, struct zwp_text_input_v3 *proxy,
+                         uint32_t a, uint32_t b)
+{
+    (void)data;
+    (void)proxy;
+    (void)a;
+    (void)b;
+}
+
+static const struct zwp_text_input_v3_listener {
+    void (*enter)(void *, struct zwp_text_input_v3 *);
+    void (*leave)(void *, struct zwp_text_input_v3 *);
+    void (*preedit_string)(void *, struct zwp_text_input_v3 *, const char *,
+                           int32_t, int32_t);
+    void (*commit_string)(void *, struct zwp_text_input_v3 *, const char *);
+    void (*delete_surrounding_text)(void *, struct zwp_text_input_v3 *,
+                                    uint32_t, uint32_t);
+    void (*done)(void *, struct zwp_text_input_v3 *);
+} ti_listener_impl = { ti_ignore,   ti_ignore,  ti_preedit_string,
+                       ti_commit_string, ti_ignore_uu, ti_ignore };
+
+/* the platform hook behind fdk_ime_enable/disable: turns the
+ * zwp_text_input_v3 machinery on for the window's focused entry */
+void fdk__ime_notify(fdk_window *win, bool enable)
+{
+    if (!wl.ti_manager || !wl.seat || !win)
+        return;
+    if (!wl.text_input) {
+        wl.text_input = (struct zwp_text_input_v3 *)
+            wl_proxy_marshal_constructor((struct wl_proxy *)wl.ti_manager,
+                                         1 /* get_text_input */,
+                                         &zwp_text_input_v3_interface, NULL,
+                                         wl.seat);
+        if (wl.text_input)
+            wl_proxy_add_listener((struct wl_proxy *)wl.text_input,
+                                  (void (**)(void))&ti_listener_impl, NULL);
+    }
+    if (!wl.text_input || wl.ime_enabled == enable)
+        return;
+    wl.ime_win = win;
+    /* v3 is stateful: requests batch until commit */
+    if (enable) {
+        wl_proxy_marshal((struct wl_proxy *)wl.text_input,
+                         1 /* enable */);
+        wl_proxy_marshal((struct wl_proxy *)wl.text_input,
+                         3 /* set_surrounding_text */, "", 0, 0);
+        wl_proxy_marshal((struct wl_proxy *)wl.text_input, 7 /* commit */);
+        wl.ime_enabled = true;
+    } else {
+        wl_proxy_marshal((struct wl_proxy *)wl.text_input,
+                         2 /* disable */);
+        wl_proxy_marshal((struct wl_proxy *)wl.text_input, 7 /* commit */);
+        wl.ime_enabled = false;
     }
 }
 

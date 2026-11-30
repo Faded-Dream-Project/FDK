@@ -166,6 +166,7 @@ typedef enum {
     FDK_EVENT_POINTER_BUTTON,
     FDK_EVENT_KEY,
     FDK_EVENT_POINTER_WHEEL,
+    FDK_EVENT_IME,           /* input method: preedit or committed text */
 } fdk_event_type;
 
 /* Normalized pointer buttons (X11 buttons and Wayland evdev codes map here). */
@@ -208,6 +209,11 @@ typedef enum {
     FDK_KEY_F12,
 } fdk_key;
 
+/* IME event kinds: the preedit text updates (empty string = the
+ * preedit ended) and the final commit that replaces it. */
+#define FDK_IME_PREEDIT 1
+#define FDK_IME_COMMIT 2
+
 typedef struct {
     fdk_event_type type;
     fdk_window *window; /* the window this event belongs to */
@@ -219,6 +225,8 @@ typedef struct {
                  uint32_t sym;       /* fdk_key value, FDK_KEY_NONE when printable */
                  bool down; } key;
         struct { int dx, dy; } wheel; /* notches; dy > 0 = wheel up */
+        struct { uint8_t kind; /* FDK_IME_PREEDIT / FDK_IME_COMMIT */
+                 char utf8[64]; } ime; /* NUL-terminated */
     } as;
 } fdk_event;
 
@@ -451,6 +459,18 @@ void fdk_widget_rect(const fdk_widget *w, int *x, int *y, int *width,
 fdk_widget *fdk_widget_parent(fdk_widget *w);
 void fdk_widget_set_text(fdk_widget *w, const char *utf8);
 const char *fdk_widget_text(fdk_widget *w);
+
+/* Focus a widget (keyboard focus; entries open their input method —
+ * on Wayland this enables the text-input protocol, on X11 the XIM
+ * input context was already created per window). */
+void fdk_widget_focus(fdk_widget *w);
+
+/* Ask the platform for an input method on this window (Wayland:
+ * zwp_text_input_v3 enable + commit; X11: no-op, XIM is always on).
+ * FDK calls this itself when an entry gains focus; apps with custom
+ * text surfaces call it around their focus changes. */
+void fdk_ime_enable(fdk_window *win);
+void fdk_ime_disable(fdk_window *win);
 void fdk_widget_set_checked(fdk_widget *w, bool checked);
 bool fdk_widget_checked(const fdk_widget *w);
 void fdk_widget_set_enabled(fdk_widget *w, bool enabled);

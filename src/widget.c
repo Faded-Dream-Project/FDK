@@ -33,6 +33,7 @@ struct fdk_widget {
     bool visible, enabled, dirty, hover, pressed, checked;
     char text[TEXT_MAX];
     int caret;            /* entry: byte offset into text */
+    char preedit[64];     /* entry: the IME preedit at the caret */
 
     fdk_direction dir;
     fdk_align align;
@@ -688,11 +689,23 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         fdk_canvas_draw_text(cv, font, w->x + t->pad,
                              w->y + t->pad + fdk_font_ascent(font),
                              w->text, -1, fg);
-        /* caret: 1px line at the insertion point, focused only */
+        /* caret: 1px line at the insertion point, focused only; the
+         * IME preedit renders right after it, underlined */
         if (wstate(w->win)->focus == w) {
             int cw = fdk_text_width(font, w->text, w->caret);
             fdk_canvas_fill_rect(cv, w->x + t->pad + cw, w->y + 4, 1,
                                  w->h - 8, t->accent);
+            if (w->preedit[0]) {
+                int pw = fdk_text_width(font, w->preedit, -1);
+                fdk_canvas_draw_rect(cv, w->x + t->pad + cw + 1,
+                                      w->y + t->pad
+                                          + fdk_font_ascent(font) + 1,
+                                      pw, 2, t->accent);
+                fdk_canvas_draw_text(cv, font,
+                                     w->x + t->pad + cw + 1,
+                                     w->y + t->pad + fdk_font_ascent(font),
+                                     w->preedit, -1, t->accent);
+            }
         }
         /* the border strokes last, over any text that touches the edge */
         fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, b);
@@ -993,6 +1006,24 @@ void fdk_widget_set_text(fdk_widget *w, const char *utf8)
     layout_root(w->win); /* text changed the content size */
 }
 
+void fdk_widget_focus(fdk_widget *w)
+{
+    if (!w || !w->win)
+        return;
+    widget_win *ws = wstate(w->win);
+    if (!ws)
+        return;
+    if (ws->focus == w)
+        return;
+    if (ws->focus && ws->focus->type == FDK_W_ENTRY)
+        fdk_ime_disable(w->win);
+    ws->focus = w;
+    if (w->type == FDK_W_ENTRY)
+        fdk_ime_enable(w->win);
+    mark_dirty(w);
+    layout_root(w->win);
+}
+
 const char *fdk_widget_text(fdk_widget *w)
 {
     return w ? w->text : "";
@@ -1273,6 +1304,23 @@ static int list_row_at(fdk_widget *w, int y)
     return (row >= 0 && row < w->n_items) ? row : -1;
 }
 
+/* insert a NUL-terminated UTF-8 string at the entry caret (the IME
+ * commit path; the keyboard path inserts single code points above) */
+static void entry_insert_utf8(fdk_widget *e, const char *utf8)
+{
+    int len = (int)strlen(e->text);
+    int add = (int)strlen(utf8);
+    if (len + add + 1 >= TEXT_MAX) {
+        add = TEXT_MAX - 1 - len;
+        if (add <= 0)
+            return;
+    }
+    memmove(e->text + e->caret + add, e->text + e->caret,
+            (size_t)(len - e->caret) + 1);
+    memcpy(e->text + e->caret, utf8, (size_t)add);
+    e->caret += add;
+}
+
 bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
 {
     widget_win *ws = wstate(win);
@@ -1386,7 +1434,12 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             return true;
         }
         if (hit->type == FDK_W_ENTRY || hit->type == FDK_W_TEXTVIEW) {
+            if (ws->focus && ws->focus != hit
+                && ws->focus->type == FDK_W_ENTRY)
+                fdk_ime_disable(win); /* an entry lost focus */
             ws->focus = hit; /* click to focus */
+            if (hit->type == FDK_W_ENTRY)
+                fdk_ime_enable(win);
             mark_dirty(hit);
             return true;
         }
@@ -1417,6 +1470,23 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             return true;
         }
         return false;
+    }
+    case FDK_EVENT_IME: {
+        /* the input method delivered text: the focused entry shows
+         * the preedit at its caret, and commits replace it */
+        fdk_widget *e = ws->focus;
+        if (!e || e->type != FDK_W_ENTRY)
+            return false; /* nothing to edit: the app still sees the event */
+        const char *utf8 = ev->as.ime.utf8;
+        if (ev->as.ime.kind == FDK_IME_PREEDIT) {
+            snprintf(e->preedit, sizeof e->preedit, "%s", utf8);
+        } else if (ev->as.ime.kind == FDK_IME_COMMIT) {
+            e->preedit[0] = '\0';
+            entry_insert_utf8(e, utf8);
+        }
+        mark_dirty(e);
+        layout_root(win);
+        return false; /* apps observe FDK_EVENT_IME too */
     }
     case FDK_EVENT_KEY: {
         if (!ev->as.key.down || !ws->focus)
