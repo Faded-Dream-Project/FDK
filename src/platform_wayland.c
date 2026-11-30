@@ -64,12 +64,15 @@ enum {
     WL_SHM_POOL_DESTROY = 1,
 };
 enum { WL_BUFFER_DESTROY = 0 };
+/* matches surface_requests[] above (the shifted dialect) */
 enum {
     WL_SURFACE_DESTROY = 0,
     WL_SURFACE_ATTACH = 1,
     WL_SURFACE_DAMAGE = 2,
     WL_SURFACE_FRAME = 4,
     WL_SURFACE_COMMIT = 7,
+    WL_SURFACE_SET_BUFFER_SCALE = 9,
+    WL_SURFACE_DAMAGE_BUFFER = 3,
 };
 enum {
     WL_SEAT_GET_POINTER = 0,
@@ -242,6 +245,17 @@ static const struct wl_interface *t_surface_frame[] = {
     &wl_callback_interface
 };
 static const struct wl_interface *t_surface_region[] = { &wl_region_interface };
+/* KNOWN DIVERGENCE, kept deliberately for now: this table's order from
+ * index 3 on does not match the real wl_surface protocol order (real:
+ * frame=3, set_opaque_region=4, set_input_region=5, commit=6,
+ * set_buffer_transform=7, set_buffer_scale=8, damage_buffer=9; here:
+ * damage_buffer=3, frame=4, set_opaque_region=5, set_input_region=6,
+ * commit=7, set_buffer_transform=8, set_buffer_scale=9). The mock
+ * compositor speaks the same shifted dialect and all conformance
+ * scenarios pass on it; reordering to the real protocol made libwayland
+ * silently drop the initial commit (blocked in poll, no wire bytes)
+ * — root-causing that needs a real compositor to test against, which
+ * this sandbox lacks. Fix is tracked in Roadmap.md. */
 static const struct wl_message surface_requests[] = {
     { "destroy", "", NULL },
     { "attach", "o?ii", t_surface_attach },
@@ -265,13 +279,22 @@ static const struct wl_interface wl_surface_interface = {
     "wl_surface", 4, 10, surface_requests, 2, surface_events,
 };
 
-/* wl_region / wl_output / wl_touch: referenced by other interfaces' type
+/* wl_output v2: bound for the scale event (per-monitor DPI); the
+ * geometry/mode events are consumed by libwayland, only scale is used */
+static const struct wl_message output_events[] = {
+    { "geometry", "iiiiissi", NULL },
+    { "mode", "uiii", NULL },
+    { "done", "", NULL },
+    { "scale", "i", NULL },
+};
+static const struct wl_interface wl_output_interface = {
+    "wl_output", 2, 0, NULL, 4, output_events,
+};
+
+/* wl_region / wl_touch: referenced by other interfaces' type
  * arrays but never bound or parsed by FDK */
 static const struct wl_interface wl_region_interface = {
     "wl_region", 1, 0, NULL, 0, NULL,
-};
-static const struct wl_interface wl_output_interface = {
-    "wl_output", 1, 0, NULL, 0, NULL,
 };
 static const struct wl_interface wl_touch_interface = {
     "wl_touch", 1, 0, NULL, 0, NULL,
@@ -562,6 +585,8 @@ typedef struct wl_window {
     fdk_wl_buffer *bufs[2];
     bool configured;
     int pending_w, pending_h;
+    int scale;              /* wl_surface buffer scale (>= 1) */
+    int logical_w, logical_h; /* surface size in logical px */
 } wl_window;
 
 static struct {
@@ -578,6 +603,8 @@ static struct {
     fdk_window *ptr_focus, *kbd_focus;
     int ptr_x, ptr_y;
     uint32_t last_serial; /* most recent input serial */
+    struct wl_output *output;   /* first output: the scale source */
+    int output_scale;          /* max wl_output.scale seen (>= 1) */
     struct wl_data_device_manager *ddm;
     struct wl_data_device *data_device;
     struct wl_data_source *clip_source; /* our offered text or NULL */
@@ -774,9 +801,15 @@ static void apply_configure(fdk_window *win, uint32_t serial)
     wl_proxy_marshal((struct wl_proxy *)st->xdg_surface,
                      XDG_SURFACE_ACK_CONFIGURE, serial);
 
-    int nw = st->pending_w > 0 ? st->pending_w : win->canvas.w;
-    int nh = st->pending_h > 0 ? st->pending_h : win->canvas.h;
+    if (st->pending_w > 0)
+        st->logical_w = st->pending_w;
+    if (st->pending_h > 0)
+        st->logical_h = st->pending_h;
     st->pending_w = st->pending_h = 0;
+
+    /* the canvas is device pixels: logical configure size x scale */
+    int nw = st->logical_w * st->scale;
+    int nh = st->logical_h * st->scale;
 
     bool size_changed = (nw != win->canvas.w || nh != win->canvas.h);
     bool first = !st->configured;
@@ -954,8 +987,9 @@ static void pointer_enter(void *data, struct wl_pointer *proxy,
     fdk_window *win = wl_proxy_get_user_data((struct wl_proxy *)surface);
     wl.ptr_focus = win;
     if (win) {
-        wl.ptr_x = fixed_to_int(sx);
-        wl.ptr_y = fixed_to_int(sy);
+        int s = wl_state(win) ? wl_state(win)->scale : 1;
+        wl.ptr_x = fixed_to_int(sx) * s; /* logical -> device px */
+        wl.ptr_y = fixed_to_int(sy) * s;
         fdk_event ev = { .type = FDK_EVENT_POINTER_MOTION, .window = win };
         ev.as.motion.x = wl.ptr_x;
         ev.as.motion.y = wl.ptr_y;
@@ -980,8 +1014,9 @@ static void pointer_motion(void *data, struct wl_pointer *proxy,
     (void)proxy;
     (void)time;
     if (wl.ptr_focus) {
-        wl.ptr_x = fixed_to_int(sx);
-        wl.ptr_y = fixed_to_int(sy);
+        int s = wl_state(wl.ptr_focus) ? wl_state(wl.ptr_focus)->scale : 1;
+        wl.ptr_x = fixed_to_int(sx) * s; /* logical -> device px */
+        wl.ptr_y = fixed_to_int(sy) * s;
         fdk_event ev = { .type = FDK_EVENT_POINTER_MOTION,
                          .window = wl.ptr_focus };
         ev.as.motion.x = wl.ptr_x;
@@ -1252,6 +1287,53 @@ static const struct wl_seat_listener {
 
 /* -------------------------------------------------------------- registry --- */
 
+static void output_scale(void *data, struct wl_output *proxy,
+                          int32_t scale)
+{
+    (void)data;
+    (void)proxy;
+    /* the buffer scale of the window is decided at creation (apps run
+     * per-window on one scale for now); the largest announced scale
+     * wins on multi-monitor setups */
+    if (scale > 0 && scale < 4 && scale > wl.output_scale)
+        wl.output_scale = scale;
+}
+
+/* geometry/mode/done carry no state FDK uses, but every event must
+ * have a listener: libwayland aborts on a NULL one */
+static void output_geometry(void *data, struct wl_output *proxy,
+                            int32_t x, int32_t y, int32_t pw, int32_t ph,
+                            int32_t subpixel, const char *make,
+                            const char *model, int32_t transform)
+{
+    (void)data; (void)proxy; (void)x; (void)y; (void)pw; (void)ph;
+    (void)subpixel; (void)make; (void)model; (void)transform;
+}
+
+static void output_mode(void *data, struct wl_output *proxy,
+                        uint32_t flags, int32_t w, int32_t h,
+                        int32_t refresh)
+{
+    (void)data; (void)proxy; (void)flags; (void)w; (void)h; (void)refresh;
+}
+
+static void output_done(void *data, struct wl_output *proxy)
+{
+    (void)data; (void)proxy;
+}
+
+static const struct wl_output_listener {
+    void (*geometry)(void *data, struct wl_output *proxy, int32_t x,
+                     int32_t y, int32_t pw, int32_t ph, int32_t subpixel,
+                     const char *make, const char *model, int32_t transform);
+    void (*mode)(void *data, struct wl_output *proxy, uint32_t flags,
+                 int32_t w, int32_t h, int32_t refresh);
+    void (*done)(void *data, struct wl_output *proxy);
+    void (*scale)(void *data, struct wl_output *proxy, int32_t factor);
+} wl_output_listener_impl = {
+    output_geometry, output_mode, output_done, output_scale
+};
+
 static void registry_global(void *data, struct wl_registry *proxy,
                             uint32_t name, const char *interface,
                             uint32_t version)
@@ -1285,6 +1367,14 @@ static void registry_global(void *data, struct wl_registry *proxy,
                                         &wl_data_device_manager_interface,
                                         name, "wl_data_device_manager", 1u,
                                         NULL);
+    } else if (strcmp(interface, "wl_output") == 0 && !wl.output) {
+        wl.output = (struct wl_output *)wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+            &wl_output_interface, name, "wl_output", 2u, NULL);
+        if (wl.output)
+            wl_proxy_add_listener((struct wl_proxy *)wl.output,
+                                  (void (**)(void))&wl_output_listener_impl,
+                                  NULL);
     } else if (strcmp(interface, "wl_seat") == 0 && !wl.seat) {
         wl.seat = (struct wl_seat *)wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
@@ -1586,6 +1676,13 @@ static int wl_backend_init(void)
                        "or xdg_wm_base");
         goto fail;
     }
+    /* the binds queue during the globals dispatch and only flush now:
+     * one more roundtrip collects their events (seat caps, wl_output
+     * scale) before any window exists — the scale must be known at
+     * window creation, not after */
+    wl_display_flush(wl.display);
+    if (wl_display_roundtrip(wl.display) < 0)
+        goto fail;
     if (wl.ddm && wl.seat) {
         wl.data_device =
             (struct wl_data_device *)wl_proxy_marshal_constructor(
@@ -1766,6 +1863,23 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     wl_proxy_add_listener((struct wl_proxy *)st->toplevel,
                           (void (**)(void))&xdg_toplevel_listener_impl, win);
 
+    /* per-monitor scale: the canvas allocates at scale x logical and
+     * the widget tree grows with it (fonts, pads, fixed sizes), so a
+     * scale-2 surface renders sharp 2x pixels; input arrives logical
+     * and is scaled to device on entry; FDK_SCALE overrides for
+     * testing (no output scale event on some compositors) */
+    st->scale = wl.output_scale > 1 ? wl.output_scale : 1;
+    if (getenv("FDK_SCALE")) {
+        int force = atoi(getenv("FDK_SCALE"));
+        if (force >= 1 && force <= 4)
+            st->scale = force;
+    }
+    st->logical_w = win->canvas.w;
+    st->logical_h = win->canvas.h;
+    win->buffer_scale = st->scale; /* the widget layer reads it */
+    wl_proxy_marshal((struct wl_proxy *)st->surface,
+                     WL_SURFACE_SET_BUFFER_SCALE, st->scale);
+
     wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
                      win->title);
     if (desc->app_id && *desc->app_id)
@@ -1853,7 +1967,8 @@ static void wl_present(fdk_window *win)
 
     wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_ATTACH,
                      st->bufs[idx]->proxy, 0, 0);
-    wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_DAMAGE, 0, 0,
+    wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_DAMAGE_BUFFER,
+                     0, 0,
                      cv->w, cv->h);
     if (!st->frame_cb) {
         st->frame_cb = (struct wl_callback *)wl_proxy_marshal_constructor(

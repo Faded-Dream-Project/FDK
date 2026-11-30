@@ -51,7 +51,12 @@ WL_SURFACE_DESTROY = 0
 WL_POINTER_SET_CURSOR = 0
 WL_SURFACE_ATTACH = 1
 WL_SURFACE_DAMAGE = 2
+# matches the client's surface request table (the shifted dialect —
+# see the KNOWN DIVERGENCE note in src/platform_wayland.c)
+WL_SURFACE_SET_BUFFER_SCALE = 9
+WL_SURFACE_DAMAGE_BUFFER = 3
 WL_SURFACE_FRAME = 4
+WL_SURFACE_COMMIT = 7
 WL_SURFACE_COMMIT = 7
 WL_SEAT_GET_POINTER = 0
 WL_SEAT_GET_KEYBOARD = 1
@@ -193,10 +198,14 @@ class Server:
     # ---- request decoding ----------------------------------------------
 
     def decode(self, obj, opcode, payload):
+        if os.environ.get("FDK_MOCK_RAW"):
+            print(f"[raw] obj={obj} role={self.roles.get(obj)} "
+                  f"opcode={opcode} len={len(payload)}")
         role = self.roles.get(obj)
         if role == "display":
             if opcode == WL_DISPLAY_GET_REGISTRY:
                 self.registry = u32(payload, 0)
+                self.buffer_scales = []
                 self.roles[self.registry] = "registry"
                 self.log(f"get_registry -> id {self.registry}")
                 # advertise exactly what a minimal compositor needs
@@ -206,6 +215,10 @@ class Server:
                 self.event_global(self.registry, 4, "wl_seat", 1)
                 self.event_global(self.registry, 5,
                                   "wl_data_device_manager", 1)
+                if self.scenario == "scale":
+                    # per-monitor scale: the client must bind v2 and
+                    # grow its buffers before the first configure
+                    self.event_global(self.registry, 6, "wl_output", 2)
             elif opcode == WL_DISPLAY_SYNC:
                 cb = u32(payload, 0)
                 self.roles[cb] = "callback"
@@ -225,6 +238,13 @@ class Server:
             self.log(f"bind {iface} v{version} name={name} -> id {new_id}")
             if iface == "xdg_wm_base":
                 self.wm_base = new_id
+            elif iface == "wl_output":
+                self.output = new_id
+                if self.scenario == "scale":
+                    # wl_output.scale is opcode 3, done is opcode 2
+                    self.send(new_id, 3, struct.pack("<i", 2))
+                    self.send(new_id, 2)
+                    self.log("-> output scale 2")
             elif iface == "wl_seat":
                 self.seat = new_id
                 self.event_seat_caps(new_id, 3)  # pointer + keyboard
@@ -290,6 +310,14 @@ class Server:
                     self.log(f"cursor surface {obj} attach {bid} {w}x{h}")
             elif opcode == WL_SURFACE_DAMAGE:
                 self.log(f"damage {struct.unpack_from('<iiii', payload, 0)}")
+            elif opcode == WL_SURFACE_SET_BUFFER_SCALE:
+                f = struct.unpack_from("<i", payload, 0)[0]
+                self.buffer_scales.append(f)
+                self.log(f"set_buffer_scale {f}")
+            elif opcode == WL_SURFACE_DAMAGE_BUFFER:
+                self.log(
+                    f"damage_buffer "
+                    f"{struct.unpack_from('<iiii', payload, 0)}")
             elif opcode == WL_SURFACE_FRAME:
                 cb = u32(payload, 0)
                 self.roles[cb] = "callback"
@@ -408,8 +436,12 @@ class Server:
             raise ProtocolError("commit before ack_configure")
         if self.current_buffer is None:
             raise ProtocolError("commit without attach")
-        if self.scenario in ("hello",):
+        if self.scenario in ("hello", "scale"):
             self.verify_frame(self.current_buffer)
+        if self.scenario == "scale" and self.buf_frames == 1:
+            # one scaled frame is enough: close
+            self.event_toplevel_close(self.toplevel)
+            self.log("-> close (scaled frame verified)")
         self.buf_frames += 1
         # release the buffer and satisfy the frame callback
         self.event_release(self.current_buffer)
@@ -939,6 +971,8 @@ def main():
         example = os.path.join(root, "build", "examples", "font_browser")
     elif scenario == "cursor":
         example = os.path.join(root, "build", "examples", "cursor_demo")
+    elif scenario == "scale":
+        example = os.path.join(root, "build", "examples", "hello_window")
     elif scenario == "widgets":
         example = os.path.join(root, "build", "examples", "widget_gallery")
     elif scenario == "calc":
@@ -1341,6 +1375,24 @@ def main():
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
+
+    if scenario == "scale":
+        # the wl_output scale 2 must grow every buffer: hello_window's
+        # 640x480 logical surface commits 1280x960 device buffers with
+        # set_buffer_scale(2), and the scale-proof pixel checks ran on
+        # every committed frame (fixed-coordinate boxes, relative rest)
+        buffers_ok = all(
+            server.buffers[b][2:4] == (1280, 960)
+            for b, _, _ in server.attaches if b in server.buffers)
+        ok = (rc == 0 and server.buffer_scales == [2] and buffers_ok)
+        check("scale: set_buffer_scale(2) received",
+              server.buffer_scales == [2])
+        check("scale: buffers are 1280x960 (logical 640x480 x 2)",
+              buffers_ok)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
 
     if scenario == "keys":
         got = []

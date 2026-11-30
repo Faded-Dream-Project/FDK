@@ -898,6 +898,10 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland theme_preview (menu, list, scrollbar, scale)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "scale"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland per-monitor scale (wl_output 2x buffers, pixels)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     return ok
 
 
