@@ -36,6 +36,7 @@ struct fdk_window {
     bool resizable;
     int min_w, min_h;
     void *backend;           /* backend-private state */
+    void *widgets;           /* widget.c: per-window tree state */
 };
 
 extern fdk_window *fdk__window_list;

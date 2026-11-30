@@ -172,6 +172,13 @@ class Server:
         self.send(self.pointer, 2,
                   struct.pack("<Iii", 1000, sx << 8, sy << 8))
 
+    def event_pointer_button(self, down):
+        # button 272 (BTN_LEFT), state 1 pressed / 0 released
+        serial = self.next_serial
+        self.next_serial += 1
+        self.send(self.pointer, 3,
+                  struct.pack("<IIII", serial, 1000, 272, 1 if down else 0))
+
     # ---- request decoding ----------------------------------------------
 
     def decode(self, obj, opcode, payload):
@@ -419,6 +426,15 @@ class Server:
             self.log("-> text buffer dumped, close")
         elif self.scenario == "scroll" and self.buf_frames == 1:
             self.run_scroll_script()
+        elif self.scenario == "widgets" and self.buf_frames == 1:
+            self.run_widgets_script_start()
+        elif self.scenario == "widgets" and self.buf_frames >= 19:
+            self.dump_buffer_ppm("/tmp/fdk-mock-widgets.ppm")
+            self.log("-> widgets window dumped")
+            self.event_toplevel_close(self.toplevel)
+            self.log("-> close")
+        elif self.scenario == "widgets" and self.buf_frames > 1:
+            self.run_widgets_step(self.buf_frames)
         elif self.scenario == "cursor" and self.buf_frames == 1:
             # zones: 3 columns x 4 rows in a 640x480 window
             self.event_pointer_enter(106, 60)  # zone 0: default
@@ -479,6 +495,7 @@ xkb_keymap {
         <END> = 123;
         <DOWN> = 124;
         <PGDN> = 125;
+        <BKSP> = 22;
     };
     xkb_types {
         virtual_modifiers NumLock,AltGr;
@@ -501,6 +518,7 @@ xkb_keymap {
         key <END> { [ End ] };
         key <DOWN> { [ Down ] };
         key <PGDN> { [ Next ] };
+        key <BKSP> { [ BackSpace ] };
         modifier_map Shift { Shift_L, Shift_R };
         modifier_map Lock { Caps_Lock };
         modifier_map Mod5 { ISO_Level3_Shift };
@@ -534,6 +552,71 @@ xkb_keymap {
             key(116)  # Down arrow
         key(117)     # PageDown
         # Escape is sent later, after the scrolled page was dumped
+
+    def run_widgets_script_start(self):
+        """Commit 1: keyboard setup (keymap + focus) and pointer enter
+        over the Hello button (42,52 — deterministic with the generated
+        test font), then one interaction per following commit."""
+        if not self.keyboard:
+            raise ProtocolError("widgets scenario: client created no keyboard")
+        kb = self.keyboard
+        ser = 100
+        import tempfile
+        f = tempfile.TemporaryFile()
+        data = self.KEYMAP.encode()
+        f.write(data)
+        f.flush()
+        self.send(kb, 0, struct.pack("<II", 1, len(data)), fd=f.fileno())
+        f.close()
+        self.send(kb, 1, struct.pack("<III", ser, self.surface, 0))
+        self.event_pointer_enter(40, 74)  # Hello button center
+
+    def run_widgets_step(self, frame):
+        """One event per commit:
+        2-3   click the Hello button        -> "click: Hello"
+        4-6   move to the entry and click    -> entry focused, caret
+        7-12  type 'q', 'w', BackSpace      -> three "edit:" lines
+        13-15 tick the bold checkbox        -> "toggle: bold = 1"
+        16-18 choose the medium radio       -> "toggle: medium = 1"
+        """
+        def key(code, down):
+            self.send(self.keyboard, 3,
+                      struct.pack("<IIII", 100, 1000, code, 1 if down else 0))
+
+        if frame == 2:
+            self.event_pointer_button(True)
+        elif frame == 3:
+            self.event_pointer_button(False)
+        elif frame == 4:
+            self.event_pointer_motion(59, 120)  # entry center
+        elif frame == 5:
+            self.event_pointer_button(True)
+        elif frame == 6:
+            self.event_pointer_button(False)
+        elif frame == 7:
+            key(16, True)    # q
+        elif frame == 8:
+            key(16, False)
+        elif frame == 9:
+            key(17, True)    # w
+        elif frame == 10:
+            key(17, False)
+        elif frame == 11:
+            key(14, True)    # BackSpace
+        elif frame == 12:
+            key(14, False)
+        elif frame == 13:
+            self.event_pointer_motion(28, 166)  # checkbox box
+        elif frame == 14:
+            self.event_pointer_button(True)
+        elif frame == 15:
+            self.event_pointer_button(False)
+        elif frame == 16:
+            self.event_pointer_motion(66, 250)  # medium radio
+        elif frame == 17:
+            self.event_pointer_button(True)
+        elif frame == 18:
+            self.event_pointer_button(False)
 
     def run_keyboard_script(self):
         """Deliver a keymap, then a scripted key sequence. The expected
@@ -740,6 +823,8 @@ def main():
         example = os.path.join(root, "build", "examples", "font_browser")
     elif scenario == "cursor":
         example = os.path.join(root, "build", "examples", "cursor_demo")
+    elif scenario == "widgets":
+        example = os.path.join(root, "build", "examples", "widget_gallery")
 
     log_lines = []
 
@@ -763,7 +848,7 @@ def main():
     env["WAYLAND_DISPLAY"] = "fdk-mock"
     env.pop("DISPLAY", None)
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
-    out = subprocess.PIPE if scenario in ("keys", "clipboard") else None
+    out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets") else None
     extra = []
     if scenario == "text":
         import tempfile as _tf
@@ -772,6 +857,14 @@ def main():
         ttf = os.path.join(fdir, "fdktest.ttf")
         subprocess.run([sys.executable, gen, ttf], check=True,
                        capture_output=True)
+        extra = ["--font", ttf]
+    elif scenario == "widgets":
+        import tempfile as _tf
+        fdir = _tf.mkdtemp(prefix="fdk-mock-wfonts-")
+        gen = os.path.join(root, "tests", "gen_test_font.py")
+        ttf = os.path.join(fdir, "fdktest.ttf")
+        subprocess.run([sys.executable, gen, ttf, "FDK Test", "Regular"],
+                       check=True, capture_output=True)
         extra = ["--font", ttf]
     elif scenario == "cursor":
         import tempfile as _tf
@@ -841,6 +934,42 @@ def main():
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 
+
+    if scenario == "widgets":
+        # every interaction prints; the final frame must show the
+        # focused entry caret and the checked box + radio in accent
+        expected = [
+            "click: Hello",
+            "edit: 'type hereq'",
+            "edit: 'type hereqw'",
+            "edit: 'type hereq'",
+            "toggle: bold = 1",
+            "toggle: medium = 1",
+        ]
+        missing = [l for l in expected if l not in client_out]
+        with open("/tmp/fdk-mock-widgets.ppm", "rb") as f:
+            assert f.readline().strip() == b"P6"
+            line = f.readline()
+            while line.startswith(b"#"):
+                line = f.readline()
+            ww, hh = map(int, line.split())
+            assert f.readline().strip() == b"255"
+            data = f.read(ww * hh * 3)
+        accent = (0x53, 0xE0, 0xD3)
+        n_accent = sum(
+            1 for o in range(0, len(data), 3)
+            if (data[o], data[o + 1], data[o + 2]) == accent)
+        # caret (1x25) + checkbox fill (11x11) + radio dot (r=4) > 100
+        ok = (not missing and rc == 0 and n_accent > 100)
+        for m in missing:
+            print("widgets missing output:", m)
+        print(f"widgets: {len(expected) - len(missing)}/{len(expected)} "
+              f"interactions, {n_accent} accent pixels, rc={rc}")
+        check("widget_gallery: layout, callbacks, editing, check state",
+              ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
 
     if scenario == "cursor":
         # one request per zone: surface 0 hides, otherwise the shape's

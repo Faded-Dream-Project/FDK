@@ -344,6 +344,95 @@ int fdk_clipboard_set_text(const char *utf8);
  * length copied, 0 when the clipboard is empty or unavailable. */
 int fdk_clipboard_get_text(char *buf, size_t cap, int timeout_ms);
 
+/* ---------------------------------------------------------------- widgets ---
+ * Phase 3: a retained widget tree with damage-driven redraw, a small
+ * layout engine and the core interactive widgets. Every window owns one
+ * root widget (created with fdk_widget_create); children are added to
+ * containers. fdk_widget_dispatch() feeds events into the tree from the
+ * app's event loop, and fdk_widget_frame() repaints what is dirty and
+ * presents — no manual drawing needed.
+ */
+
+typedef struct fdk_widget fdk_widget;
+
+typedef enum {
+    FDK_W_CONTAINER, /* lays out its children (the root is one)  */
+    FDK_W_BUTTON,    /* label + click                            */
+    FDK_W_LABEL,     /* non-interactive text                     */
+    FDK_W_ENTRY,     /* one-line text editor with a caret        */
+    FDK_W_CHECKBOX,  /* label + toggle box                       */
+    FDK_W_RADIO,     /* label + radio dot; radios in the same
+                        parent form a group                      */
+} fdk_widget_type;
+
+/* theme: the default is a clean flat theme; a .fdktheme file is
+ * "key = #rrggbb" / "key = number" lines over a default theme */
+typedef struct {
+    fdk_color window_bg;  /* app background           */
+    fdk_color widget_bg;  /* button/entry background  */
+    fdk_color widget_bg_hover;
+    fdk_color widget_bg_active;
+    fdk_color border;     /* 1px widget outline       */
+    fdk_color text;       /* normal text              */
+    fdk_color text_dim;   /* disabled text            */
+    fdk_color accent;     /* focus, selection, radio  */
+    int font_size;        /* px per em                */
+    int pad;              /* inner widget padding     */
+    int spacing;          /* between laid-out children */
+} fdk_theme;
+
+void fdk_theme_default(fdk_theme *t);
+int fdk_theme_load(fdk_theme *t, const char *path); /* .fdktheme, 0 on ok */
+
+/* widget callbacks: fire from fdk_widget_dispatch */
+typedef struct {
+    void (*on_click)(fdk_widget *w, void *user);   /* button         */
+    void (*on_change)(fdk_widget *w, void *user);  /* check/radio    */
+    void (*on_edit)(fdk_widget *w, void *user);    /* entry text edit */
+} fdk_widget_handlers;
+
+/* layout: a container stacks its children vertically or horizontally */
+typedef enum { FDK_DIR_V, FDK_DIR_H } fdk_direction;
+typedef enum {
+    FDK_ALIGN_START, /* children at the leading edge   */
+    FDK_ALIGN_CENTER,
+    FDK_ALIGN_END,
+    FDK_ALIGN_FILL   /* children fill the cross axis  */
+} fdk_align;
+
+/* the window's root widget (fills the window; a vertical container) */
+fdk_widget *fdk_widget_create(fdk_window *win);
+
+fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type);
+void fdk_widget_destroy(fdk_widget *w); /* unlinks + frees the subtree */
+
+fdk_widget_type fdk_widget_get_type(const fdk_widget *w);
+
+/* the assigned rectangle (window coordinates, after layout) */
+void fdk_widget_rect(const fdk_widget *w, int *x, int *y, int *width,
+                     int *height);
+fdk_widget *fdk_widget_parent(fdk_widget *w);
+void fdk_widget_set_text(fdk_widget *w, const char *utf8);
+const char *fdk_widget_text(fdk_widget *w);
+void fdk_widget_set_checked(fdk_widget *w, bool checked);
+bool fdk_widget_checked(const fdk_widget *w);
+void fdk_widget_set_enabled(fdk_widget *w, bool enabled);
+void fdk_widget_set_visible(fdk_widget *w, bool visible);
+void fdk_widget_set_handlers(fdk_widget *w, const fdk_widget_handlers *h,
+                              void *user);
+/* fixed size (px); 0 keeps the automatic (content) size */
+void fdk_widget_set_size(fdk_widget *w, int width, int height);
+void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align,
+                           int pad, int spacing);
+/* the theme in effect for the tree (the default theme until changed;
+ * fdk_theme_load()s a .fdktheme over the defaults) */
+void fdk_widget_set_theme(fdk_window *win, const fdk_theme *theme);
+
+/* feed one event into the tree; returns true when a widget consumed it */
+bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev);
+/* repaint dirty widgets and present the window; call from the app loop */
+void fdk_widget_frame(fdk_window *win);
+
 #ifdef __cplusplus
 }
 #endif

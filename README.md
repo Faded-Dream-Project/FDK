@@ -118,6 +118,7 @@ back to X11 (set `FDK_BACKEND=x11|wayland` to force one).
 | `keymap_probe` | the compositor-delivered XKB keymap compiled live |
 | `clipboard_demo` | UTF-8 clipboard copy/paste on both backends |
 | `cursor_demo` | cursor shapes from the system cursor themes, per-zone |
+| `widget_gallery` | retained widget tree: layout, damage redraw, callbacks, theming |
 
 Run any of them with `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`
 or `--wait-close` (used by the self-tests).
