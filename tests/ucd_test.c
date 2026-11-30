@@ -173,6 +173,79 @@ int main(void)
     n = fdk_shape_arabic("a b", out, sizeof(out));
     check("shape: Latin passes through", n == 3 && strcmp(out, "a b") == 0);
 
+    /* Normalization (UAX #15): expectations generated with
+     * Python's unicodedata (same UCD 15.0.0) */
+    /* nfd: e-acute decomposes: 'é' -> ['0x65', '0x301'] */
+    n = fdk_utf8_normalize("\xC3\xA9", out, sizeof(out),
+                          FDK_NFD);
+    check("nfd: e-acute decomposes",
+          n == 3 && (uint8_t)out[0] == 0x65 && (uint8_t)out[1] == 0xCC && (uint8_t)out[2] == 0x81);
+    /* nfc: e + acute composes: 'é' -> ['0xe9'] */
+    n = fdk_utf8_normalize("\x65\xCC\x81", out, sizeof(out),
+                          FDK_NFC);
+    check("nfc: e + acute composes",
+          n == 2 && (uint8_t)out[0] == 0xC3 && (uint8_t)out[1] == 0xA9);
+    /* nfd: angstrom singleton: 'Å' -> ['0x41', '0x30a'] */
+    n = fdk_utf8_normalize("\xE2\x84\xAB", out, sizeof(out),
+                          FDK_NFD);
+    check("nfd: angstrom singleton",
+          n == 3 && (uint8_t)out[0] == 0x41 && (uint8_t)out[1] == 0xCC && (uint8_t)out[2] == 0x8A);
+    /* nfc: angstrom singleton: 'Å' -> ['0xc5'] */
+    n = fdk_utf8_normalize("\xE2\x84\xAB", out, sizeof(out),
+                          FDK_NFC);
+    check("nfc: angstrom singleton",
+          n == 2 && (uint8_t)out[0] == 0xC3 && (uint8_t)out[1] == 0x85);
+    /* nfc: hangul L+V: '가' -> ['0xac00'] */
+    n = fdk_utf8_normalize("\xE1\x84\x80\xE1\x85\xA1", out, sizeof(out),
+                          FDK_NFC);
+    check("nfc: hangul L+V",
+          n == 3 && (uint8_t)out[0] == 0xEA && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0x80);
+    /* nfc: hangul LV+T: '각' -> ['0xac01'] */
+    n = fdk_utf8_normalize("\xEA\xB0\x80\xE1\x86\xA8", out, sizeof(out),
+                          FDK_NFC);
+    check("nfc: hangul LV+T",
+          n == 3 && (uint8_t)out[0] == 0xEA && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0x81);
+    /* nfd: hangul syllable: '각' -> ['0x1100', '0x1161', '0x11a8'] */
+    n = fdk_utf8_normalize("\xEA\xB0\x81", out, sizeof(out),
+                          FDK_NFD);
+    check("nfd: hangul syllable",
+          n == 9 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0x84 && (uint8_t)out[2] == 0x80 && (uint8_t)out[3] == 0xE1 && (uint8_t)out[4] == 0x85 && (uint8_t)out[5] == 0xA1 && (uint8_t)out[6] == 0xE1 && (uint8_t)out[7] == 0x86 && (uint8_t)out[8] == 0xA8);
+    /* nfc: compat ligature untouched: 'ﬁ' -> ['0xfb01'] */
+    n = fdk_utf8_normalize("\xEF\xAC\x81", out, sizeof(out),
+                          FDK_NFC);
+    check("nfc: compat ligature untouched",
+          n == 3 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xAC && (uint8_t)out[2] == 0x81);
+    /* nfd: compat ligature untouched: 'ﬁ' -> ['0xfb01'] */
+    n = fdk_utf8_normalize("\xEF\xAC\x81", out, sizeof(out),
+                          FDK_NFD);
+    check("nfd: compat ligature untouched",
+          n == 3 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xAC && (uint8_t)out[2] == 0x81);
+    /* nfd: marks reorder: 'ä̖' -> ['0x61', '0x316', '0x308'] */
+    n = fdk_utf8_normalize("\x61\xCC\x88\xCC\x96", out, sizeof(out),
+                          FDK_NFD);
+    check("nfd: marks reorder",
+          n == 5 && (uint8_t)out[0] == 0x61 && (uint8_t)out[1] == 0xCC && (uint8_t)out[2] == 0x96 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0x88);
+    /* nfc: blocked composition: 'ཱི' -> ['0xf71', '0xf72'] */
+    n = fdk_utf8_normalize("\xE0\xBD\xB3", out, sizeof(out),
+                          FDK_NFC);
+    check("nfc: blocked composition",
+          n == 6 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xBD && (uint8_t)out[2] == 0xB1 && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xBD && (uint8_t)out[5] == 0xB2);
+    /* nfc: idempotent on composed: 'café' -> ['0x63', '0x61', '0x66', '0xe9'] */
+    n = fdk_utf8_normalize("\x63\x61\x66\xC3\xA9", out, sizeof(out),
+                          FDK_NFC);
+    check("nfc: idempotent on composed",
+          n == 5 && (uint8_t)out[0] == 0x63 && (uint8_t)out[1] == 0x61 && (uint8_t)out[2] == 0x66 && (uint8_t)out[3] == 0xC3 && (uint8_t)out[4] == 0xA9);
+    /* nfd: devanagari deep expansion: 'ऱ' -> ['0x930', '0x93c'] */
+    n = fdk_utf8_normalize("\xE0\xA4\xB1", out, sizeof(out),
+                          FDK_NFD);
+    check("nfd: devanagari deep expansion",
+          n == 6 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xA4 && (uint8_t)out[2] == 0xB0 && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xA4 && (uint8_t)out[5] == 0xBC);
+    /* nfc: a + diaeresis + acute: 'ä́' -> ['0xe4', '0x301'] */
+    n = fdk_utf8_normalize("\x61\xCC\x88\xCC\x81", out, sizeof(out),
+                          FDK_NFC);
+    check("nfc: a + diaeresis + acute",
+          n == 4 && (uint8_t)out[0] == 0xC3 && (uint8_t)out[1] == 0xA4 && (uint8_t)out[2] == 0xCC && (uint8_t)out[3] == 0x81);
+
     if (fails) {
         printf("ucd_test: %d FAILURES\n", fails);
         return 1;

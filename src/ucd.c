@@ -355,6 +355,226 @@ size_t fdk_shape_arabic(const char *utf8, char *out, size_t cap)
     return o;
 }
 
+/* Normalization (UAX #15): canonical decomposition + ordering, then
+ * composition for NFC. Hangul is algorithmic (never tabled), all other
+ * mappings come from the generated tables. */
+
+/* combining class of a code point (0 = starter, not reordered) */
+static int ucd_ccc(uint32_t cp)
+{
+    /* the generated ranges carry the class in their third field */
+    const struct {
+        uint32_t first, last;
+        uint8_t ccc;
+    } *tab = (const void *)ccc_ranges;
+    int lo = 0, hi = FDK_UCD_CCC_N - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (cp < tab[mid].first)
+            hi = mid - 1;
+        else if (cp > tab[mid].last)
+            lo = mid + 1;
+        else
+            return tab[mid].ccc;
+    }
+    return 0;
+}
+
+/* full canonical decomposition of one code point (Hangul algorithmic,
+ * everything else tabled, recursion inlined: the table is closed under
+ * decomposition, so two levels of 1:2 pairs bound the result) */
+static int ucd_decompose(uint32_t cp, uint32_t *out, int cap)
+{
+    /* Hangul syllable -> [L, V] or [L, V, T] */
+    if (cp >= 0xAC00 && cp <= 0xD7A3) {
+        int s = (int)(cp - 0xAC00);
+        int l = 0x1100 + s / (21 * 28);
+        int v = 0x1161 + (s % (21 * 28)) / 28;
+        int t = s % 28;
+        if (cap < (t ? 3 : 2))
+            return 0;
+        out[0] = (uint32_t)l;
+        out[1] = (uint32_t)v;
+        if (t)
+            out[2] = (uint32_t)(0x11A7 + t);
+        return t ? 3 : 2;
+    }
+    typedef struct {
+        uint32_t cp, a, b;
+    } ucd_decomp_pair;
+    const ucd_decomp_pair *tab = (const ucd_decomp_pair *)nfd_decomp;
+    int lo = 0, hi = FDK_UCD_NFD_DECOMP_N - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (tab[mid].cp == cp) {
+            if (tab[mid].b == 0)
+                return ucd_decompose(tab[mid].a, out, cap);
+            /* expand a (a starter decomposes at most once more) */
+            int na = ucd_decompose(tab[mid].a, out, cap);
+            if (na <= 0 || na + 1 > cap)
+                return 0;
+            int nb = ucd_decompose(tab[mid].b, out + na, cap - na);
+            return nb > 0 ? na + nb : 0;
+        }
+        if (tab[mid].cp < cp)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    if (cap < 1)
+        return 0;
+    out[0] = cp; /* no canonical mapping: itself */
+    return 1;
+}
+
+/* try to compose starter + c (Hangul algorithmic, else the table) */
+static uint32_t ucd_compose(uint32_t starter, uint32_t c)
+{
+    /* Hangul: L + V, or LV + T */
+    if (starter >= 0x1100 && starter <= 0x1112 && c >= 0x1161
+        && c <= 0x1175)
+        return 0xAC00 + (starter - 0x1100) * 21 * 28
+               + (c - 0x1161) * 28;
+    if (starter >= 0xAC00 && starter <= 0xD7A3
+        && (starter - 0xAC00) % 28 == 0 && c > 0x11A7 && c <= 0x11C2)
+        return starter + (c - 0x11A7);
+    typedef struct {
+        uint32_t a, b, cp;
+    } ucd_compose_pair;
+    const ucd_compose_pair *tab = (const ucd_compose_pair *)nfc_compose;
+    int lo = 0, hi = FDK_UCD_NFC_COMPOSE_N - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (tab[mid].a == starter) {
+            if (tab[mid].b == c)
+                return tab[mid].cp;
+            if (tab[mid].b < c)
+                lo = mid + 1;
+            else
+                hi = mid - 1;
+        } else if (tab[mid].a < starter) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return 0;
+}
+
+size_t fdk_utf8_normalize(const char *utf8, char *out, size_t cap,
+                         int form)
+{
+    if (!utf8 || !out || cap == 0)
+        return 0;
+    size_t len = strlen(utf8);
+    int max_cp = len * 4 + 8; /* decomposition expands */
+    uint32_t *work = malloc((size_t)max_cp * sizeof(uint32_t));
+    if (!work)
+        return 0;
+    /* pass 1: fully decompose each code point */
+    int n = 0;
+    for (size_t i = 0; i < len;) {
+        uint32_t cp = fdk_utf8_next(utf8, &i);
+        uint32_t d[8];
+        int dn = ucd_decompose(cp, d, 8);
+        if (dn <= 0 || n + dn > max_cp) {
+            free(work);
+            return 0;
+        }
+        for (int k = 0; k < dn; k++)
+            work[n++] = d[k];
+    }
+    /* pass 2: canonical ordering — stable insertion sort of each
+     * combining run (ccc > 0) after its starter */
+    for (int i = 1; i < n; i++) {
+        int c = ucd_ccc(work[i]);
+        if (c <= 0)
+            continue;
+        int j = i;
+        while (j > 0) {
+            int pc = ucd_ccc(work[j - 1]);
+            if (pc <= 0 || pc <= c)
+                break;
+            uint32_t t = work[j];
+            work[j] = work[j - 1];
+            work[j - 1] = t;
+            j--;
+        }
+    }
+    /* pass 3 (NFC): compose — track the last starter and the last
+     * nonzero class; a character is blocked when an intervening mark
+     * has a class >= its own (UAX #15) */
+    if (form == FDK_NFC) {
+        int starter_idx = -1;
+        int last_ccc = 0;
+        for (int i = 0; i < n; i++) {
+            int c = ucd_ccc(work[i]);
+            if (c == 0) {
+                /* class 0 still composes: the Hangul V and T jamo
+                 * (they are starters for the table pairs but compose
+                 * with the preceding syllable). Blocked like the
+                 * marks: any intervening mark (last_ccc != 0) blocks
+                 * — a jamo after Tibetan marks stays its own starter */
+                if (starter_idx >= 0 && last_ccc == 0) {
+                    uint32_t comp = ucd_compose(work[starter_idx], work[i]);
+                    if (comp) {
+                        work[starter_idx] = comp;
+                        memmove(&work[i], &work[i + 1],
+                                (size_t)(n - i - 1) * sizeof(uint32_t));
+                        n--;
+                        i--;
+                        continue; /* the composed char is the starter */
+                    }
+                }
+                starter_idx = i;
+                last_ccc = 0;
+                continue;
+            }
+            if (starter_idx >= 0 && last_ccc < c) {
+                uint32_t comp = ucd_compose(work[starter_idx], work[i]);
+                if (comp) {
+                    work[starter_idx] = comp;
+                    /* the composed char may compose further (LV+T) */
+                    int nc = ucd_ccc(comp);
+                    (void)nc;
+                    memmove(&work[i], &work[i + 1],
+                            (size_t)(n - i - 1) * sizeof(uint32_t));
+                    n--;
+                    i--; /* re-examine this index (shifted content) */
+                    continue;
+                }
+            }
+            last_ccc = c;
+        }
+    }
+    /* emit UTF-8 */
+    size_t o = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t cp = work[i];
+        if (cp < 0x80 && o + 1 < cap) {
+            out[o++] = (char)cp;
+        } else if (cp < 0x800 && o + 2 < cap) {
+            out[o++] = (char)(0xC0 | (cp >> 6));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000 && o + 3 < cap) {
+            out[o++] = (char)(0xE0 | (cp >> 12));
+            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else if (o + 4 < cap) {
+            out[o++] = (char)(0xF0 | (cp >> 18));
+            out[o++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            free(work);
+            return 0; /* cap too small */
+        }
+    }
+    out[o] = '\0';
+    free(work);
+    return o;
+}
+
 size_t fdk_bidi_reorder(const char *utf8, char *out, size_t cap)
 {
     if (!utf8 || !out || cap == 0)

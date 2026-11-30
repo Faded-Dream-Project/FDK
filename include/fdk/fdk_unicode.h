@@ -57,6 +57,16 @@ int fdk_utf8_width(uint32_t cp);
  * out is too small. */
 size_t fdk_shape_arabic(const char *utf8, char *out, size_t cap);
 
+/* Normalization forms (UAX #15). NFD fully decomposes canonically
+ * and orders the combining marks; NFC additionally composes the
+ * pairs Hangul-style plus the table pairs (exclusions are already
+ * out). Compatibility decompositions (<compat>) are never applied.
+ * out receives NUL-terminated UTF-8 (cap bytes incl. the NUL);
+ * returns the byte length written, or 0 when out is too small. */
+#define FDK_NFD 1
+#define FDK_NFC 2
+size_t fdk_utf8_normalize(const char *utf8, char *out, size_t cap, int form);
+
 /* Reorder a base-LTR line into visual order: maximal RTL runs (bidi
  * R/AL code points) are reversed in place. Grapheme clusters stay
  * intact. out receives NUL-terminated UTF-8 (cap bytes incl. the NUL);

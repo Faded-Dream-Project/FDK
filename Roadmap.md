@@ -196,8 +196,14 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       form from its joinable neighbours (marks transparent, tatweel
       join-causing, mandatory lam-alef ligatures) with all tables
       derived from the presentation forms' own decompositions, and
-      it runs before the reorder in the widget display pipeline.
-      Normalization pending)
+      it runs before the reorder in the widget display pipeline;
+      fourth slice: NFC/NFD normalization (`fdk_utf8_normalize`) —
+      canonical decomposition (2061 mappings, Hangul algorithmic),
+      canonical ordering of the combining marks (388 class ranges),
+      NFC composition with blocking (941 pairs; exclusions drop out of
+      the generation's own NFC round trip; compatibility
+      decompositions are never applied), differential-tested 616
+      normalizations byte-exact against Python's unicodedata 15.0.0)
 - [ ] BiDi and complex text layout (built-in shaper: Arabic, Indic basics;
       HarfBuzz optional via dlopen, never required)
 - [x] Message catalogs and plural rules (`.fdkmo` format: key = value

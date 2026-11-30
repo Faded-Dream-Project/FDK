@@ -170,6 +170,96 @@ def main():
                  "sizeof((arabic_ligatures)[0]))")
     lines.append("")
 
+    # Normalization: canonical decomposition (max 2 code points —
+    # UnicodeData.txt guarantees it for non-<compat> mappings),
+    # nonzero combining classes, and composition pairs derived by
+    # round-tripping NFC (this respects CompositionExclusions without
+    # shipping the list). Hangul is algorithmic, never tabled.
+    decomp = []
+    compose = []
+    for cp in range(0x110000):
+        ch = chr(cp)
+        d = unicodedata.decomposition(ch)
+        if not d or d.startswith("<"):
+            continue  # none, or compatibility (NFC/NFD keep it)
+        seq = [int(x, 16) for x in d.split()]
+        if len(seq) == 1:
+            decomp.append((cp, seq[0], 0))  # singleton
+            continue
+        if len(seq) != 2:
+            continue  # cannot happen for canonical mappings
+        decomp.append((cp, seq[0], seq[1]))
+        if (not (0xAC00 <= cp <= 0xD7A3)  # Hangul: algorithmic
+                and unicodedata.combining(chr(seq[0])) == 0
+                and unicodedata.normalize("NFC",
+                                          chr(seq[0]) + chr(seq[1])) == ch):
+            compose.append((seq[0], seq[1], cp))
+    cccs = {}
+    for cp in range(0x110000):
+        c = unicodedata.combining(chr(cp))
+        if c:
+            cccs[cp] = c
+
+    lines.append(f"/* canonical decomposition: {len(decomp)} mappings "
+                 "(singletons and pairs) */")
+    lines.append("static const struct { uint32_t cp, a, b; } "
+                 "nfd_decomp[] = {")
+    row = []
+    for cp, a, b in decomp:
+        row.append(f"{{0x{cp:04X}, 0x{a:04X}, 0x{b:04X}}}")
+        if len(row) == 6:
+            lines.append("    " + ", ".join(row) + ",")
+            row = []
+    if row:
+        lines.append("    " + ", ".join(row) + ",")
+    lines.append("};")
+    lines.append("#define FDK_UCD_NFD_DECOMP_N "
+                 "(int)(sizeof(nfd_decomp) / sizeof((nfd_decomp)[0]))")
+    lines.append("")
+    lines.append(f"/* combining classes (nonzero): {len(cccs)} entries; "
+                 "ranges of equal class collapse to first..last */")
+    lines.append("static const struct { uint32_t first, last; "
+                 "uint8_t ccc; } ccc_ranges[] = {")
+    ccc_items = sorted(cccs.items())
+    i = 0
+    row = []
+    while i < len(ccc_items):
+        cp, c = ccc_items[i]
+        last = cp
+        while (i + 1 < len(ccc_items) and ccc_items[i + 1][1] == c
+               and ccc_items[i + 1][0] == last + 1):
+            i += 1
+            last = ccc_items[i][0]
+        row.append(f"{{0x{cp:04X}, 0x{last:04X}, {c}}}")
+        if len(row) == 5:
+            lines.append("    " + ", ".join(row) + ",")
+            row = []
+        i += 1
+    if row:
+        lines.append("    " + ", ".join(row) + ",")
+    lines.append("};")
+    lines.append("#define FDK_UCD_CCC_N "
+                 "(int)(sizeof(ccc_ranges) / sizeof((ccc_ranges)[0]))")
+    lines.append("")
+    compose.sort(key=lambda x: (x[0], x[1]))  # binary-search order
+    lines.append(f"/* NFC composition pairs: {len(compose)} (Hangul "
+                 "excluded: algorithmic; exclusions drop out of the "
+                 "NFC round trip; sorted by starter then combining) */")
+    lines.append("static const struct { uint32_t a, b, cp; } "
+                 "nfc_compose[] = {")
+    row = []
+    for a, b, cp in compose:
+        row.append(f"{{0x{a:04X}, 0x{b:04X}, 0x{cp:04X}}}")
+        if len(row) == 6:
+            lines.append("    " + ", ".join(row) + ",")
+            row = []
+    if row:
+        lines.append("    " + ", ".join(row) + ",")
+    lines.append("};")
+    lines.append("#define FDK_UCD_NFC_COMPOSE_N "
+                 "(int)(sizeof(nfc_compose) / sizeof((nfc_compose)[0]))")
+    lines.append("")
+
     lines.append("#endif")
     with open(HDR, "w") as f:
         f.write("\n".join(lines) + "\n")
