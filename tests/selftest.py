@@ -262,23 +262,38 @@ def suite_x11():
         # --- widget_gallery: retained tree, layout, damage redraw
         gallery = os.path.join(BUILD, "examples", "widget_gallery")
         dump = os.path.join(tmp, "gallery.ppm")
-        genpath = os.path.join(tmp, "galleryfont.ttf")
-        genfont = os.path.join(ROOT, "tests", "gen_test_font.py")
-        subprocess.run([sys.executable, genfont, genpath, "FDK Test",
-                       "Regular"], check=True, capture_output=True)
-        rc = subprocess.run([gallery, "--backend", "x11", "--font", genpath,
-                             "--frames", "2", "--dump", dump],
-                            env=env).returncode
-        if rc != 0 or not report("x11 widget_gallery runs", rc == 0):
+        # widgets draw with the widget default font (the system's), so
+        # rects are machine-dependent: read the laid-out rects back
+        # (FDK_WIDGET_DEBUG prints them after the first frame) and
+        # sample inside them
+        genv = dict(env, FDK_WIDGET_DEBUG="1")
+        proc = subprocess.run([gallery, "--backend", "x11", "--frames", "2",
+                               "--dump", dump],
+                              env=genv, capture_output=True, text=True)
+        if proc.returncode != 0 or not report("x11 widget_gallery runs",
+                                              proc.returncode == 0):
             return False
+        rects = {}
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 4 and parts[0] == "rect":
+                x, y = parts[2].split(",")
+                rects[parts[1]] = (int(x), int(y), int(parts[3].split("x")[0]),
+                                   int(parts[3].split("x")[1]))
+        need = ("b1", "b2", "entry", "cb")
+        if not all(k in rects for k in need):
+            return report("x11 widget_gallery rect dump", False,
+                          proc.stdout[-200:])
+        cx = lambda k: rects[k][0] + rects[k][2] // 2
+        cy = lambda k: rects[k][1] + rects[k][3] // 2
         WBGC = (0x1C, 0x1C, 0x28)
         BRDC = (0x50, 0x50, 0x64)
         WINBG = (0x12, 0x12, 0x1A)
         checks = [
-            ("hello button fill", 40, 74, WBGC),
-            ("world button fill", 108, 74, WBGC),
-            ("entry fill", 59, 120, WBGC),
-            ("entry border", 12, 120, BRDC),
+            ("hello button fill", cx("b1"), cy("b1"), WBGC),
+            ("world button fill", cx("b2"), cy("b2"), WBGC),
+            ("entry fill", cx("entry"), cy("entry"), WBGC),
+            ("entry border", rects["entry"][0], cy("entry"), BRDC),
             ("window background", 250, 250, WINBG),
         ]
         if not check_pixels("x11 widget_gallery pixels (layout + paint)",
@@ -292,13 +307,13 @@ def suite_x11():
                     "accent = #e03030\n")
         dump2 = os.path.join(tmp, "gallery_theme.ppm")
         tenv = dict(env, FDK_THEME=theme)
-        rc = subprocess.run([gallery, "--backend", "x11", "--font", genpath,
-                             "--frames", "2", "--dump", dump2],
+        rc = subprocess.run([gallery, "--backend", "x11", "--frames", "2",
+                             "--dump", dump2],
                             env=tenv).returncode
         if rc != 0 or not report("x11 widget_gallery themed runs", rc == 0):
             return False
         checks = [
-            ("themed button fill", 40, 74, (0x00, 0x00, 0xC8)),
+            ("themed button fill", cx("b1"), cy("b1"), (0x00, 0x00, 0xC8)),
             ("themed window bg", 250, 250, (0x10, 0x10, 0x10)),
         ]
         if not check_pixels("x11 widget_gallery .fdktheme colors",
