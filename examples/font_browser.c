@@ -32,11 +32,11 @@ static void draw(fdk_canvas *cv, fdk_font *font, int total, int rows)
         lh = 18;
     int y = 40 + 2 * lh;
     for (int i = 0; i < rows; i++) {
-        snprintf(line, sizeof(line), "%s %s", infos[i].family,
-                 infos[i].style);
-        fdk_canvas_draw_text(cv, font, 20, y, line, -1, FG);
-        snprintf(line, sizeof(line), "%s", infos[i].path);
-        fdk_canvas_draw_text(cv, font, 360, y, line, -1, DIM);
+        /* draw straight from the info structs: no copies, no truncation */
+        int nx = fdk_canvas_draw_text(cv, font, 20, y, infos[i].family, -1,
+                                      FG);
+        fdk_canvas_draw_text(cv, font, nx + 8, y, infos[i].style, -1, DIM);
+        fdk_canvas_draw_text(cv, font, 360, y, infos[i].path, -1, DIM);
         y += lh;
         if (y > fdk_canvas_height(cv) - 10)
             break;
