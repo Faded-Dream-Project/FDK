@@ -101,8 +101,33 @@ def suite_canvas():
     if cc.returncode != 0:
         return report("keymap unit test (compile)", False, cc.stderr)
     rc = subprocess.run([exe]).returncode
-    return report("keymap unit test (XKB parse, levels, U-keysyms)", rc == 0,
-                  f"exit {rc}")
+    if not report("keymap unit test (XKB parse, levels, U-keysyms)", rc == 0,
+                  f"exit {rc}"):
+        return False
+
+    # cursor loader: the generated Xcursor theme (gen_cursor_theme.py)
+    src = os.path.join(ROOT, "tests", "cursor_test.c")
+    exe = os.path.join(BUILD, "cursor_test")
+    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                         "-I" + os.path.join(ROOT, "include"),
+                         "-I" + os.path.join(ROOT, "src"), src,
+                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                        capture_output=True, text=True)
+    if cc.returncode != 0:
+        return report("cursor unit test (compile)", False, cc.stderr)
+    import tempfile as _tf
+    import subprocess as _sp
+    icons = _tf.mkdtemp(prefix="fdk-cursor-test-")
+    gen_cur = os.path.join(ROOT, "tests", "gen_cursor_theme.py")
+    if _sp.run([sys.executable, gen_cur, icons],
+               capture_output=True).returncode != 0:
+        return report("cursor unit test (theme generation)", False)
+    env_cur = dict(os.environ, XCURSOR_PATH=icons, XCURSOR_THEME="FDKCursor",
+                   XCURSOR_SIZE="24")
+    rc = _sp.run([exe], env=env_cur, capture_output=True)
+    return report("cursor unit test (Xcursor parse, sizes, hotspots, "
+                  "inheritance)", rc.returncode == 0,
+                  rc.stdout.decode(errors="replace"))
 
 
 # --------------------------------------------------------------- X11 suite
@@ -218,6 +243,20 @@ def suite_x11():
         checks = [(f"ball{i}", b["x"], b["y"], b["c"])
                  for i, b in enumerate(balls)]
         if not check_pixels("x11 anim_bounce physics", dump, checks):
+            return False
+
+        # --- cursor_demo: zone grid renders; set_cursor smoke
+        cursor = os.path.join(BUILD, "examples", "cursor_demo")
+        dump = os.path.join(tmp, "cursor.ppm")
+        rc = subprocess.run([cursor, "--backend", "x11", "--frames", "2",
+                             "--dump", dump], env=env).returncode
+        if rc != 0 or not report("x11 cursor_demo runs", rc == 0):
+            return False
+        # zone borders: the top-left cell's outline at the expected color
+        DIMC = (0x50, 0x50, 0x64)
+        checks = [("zone border", 4, 8, DIMC), ("gap between zones", 2, 2,
+                                                 (0x12, 0x12, 0x1A))]
+        if not check_pixels("x11 cursor_demo pixels", dump, checks):
             return False
 
         # --- events_probe driven by the X11 helper: resize + WM delete
@@ -479,6 +518,10 @@ def suite_wayland():
     rc = subprocess.run([sys.executable, mock, "--scenario", "scroll"],
                          capture_output=True, text=True, timeout=180)
     ok &= report("wayland font_browser scroll (keys redraw, columns clean)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "cursor"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland cursor shapes (theme image, hotspot, serial)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
     return ok
 

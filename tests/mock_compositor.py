@@ -44,6 +44,7 @@ WL_SHM_POOL_CREATE_BUFFER = 0
 WL_SHM_POOL_DESTROY = 1
 WL_BUFFER_DESTROY = 0
 WL_SURFACE_DESTROY = 0
+WL_POINTER_SET_CURSOR = 0
 WL_SURFACE_ATTACH = 1
 WL_SURFACE_DAMAGE = 2
 WL_SURFACE_FRAME = 4
@@ -101,6 +102,13 @@ class Server:
         self.pending_fds = []
         self.keyboard = None
         self.pointer = None
+        self.pointer_serial = 0
+        self.surface = None       # the window surface (first created)
+        self.surfaces = {}          # id -> role name ("wl_surface")
+        self.surface_buffers = {}   # surface id -> attached buffer id
+        self.cursor_requests = []  # (serial, surface id, hx, hy)
+        self.cursor_images = []     # snapshot per set_cursor: (w, h, bytes)
+        self.next_serial = 100
         self.keymap_fd = None
         self.ddm = None
         self.data_device = None
@@ -151,6 +159,19 @@ class Server:
     def event_seat_caps(self, seat, caps):
         self.send(seat, 1, struct.pack("<I", caps))
 
+    def event_pointer_enter(self, sx, sy):
+        serial = self.next_serial
+        self.next_serial += 1
+        self.pointer_serial = serial
+        self.send(self.pointer, 0,
+                  struct.pack("<IIii", serial, self.surface, sx << 8, sy << 8))
+        return serial
+
+    def event_pointer_motion(self, sx, sy):
+        # wl_pointer events: enter 0, leave 1, motion 2, button 3
+        self.send(self.pointer, 2,
+                  struct.pack("<Iii", 1000, sx << 8, sy << 8))
+
     # ---- request decoding ----------------------------------------------
 
     def decode(self, obj, opcode, payload):
@@ -193,7 +214,9 @@ class Server:
             if opcode != WL_COMPOSITOR_CREATE_SURFACE:
                 raise ProtocolError("compositor opcode")
             sid = u32(payload, 0)
-            self.surface = sid
+            if self.surface is None:
+                self.surface = sid  # the window; later ones are cursors
+            self.surfaces[sid] = True
             self.roles[sid] = "wl_surface"
         elif role == "wl_shm":
             if opcode != WL_SHM_CREATE_POOL:
@@ -234,9 +257,19 @@ class Server:
                 bid, x, y = struct.unpack_from("<Iii", payload, 0)
                 if bid not in self.buffers:
                     raise ProtocolError(f"attach of unknown buffer {bid}")
-                self.current_buffer = bid
-                self.attaches.append((bid, x, y))
-                self.log(f"attach buffer {bid} at {x},{y}")
+                if obj == self.surface:
+                    self.current_buffer = bid
+                    self.attaches.append((bid, x, y))
+                    self.log(f"attach buffer {bid} at {x},{y}")
+                else:
+                    # cursor surface: snapshot the pixels now — the
+                    # client writes them before set_cursor/attach, so
+                    # the snapshot belongs to the current shape
+                    pool_id, off, w, h, stride = self.buffers[bid]
+                    mem = self.pools[pool_id][0]
+                    snap = bytes(mem[off:off + w * h * 4])
+                    self.cursor_images.append((w, h, snap))
+                    self.log(f"cursor surface {obj} attach {bid} {w}x{h}")
             elif opcode == WL_SURFACE_DAMAGE:
                 self.log(f"damage {struct.unpack_from('<iiii', payload, 0)}")
             elif opcode == WL_SURFACE_FRAME:
@@ -245,7 +278,7 @@ class Server:
                 self.frame_cbs.append(cb)
             elif opcode == WL_SURFACE_COMMIT:
                 self.commits += 1
-                self.on_commit()
+                self.on_commit(obj)
             elif opcode == WL_SURFACE_DESTROY:
                 self.log("surface destroy")
         elif role == "xdg_wm_base":
@@ -289,6 +322,13 @@ class Server:
             elif opcode == WL_SEAT_GET_KEYBOARD:
                 self.keyboard = u32(payload, 0)
                 self.roles[self.keyboard] = "wl_keyboard"
+        elif role == "wl_pointer":
+            if opcode != WL_POINTER_SET_CURSOR:
+                raise ProtocolError("pointer opcode")
+            serial, sid, hx, hy = struct.unpack_from("<IIii", payload, 0)
+            self.cursor_requests.append((serial, sid, hx, hy))
+            self.log(f"set_cursor serial {serial} surface {sid} "
+                     f"hotspot {hx},{hy}")
         elif role == "wl_data_device_manager":
             if opcode == DDM_CREATE_DATA_SOURCE:
                 self.clip_source = u32(payload, 0)
@@ -334,7 +374,10 @@ class Server:
     def start(self, conn):
         self.conn = conn
 
-    def on_commit(self):
+    def on_commit(self, sid=None):
+        if sid is not None and sid != self.surface:
+            self.log(f"cursor surface {sid} commit")
+            return  # only window frames drive the scenarios
         if not getattr(self, "configured", False):
             # first commit: reply with configure, expect an ack
             self.configured = True
@@ -376,6 +419,18 @@ class Server:
             self.log("-> text buffer dumped, close")
         elif self.scenario == "scroll" and self.buf_frames == 1:
             self.run_scroll_script()
+        elif self.scenario == "cursor" and self.buf_frames == 1:
+            # zones: 3 columns x 4 rows in a 640x480 window
+            self.event_pointer_enter(106, 60)  # zone 0: default
+        elif (self.scenario == "cursor" and 2 <= self.buf_frames <= 12):
+            z = self.buf_frames - 1
+            cx, cy = ((z % 3) * 213 + 106, (z // 3) * 120 + 60)
+            self.event_pointer_motion(cx, cy)
+        elif self.scenario == "cursor" and self.buf_frames == 13:
+            self.dump_buffer_ppm("/tmp/fdk-mock-cursor.ppm")
+            self.log("-> cursor window dumped")
+            self.event_toplevel_close(self.toplevel)
+            self.log("-> close")
         elif (self.scenario == "scroll" and self.buf_frames >= 17):
             self.dump_buffer_ppm("/tmp/fdk-mock-scroll1.ppm")
             self.log("-> scrolled buffer dumped")
@@ -683,6 +738,8 @@ def main():
         example = os.path.join(root, "build", "examples", "text_hello")
     elif scenario == "scroll":
         example = os.path.join(root, "build", "examples", "font_browser")
+    elif scenario == "cursor":
+        example = os.path.join(root, "build", "examples", "cursor_demo")
 
     log_lines = []
 
@@ -716,6 +773,14 @@ def main():
         subprocess.run([sys.executable, gen, ttf], check=True,
                        capture_output=True)
         extra = ["--font", ttf]
+    elif scenario == "cursor":
+        import tempfile as _tf
+        icons = _tf.mkdtemp(prefix="fdk-mock-cursors-")
+        gen_cur = os.path.join(root, "tests", "gen_cursor_theme.py")
+        subprocess.run([sys.executable, gen_cur, icons], check=True,
+                       capture_output=True)
+        env = dict(env, XCURSOR_PATH=icons, XCURSOR_THEME="FDKCursor",
+                   XCURSOR_SIZE="24")
     elif scenario == "scroll":
         import tempfile as _tf
         fdir = _tf.mkdtemp(prefix="fdk-mock-scrollfonts-")
@@ -776,6 +841,73 @@ def main():
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 
+
+    if scenario == "cursor":
+        # one request per zone: surface 0 hides, otherwise the shape's
+        # image (24x24, known solid color, known hotspot) and the
+        # enter serial must match what the demo received
+        shapes = [  # (file name, argb color, hotspot) per zone order
+            ("left_ptr", 0xFFE03030, (3, 2)),
+            None,  # FDK_CURSOR_NONE: hidden, surface id 0
+            ("text", 0xFF30E030, (11, 11)),
+            ("pointer", 0xFF3030E0, (7, 3)),
+            ("crosshair", 0xFFE0E030, (11, 11)),
+            ("wait", 0xFFE030E0, (11, 12)),
+            ("move", 0xFF30E0E0, (11, 11)),
+            ("sb_v_double_arrow", 0xFFE08030, (11, 11)),
+            ("sb_h_double_arrow", 0xFF80E030, (11, 11)),
+            ("nwse-resize", 0xFF6060E0, (9, 9)),
+            ("nesw-resize", 0xFFE06060, (9, 9)),
+            ("not-allowed", 0xFF909090, (11, 11)),
+        ]
+        reqs = server.cursor_requests
+        imgs = server.cursor_images
+        problems = []
+        if len(reqs) != 12:
+            problems.append(f"{len(reqs)} set_cursor requests, want 12")
+        if len(imgs) != 11:
+            problems.append(f"{len(imgs)} cursor images, want 11")
+        for i, shape in enumerate(shapes):
+            if i >= len(reqs):
+                break
+            serial, sid, hx, hy = reqs[i]
+            if serial != server.pointer_serial:
+                problems.append(f"zone {i}: serial {serial} != "
+                                f"enter {server.pointer_serial}")
+            if shape is None:  # FDK_CURSOR_NONE: hidden, no surface
+                if sid != 0:
+                    problems.append(f"zone {i}: surface {sid}, want 0 (hide)")
+                continue
+            name, color, hot = shape
+            if sid == 0:
+                problems.append(f"zone {i} ({name}): hidden, want a surface")
+                continue
+            if (hx, hy) != hot:
+                problems.append(f"zone {i} ({name}): hotspot {hx},{hy}, "
+                                f"want {hot[0]},{hot[1]}")
+        for k, (name, color, hot) in enumerate(s for s in shapes if s):
+            if k >= len(imgs):
+                break
+            w, h, snap = imgs[k]
+            if (w, h) != (24, 24):
+                problems.append(f"{name}: image {w}x{h}, want 24x24")
+                continue
+            got = struct.unpack_from("<I", snap, (20 * 24 + 2) * 4)[0]
+            if got != color:
+                problems.append(f"{name}: pixel(2,20) {got:#010x}, "
+                                f"want {color:#010x}")
+            a = struct.unpack_from("<I", snap, (0 * 24 + 23) * 4)[0] >> 24
+            if a != 0:
+                problems.append(f"{name}: corner alpha {a}, want 0")
+        ok = not problems and rc == 0
+        for p_ in problems[:6]:
+            print("cursor problem:", p_)
+        print(f"cursor: {len(reqs)} requests, {len(imgs)} images, rc={rc}")
+        check("cursor_demo set_cursor: theme image, hotspot, serial, hide",
+              ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
 
     if scenario == "scroll":
         def read_ppm_rgb(path):

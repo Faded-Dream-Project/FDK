@@ -12,6 +12,7 @@
 #ifdef FDK_HAVE_X11
 
 #include <X11/Xatom.h>
+#include <X11/cursorfont.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -103,9 +104,16 @@ static int x11_init(void)
     return 0;
 }
 
+static Cursor x11_cursors[FDK_CURSOR_COUNT]; /* 0 = not created yet */
+
 static void x11_shutdown(void)
 {
     if (dpy) {
+        for (int i = 0; i < FDK_CURSOR_COUNT; i++) {
+            if (x11_cursors[i])
+                XFreeCursor(dpy, x11_cursors[i]);
+            x11_cursors[i] = None;
+        }
         free(clip_text);
         clip_text = NULL;
         if (clip_win != None) {
@@ -584,6 +592,133 @@ static int x11_clipboard_get(char *buf, size_t cap, int timeout_ms)
     return n;
 }
 
+/* ------------------------------------------------------------ cursors ---
+ * Cursor shapes from the system cursor themes: the loaded ARGB image
+ * becomes a core X11 two-color cursor (1-bit source in the theme's
+ * dark/light split + 1-bit alpha mask); without a theme image the
+ * classic cursor-font shapes are the fallback. X11 core cursors have
+ * no per-pixel alpha — that is an XRender feature, and XRender is not
+ * one of the allowed dependencies.
+ */
+static Cursor x11_font_cursor(fdk_cursor shape)
+{
+    unsigned int font = XC_left_ptr;
+    switch (shape) {
+    case FDK_CURSOR_DEFAULT: font = XC_left_ptr; break;
+    case FDK_CURSOR_NONE: font = XC_left_ptr; break;
+    case FDK_CURSOR_TEXT: font = XC_xterm; break;
+    case FDK_CURSOR_POINTER: font = XC_hand2; break;
+    case FDK_CURSOR_CROSSHAIR: font = XC_crosshair; break;
+    case FDK_CURSOR_WAIT: font = XC_watch; break;
+    case FDK_CURSOR_MOVE: font = XC_fleur; break;
+    case FDK_CURSOR_RESIZE_NS: font = XC_sb_v_double_arrow; break;
+    case FDK_CURSOR_RESIZE_EW: font = XC_sb_h_double_arrow; break;
+    case FDK_CURSOR_RESIZE_NWSE: font = XC_top_left_corner; break;
+    case FDK_CURSOR_RESIZE_NESW: font = XC_top_right_corner; break;
+    case FDK_CURSOR_NOT_ALLOWED: font = XC_pirate; break;
+    default: font = XC_left_ptr; break;
+    }
+    return XCreateFontCursor(dpy, font);
+}
+
+/* pack a w*h bit-per-pixel plane; XCreateImage in XYBitmap format */
+static Pixmap bitmap_from_plane(const uint8_t *bits, int w, int h)
+{
+    int stride = (w + 7) / 8;
+    char *data = calloc((size_t)stride * h, 1);
+    if (!data)
+        return None;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (bits[y * w + x])
+                data[y * stride + x / 8] |= 1u << (x % 8);
+    XImage *img = XCreateImage(dpy, DefaultVisual(dpy, scr),
+                               1, XYBitmap, 0, data, (unsigned)w,
+                               (unsigned)h, 8, 0);
+    if (!img) {
+        free(data);
+        return None;
+    }
+    img->bitmap_bit_order = LSBFirst;
+    Pixmap pm = XCreatePixmap(dpy, DefaultRootWindow(dpy),
+                              (unsigned)w, (unsigned)h, 1);
+    GC gc = XCreateGC(dpy, pm, 0, NULL);
+    XPutImage(dpy, pm, gc, img, 0, 0, 0, 0, (unsigned)w, (unsigned)h);
+    XFreeGC(dpy, gc);
+    XDestroyImage(img); /* frees data */
+    return pm;
+}
+
+static Cursor x11_theme_cursor(const fdk_cursor_image *img)
+{
+    int w = img->width, h = img->height;
+    uint8_t *shape = calloc((size_t)w * h, 1); /* 1 = dark pixels */
+    uint8_t *mask = calloc((size_t)w * h, 1);  /* 1 = visible */
+    if (!shape || !mask) {
+        free(shape);
+        free(mask);
+        return None;
+    }
+    for (int i = 0; i < w * h; i++) {
+        uint32_t argb = img->argb[i];
+        int a = (int)(argb >> 24 & 0xFF);
+        int r = (int)(argb >> 16 & 0xFF);
+        int g = (int)(argb >> 8 & 0xFF);
+        int b = (int)(argb & 0xFF);
+        if (a < 128)
+            continue; /* transparent */
+        mask[i] = 1;
+        shape[i] = (r * 299 + g * 587 + b * 114) < 128 * 1000 ? 1 : 0;
+    }
+    Pixmap src = bitmap_from_plane(shape, w, h);
+    Pixmap msk = bitmap_from_plane(mask, w, h);
+    free(shape);
+    free(mask);
+    if (src == None || msk == None) {
+        if (src != None)
+            XFreePixmap(dpy, src);
+        if (msk != None)
+            XFreePixmap(dpy, msk);
+        return None;
+    }
+    XColor fg = { .red = 0, .green = 0, .blue = 0 };   /* black */
+    XColor bg = { .red = 0xFFFF, .green = 0xFFFF, .blue = 0xFFFF }; /* white */
+    Cursor c = XCreatePixmapCursor(dpy, src, msk, &fg, &bg,
+                                   img->xhot, img->yhot);
+    XFreePixmap(dpy, src);
+    XFreePixmap(dpy, msk);
+    return c;
+}
+
+static void x11_set_cursor(fdk_window *win, fdk_cursor shape)
+{
+    if (shape == FDK_CURSOR_NONE) {
+        /* hide: an all-transparent 1x1 cursor */
+        if (!x11_cursors[FDK_CURSOR_NONE]) {
+            Pixmap one = XCreateBitmapFromData(
+                dpy, DefaultRootWindow(dpy), "\0", 1, 1);
+            XColor dummy = { 0 };
+            x11_cursors[FDK_CURSOR_NONE] = XCreatePixmapCursor(
+                dpy, one, one, &dummy, &dummy, 0, 0);
+            XFreePixmap(dpy, one);
+        }
+        XDefineCursor(dpy, ((x11_window *)win->backend)->xid,
+                      x11_cursors[FDK_CURSOR_NONE]);
+        return;
+    }
+    if (!x11_cursors[shape]) {
+        const fdk_cursor_image *img = fdk__cursor_load(shape);
+        Cursor c = img ? x11_theme_cursor(img) : None;
+        if (c == None)
+            c = x11_font_cursor(shape);
+        if (c == None)
+            return;
+        x11_cursors[shape] = c;
+    }
+    XDefineCursor(dpy, ((x11_window *)win->backend)->xid,
+                  x11_cursors[shape]);
+}
+
 static const fdk_backend x11_backend = {
     .name = "x11",
     .init = x11_init,
@@ -591,6 +726,7 @@ static const fdk_backend x11_backend = {
     .window_create = x11_window_create,
     .window_destroy = x11_window_destroy,
     .window_set_title = x11_window_set_title,
+    .window_set_cursor = x11_set_cursor,
     .present = x11_present,
     .pump = x11_pump,
     .clipboard_set = x11_clipboard_set,

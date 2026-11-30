@@ -114,9 +114,20 @@ wire encoder is byte-compared against reference libwayland
 - [x] Clipboard (v1): copy/paste UTF-8 text on X11 (verified end-to-end)
       and Wayland (wl_data_device; X11-style conformance scenario pending
       a mock-compositor server-id fix)
-- [ ] Cursor shapes from system cursor themes
-- Examples: `text_hello`, `font_browser`, `keymap_probe`, `clipboard_demo`
-  ✅ all shipped
+- [x] Cursor shapes from system cursor themes (raw-C Xcursor loader:
+      XCURSOR_THEME/XCURSOR_SIZE, `Inheritance=` chains, best-size pick;
+      ARGB on Wayland, theme-shaped core cursors on X11, font-cursor
+      fallback — no libXcursor)
+- Examples: `text_hello`, `font_browser`, `keymap_probe`, `clipboard_demo`,
+  `cursor_demo` ✅ all shipped
+
+**Verified (2026-11-30):** `make check` green 26/26 — loader unit test
+(generated Xcursor theme: sizes, hotspots, pixels, `Inheritance=`,
+missing-theme fallback; also loads the installed Adwaita theme), X11
+cursor demo render check, and a mock-compositor cursor scenario that
+drives the pointer through all 12 zones and verifies every
+`wl_pointer.set_cursor` (serial, hotspot, premultiplied ARGB image
+bytes, hidden cursor with a NULL surface).
 
 ## Phase 3 — Widget system
 

@@ -141,6 +141,7 @@ void fdk_shutdown(void)
         fdk_window_destroy(fdk__window_list);
     if (fdk__backend && fdk__backend->shutdown)
         fdk__backend->shutdown();
+    fdk__cursor_shutdown();
     fdk__backend = NULL;
     fdk_initialized = false;
 }
