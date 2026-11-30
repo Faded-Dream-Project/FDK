@@ -575,6 +575,341 @@ size_t fdk_utf8_normalize(const char *utf8, char *out, size_t cap,
     return o;
 }
 
+/* String case conversion: full mappings (multi-character), the
+ * Final_Sigma context rule, titlecase, and the Turkish/Azeri
+ * dotted-I modes. */
+
+typedef struct {
+    uint32_t cp, n, c1, c2, c3;
+} ucd_case_full;
+
+static const ucd_case_full *case_full_lookup(const ucd_case_full *tab,
+                                             int n_tab, uint32_t cp)
+{
+    int lo = 0, hi = n_tab - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (tab[mid].cp == cp)
+            return &tab[mid];
+        if (tab[mid].cp < cp)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return NULL;
+}
+
+/* cased: has a case mapping (simple or full/multi-char, like I-with-
+ * dot or H-with-line-below) or is a Greek/Coptic letter (the uncased
+ * ones) */
+static bool ucd_cased(uint32_t cp)
+{
+    if (fdk_utf8_upper(cp) != cp || fdk_utf8_lower(cp) != cp)
+        return true;
+    if (case_full_lookup((const ucd_case_full *)case_full_upper,
+                         FDK_UCD_CASE_FULL_UPPER_N, cp))
+        return true;
+    if (case_full_lookup((const ucd_case_full *)case_full_lower,
+                         FDK_UCD_CASE_FULL_LOWER_N, cp))
+        return true;
+    return cp >= 0x0370 && cp <= 0x03FF && cp != 0x0374 && cp != 0x0375
+           && cp != 0x037E && cp != 0x0387;
+}
+
+/* case-ignorable for the rule: marks and format characters */
+static bool ucd_case_ignorable(uint32_t cp)
+{
+    return is_combining(cp) || (cp >= 0x200B && cp <= 0x200F)
+           || (cp >= 0x2060 && cp <= 0x2064);
+}
+
+/* is the sigma at idx word-final (preceded by cased, not followed by
+ * cased, looking through case-ignorable)? */
+static bool sigma_is_final(const uint32_t *cps, int n, int idx)
+{
+    bool cased_before = false;
+    for (int j = idx - 1; j >= 0; j--) {
+        if (ucd_case_ignorable(cps[j]))
+            continue;
+        if (ucd_cased(cps[j]))
+            cased_before = true;
+        break;
+    }
+    if (!cased_before)
+        return false;
+    for (int j = idx + 1; j < n; j++) {
+        if (ucd_case_ignorable(cps[j]))
+            continue;
+        return !ucd_cased(cps[j]);
+    }
+    return true; /* nothing after: final */
+}
+
+/* append one code point's full case mapping; returns bytes used or
+ * 0 on overflow; upper/lower picked by `to_upper`, with the
+ * Turkish dotted-I overrides */
+static size_t case_map_cp(uint32_t cp, bool to_upper, bool turkish,
+                          uint32_t *out, int cap)
+{
+    if (turkish) {
+        if (to_upper && cp == 0x0069) { /* i -> I-with-dot */
+            if (cap < 1)
+                return 0;
+            out[0] = 0x0130;
+            return 1;
+        }
+        if (!to_upper && cp == 0x0049) { /* I -> dotless i */
+            if (cap < 1)
+                return 0;
+            out[0] = 0x0131;
+            return 1;
+        }
+        if (to_upper && cp == 0x0131) { /* dotless i -> I */
+            if (cap < 1)
+                return 0;
+            out[0] = 0x0049;
+            return 1;
+        }
+    }
+    const ucd_case_full *full = case_full_lookup(
+        (const ucd_case_full *)case_full_upper,
+        FDK_UCD_CASE_FULL_UPPER_N, cp);
+    if (!to_upper)
+        full = case_full_lookup((const ucd_case_full *)case_full_lower,
+                                FDK_UCD_CASE_FULL_LOWER_N, cp);
+    if (full) {
+        if (cap < (int)full->n)
+            return 0;
+        out[0] = full->c1;
+        if (full->n > 1)
+            out[1] = full->c2;
+        if (full->n > 2)
+            out[2] = full->c3;
+        return full->n;
+    }
+    if (cap < 1)
+        return 0;
+    out[0] = to_upper ? fdk_utf8_upper(cp) : fdk_utf8_lower(cp);
+    return 1;
+}
+
+size_t fdk_utf8_case(const char *utf8, char *out, size_t cap, int mode)
+{
+    if (!utf8 || !out || cap == 0)
+        return 0;
+    size_t len = strlen(utf8);
+    int base_mode = mode & 0xFF;
+    bool turkish = (mode & FDK_CASE_TURKISH) != 0;
+    uint32_t *cps = malloc((len + 1) * sizeof(uint32_t));
+    int max_out = (int)len * 3 + 8;
+    uint32_t *work = malloc((size_t)max_out * sizeof(uint32_t));
+    if (!cps || !work) {
+        free(cps);
+        free(work);
+        return 0;
+    }
+    int n = 0;
+    for (size_t i = 0; i < len;)
+        cps[n++] = fdk_utf8_next(utf8, &i);
+
+    int wn = 0;
+    if (base_mode == FDK_CASE_TITLE) {
+        /* first cased letter of each word uppers, the rest lower;
+         * marks never break a word */
+        bool word_start = true;
+        for (int i = 0; i < n; i++) {
+            uint32_t cp = cps[i];
+            if (ucd_case_ignorable(cp)) { /* stays in the word */
+                size_t k = case_map_cp(cp, false, turkish, work + wn,
+                                       max_out - wn);
+                if (!k || wn + (int)k > max_out)
+                    goto overflow;
+                wn += (int)k;
+                continue;
+            }
+            bool cased = ucd_cased(cp);
+            size_t k;
+            if (cased && word_start) {
+                k = case_map_cp(cp, true, turkish, work + wn,
+                                max_out - wn);
+                word_start = false;
+            } else {
+                word_start = !cased; /* non-cased: word boundary */
+                k = case_map_cp(cp, false, turkish, work + wn,
+                                max_out - wn);
+            }
+            if (!k || wn + (int)k > max_out)
+                goto overflow;
+            wn += (int)k;
+        }
+    } else {
+        bool to_upper = base_mode == FDK_CASE_UPPER;
+        for (int i = 0; i < n; i++) {
+            uint32_t cp = cps[i];
+            /* Final_Sigma: the word-final sigma lowers to the final
+             * form (03C2) */
+            if (!to_upper && cp == 0x03A3
+                && sigma_is_final(cps, n, i)) {
+                if (wn + 1 > max_out)
+                    goto overflow;
+                work[wn++] = 0x03C2;
+                continue;
+            }
+            size_t k = case_map_cp(cp, to_upper, turkish, work + wn,
+                                   max_out - wn);
+            if (!k || wn + (int)k > max_out)
+                goto overflow;
+            wn += (int)k;
+        }
+    }
+
+    /* emit UTF-8 */
+    size_t o = 0;
+    for (int i = 0; i < wn; i++) {
+        uint32_t cp = work[i];
+        if (cp < 0x80 && o + 1 < cap) {
+            out[o++] = (char)cp;
+        } else if (cp < 0x800 && o + 2 < cap) {
+            out[o++] = (char)(0xC0 | (cp >> 6));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000 && o + 3 < cap) {
+            out[o++] = (char)(0xE0 | (cp >> 12));
+            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else if (o + 4 < cap) {
+            out[o++] = (char)(0xF0 | (cp >> 18));
+            out[o++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            goto overflow;
+        }
+    }
+    out[o] = '\0';
+    free(cps);
+    free(work);
+    return o;
+
+overflow:
+    free(cps);
+    free(work);
+    return 0;
+}
+
+/* Indic basics: move each pre-base matra (VOWEL SIGN I, one per
+ * script) before its consonant cluster — the contiguous run of
+ * same-script letters (Lo) and non-spacing marks (virama, nukta;
+ * spacing matras like AA break the cluster) that precedes it. */
+
+/* same script block as a matra (the matra itself is its anchor) */
+static bool indic_same_block(uint32_t cp, uint32_t matra)
+{
+    uint32_t a = matra & ~0x7F, b = cp & ~0x7F;
+    return cp >= 0x0900 && cp <= 0x0D7F && a == b;
+}
+
+/* The Indic block layout is uniform across the nine scripts: +05..+39
+ * is the letter region, +3C the nukta, +4D the virama. Spacing
+ * matras (+3E..+4C) attach to the previous syllable — they are no
+ * cluster member and end any walk. */
+static bool indic_is_letter(uint32_t cp, uint32_t matra)
+{
+    if (!indic_same_block(cp, matra))
+        return false;
+    uint32_t base = matra & ~0x7F;
+    return cp >= base + 0x05 && cp <= base + 0x39;
+}
+
+static bool indic_is_virama(uint32_t cp, uint32_t matra)
+{
+    return indic_same_block(cp, matra)
+           && cp == (matra & ~0x7F) + 0x4D;
+}
+
+/* cluster member: letter, nukta, virama, or the joiners */
+static bool indic_cluster_cp(uint32_t cp, uint32_t matra)
+{
+    return indic_is_letter(cp, matra)
+           || indic_is_virama(cp, matra)
+           || (indic_same_block(cp, matra) && cp == (matra & ~0x7F) + 0x3C)
+           || cp == 0x200C || cp == 0x200D;
+}
+
+size_t fdk_shape_indic(const char *utf8, char *out, size_t cap)
+{
+    if (!utf8 || !out || cap == 0)
+        return 0;
+    size_t len = strlen(utf8);
+    if (len + 1 > cap)
+        return 0;
+    uint32_t *cps = malloc((len + 1) * sizeof(uint32_t));
+    if (!cps)
+        return 0;
+    int n = 0;
+    for (size_t i = 0; i < len;)
+        cps[n++] = fdk_utf8_next(utf8, &i);
+
+    for (int i = 0; i < n; i++) {
+        bool is_matra = false;
+        for (int k = 0; k < FDK_UCD_MATRA_LEFT_N; k++)
+            if (cps[i] == indic_matra_left[k])
+                is_matra = true;
+        if (!is_matra)
+            continue;
+        /* walk back over the cluster: skip nuktas and joiners, and
+         * include letters one at a time — continuing through a
+         * letter only when a virama sits before it (the conjunct
+         * chain ka-virama-ssha-i walks to ka). A spacing matra or
+         * another script ends the walk, so a syllable never absorbs
+         * the previous syllable's consonant. */
+        int start = i;
+        while (start > 0) {
+            uint32_t prev = cps[start - 1];
+            if (!indic_cluster_cp(prev, cps[i]))
+                break;
+            start--;
+            if (indic_is_letter(prev, cps[i])) {
+                if (start > 0 && indic_is_virama(cps[start - 1], cps[i]))
+                    continue; /* conjunct: the walk goes on */
+                break; /* plain consonant: its cluster is complete */
+            }
+        }
+        if (start == i)
+            continue; /* no cluster before it: leave it (odd input) */
+        /* rotate: [cluster][matra] -> [matra][cluster] */
+        uint32_t matra = cps[i];
+        for (int j = i; j > start; j--)
+            cps[j] = cps[j - 1];
+        cps[start] = matra;
+    }
+
+    size_t o = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t cp = cps[i];
+        if (cp < 0x80 && o + 1 < cap) {
+            out[o++] = (char)cp;
+        } else if (cp < 0x800 && o + 2 < cap) {
+            out[o++] = (char)(0xC0 | (cp >> 6));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000 && o + 3 < cap) {
+            out[o++] = (char)(0xE0 | (cp >> 12));
+            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else if (o + 4 < cap) {
+            out[o++] = (char)(0xF0 | (cp >> 18));
+            out[o++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            free(cps);
+            return 0; /* cap too small */
+        }
+    }
+    out[o] = '\0';
+    free(cps);
+    return o;
+}
+
 size_t fdk_bidi_reorder(const char *utf8, char *out, size_t cap)
 {
     if (!utf8 || !out || cap == 0)

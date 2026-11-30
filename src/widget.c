@@ -610,15 +610,18 @@ static void layout_root(fdk_window *win)
  * Pure ASCII (the common case) skips the reorder entirely. */
 static const char *display_text(const char *text, char *buf, size_t cap)
 {
-    /* Arabic shapes first (contextual presentation forms), then the
-     * RTL runs reorder; D8-DB lead bytes are the Arabic block */
-    bool non_ascii = false, arabic = false;
+    /* Arabic contextual forms first, then Indic pre-base matras, then
+     * the RTL runs reorder; D8-DB lead bytes are the Arabic block,
+     * E0-E3 cover the Indic blocks */
+    bool non_ascii = false, arabic = false, indic = false;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
         if (*p < 0x80)
             continue;
         non_ascii = true;
         if (*p >= 0xD8 && *p <= 0xDB)
             arabic = true;
+        if (*p == 0xE0)
+            indic = true; /* Indic blocks: E0 90-E0 B7 leads */
     }
     if (!non_ascii)
         return text;
@@ -628,9 +631,14 @@ static const char *display_text(const char *text, char *buf, size_t cap)
         size_t n = fdk_shape_arabic(text, shaped, sizeof shaped);
         work = n ? shaped : text; /* 0 = overflow: unshaped */
     }
+    char indic_buf[TEXT_MAX];
+    if (indic) {
+        size_t n = fdk_shape_indic(work, indic_buf, sizeof indic_buf);
+        work = n ? indic_buf : work;
+    }
     size_t n = fdk_bidi_reorder(work, buf, cap);
     /* 0 = overflow: fall back to the logical text (never the local
-     * shaped buffer — it dies with the call) */
+     * shaped buffers — they die with the call) */
     return n ? buf : text;
 }
 
