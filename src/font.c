@@ -1102,9 +1102,20 @@ static void found_push(found_paths *f, const char *path)
         f->paths = p;
         f->cap = cap;
     }
-    char *copy = strdup(path);
+    /* resolve symlinks first: the same face is often reachable through
+     * /etc/alternatives and its real path, and counting it twice
+     * inflates the font list */
+    char *real = realpath(path, NULL);
+    const char *want = real ? real : path;
+    for (int i = 0; i < f->n; i++)
+        if (strcmp(f->paths[i], want) == 0) {
+            free(real);
+            return;
+        }
+    char *copy = strdup(want);
     if (copy)
         f->paths[f->n++] = copy;
+    free(real);
 }
 
 static bool font_ext(const char *name)
@@ -1193,6 +1204,21 @@ static void discover(found_paths *f)
     }
 }
 
+/* weight and fsSelection from OS/2 (absent tables leave *weight 0) */
+static void font_os2(const uint8_t *data, size_t size, int *weight,
+                     bool *italic)
+{
+    *weight = 0;
+    *italic = false;
+    ttf_t tmp = { .data = (uint8_t *)data, .size = size };
+    uint32_t len = 0;
+    const uint8_t *os2 = find_table(&tmp, 0x4F532F32u /* 'OS/2' */, &len);
+    if (!os2 || len < 64)
+        return;
+    *weight = (int)be_u16(os2 + 4);
+    *italic = (be_u16(os2 + 62) & 0x0001u) != 0; /* ITALIC bit */
+}
+
 int fdk_font_enumerate(fdk_font_info *out, int max_out)
 {
     found_paths f;
@@ -1213,6 +1239,7 @@ int fdk_font_enumerate(fdk_font_info *out, int max_out)
                     size_t n = fread(buf, 1, 32u * 1024u * 1024u, fp);
                     font_names(buf, n, family, sizeof(family), style,
                                sizeof(style));
+                    font_os2(buf, n, &info->weight, &info->italic_face);
                     free(buf);
                 }
                 fclose(fp);
@@ -1364,10 +1391,22 @@ static bool font_is_text_font(const fdk_font_info *info)
     return true;
 }
 
+/* A regular, upright face — what a default font should be. OS/2
+ * metadata decides; without OS/2 fall back to the style name. */
+static bool info_is_regular(const fdk_font_info *i)
+{
+    if (i->weight > 0)
+        return i->weight >= 350 && i->weight <= 450 && !i->italic_face;
+    return strcasecmp(i->style, "Regular") == 0 ||
+           strcasecmp(i->style, "Book") == 0 ||
+           strcasecmp(i->style, "Normal") == 0 ||
+           strcasecmp(i->style, "Roman") == 0;
+}
+
 /* the default font must actually render basic latin text */
 static bool font_renders_latin(const fdk_font *f)
 {
-    static const char probe[] = "FDKaz09 :!";
+    static const char probe[] = "FDKaz09:!";
     for (const char *c = probe; *c; c++) {
         uint32_t gid = cmap_lookup(&f->ttf, (uint8_t)*c);
         if (gid == 0)
@@ -1405,23 +1444,40 @@ fdk_font *fdk_font_load_default(int pixel_height)
         "Noto Serif Display", "Source Serif", "Times New Roman",
         NULL,
     };
-    fdk_font_info infos[256];
-    int n = fdk_font_enumerate(infos, 256);
+    /* large systems carry thousands of faces; the Regular one is not
+     * necessarily in the first 256 scan slots */
+    enum { PICK_SCAN = 4096 };
+    fdk_font_info *infos = malloc((size_t)PICK_SCAN * sizeof(*infos));
+    if (!infos) {
+        fdk__set_error("font: out of memory");
+        return NULL;
+    }
+    int n = fdk_font_enumerate(infos, PICK_SCAN);
     if (n == 0) {
+        free(infos);
         fdk__set_error("font: no fonts found on this system "
                        "(set FDK_FONT_PATH)");
         return NULL;
     }
-    if (n > 256)
-        n = 256;
+    if (n > PICK_SCAN)
+        n = PICK_SCAN;
 
+    /* every tier prefers the family's Regular face: matching a family
+     * used to return whichever face the directory walk hit first, and
+     * an ExtraCondensed-Bold-Italic is not a default font */
     for (int p = 0; preferred[p]; p++) {
-        for (int i = 0; i < n; i++) {
-            if (strcasecmp(infos[i].family, preferred[p]) != 0)
-                continue;
-            fdk_font *f = try_text_font(&infos[i], pixel_height);
-            if (f)
-                return f;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < n; i++) {
+                if (strcasecmp(infos[i].family, preferred[p]) != 0)
+                    continue;
+                if (pass == 0 && !info_is_regular(&infos[i]))
+                    continue;
+                fdk_font *f = try_text_font(&infos[i], pixel_height);
+                if (f) {
+                    free(infos);
+                    return f;
+                }
+            }
         }
     }
     /* families that say they are text fonts; prefer Regular style */
@@ -1431,13 +1487,16 @@ fdk_font *fdk_font_load_default(int pixel_height)
             if (!strstr(hay, "Sans") && !strstr(hay, "Serif") &&
                 !strstr(hay, "Mono"))
                 continue;
-            if (pass == 0 && strcmp(infos[i].style, "Regular") != 0)
+            if (pass == 0 && !info_is_regular(&infos[i]))
                 continue;
             fdk_font *f = try_text_font(&infos[i], pixel_height);
-            if (f)
+            if (f) {
+                free(infos);
                 return f;
+            }
         }
     }
+    free(infos);
     /* Nothing text-like on the system: refuse with a clear message
      * instead of silently rendering garbage from an arbitrary font
      * (directory order once picked a symbols font and every letter

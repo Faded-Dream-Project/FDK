@@ -20,26 +20,33 @@ static void draw(fdk_canvas *cv, fdk_font *font, fdk_font *big)
     fdk_canvas_clear(cv, BG);
 
     char line[256];
+    /* line pitch = the font's own line height (ascent + descent + line
+     * gap, scaled to the pixel size) — anything smaller collides */
+    int lh = fdk_font_line_height(font);
+    int y = 60; /* first baseline: room for the title's ascent */
 
     /* title in the requested size */
     snprintf(line, sizeof(line), "FDK renders text");
-    fdk_canvas_draw_text(cv, font, 24, 60, line, -1, FG);
+    fdk_canvas_draw_text(cv, font, 24, y, line, -1, FG);
+    y += lh;
 
     /* pangram + non-ASCII (UTF-8) */
-    fdk_canvas_draw_text(cv, font, 24, 100,
+    fdk_canvas_draw_text(cv, font, 24, y,
                          "The quick brown fox jumps over the lazy dog", -1,
                          FG);
-    fdk_canvas_draw_text(cv, font, 24, 130,
+    y += lh;
+    fdk_canvas_draw_text(cv, font, 24, y,
                          "UTF-8: caf\xC3\xA9 \xE2\x9C\x93 \xF0\x9F\x8E\xAE", -1,
                          ACCENT);
+    y += lh;
 
     /* metrics diagram around one sample row */
-    int base = 160;
+    int base = y;
     int asc = base - fdk_font_ascent(font);
     int desc = base + fdk_font_descent(font);
     fdk_canvas_draw_line(cv, 0, base, w - 1, base, ACCENT);
-    fdk_canvas_draw_line(cv, 0, asc, w - 1, asc, DIM);
-    fdk_canvas_draw_line(cv, 0, desc, w - 1, desc, DIM);
+    fdk_canvas_draw_line(cv, 0, asc, 288, asc, DIM);
+    fdk_canvas_draw_line(cv, 0, desc, 288, desc, DIM);
     snprintf(line, sizeof(line), "Hxpg baseline");
     fdk_canvas_draw_text(cv, font, 24, base, line, -1, FG);
 
@@ -62,6 +69,8 @@ int main(int argc, char **argv)
     fdk_example_args args;
     if (!fdk_example_parse(&args, argc, argv))
         return 1;
+    if (args.font_size <= 0)
+        args.font_size = 32;
     if (fdk_init(args.platform) != 0) {
         fprintf(stderr, "fdk: %s\n", fdk_last_error());
         return 1;
