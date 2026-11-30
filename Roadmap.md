@@ -186,7 +186,12 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       simple case mapping, bidi classes R/AL, East Asian width; the
       `fdk/fdk_unicode.h` API: utf8 decode, upper/lower, is_rtl,
       grapheme walk, width, base-LTR reorder; `examples/bidi_sample`.
-      Normalization pending)
+      Second slice: labels, buttons, checkboxes/radios, list rows and
+      text view lines render RTL runs reordered (paint-time, with a
+      pure-ASCII fast path; the entry keeps logical order for editing),
+      reorder joins interior neutrals (N1-style: spaces and
+      punctuation between RTL clusters belong to the run) and mirrors
+      paired brackets inside RTL runs. Normalization pending)
 - [ ] BiDi and complex text layout (built-in shaper: Arabic, Indic basics;
       HarfBuzz optional via dlopen, never required)
 - [ ] Message catalogs and plural rules (`.fdkmo` format)

@@ -105,6 +105,34 @@ int main(void)
     n = fdk_bidi_reorder("hello", out, sizeof(out));
     check("reorder: LTR unchanged", n == 5 && strcmp(out, "hello") == 0);
 
+    /* paired brackets mirror inside an RTL run, untouched in LTR */
+    /* logical: x ש ( ב ) y — the interior paren is between RTL
+     * clusters: it joins the run and mirrors; the trailing paren
+     * (after the last RTL cluster, before L) stays LTR */
+    const char *paren =
+        "x" "\xD7\xA9" "(" "\xD7\x91" ")" "y";
+    const char *want_paren =
+        "x" "\xD7\x91" ")" "\xD7\xA9" ")" "y";
+    n = fdk_bidi_reorder(paren, out, sizeof(out));
+    check("reorder: brackets mirror in RTL run",
+          n == strlen(paren) && strcmp(out, want_paren) == 0);
+    n = fdk_bidi_reorder("(a)", out, sizeof(out));
+    check("reorder: brackets untouched in LTR",
+          n == 3 && strcmp(out, "(a)") == 0);
+
+    /* two Hebrew words with a space: the space is neutral between RTL
+     * clusters, so the whole phrase reverses as one run (the words
+     * swap order and both read right-to-left) */
+    const char *phrase =
+        "a" " " "\xD7\xA9\xD7\x9C" " " "\xD7\x91\xD7\x92" " " "b";
+    /* logical: a [של] [בג] b -> visual: a [גב reversed: ג then ב...
+     * run = ש ל _ ב ג reversed = ג ב _ ל ש] b */
+    const char *want_phrase =
+        "a" " " "\xD7\x92\xD7\x91" " " "\xD7\x9C\xD7\xA9" " " "b";
+    n = fdk_bidi_reorder(phrase, out, sizeof(out));
+    check("reorder: neutral space joins RTL words",
+          n == strlen(phrase) && strcmp(out, want_phrase) == 0);
+
     if (fails) {
         printf("ucd_test: %d FAILURES\n", fails);
         return 1;
