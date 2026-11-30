@@ -21,7 +21,7 @@ static void draw(fdk_canvas *cv, fdk_font *font, int total, int rows)
 {
     int w = fdk_canvas_width(cv);
     fdk_canvas_clear(cv, BG);
-    char line[256];
+    char line[512]; // holds a full font path (info->path is 512)
 
     snprintf(line, sizeof(line), "system fonts found: %d (showing %d)",
              total, rows);
