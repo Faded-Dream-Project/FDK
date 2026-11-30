@@ -20,6 +20,7 @@ Usage: python3 tests/mock_compositor.py [path-to-example]
        (default: build/examples/hello_window with --backend wayland)
 """
 import os
+import re
 import socket
 import resource
 import struct
@@ -1254,24 +1255,35 @@ def main():
         # glyphs (they reach x~191)
         popup_gone_list = ppx(150, 107) == (0x24, 0x24, 0x30)
         popup_gone_bg = ppx(200, 60) == (0x0D, 0x0D, 0x14)
-        # the popup-open snapshot: the menu is a solid panel (gen-font
-        # layout: popup at x97, items from x101) — the left padding at
-        # the title's text rows must be panel fill, and the panel has
-        # a border
+        # the popup-open snapshot: the menu is a solid panel — the left
+        # padding at the title's text rows must be panel fill, and the
+        # panel has a border
         ow, oh, odata = read_ppm("/tmp/fdk-mock-popup-open.ppm")
 
         def opx(x, y):
             o = (y * ow + x) * 3
             return (odata[o], odata[o + 1], odata[o + 2])
 
-        # gen-font layout: the popup rect starts at x=96 (open button
-        # 96,12 110x32 -> popup at y=46), border 1px, items from x=100
-        panel_fill = opx(99, 70) == (0x1C, 0x1C, 0x28)
-        panel_border = opx(96, 70) == (0x50, 0x50, 0x64)
+        # the popup sits at the open button's x (the example anchors it
+        # there), 2 px below it: a 1 px border, then the panel fill.
+        # Taken from the client's own rect report: text now measures
+        # its exact 26.6 width, so the button's x moves with the font
+        # (the per-glyph rounding of the old engine measured
+        # "Choose..." 2 px wider) — the pixel to sample must not be
+        # hard-coded.
+        m_open = re.search(r"rect open (\d+),(\d+) (\d+)x(\d+)", client_out)
+        open_x, open_y = (int(m_open.group(1)), int(m_open.group(2))) \
+            if m_open else (96, 12)
+        open_h = int(m_open.group(4)) if m_open else 32
+        popup_x, popup_y = open_x, open_y + open_h + 2
+        row_y = popup_y + 24  # inside the first item's text rows
+        panel_fill = opx(popup_x + 3, row_y) == (0x1C, 0x1C, 0x28)
+        panel_border = opx(popup_x, row_y) == (0x50, 0x50, 0x64)
         panel = panel_fill and panel_border
         if not panel:
-            print(f"theme popup panel: fill {opx(99, 70)}, "
-                  f"border {opx(96, 70)}")
+            print(f"theme popup panel: fill {opx(popup_x + 3, row_y)}, "
+                  f"border {opx(popup_x, row_y)} at popup "
+                  f"({popup_x},{popup_y})")
         ok = (not missing and rc == 0 and bg == (0x0D, 0x0D, 0x14)
               and popup_gone_list and popup_gone_bg and panel)
         for m in missing:

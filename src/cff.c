@@ -1,0 +1,972 @@
+/*
+ * FDK — CFF (Compact Font Format) outlines. OpenType/CFF fonts ('OTTO')
+ * store Type 2 charstrings instead of TrueType 'glyf' data; this is a
+ * charstring interpreter that emits cubic Bezier outlines: the DICT
+ * operators, global and local subrs with their biases, the flex
+ * operators, CID-keyed fonts (FDArray/FDSelect) and the legacy seac
+ * accents of endchar. Hinting operators are parsed and skipped — FDK
+ * renders CFF unhinted and grid-fits the scaled outline (glyph.c).
+ */
+#include "fdk_font.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* ------------------------------------------------------------- primitives --- */
+
+static uint32_t read_off(const uint8_t *p, int n)
+{
+    uint32_t v = 0;
+    for (int i = 0; i < n; i++)
+        v = v << 8 | p[i];
+    return v;
+}
+
+/* an INDEX: count entries, offsets are 1-based from the byte before data */
+typedef struct {
+    const uint8_t *offs;
+    int off_size;
+    int count;
+    const uint8_t *data;
+    const uint8_t *end;
+} cff_index;
+
+static bool cff_index_parse(const uint8_t *p, uint32_t len, uint32_t off,
+                            cff_index *ix)
+{
+    memset(ix, 0, sizeof(*ix));
+    ix->end = p + off;
+    if (off > len || len - off < 2)
+        return false;
+    int count = fdk__be_u16(p + off);
+    off += 2;
+    ix->end = p + off;
+    if (count == 0)
+        return true;
+    if (off >= len)
+        return false;
+    int osz = p[off++];
+    if (osz < 1 || osz > 4)
+        return false;
+    if ((uint64_t)(count + 1) * osz > len - off)
+        return false;
+    ix->offs = p + off;
+    ix->off_size = osz;
+    ix->count = count;
+    off += (uint32_t)(count + 1) * osz;
+    uint32_t first = read_off(ix->offs, osz);
+    uint32_t last = read_off(ix->offs + (size_t)count * osz, osz);
+    if (first < 1 || last < first || last - 1 > len - off)
+        return false;
+    ix->data = p + off - 1;
+    ix->end = p + off + last - 1;
+    return true;
+}
+
+static bool cff_index_entry(const cff_index *ix, int i, const uint8_t **ptr,
+                            uint32_t *len)
+{
+    if (!ix || i < 0 || i >= ix->count)
+        return false;
+    uint32_t a = read_off(ix->offs + (size_t)i * ix->off_size, ix->off_size);
+    uint32_t b = read_off(ix->offs + (size_t)(i + 1) * ix->off_size,
+                          ix->off_size);
+    if (a < 1 || b < a)
+        return false;
+    *ptr = ix->data + a;
+    *len = b - a;
+    return true;
+}
+
+/* ------------------------------------------------------------------ DICT --- */
+
+typedef struct {
+    double v[16];
+    int n;
+} cff_args;
+
+/* operands of an operator in a DICT (12-escape operators are 1200 + x) */
+static bool dict_get(const uint8_t *p, uint32_t len, int op, cff_args *out)
+{
+    double st[64];
+    int n = 0;
+    uint32_t i = 0;
+    while (i < len) {
+        uint8_t b = p[i++];
+        if (b <= 21 && b != 28) {
+            /* operator */
+            bool hit;
+            if (b == 12) {
+                if (i >= len)
+                    return false;
+                hit = 1200 + p[i++] == op;
+            } else {
+                hit = b == op;
+            }
+            if (hit) {
+                out->n = n < 16 ? n : 16;
+                for (int k = 0; k < out->n; k++)
+                    out->v[k] = st[k];
+                return true;
+            }
+            n = 0;
+        } else if (b == 28) {
+            if (i + 2 > len)
+                return false;
+            if (n < 64)
+                st[n++] = (double)fdk__be_i16(p + i);
+            i += 2;
+        } else if (b == 29) {
+            if (i + 4 > len)
+                return false;
+            if (n < 64)
+                st[n++] = (double)(int32_t)fdk__be_u32(p + i);
+            i += 4;
+        } else if (b == 30) {
+            /* real number: nibble-encoded decimal */
+            char buf[64];
+            int bi = 0;
+            bool done = false;
+            while (i < len && !done) {
+                uint8_t byte = p[i++];
+                for (int h = 1; h >= 0 && !done; h--) {
+                    uint8_t nib = (byte >> (h * 4)) & 0x0F;
+                    switch (nib) {
+                    case 0xA: buf[bi++] = '.'; break;
+                    case 0xB: buf[bi++] = 'E'; buf[bi++] = '+'; break;
+                    case 0xC: buf[bi++] = 'E'; buf[bi++] = '-'; break;
+                    case 0xE: buf[bi++] = '-'; break;
+                    case 0xF: done = true; break;
+                    default: buf[bi++] = (char)('0' + nib); break;
+                    }
+                    if (bi >= (int)sizeof(buf) - 2)
+                        return false;
+                }
+            }
+            buf[bi] = '\0';
+            if (n < 64)
+                st[n++] = strtod(buf, NULL);
+        } else if (b >= 32 && b <= 246) {
+            if (n < 64)
+                st[n++] = (double)(b - 139);
+        } else if (b >= 247 && b <= 250) {
+            if (i >= len)
+                return false;
+            if (n < 64)
+                st[n++] = (double)((b - 247) * 256 + p[i] + 108);
+            i++;
+        } else if (b >= 251 && b <= 254) {
+            if (i >= len)
+                return false;
+            if (n < 64)
+                st[n++] = (double)(-(b - 251) * 256 - p[i] - 108);
+            i++;
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------- the font --- */
+
+enum {
+    OP_FontMatrix = 1200 + 7,
+    OP_charset = 15,
+    OP_CharStrings = 17,
+    OP_Private = 18,
+    OP_Subrs = 19,
+    OP_FDArray = 1200 + 36,
+    OP_FDSelect = 1200 + 37,
+};
+
+typedef struct {
+    const uint8_t *data;
+    uint32_t size;
+    cff_index gsubrs;
+    cff_index charstrings;
+    /* local subrs: one set for ordinary fonts, one per font DICT for
+     * CID-keyed fonts */
+    cff_index *lsubrs;
+    int nfds;
+    const uint8_t *fdselect;
+    uint32_t fdselect_len;
+    const uint8_t *charset;
+    uint32_t charset_len;
+    int charset_predef;
+    double unit; /* charstring unit in font units (head.unitsPerEm based) */
+} cff_t;
+
+/* the Subrs INDEX of a private DICT at [size, offset]; the Subrs offset
+ * itself is relative to the private DICT start */
+static bool parse_private(const cff_t *cff, const cff_args *priv,
+                          cff_index *lsubrs)
+{
+    memset(lsubrs, 0, sizeof(*lsubrs));
+    if (priv->n < 2)
+        return true;
+    double size = priv->v[0], off = priv->v[1];
+    if (size < 0 || off < 0 || off > cff->size || size > cff->size - off)
+        return false;
+    const uint8_t *pd = cff->data + (uint32_t)off;
+    uint32_t plen = (uint32_t)size;
+    cff_args subs;
+    if (dict_get(pd, plen, OP_Subrs, &subs) && subs.n >= 1) {
+        double so = subs.v[0];
+        if (so < 0 || so > plen)
+            return false;
+        uint32_t abs = (uint32_t)off + (uint32_t)so;
+        if (abs > cff->size ||
+            !cff_index_parse(cff->data, cff->size, abs, lsubrs))
+            return false;
+    }
+    return true;
+}
+
+void fdk__cff_done(fdk_sfnt *sf)
+{
+    cff_t *cff = sf->cff_ctx;
+    if (cff) {
+        free(cff->lsubrs);
+        free(cff);
+    }
+    sf->cff_ctx = NULL;
+}
+
+/* bind the CFF table of a parsed OpenType font; NULL when malformed */
+static cff_t *cff_bind(const fdk_sfnt *sf)
+{
+    cff_t *cff = calloc(1, sizeof(*cff));
+    if (!cff)
+        return NULL;
+    cff->data = sf->cff;
+    cff->size = sf->cff_len;
+    if (cff->size < 4)
+        goto bad;
+    uint32_t hdr = cff->data[2];
+    if (hdr < 4 || hdr > cff->size)
+        goto bad;
+    cff_index names, top, strings;
+    if (!cff_index_parse(cff->data, cff->size, hdr, &names) ||
+        !cff_index_parse(cff->data, cff->size,
+                         (uint32_t)(names.end - cff->data), &top) ||
+        !cff_index_parse(cff->data, cff->size,
+                         (uint32_t)(top.end - cff->data), &strings) ||
+        !cff_index_parse(cff->data, cff->size,
+                         (uint32_t)(strings.end - cff->data), &cff->gsubrs))
+        goto bad;
+    const uint8_t *topd;
+    uint32_t toplen;
+    if (!cff_index_entry(&top, 0, &topd, &toplen))
+        goto bad;
+
+    cff_args a;
+    if (!dict_get(topd, toplen, OP_CharStrings, &a) || a.n < 1 ||
+        a.v[0] < 0 || a.v[0] > cff->size ||
+        !cff_index_parse(cff->data, cff->size, (uint32_t)a.v[0],
+                         &cff->charstrings) ||
+        cff->charstrings.count < 1)
+        goto bad;
+
+    /* charstring units -> font units: the default matrix maps 1000 units
+     * to the em; head.unitsPerEm is the em FDK scales by */
+    double m00 = 0.001;
+    if (dict_get(topd, toplen, OP_FontMatrix, &a) && a.n >= 6 && a.v[0] != 0)
+        m00 = a.v[0];
+    cff->unit = m00 * sf->units_per_em;
+
+    a.n = 0;
+    if (dict_get(topd, toplen, OP_charset, &a) && a.n >= 1 && a.v[0] > 0 &&
+        a.v[0] <= cff->size) {
+        uint32_t off = (uint32_t)a.v[0];
+        cff->charset = cff->data + off;
+        cff->charset_len = cff->size - off;
+    } else if (a.n >= 1) {
+        cff->charset_predef = (int)a.v[0];
+    }
+
+    a.n = 0;
+    if (dict_get(topd, toplen, OP_FDArray, &a) && a.n >= 1 && a.v[0] > 0 &&
+        a.v[0] <= cff->size) {
+        /* CID-keyed: one private DICT per font DICT */
+        cff_index fda;
+        if (!cff_index_parse(cff->data, cff->size, (uint32_t)a.v[0], &fda) ||
+            fda.count < 1)
+            goto bad;
+        cff->lsubrs = calloc((size_t)fda.count, sizeof(*cff->lsubrs));
+        if (!cff->lsubrs)
+            goto bad;
+        cff->nfds = fda.count;
+        for (int i = 0; i < fda.count; i++) {
+            const uint8_t *fd;
+            uint32_t fdlen;
+            cff_args priv;
+            if (!cff_index_entry(&fda, i, &fd, &fdlen))
+                goto bad;
+            if (!dict_get(fd, fdlen, OP_Private, &priv))
+                priv.n = 0;
+            if (!parse_private(cff, &priv, &cff->lsubrs[i]))
+                goto bad;
+        }
+        a.n = 0;
+        if (dict_get(topd, toplen, OP_FDSelect, &a) && a.n >= 1 &&
+            a.v[0] > 0 && a.v[0] <= cff->size) {
+            cff->fdselect = cff->data + (uint32_t)a.v[0];
+            cff->fdselect_len = cff->size - (uint32_t)a.v[0];
+        }
+    } else {
+        cff->lsubrs = calloc(1, sizeof(*cff->lsubrs));
+        if (!cff->lsubrs)
+            goto bad;
+        cff->nfds = 1;
+        cff_args priv;
+        if (!dict_get(topd, toplen, OP_Private, &priv))
+            priv.n = 0;
+        if (!parse_private(cff, &priv, &cff->lsubrs[0]))
+            goto bad;
+    }
+    return cff;
+bad:
+    fdk__cff_done(&(fdk_sfnt){ .cff_ctx = cff });
+    return NULL;
+}
+
+/* ------------------------------------------------------------ charstrings --- */
+
+typedef struct {
+    const cff_t *cff;
+    cff_index lsubrs;
+    fdk_outline *o;
+    double x, y; /* current point, charstring units */
+    double unit;
+    int depth;
+    int steps;
+    bool ok;
+} cs_ctx;
+
+#define CS_STACK 96
+
+static void emit_move(cs_ctx *c, double x, double y)
+{
+    if (!fdk__outline_push(c->o, x * c->unit, y * c->unit, true))
+        c->ok = false;
+    c->x = x;
+    c->y = y;
+}
+
+static void emit_pt(cs_ctx *c, double x, double y, bool on)
+{
+    if (!fdk__outline_pt(c->o, x * c->unit, y * c->unit, on))
+        c->ok = false;
+    c->x = x;
+    c->y = y;
+}
+
+static int subr_bias(int n)
+{
+    return n < 1233 ? 107 : n < 33900 ? 1131 : 32768;
+}
+
+/* Standard encoding codes of the accents seac uses, as standard string
+ * ids; the base letters are the ASCII ones (sid = code - 31) */
+static int seac_accent_sid(int code)
+{
+    switch (code) {
+    case 193: return 124; /* grave */
+    case 194: return 125; /* acute */
+    case 195: return 126; /* circumflex */
+    case 196: return 127; /* tilde */
+    case 197: return 128; /* macron */
+    case 198: return 129; /* breve */
+    case 199: return 130; /* dotaccent */
+    case 200: return 131; /* dieresis */
+    case 202: return 132; /* ring */
+    case 203: return 133; /* cedilla */
+    case 205: return 134; /* hungarumlaut */
+    case 206: return 135; /* ogonek */
+    case 207: return 136; /* caron */
+    default: return -1;
+    }
+}
+
+/* gid of the glyph carrying a standard string id, through the charset */
+static uint16_t sid_to_gid(const cff_t *cff, int sid)
+{
+    if (sid < 0)
+        return 0;
+    if (cff->charset_predef == 0)
+        /* ISOAdobe: gid n carries standard string n */
+        return sid < cff->charstrings.count ? (uint16_t)sid : 0;
+    if (!cff->charset || cff->charset_predef)
+        return 0; /* Expert charsets: no table at hand */
+    uint8_t fmt = cff->charset[0];
+    int gid = 1;
+    uint32_t i = 1;
+    while (gid < cff->charstrings.count) {
+        if (fmt == 0) {
+            if (i + 1 >= cff->charset_len)
+                return 0;
+            int s = fdk__be_u16(cff->charset + i);
+            i += 2;
+            if (s == sid)
+                return (uint16_t)gid;
+            gid++;
+        } else if (fmt == 1 || fmt == 2) {
+            if (i + 2 >= cff->charset_len)
+                return 0;
+            int first = fdk__be_u16(cff->charset + i);
+            int nleft = fmt == 1 ? cff->charset[i + 2]
+                                 : fdk__be_u16(cff->charset + i + 2);
+            i += fmt == 1 ? 3 : 4;
+            if (sid >= first && sid <= first + nleft)
+                return (uint16_t)(gid + sid - first);
+            gid += nleft + 1;
+        } else {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len);
+
+static bool call_subr(cs_ctx *c, const cff_index *ix, double arg)
+{
+    int idx = (int)arg + subr_bias(ix->count);
+    const uint8_t *sp;
+    uint32_t sl;
+    if (idx < 0 || !cff_index_entry(ix, idx, &sp, &sl))
+        return false;
+    if (c->depth >= 10)
+        return false;
+    c->depth++;
+    bool ok = run_charstring(c, sp, sl);
+    c->depth--;
+    return ok;
+}
+
+/* arithmetic and logic operators (12 x); false on an unknown operator.
+ * The `put`/`get` transient array belongs to one charstring run. */
+static bool cs_arith(int op, double *st, int *n, double *regs)
+{
+    double a, b;
+    int i, j;
+    switch (op) {
+    case 3: /* and */
+    case 4: /* or */
+        if (*n < 2)
+            return false;
+        a = st[*n - 2];
+        b = st[*n - 1];
+        st[*n - 2] = op == 3 ? (a != 0 && b != 0) : (a != 0 || b != 0);
+        *n -= 1;
+        return true;
+    case 5: /* not */
+        if (*n < 1)
+            return false;
+        st[*n - 1] = st[*n - 1] == 0;
+        return true;
+    case 9: /* abs */
+        if (*n < 1)
+            return false;
+        st[*n - 1] = st[*n - 1] < 0 ? -st[*n - 1] : st[*n - 1];
+        return true;
+    case 10: /* add */
+    case 11: /* sub */
+    case 12: /* div */
+    case 24: /* mul */
+        if (*n < 2)
+            return false;
+        a = st[*n - 2];
+        b = st[*n - 1];
+        if (op == 10)
+            st[*n - 2] = a + b;
+        else if (op == 11)
+            st[*n - 2] = a - b;
+        else if (op == 24)
+            st[*n - 2] = a * b;
+        else
+            st[*n - 2] = b != 0 ? a / b : 0;
+        *n -= 1;
+        return true;
+    case 14: /* neg */
+        if (*n < 1)
+            return false;
+        st[*n - 1] = -st[*n - 1];
+        return true;
+    case 15: /* eq */
+        if (*n < 2)
+            return false;
+        st[*n - 2] = st[*n - 2] == st[*n - 1];
+        *n -= 1;
+        return true;
+    case 18: /* drop */
+        if (*n < 1)
+            return false;
+        *n -= 1;
+        return true;
+    case 20: /* put */
+        if (*n < 2)
+            return false;
+        i = (int)st[*n - 1];
+        if (i >= 0 && i < 32)
+            regs[i] = st[*n - 2];
+        *n -= 2;
+        return true;
+    case 21: /* get */
+        if (*n < 1)
+            return false;
+        i = (int)st[*n - 1];
+        st[*n - 1] = i >= 0 && i < 32 ? regs[i] : 0;
+        return true;
+    case 22: /* ifelse */
+        if (*n < 4)
+            return false;
+        st[*n - 4] = st[*n - 2] <= st[*n - 1] ? st[*n - 4] : st[*n - 3];
+        *n -= 3;
+        return true;
+    case 23: /* random */
+        if (*n >= CS_STACK)
+            return false;
+        st[(*n)++] = 0;
+        return true;
+    case 26: /* sqrt */
+        if (*n < 1)
+            return false;
+        a = st[*n - 1];
+        st[*n - 1] = 0;
+        if (a > 0) { /* Newton's method, no libm */
+            double r = a > 1 ? a / 2 : 1;
+            for (i = 0; i < 40; i++)
+                r = 0.5 * (r + a / r);
+            st[*n - 1] = r;
+        }
+        return true;
+    case 27: /* dup */
+        if (*n < 1 || *n >= CS_STACK)
+            return false;
+        st[*n] = st[*n - 1];
+        *n += 1;
+        return true;
+    case 28: /* exch */
+        if (*n < 2)
+            return false;
+        a = st[*n - 2];
+        st[*n - 2] = st[*n - 1];
+        st[*n - 1] = a;
+        return true;
+    case 29: /* index */
+        if (*n < 1)
+            return false;
+        i = (int)st[*n - 1];
+        st[*n - 1] = i >= 0 && i < *n - 1 ? st[*n - 2 - i] : 0;
+        return true;
+    case 30: /* roll */
+        if (*n < 2)
+            return false;
+        j = (int)st[*n - 2];
+        i = (int)st[*n - 1];
+        *n -= 2;
+        if (i < 0 || i > *n)
+            return true;
+        for (; j < 0; j++) {
+            double t = st[*n - i];
+            for (int k = 0; k < i - 1; k++)
+                st[*n - i + k] = st[*n - i + k + 1];
+            st[*n - 1] = t;
+        }
+        for (; j > 0; j--) {
+            double t = st[*n - 1];
+            for (int k = i - 1; k > 0; k--)
+                st[*n - i + k] = st[*n - i + k - 1];
+            st[*n - i] = t;
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
+{
+    double st[CS_STACK];
+    double regs[32] = {0};
+    int n = 0;
+    bool width_seen = false;
+    unsigned hints = 0; /* stem hints so far: hintmask bit count */
+    uint32_t i = 0;
+    while (i < len && c->ok) {
+        if (++c->steps > 400000)
+            return false;
+        uint8_t b = p[i++];
+        if (b >= 32) {
+            /* number */
+            double v;
+            if (b <= 246) {
+                v = (double)(b - 139);
+            } else if (b <= 250) {
+                if (i >= len)
+                    return false;
+                v = (double)((b - 247) * 256 + p[i++] + 108);
+            } else if (b <= 254) {
+                if (i >= len)
+                    return false;
+                v = (double)(-(b - 251) * 256 - p[i++] - 108);
+            } else { /* 255: 16.16 fixed */
+                if (i + 4 > len)
+                    return false;
+                v = (double)(int32_t)fdk__be_u32(p + i) / 65536.0;
+                i += 4;
+            }
+            if (n >= CS_STACK)
+                return false;
+            st[n++] = v;
+            continue;
+        }
+        if (b == 12) {
+            if (i >= len)
+                return false;
+            uint8_t op = p[i++];
+            double x0 = c->x, y0 = c->y;
+            switch (op) {
+            case 35: { /* flex: dx1 dy1 ... dx6 dy6 fd, two curves */
+                if (n < 13)
+                    return false;
+                double px = x0, py = y0;
+                for (int k = 0; k < 6; k++) {
+                    px += st[k * 2];
+                    py += st[k * 2 + 1];
+                    emit_pt(c, px, py, k == 2 || k == 5);
+                }
+                n = 0;
+                break;
+            }
+            case 34: { /* hflex: dx1 dx2 dy2 dx3 dx4 dx5 dx6 */
+                if (n < 7)
+                    return false;
+                double px = x0 + st[0];
+                emit_pt(c, px, y0, false);
+                px += st[1];
+                emit_pt(c, px, y0 + st[2], false);
+                px += st[3];
+                emit_pt(c, px, y0 + st[2], true); /* join keeps the y */
+                px += st[4];
+                emit_pt(c, px, y0 + st[2], false);
+                px += st[5];
+                emit_pt(c, px, y0, false);
+                px += st[6];
+                emit_pt(c, px, y0, true);
+                n = 0;
+                break;
+            }
+            case 36: { /* hflex1: dx1 dy1 dx2 dy2 dx3 dx4 dx5 dy5 dx6 */
+                if (n < 9)
+                    return false;
+                double px = x0 + st[0], py = y0 + st[1];
+                emit_pt(c, px, py, false);
+                px += st[2];
+                py += st[3];
+                emit_pt(c, px, py, false);
+                px += st[4];
+                emit_pt(c, px, py, true); /* join keeps the y */
+                px += st[5];
+                emit_pt(c, px, py, false);
+                px += st[6];
+                py += st[7];
+                emit_pt(c, px, py, false);
+                px += st[8];
+                emit_pt(c, px, y0, true);
+                n = 0;
+                break;
+            }
+            case 37: { /* flex1: dx1 dy1 ... dx5 dy5 d6 */
+                if (n < 11)
+                    return false;
+                double px = x0, py = y0, sumx = 0, sumy = 0;
+                for (int k = 0; k < 5; k++) {
+                    px += st[k * 2];
+                    py += st[k * 2 + 1];
+                    sumx += st[k * 2];
+                    sumy += st[k * 2 + 1];
+                    emit_pt(c, px, py, k == 2);
+                }
+                if (sumx < 0)
+                    sumx = -sumx;
+                if (sumy < 0)
+                    sumy = -sumy;
+                /* d6 is a dx when the curve is more horizontal */
+                if (sumx > sumy)
+                    px += st[10];
+                else
+                    py += st[10];
+                emit_pt(c, px, py, true);
+                n = 0;
+                break;
+            }
+            case 17: /* pop */
+                break;
+            default:
+                if (!cs_arith(op, st, &n, regs))
+                    return false;
+                break;
+            }
+            continue;
+        }
+        if (b == 10 || b == 29) { /* callsubr / callgsubr */
+            if (n < 1)
+                return false;
+            double arg = st[--n];
+            if (!call_subr(c, b == 10 ? &c->lsubrs : &c->cff->gsubrs, arg))
+                return false;
+            continue;
+        }
+        if (b == 11) { /* return */
+            return true;
+        }
+        if (b == 14) { /* endchar */
+            if (n >= 5) { /* width adx ady bchar achar */
+                memmove(st, st + 1, (size_t)(n - 1) * sizeof(*st));
+                n--;
+            }
+            if (n == 4) {
+                /* seac: base at the origin, accent displaced by (adx, ady) */
+                double adx = st[0], ady = st[1];
+                int bchar = (int)st[2], achar = (int)st[3];
+                int bsid = bchar >= 32 && bchar < 127 ? bchar - 31 : -1;
+                uint16_t base = sid_to_gid(c->cff, bsid);
+                uint16_t accent = sid_to_gid(c->cff, seac_accent_sid(achar));
+                const uint8_t *sp;
+                uint32_t sl;
+                n = 0;
+                if (base && cff_index_entry(&c->cff->charstrings, base, &sp, &sl)) {
+                    cs_ctx sub = *c;
+                    sub.depth = c->depth + 1;
+                    sub.x = 0;
+                    sub.y = 0;
+                    run_charstring(&sub, sp, sl);
+                }
+                if (accent && cff_index_entry(&c->cff->charstrings, accent, &sp, &sl)) {
+                    cs_ctx sub = *c;
+                    sub.depth = c->depth + 1;
+                    sub.x = adx; /* movetos are relative: shift the pen */
+                    sub.y = ady;
+                    run_charstring(&sub, sp, sl);
+                }
+            }
+            return c->ok;
+        }
+        /* The first stack-clearing operator may carry a width as its
+         * first operand: stems and rmoveto take pairs, hmoveto and
+         * vmoveto a single value. */
+        bool single_arg = (b == 4 || b == 22);
+        if (!width_seen && ((n & 1) != (single_arg ? 1u : 0u))) {
+            for (int k = 1; k < n; k++)
+                st[k - 1] = st[k];
+            n--;
+        }
+        width_seen = true;
+        switch (b) {
+        case 1: case 3: case 18: case 23: /* hstem vstem hstemhm vstemhm */
+            hints += (unsigned)(n / 2);
+            n = 0;
+            break;
+        case 19: case 20: /* hintmask cntrmask: skip the mask bytes */
+            hints += (unsigned)(n / 2);
+            i += (hints + 7) / 8;
+            n = 0;
+            break;
+        case 21: /* rmoveto */
+            if (n < 2)
+                return false;
+            emit_move(c, c->x + st[0], c->y + st[1]);
+            n = 0;
+            break;
+        case 22: /* hmoveto */
+            if (n < 1)
+                return false;
+            emit_move(c, c->x + st[0], c->y);
+            n = 0;
+            break;
+        case 4: /* vmoveto */
+            if (n < 1)
+                return false;
+            emit_move(c, c->x, c->y + st[0]);
+            n = 0;
+            break;
+        case 5: /* rlineto */
+            for (int k = 0; k + 1 < n; k += 2)
+                emit_pt(c, c->x + st[k], c->y + st[k + 1], true);
+            n = 0;
+            break;
+        case 6: /* hlineto: horizontal first, then alternating */
+        case 7: /* vlineto */
+            for (int k = 0; k < n; k++) {
+                if ((k & 1) == (b == 6 ? 0 : 1))
+                    emit_pt(c, c->x + st[k], c->y, true);
+                else
+                    emit_pt(c, c->x, c->y + st[k], true);
+            }
+            n = 0;
+            break;
+        case 8: /* rrcurveto */
+            for (int k = 0; k + 5 < n; k += 6) {
+                double px = c->x, py = c->y;
+                emit_pt(c, px + st[k], py + st[k + 1], false);
+                emit_pt(c, px + st[k] + st[k + 2], py + st[k + 1] + st[k + 3],
+                        false);
+                emit_pt(c, px + st[k] + st[k + 2] + st[k + 4],
+                        py + st[k + 1] + st[k + 3] + st[k + 5], true);
+            }
+            n = 0;
+            break;
+        case 24: /* rlinecurve: pairs of lines, then one curve */
+        case 25: { /* rcurveline: one curve, then pairs of lines */
+            int k = 0;
+            if (b == 25) {
+                if (n < 8)
+                    return false;
+                double px = c->x, py = c->y;
+                emit_pt(c, px + st[0], py + st[1], false);
+                emit_pt(c, px + st[0] + st[2], py + st[1] + st[3], false);
+                emit_pt(c, px + st[0] + st[2] + st[4],
+                        py + st[1] + st[3] + st[5], true);
+                k = 6;
+            }
+            for (; k + 1 < n - 6; k += 2)
+                emit_pt(c, c->x + st[k], c->y + st[k + 1], true);
+            if (b == 24) {
+                if (n - k < 6)
+                    return false;
+                double px = c->x, py = c->y;
+                emit_pt(c, px + st[k], py + st[k + 1], false);
+                emit_pt(c, px + st[k] + st[k + 2], py + st[k + 1] + st[k + 3],
+                        false);
+                emit_pt(c, px + st[k] + st[k + 2] + st[k + 4],
+                        py + st[k + 1] + st[k + 3] + st[k + 5], true);
+            }
+            n = 0;
+            break;
+        }
+        case 26: /* vvcurveto */
+        case 27: { /* hhcurveto */
+            int k = 0;
+            double d1 = 0;
+            if (n & 1)
+                d1 = st[k++];
+            for (; k + 4 <= n; k += 4) {
+                double px = c->x, py = c->y;
+                if (b == 26) {
+                    emit_pt(c, px + d1, py, false);
+                    emit_pt(c, px + d1 + st[k], py + st[k + 1], false);
+                    emit_pt(c, px + d1 + st[k] + st[k + 2],
+                            py + st[k + 1] + st[k + 3], true);
+                } else {
+                    emit_pt(c, px, py + d1, false);
+                    emit_pt(c, px + st[k], py + d1 + st[k + 1], false);
+                    emit_pt(c, px + st[k] + st[k + 2],
+                            py + d1 + st[k + 1] + st[k + 3], true);
+                }
+                d1 = 0;
+            }
+            n = 0;
+            break;
+        }
+        case 30: /* vhcurveto */
+        case 31: { /* hvcurveto: 4 args per curve, a 5th on the last */
+            int k = 0;
+            bool horiz = b == 31;
+            while (k < n) {
+                if (k + 4 > n)
+                    return false;
+                double px = c->x, py = c->y;
+                double last = k + 4 < n ? st[k + 4] : 0;
+                if (horiz) {
+                    /* starts horizontal, ends vertical */
+                    emit_pt(c, px + st[k], py, false);
+                    emit_pt(c, px + st[k] + st[k + 1], py + st[k + 2], false);
+                    emit_pt(c, px + st[k] + st[k + 1] + last,
+                            py + st[k + 2] + st[k + 3], true);
+                } else {
+                    /* starts vertical, ends horizontal */
+                    emit_pt(c, px, py + st[k], false);
+                    emit_pt(c, px + st[k + 1], py + st[k] + st[k + 2], false);
+                    emit_pt(c, px + st[k + 1] + st[k + 3],
+                            py + st[k] + st[k + 2] + last, true);
+                }
+                k += k + 4 < n ? 5 : 4;
+                horiz = !horiz;
+            }
+            n = 0;
+            break;
+        }
+        default:
+            return false;
+        }
+    }
+    return c->ok;
+}
+
+/* the font DICT index of a glyph in a CID-keyed font */
+static int glyph_fd(const cff_t *cff, uint16_t gid)
+{
+    if (cff->nfds <= 1)
+        return 0;
+    int fd = -1;
+    if (cff->fdselect && cff->fdselect_len >= 1) {
+        uint8_t fmt = cff->fdselect[0];
+        if (fmt == 0 && cff->fdselect_len >= (uint32_t)gid + 2) {
+            fd = cff->fdselect[1 + gid];
+        } else if (fmt == 3 && cff->fdselect_len >= 3) {
+            int ranges = fdk__be_u16(cff->fdselect + 1);
+            uint32_t at = 3;
+            for (int r = 0; r <= ranges && at + 2 < cff->fdselect_len; r++) {
+                int first = fdk__be_u16(cff->fdselect + at);
+                uint8_t f = cff->fdselect[at + 2];
+                at += 3;
+                if (gid < first) {
+                    if (r == 0)
+                        fd = f;
+                    break;
+                }
+                fd = f;
+            }
+        }
+    }
+    if (fd < 0 || fd >= cff->nfds)
+        fd = 0;
+    return fd;
+}
+
+bool fdk__cff_outline(const fdk_sfnt *sf, uint16_t gid, fdk_outline *o)
+{
+    if (!sf->cff)
+        return false;
+    /* the table is parsed once per font */
+    if (!sf->cff_ctx)
+        ((fdk_sfnt *)sf)->cff_ctx = cff_bind(sf);
+    cff_t *cff = sf->cff_ctx;
+    if (!cff)
+        return false;
+    o->cubic = true;
+    const uint8_t *cs;
+    uint32_t len;
+    if (!cff_index_entry(&cff->charstrings, gid, &cs, &len))
+        return false;
+    cs_ctx c;
+    memset(&c, 0, sizeof(c));
+    c.cff = cff;
+    c.o = o;
+    c.unit = cff->unit;
+    c.lsubrs = cff->lsubrs[glyph_fd(cff, gid)];
+    run_charstring(&c, cs, len);
+    /* drop degenerate contours (single points from malformed data) */
+    for (int i = 0; i < o->n; i++) {
+        if (o->c[i].n < 2) {
+            free(o->c[i].pts);
+            o->c[i] = o->c[o->n - 1];
+            o->n--;
+            i--;
+        }
+    }
+    return true;
+}

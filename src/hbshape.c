@@ -117,13 +117,14 @@ static void hb_load(void)
 }
 
 /* the last face stays cached: widgets re-shape the same font every
- * frame. Scale is set per call (the cache is per font data, not per
- * pixel size). */
+ * frame. Scale is set per call (the cache is per font data + face, not
+ * per pixel size). */
 static struct {
     const void *data;
     size_t size;
+    int face;
     hb_blob_t *blob;
-    hb_face_t *face;
+    hb_face_t *face_obj;
     hb_font_t *font;
 } face_cache;
 
@@ -133,20 +134,23 @@ bool fdk_harfbuzz_available(void)
     return hb.shape != NULL;
 }
 
-/* Shape with harfbuzz. Returns the glyph count, or -1 when the
- * library is unavailable. Positions are pixels (26.6 rounded). */
-int fdk__hb_shape(const void *data, size_t size, double px,
+/* Shape with harfbuzz. Returns the glyph count, -1 when the library is
+ * unavailable (the caller uses its built-in fallback) and -2 when the
+ * output buffer is too small (an error, never a silent fallback).
+ * Positions are exact 26.6 pixels, as harfbuzz reports them. */
+int fdk__hb_shape(const void *data, size_t size, int face, double px,
                   const char *utf8, int len, bool visual,
                   fdk_shaped_glyph *out, size_t max)
 {
     hb_load();
     if (!hb.shape)
         return -1;
-    if (face_cache.data != data || face_cache.size != size) {
+    if (face_cache.data != data || face_cache.size != size ||
+        face_cache.face != face) {
         if (face_cache.font)
             hb.font_destroy(face_cache.font);
-        if (face_cache.face)
-            hb.face_destroy(face_cache.face);
+        if (face_cache.face_obj)
+            hb.face_destroy(face_cache.face_obj);
         if (face_cache.blob)
             hb.blob_destroy(face_cache.blob);
         memset(&face_cache, 0, sizeof face_cache);
@@ -155,9 +159,10 @@ int fdk__hb_shape(const void *data, size_t size, double px,
                                          NULL);
         if (!face_cache.blob)
             return -1;
-        face_cache.face = hb.face_create(face_cache.blob, 0);
-        face_cache.font = face_cache.face ? hb.font_create(face_cache.face)
-                                          : NULL;
+        face_cache.face_obj = hb.face_create(face_cache.blob, (unsigned)face);
+        face_cache.font = face_cache.face_obj
+                              ? hb.font_create(face_cache.face_obj)
+                              : NULL;
         if (!face_cache.font) {
             hb.blob_destroy(face_cache.blob);
             memset(&face_cache, 0, sizeof face_cache);
@@ -165,6 +170,7 @@ int fdk__hb_shape(const void *data, size_t size, double px,
         }
         face_cache.data = data;
         face_cache.size = size;
+        face_cache.face = face;
     }
     hb_buffer_t *buf = hb.buffer_create();
     if (!buf)
@@ -177,7 +183,9 @@ int fdk__hb_shape(const void *data, size_t size, double px,
     } else {
         hb.guess(buf);
     }
-    /* output scale: 26.6 pixels */
+    /* output scale: 26.6 pixels, kept exact — rounding here once made
+     * every glyph a whole pixel wide and the pen drift from the width
+     * the caret was drawn at */
     int scale26 = (int)(px * 64.0 + 0.5);
     hb.font_set_scale(face_cache.font, scale26, scale26);
     hb.shape(face_cache.font, buf, NULL, 0);
@@ -191,13 +199,13 @@ int fdk__hb_shape(const void *data, size_t size, double px,
     const hb_glyph_position_t *pos = hb.get_positions(buf, &np);
     if (!infos || !pos || ni != np || ni > max) {
         hb.buffer_destroy(buf);
-        return ni > max ? -1 : -1; /* too small: the caller retries */
+        return ni > max ? -2 : -1;
     }
     for (unsigned int i = 0; i < ni; i++) {
         out[i].gid = infos[i].codepoint;
-        out[i].x_advance = (pos[i].x_advance + 32) >> 6;
-        out[i].x_offset = (pos[i].x_offset + 32) >> 6;
-        out[i].y_offset = (pos[i].y_offset + 32) >> 6;
+        out[i].x_advance = pos[i].x_advance;
+        out[i].x_offset = pos[i].x_offset;
+        out[i].y_offset = pos[i].y_offset;
         out[i].cluster = infos[i].cluster;
     }
     hb.buffer_destroy(buf);
