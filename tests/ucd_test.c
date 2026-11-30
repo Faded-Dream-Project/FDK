@@ -246,6 +246,581 @@ int main(void)
     check("nfc: a + diaeresis + acute",
           n == 4 && (uint8_t)out[0] == 0xC3 && (uint8_t)out[1] == 0xA4 && (uint8_t)out[2] == 0xCC && (uint8_t)out[3] == 0x81);
 
+    /* String case conversion: upper/lower expectations from
+     * Python's str.upper()/lower() (full mappings +
+     * Final_Sigma); title from my documented per-word rule;
+     * Turkish hand-derived */
+    n = fdk_utf8_case("\x73\x74\x72\x61\x73\x73\x65\x20\xC3\x9F", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'strasse ß' upper",
+          n == 10 && (uint8_t)out[0] == 0x53 && (uint8_t)out[1] == 0x54 && (uint8_t)out[2] == 0x52 && (uint8_t)out[3] == 0x41 && (uint8_t)out[4] == 0x53 && (uint8_t)out[5] == 0x53 && (uint8_t)out[6] == 0x45 && (uint8_t)out[7] == 0x20 && (uint8_t)out[8] == 0x53 && (uint8_t)out[9] == 0x53);
+    n = fdk_utf8_case("\x63\x61\x66\xC3\xA9", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'café' upper",
+          n == 5 && (uint8_t)out[0] == 0x43 && (uint8_t)out[1] == 0x41 && (uint8_t)out[2] == 0x46 && (uint8_t)out[3] == 0xC3 && (uint8_t)out[4] == 0x89);
+    n = fdk_utf8_case("\xC4\xB1\x73\x74\x61\x6E\x62\x75\x6C\x20\x61\x7A\xC4\xB1", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ıstanbul azı' upper",
+          n == 12 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0x53 && (uint8_t)out[2] == 0x54 && (uint8_t)out[3] == 0x41 && (uint8_t)out[4] == 0x4E && (uint8_t)out[5] == 0x42 && (uint8_t)out[6] == 0x55 && (uint8_t)out[7] == 0x4C && (uint8_t)out[8] == 0x20 && (uint8_t)out[9] == 0x41 && (uint8_t)out[10] == 0x5A && (uint8_t)out[11] == 0x49);
+    n = fdk_utf8_case("\xCE\x9F\xCE\x94\xCE\x9F\xCE\xA3", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ΟΔΟΣ' lower",
+          n == 8 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xBF && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0xB4 && (uint8_t)out[4] == 0xCE && (uint8_t)out[5] == 0xBF && (uint8_t)out[6] == 0xCF && (uint8_t)out[7] == 0x82);
+    n = fdk_utf8_case("\xCE\xA3\xCE\x91\xCE\xA3", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ΣΑΣ' lower",
+          n == 6 && (uint8_t)out[0] == 0xCF && (uint8_t)out[1] == 0x83 && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0xB1 && (uint8_t)out[4] == 0xCF && (uint8_t)out[5] == 0x82);
+    n = fdk_utf8_case("\xCF\x83\xCE\xB1\xCF\x83", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'σασ' upper",
+          n == 6 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA3 && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0x91 && (uint8_t)out[4] == 0xCE && (uint8_t)out[5] == 0xA3);
+    n = fdk_utf8_case("\xCE\x91\xCE\xA3\xCC\x81", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ΑΣ́' lower",
+          n == 6 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xB1 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x82 && (uint8_t)out[4] == 0xCC && (uint8_t)out[5] == 0x81);
+    n = fdk_utf8_case("\xCE\x91\xCE\xA3\xCC\x81\xCE\x92", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ΑΣ́Β' lower",
+          n == 8 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xB1 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x83 && (uint8_t)out[4] == 0xCC && (uint8_t)out[5] == 0x81 && (uint8_t)out[6] == 0xCE && (uint8_t)out[7] == 0xB2);
+    n = fdk_utf8_case("\x68\x65\x6C\x6C\x6F\x20\x77\x4F\x52\x4C\x44\x20\x6F\xCC\x81\x72\xC3\xA1\x6E", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'hello wORLD órán' title",
+          n == 19 && (uint8_t)out[0] == 0x48 && (uint8_t)out[1] == 0x65 && (uint8_t)out[2] == 0x6C && (uint8_t)out[3] == 0x6C && (uint8_t)out[4] == 0x6F && (uint8_t)out[5] == 0x20 && (uint8_t)out[6] == 0x57 && (uint8_t)out[7] == 0x6F && (uint8_t)out[8] == 0x72 && (uint8_t)out[9] == 0x6C && (uint8_t)out[10] == 0x64 && (uint8_t)out[11] == 0x20 && (uint8_t)out[12] == 0x4F && (uint8_t)out[13] == 0xCC && (uint8_t)out[14] == 0x81 && (uint8_t)out[15] == 0x72 && (uint8_t)out[16] == 0xC3 && (uint8_t)out[17] == 0xA1 && (uint8_t)out[18] == 0x6E);
+    n = fdk_utf8_case("\xC4\x9F\xC4\xB1\x7A\xC4\xB1\x72", out, sizeof(out),
+                     FDK_CASE_UPPER | FDK_CASE_TURKISH);
+    check("case: 'ğızır' upper turkish",
+          n == 6 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0x9E && (uint8_t)out[2] == 0x49 && (uint8_t)out[3] == 0x5A && (uint8_t)out[4] == 0x49 && (uint8_t)out[5] == 0x52);
+    n = fdk_utf8_case("\x69\x67\x64\x69\x72", out, sizeof(out),
+                     FDK_CASE_UPPER | FDK_CASE_TURKISH);
+    check("case: 'igdir' upper turkish",
+          n == 7 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0x47 && (uint8_t)out[3] == 0x44 && (uint8_t)out[4] == 0xC4 && (uint8_t)out[5] == 0xB0 && (uint8_t)out[6] == 0x52);
+    n = fdk_utf8_case("\x49\xC4\xB0\x4B", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'IİK' lower turkish",
+          n == 6 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB1 && (uint8_t)out[2] == 0x69 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0x87 && (uint8_t)out[5] == 0x6B);
+    n = fdk_utf8_case("\xC4\xB1\x69", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'ıi' title turkish",
+          n == 2 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0x69);
+    n = fdk_utf8_case("\xE1\xBC\x88\xCD\x85\x20\xCF\x82", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ᾈ ς' upper",
+          n == 8 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBC && (uint8_t)out[2] == 0x88 && (uint8_t)out[3] == 0xCE && (uint8_t)out[4] == 0x99 && (uint8_t)out[5] == 0x20 && (uint8_t)out[6] == 0xCE && (uint8_t)out[7] == 0xA3);
+    n = fdk_utf8_case("\xC4\xB0\xCC\x87", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'İ̇' lower",
+          n == 5 && (uint8_t)out[0] == 0x69 && (uint8_t)out[1] == 0xCC && (uint8_t)out[2] == 0x87 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0x87);
+    n = fdk_utf8_case("\xCF\x89\x63\xC4\xB0", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'ωcİ' title turkish",
+          n == 6 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA9 && (uint8_t)out[2] == 0x63 && (uint8_t)out[3] == 0x69 && (uint8_t)out[4] == 0xCC && (uint8_t)out[5] == 0x87);
+    n = fdk_utf8_case("\xCD\xB0\xCE\xA3\x69\xCE\x86\x69", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'ͰΣiΆi' title turkish",
+          n == 8 && (uint8_t)out[0] == 0xCD && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x83 && (uint8_t)out[4] == 0x69 && (uint8_t)out[5] == 0xCE && (uint8_t)out[6] == 0xAC && (uint8_t)out[7] == 0x69);
+    n = fdk_utf8_case("\xC4\xB1\xC3\x9F", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ıß' upper",
+          n == 3 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0x53 && (uint8_t)out[2] == 0x53);
+    n = fdk_utf8_case("\xE1\xBA\x96\xE1\xBE\x80", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ẖᾀ' upper",
+          n == 8 && (uint8_t)out[0] == 0x48 && (uint8_t)out[1] == 0xCC && (uint8_t)out[2] == 0xB1 && (uint8_t)out[3] == 0xE1 && (uint8_t)out[4] == 0xBC && (uint8_t)out[5] == 0x88 && (uint8_t)out[6] == 0xCE && (uint8_t)out[7] == 0x99);
+    n = fdk_utf8_case("\xCE\x86\xCE\x91\x63\x20\xC4\xAE", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ΆΑc Į' title",
+          n == 8 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0x86 && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0xB1 && (uint8_t)out[4] == 0x63 && (uint8_t)out[5] == 0x20 && (uint8_t)out[6] == 0xC4 && (uint8_t)out[7] == 0xAE);
+    n = fdk_utf8_case("\x20\xC4\xB0\xC7\xB1", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: ' İǱ' upper",
+          n == 5 && (uint8_t)out[0] == 0x20 && (uint8_t)out[1] == 0xC4 && (uint8_t)out[2] == 0xB0 && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0xB1);
+    n = fdk_utf8_case("\xC3\x80\xC4\xB0", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'Àİ' title",
+          n == 5 && (uint8_t)out[0] == 0xC3 && (uint8_t)out[1] == 0x80 && (uint8_t)out[2] == 0x69 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0x87);
+    n = fdk_utf8_case("\x58\x49\xC7\x86\xC4\xB1\x63", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'XIǆıc' title",
+          n == 7 && (uint8_t)out[0] == 0x58 && (uint8_t)out[1] == 0x69 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0x86 && (uint8_t)out[4] == 0xC4 && (uint8_t)out[5] == 0xB1 && (uint8_t)out[6] == 0x63);
+    n = fdk_utf8_case("\xC7\xB3\xE1\xBA\x9B\x69\xEF\xBD\x81\xC4\xAE\x62\xE1\xBA\x9B", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ǳẛiａĮbẛ' lower",
+          n == 15 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0xB3 && (uint8_t)out[2] == 0xE1 && (uint8_t)out[3] == 0xBA && (uint8_t)out[4] == 0x9B && (uint8_t)out[5] == 0x69 && (uint8_t)out[6] == 0xEF && (uint8_t)out[7] == 0xBD && (uint8_t)out[8] == 0x81 && (uint8_t)out[9] == 0xC4 && (uint8_t)out[10] == 0xAF && (uint8_t)out[11] == 0x62 && (uint8_t)out[12] == 0xE1 && (uint8_t)out[13] == 0xBA && (uint8_t)out[14] == 0x9B);
+    n = fdk_utf8_case("\xC7\x84\xC4\xB0\xCE\x86\x69\xCD\x85\xCF\x82", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ǄİΆiͅς' lower",
+          n == 12 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x86 && (uint8_t)out[2] == 0x69 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0x87 && (uint8_t)out[5] == 0xCE && (uint8_t)out[6] == 0xAC && (uint8_t)out[7] == 0x69 && (uint8_t)out[8] == 0xCD && (uint8_t)out[9] == 0x85 && (uint8_t)out[10] == 0xCF && (uint8_t)out[11] == 0x82);
+    n = fdk_utf8_case("\x69\xE1\xBC\x80\x20\xC7\x86\xC4\xB0\xE1\xBA\x96\xE1\xBA\x96", out, sizeof(out),
+                     FDK_CASE_UPPER | FDK_CASE_TURKISH);
+    check("case: 'iἀ ǆİẖẖ' upper turkish",
+          n == 16 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xE1 && (uint8_t)out[3] == 0xBC && (uint8_t)out[4] == 0x88 && (uint8_t)out[5] == 0x20 && (uint8_t)out[6] == 0xC7 && (uint8_t)out[7] == 0x84 && (uint8_t)out[8] == 0xC4 && (uint8_t)out[9] == 0xB0 && (uint8_t)out[10] == 0x48 && (uint8_t)out[11] == 0xCC && (uint8_t)out[12] == 0xB1 && (uint8_t)out[13] == 0x48 && (uint8_t)out[14] == 0xCC && (uint8_t)out[15] == 0xB1);
+    n = fdk_utf8_case("\xCF\x82\xCD\xB0", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ςͰ' lower",
+          n == 4 && (uint8_t)out[0] == 0xCF && (uint8_t)out[1] == 0x82 && (uint8_t)out[2] == 0xCD && (uint8_t)out[3] == 0xB1);
+    n = fdk_utf8_case("\xC7\xB2\x59", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ǲY' lower",
+          n == 3 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0xB3 && (uint8_t)out[2] == 0x79);
+    n = fdk_utf8_case("\xC7\x86\xCF\x82\xC4\xB1\xC4\xB1\xE1\xBA\x9E", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ǆςııẞ' title",
+          n == 10 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x84 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x82 && (uint8_t)out[4] == 0xC4 && (uint8_t)out[5] == 0xB1 && (uint8_t)out[6] == 0xC4 && (uint8_t)out[7] == 0xB1 && (uint8_t)out[8] == 0xC3 && (uint8_t)out[9] == 0x9F);
+    n = fdk_utf8_case("\x20\x49", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: ' I' upper",
+          n == 2 && (uint8_t)out[0] == 0x20 && (uint8_t)out[1] == 0x49);
+    n = fdk_utf8_case("\x61", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'a' title turkish",
+          n == 1 && (uint8_t)out[0] == 0x41);
+    n = fdk_utf8_case("\xC7\x84", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'Ǆ' upper",
+          n == 2 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x84);
+    n = fdk_utf8_case("\x49\xC7\xB3\xE1\xBA\x9B\x58\xC4\xB1", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'IǳẛXı' lower",
+          n == 9 && (uint8_t)out[0] == 0x69 && (uint8_t)out[1] == 0xC7 && (uint8_t)out[2] == 0xB3 && (uint8_t)out[3] == 0xE1 && (uint8_t)out[4] == 0xBA && (uint8_t)out[5] == 0x9B && (uint8_t)out[6] == 0x78 && (uint8_t)out[7] == 0xC4 && (uint8_t)out[8] == 0xB1);
+    n = fdk_utf8_case("\xCE\x86", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'Ά' title",
+          n == 2 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0x86);
+    n = fdk_utf8_case("\xC4\xB0\xE1\xBE\x80\x20", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'İᾀ ' title",
+          n == 6 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xE1 && (uint8_t)out[3] == 0xBE && (uint8_t)out[4] == 0x80 && (uint8_t)out[5] == 0x20);
+    n = fdk_utf8_case("\xC3\x80\xEF\xBD\x81\xC7\x86\xC7\xB1\xC7\xB1\xCF\x82", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ÀａǆǱǱς' lower",
+          n == 13 && (uint8_t)out[0] == 0xC3 && (uint8_t)out[1] == 0xA0 && (uint8_t)out[2] == 0xEF && (uint8_t)out[3] == 0xBD && (uint8_t)out[4] == 0x81 && (uint8_t)out[5] == 0xC7 && (uint8_t)out[6] == 0x86 && (uint8_t)out[7] == 0xC7 && (uint8_t)out[8] == 0xB3 && (uint8_t)out[9] == 0xC7 && (uint8_t)out[10] == 0xB3 && (uint8_t)out[11] == 0xCF && (uint8_t)out[12] == 0x82);
+    n = fdk_utf8_case("\xE1\xBE\x80\xC4\xB0", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'ᾀİ' title turkish",
+          n == 8 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBC && (uint8_t)out[2] == 0x88 && (uint8_t)out[3] == 0xCE && (uint8_t)out[4] == 0x99 && (uint8_t)out[5] == 0x69 && (uint8_t)out[6] == 0xCC && (uint8_t)out[7] == 0x87);
+    n = fdk_utf8_case("\xE1\xBA\x9B", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'ẛ' lower turkish",
+          n == 3 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x9B);
+    n = fdk_utf8_case("\xE1\xBA\x9B\xC7\xB3\xC3\x9F\xC3\x9F\x49", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'ẛǳßßI' lower turkish",
+          n == 11 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x9B && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0xB3 && (uint8_t)out[5] == 0xC3 && (uint8_t)out[6] == 0x9F && (uint8_t)out[7] == 0xC3 && (uint8_t)out[8] == 0x9F && (uint8_t)out[9] == 0xC4 && (uint8_t)out[10] == 0xB1);
+    n = fdk_utf8_case("\xE1\xBA\x9E\xC7\x85\xC4\xB1\xE1\xBC\x80\xCF\x89", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ẞǅıἀω' title",
+          n == 12 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x9E && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0x86 && (uint8_t)out[5] == 0xC4 && (uint8_t)out[6] == 0xB1 && (uint8_t)out[7] == 0xE1 && (uint8_t)out[8] == 0xBC && (uint8_t)out[9] == 0x80 && (uint8_t)out[10] == 0xCF && (uint8_t)out[11] == 0x89);
+    n = fdk_utf8_case("\xC4\xB1\xC4\xAE\x5A\xCE\x8C\x59\xC4\xB0\xE1\xBC\x80", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ıĮZΌYİἀ' title",
+          n == 13 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0xC4 && (uint8_t)out[2] == 0xAF && (uint8_t)out[3] == 0x7A && (uint8_t)out[4] == 0xCF && (uint8_t)out[5] == 0x8C && (uint8_t)out[6] == 0x79 && (uint8_t)out[7] == 0x69 && (uint8_t)out[8] == 0xCC && (uint8_t)out[9] == 0x87 && (uint8_t)out[10] == 0xE1 && (uint8_t)out[11] == 0xBC && (uint8_t)out[12] == 0x80);
+    n = fdk_utf8_case("\xCD\xB0\x58", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ͰX' title",
+          n == 3 && (uint8_t)out[0] == 0xCD && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0x78);
+    n = fdk_utf8_case("\xC4\xB0\xCF\x82", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'İς' upper",
+          n == 4 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0xA3);
+    n = fdk_utf8_case("\xCE\x91\xE1\xBA\x96\xCD\xB0", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ΑẖͰ' title",
+          n == 7 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0x91 && (uint8_t)out[2] == 0xE1 && (uint8_t)out[3] == 0xBA && (uint8_t)out[4] == 0x96 && (uint8_t)out[5] == 0xCD && (uint8_t)out[6] == 0xB1);
+    n = fdk_utf8_case("\xC4\xB0\xE1\xBE\x80\xE1\xBE\x80\xCF\x82", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'İᾀᾀς' upper",
+          n == 14 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xE1 && (uint8_t)out[3] == 0xBC && (uint8_t)out[4] == 0x88 && (uint8_t)out[5] == 0xCE && (uint8_t)out[6] == 0x99 && (uint8_t)out[7] == 0xE1 && (uint8_t)out[8] == 0xBC && (uint8_t)out[9] == 0x88 && (uint8_t)out[10] == 0xCE && (uint8_t)out[11] == 0x99 && (uint8_t)out[12] == 0xCE && (uint8_t)out[13] == 0xA3);
+    n = fdk_utf8_case("\xCE\x8C\xE1\xBC\x80\x62\xE1\xBA\x9B\x62\xCF\x82\xC7\x84", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ΌἀbẛbςǄ' upper",
+          n == 14 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0x8C && (uint8_t)out[2] == 0xE1 && (uint8_t)out[3] == 0xBC && (uint8_t)out[4] == 0x88 && (uint8_t)out[5] == 0x42 && (uint8_t)out[6] == 0xE1 && (uint8_t)out[7] == 0xB9 && (uint8_t)out[8] == 0xA0 && (uint8_t)out[9] == 0x42 && (uint8_t)out[10] == 0xCE && (uint8_t)out[11] == 0xA3 && (uint8_t)out[12] == 0xC7 && (uint8_t)out[13] == 0x84);
+    n = fdk_utf8_case("\x63\xC4\xB0\xCD\x85\x20\x20", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'cİͅ  ' upper",
+          n == 7 && (uint8_t)out[0] == 0x43 && (uint8_t)out[1] == 0xC4 && (uint8_t)out[2] == 0xB0 && (uint8_t)out[3] == 0xCE && (uint8_t)out[4] == 0x99 && (uint8_t)out[5] == 0x20 && (uint8_t)out[6] == 0x20);
+    n = fdk_utf8_case("\xE1\xBC\x80\xCF\x89\xC4\xB1", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ἀωı' lower",
+          n == 7 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBC && (uint8_t)out[2] == 0x80 && (uint8_t)out[3] == 0xCF && (uint8_t)out[4] == 0x89 && (uint8_t)out[5] == 0xC4 && (uint8_t)out[6] == 0xB1);
+    n = fdk_utf8_case("\xCF\x89\x20\xC7\x85\xCE\x91\xCD\x85\xE1\xBC\x80", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ω ǅᾼἀ' upper",
+          n == 12 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA9 && (uint8_t)out[2] == 0x20 && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0x84 && (uint8_t)out[5] == 0xCE && (uint8_t)out[6] == 0x91 && (uint8_t)out[7] == 0xCE && (uint8_t)out[8] == 0x99 && (uint8_t)out[9] == 0xE1 && (uint8_t)out[10] == 0xBC && (uint8_t)out[11] == 0x88);
+    n = fdk_utf8_case("\xC4\xB1", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ı' upper",
+          n == 1 && (uint8_t)out[0] == 0x49);
+    n = fdk_utf8_case("\xCE\x8C\x20\xC4\xB0\x49\xC7\xB3\xC4\xB0\xC3\xA9", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'Ό İIǳİé' title",
+          n == 13 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0x8C && (uint8_t)out[2] == 0x20 && (uint8_t)out[3] == 0xC4 && (uint8_t)out[4] == 0xB0 && (uint8_t)out[5] == 0x69 && (uint8_t)out[6] == 0xC7 && (uint8_t)out[7] == 0xB3 && (uint8_t)out[8] == 0x69 && (uint8_t)out[9] == 0xCC && (uint8_t)out[10] == 0x87 && (uint8_t)out[11] == 0xC3 && (uint8_t)out[12] == 0xA9);
+    n = fdk_utf8_case("\xC4\xB1\xC7\xB2\x58\xCE\x86\xEF\xBD\x81\xC7\x84", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ıǲXΆａǄ' upper",
+          n == 11 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0xC7 && (uint8_t)out[2] == 0xB1 && (uint8_t)out[3] == 0x58 && (uint8_t)out[4] == 0xCE && (uint8_t)out[5] == 0x86 && (uint8_t)out[6] == 0xEF && (uint8_t)out[7] == 0xBC && (uint8_t)out[8] == 0xA1 && (uint8_t)out[9] == 0xC7 && (uint8_t)out[10] == 0x84);
+    n = fdk_utf8_case("\xC4\xB0\xE1\xBA\x96", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'İẖ' upper",
+          n == 5 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0x48 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0xB1);
+    n = fdk_utf8_case("\xC4\xAE\xC7\x85\xC7\x84\xCF\x89\xEF\xBD\x81", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ĮǅǄωａ' upper",
+          n == 11 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xAE && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0x84 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0x84 && (uint8_t)out[6] == 0xCE && (uint8_t)out[7] == 0xA9 && (uint8_t)out[8] == 0xEF && (uint8_t)out[9] == 0xBC && (uint8_t)out[10] == 0xA1);
+    n = fdk_utf8_case("\xC7\x85\xCE\x86\xC7\x85\x69\xE1\xBA\x96\xC7\x86\xC3\x9F", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ǅΆǅiẖǆß' upper",
+          n == 14 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x84 && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0x86 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0x84 && (uint8_t)out[6] == 0x49 && (uint8_t)out[7] == 0x48 && (uint8_t)out[8] == 0xCC && (uint8_t)out[9] == 0xB1 && (uint8_t)out[10] == 0xC7 && (uint8_t)out[11] == 0x84 && (uint8_t)out[12] == 0x53 && (uint8_t)out[13] == 0x53);
+    n = fdk_utf8_case("\x5A\xCD\x85\xC7\xB1", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ZͅǱ' lower",
+          n == 5 && (uint8_t)out[0] == 0x7A && (uint8_t)out[1] == 0xCD && (uint8_t)out[2] == 0x85 && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0xB3);
+    n = fdk_utf8_case("\xCD\x85\xC7\x84\xC7\x84\x61\xE1\xBE\x80\x49", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'ͅǄǄaᾀI' lower turkish",
+          n == 12 && (uint8_t)out[0] == 0xCD && (uint8_t)out[1] == 0x85 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0x86 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0x86 && (uint8_t)out[6] == 0x61 && (uint8_t)out[7] == 0xE1 && (uint8_t)out[8] == 0xBE && (uint8_t)out[9] == 0x80 && (uint8_t)out[10] == 0xC4 && (uint8_t)out[11] == 0xB1);
+    n = fdk_utf8_case("\xC4\xAE\x20\x20\xC7\xB1\xCE\x91\xCE\x8C\xC4\xB0", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'Į  ǱΑΌİ' upper",
+          n == 12 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xAE && (uint8_t)out[2] == 0x20 && (uint8_t)out[3] == 0x20 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0xB1 && (uint8_t)out[6] == 0xCE && (uint8_t)out[7] == 0x91 && (uint8_t)out[8] == 0xCE && (uint8_t)out[9] == 0x8C && (uint8_t)out[10] == 0xC4 && (uint8_t)out[11] == 0xB0);
+    n = fdk_utf8_case("\xEF\xBD\x81", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'ａ' lower turkish",
+          n == 3 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xBD && (uint8_t)out[2] == 0x81);
+    n = fdk_utf8_case("\xC4\xB0", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'İ' title",
+          n == 2 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0);
+    n = fdk_utf8_case("\xCD\x85\xCF\x82\xCE\x8C", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ͅςΌ' lower",
+          n == 6 && (uint8_t)out[0] == 0xCD && (uint8_t)out[1] == 0x85 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x82 && (uint8_t)out[4] == 0xCF && (uint8_t)out[5] == 0x8C);
+    n = fdk_utf8_case("\xC7\xB3\xC7\xB1\xC3\x80", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ǳǱÀ' upper",
+          n == 6 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0xB1 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0xB1 && (uint8_t)out[4] == 0xC3 && (uint8_t)out[5] == 0x80);
+    n = fdk_utf8_case("\xE1\xBA\x96", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ẖ' upper",
+          n == 3 && (uint8_t)out[0] == 0x48 && (uint8_t)out[1] == 0xCC && (uint8_t)out[2] == 0xB1);
+    n = fdk_utf8_case("\xCF\x82\x63\xC7\x85\xCF\x89\xC4\xB1", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ςcǅωı' upper",
+          n == 8 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA3 && (uint8_t)out[2] == 0x43 && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0x84 && (uint8_t)out[5] == 0xCE && (uint8_t)out[6] == 0xA9 && (uint8_t)out[7] == 0x49);
+    n = fdk_utf8_case("\xCE\x86\xCF\x89\xE1\xBA\x9B\xCD\x85\xCD\xB0\xC4\xAE", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ΆωẛͅͰĮ' title",
+          n == 13 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0x86 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x89 && (uint8_t)out[4] == 0xE1 && (uint8_t)out[5] == 0xBA && (uint8_t)out[6] == 0x9B && (uint8_t)out[7] == 0xCD && (uint8_t)out[8] == 0x85 && (uint8_t)out[9] == 0xCD && (uint8_t)out[10] == 0xB1 && (uint8_t)out[11] == 0xC4 && (uint8_t)out[12] == 0xAF);
+    n = fdk_utf8_case("\xC3\x9F\x61", out, sizeof(out),
+                     FDK_CASE_UPPER | FDK_CASE_TURKISH);
+    check("case: 'ßa' upper turkish",
+          n == 3 && (uint8_t)out[0] == 0x53 && (uint8_t)out[1] == 0x53 && (uint8_t)out[2] == 0x41);
+    n = fdk_utf8_case("\xC4\xB1\x20\x61", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ı a' title",
+          n == 3 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0x20 && (uint8_t)out[2] == 0x41);
+    n = fdk_utf8_case("\xC4\xB0\xCF\x82", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'İς' upper",
+          n == 4 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0xA3);
+    n = fdk_utf8_case("\x63\xC4\xB0\xEF\xBD\x81\xCF\x82\xE1\xBC\x80", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'cİａςἀ' lower",
+          n == 12 && (uint8_t)out[0] == 0x63 && (uint8_t)out[1] == 0x69 && (uint8_t)out[2] == 0xCC && (uint8_t)out[3] == 0x87 && (uint8_t)out[4] == 0xEF && (uint8_t)out[5] == 0xBD && (uint8_t)out[6] == 0x81 && (uint8_t)out[7] == 0xCF && (uint8_t)out[8] == 0x82 && (uint8_t)out[9] == 0xE1 && (uint8_t)out[10] == 0xBC && (uint8_t)out[11] == 0x80);
+    n = fdk_utf8_case("\xC4\xAE", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'Į' lower",
+          n == 2 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xAF);
+    n = fdk_utf8_case("\xCE\x86\xCE\x91\xC7\xB2\xCD\xB0\x69", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ΆΑǲͰi' lower",
+          n == 9 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xAC && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0xB1 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0xB3 && (uint8_t)out[6] == 0xCD && (uint8_t)out[7] == 0xB1 && (uint8_t)out[8] == 0x69);
+    n = fdk_utf8_case("\x20\xC4\xB0\xE1\xBA\x9B\xC4\xB1\x20\xC7\x85", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: ' İẛı ǅ' lower turkish",
+          n == 12 && (uint8_t)out[0] == 0x20 && (uint8_t)out[1] == 0x69 && (uint8_t)out[2] == 0xCC && (uint8_t)out[3] == 0x87 && (uint8_t)out[4] == 0xE1 && (uint8_t)out[5] == 0xBA && (uint8_t)out[6] == 0x9B && (uint8_t)out[7] == 0xC4 && (uint8_t)out[8] == 0xB1 && (uint8_t)out[9] == 0x20 && (uint8_t)out[10] == 0xC7 && (uint8_t)out[11] == 0x86);
+    n = fdk_utf8_case("\xCF\x82\xE1\xBA\x96\xCF\x82\x63", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ςẖςc' upper",
+          n == 8 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA3 && (uint8_t)out[2] == 0x48 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0xB1 && (uint8_t)out[5] == 0xCE && (uint8_t)out[6] == 0xA3 && (uint8_t)out[7] == 0x43);
+    n = fdk_utf8_case("\xC7\x86\xC7\x85\xC7\xB1", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ǆǅǱ' lower",
+          n == 6 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x86 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0x86 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0xB3);
+    n = fdk_utf8_case("\x69\xCD\xB0\xC4\xAE\xC4\xB1", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'iͰĮı' lower",
+          n == 7 && (uint8_t)out[0] == 0x69 && (uint8_t)out[1] == 0xCD && (uint8_t)out[2] == 0xB1 && (uint8_t)out[3] == 0xC4 && (uint8_t)out[4] == 0xAF && (uint8_t)out[5] == 0xC4 && (uint8_t)out[6] == 0xB1);
+    n = fdk_utf8_case("\xE1\xBA\x96\xC7\x85\xC7\x84\xC7\xB3", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'ẖǅǄǳ' lower turkish",
+          n == 9 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x96 && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0x86 && (uint8_t)out[5] == 0xC7 && (uint8_t)out[6] == 0x86 && (uint8_t)out[7] == 0xC7 && (uint8_t)out[8] == 0xB3);
+    n = fdk_utf8_case("\xC3\x80\xC7\xB3", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'Àǳ' upper",
+          n == 4 && (uint8_t)out[0] == 0xC3 && (uint8_t)out[1] == 0x80 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0xB1);
+    n = fdk_utf8_case("\xC4\xB0\xC4\xB0\xC7\x84\xC7\x85\xC3\x80\xCF\x82\xE1\xBA\x96", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'İİǄǅÀςẖ' title",
+          n == 16 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0x69 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0x87 && (uint8_t)out[5] == 0xC7 && (uint8_t)out[6] == 0x86 && (uint8_t)out[7] == 0xC7 && (uint8_t)out[8] == 0x86 && (uint8_t)out[9] == 0xC3 && (uint8_t)out[10] == 0xA0 && (uint8_t)out[11] == 0xCF && (uint8_t)out[12] == 0x82 && (uint8_t)out[13] == 0xE1 && (uint8_t)out[14] == 0xBA && (uint8_t)out[15] == 0x96);
+    n = fdk_utf8_case("\xE1\xBA\x96\xC4\xB1\xCE\x86\xCE\xA3\x20\xCD\x85\x69", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'ẖıΆΣ ͅi' title turkish",
+          n == 14 && (uint8_t)out[0] == 0x48 && (uint8_t)out[1] == 0xCC && (uint8_t)out[2] == 0xB1 && (uint8_t)out[3] == 0xC4 && (uint8_t)out[4] == 0xB1 && (uint8_t)out[5] == 0xCE && (uint8_t)out[6] == 0xAC && (uint8_t)out[7] == 0xCF && (uint8_t)out[8] == 0x83 && (uint8_t)out[9] == 0x20 && (uint8_t)out[10] == 0xCD && (uint8_t)out[11] == 0x85 && (uint8_t)out[12] == 0xC4 && (uint8_t)out[13] == 0xB0);
+    n = fdk_utf8_case("\xC4\xB0\xC7\xB2\xC7\xB2\xC4\xAE", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'İǲǲĮ' upper",
+          n == 8 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0xB1 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0xB1 && (uint8_t)out[6] == 0xC4 && (uint8_t)out[7] == 0xAE);
+    n = fdk_utf8_case("\x69\xCE\x8C\x20\x20\xE1\xBC\x80", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'iΌ  ἀ' lower",
+          n == 8 && (uint8_t)out[0] == 0x69 && (uint8_t)out[1] == 0xCF && (uint8_t)out[2] == 0x8C && (uint8_t)out[3] == 0x20 && (uint8_t)out[4] == 0x20 && (uint8_t)out[5] == 0xE1 && (uint8_t)out[6] == 0xBC && (uint8_t)out[7] == 0x80);
+    n = fdk_utf8_case("\x49\xCF\x82\x5A\xC7\x85", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'IςZǅ' lower turkish",
+          n == 7 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB1 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x82 && (uint8_t)out[4] == 0x7A && (uint8_t)out[5] == 0xC7 && (uint8_t)out[6] == 0x86);
+    n = fdk_utf8_case("\xCD\xB0\xC4\xB1\xC4\xAE", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'ͰıĮ' title turkish",
+          n == 6 && (uint8_t)out[0] == 0xCD && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xC4 && (uint8_t)out[3] == 0xB1 && (uint8_t)out[4] == 0xC4 && (uint8_t)out[5] == 0xAF);
+    n = fdk_utf8_case("\xC7\x84\xC4\xB0\xC7\x86", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'Ǆİǆ' title",
+          n == 7 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x84 && (uint8_t)out[2] == 0x69 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0x87 && (uint8_t)out[5] == 0xC7 && (uint8_t)out[6] == 0x86);
+    n = fdk_utf8_case("\xCE\x86\xC7\xB1\xC4\xB1\xC4\xB1\xC7\x84\xCD\xB0", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ΆǱııǄͰ' lower",
+          n == 12 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xAC && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0xB3 && (uint8_t)out[4] == 0xC4 && (uint8_t)out[5] == 0xB1 && (uint8_t)out[6] == 0xC4 && (uint8_t)out[7] == 0xB1 && (uint8_t)out[8] == 0xC7 && (uint8_t)out[9] == 0x86 && (uint8_t)out[10] == 0xCD && (uint8_t)out[11] == 0xB1);
+    n = fdk_utf8_case("\x20\x69\xC4\xB1\xC4\xB1\xCE\x86\xCE\x8C\xE1\xBE\x80", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: ' iııΆΌᾀ' title turkish",
+          n == 14 && (uint8_t)out[0] == 0x20 && (uint8_t)out[1] == 0xC4 && (uint8_t)out[2] == 0xB0 && (uint8_t)out[3] == 0xC4 && (uint8_t)out[4] == 0xB1 && (uint8_t)out[5] == 0xC4 && (uint8_t)out[6] == 0xB1 && (uint8_t)out[7] == 0xCE && (uint8_t)out[8] == 0xAC && (uint8_t)out[9] == 0xCF && (uint8_t)out[10] == 0x8C && (uint8_t)out[11] == 0xE1 && (uint8_t)out[12] == 0xBE && (uint8_t)out[13] == 0x80);
+    n = fdk_utf8_case("\x69\x61\xCF\x82\xC3\x80\xCD\x85\xC4\xAE\x58", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'iaςÀͅĮX' upper",
+          n == 11 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0x41 && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0xA3 && (uint8_t)out[4] == 0xC3 && (uint8_t)out[5] == 0x80 && (uint8_t)out[6] == 0xCE && (uint8_t)out[7] == 0x99 && (uint8_t)out[8] == 0xC4 && (uint8_t)out[9] == 0xAE && (uint8_t)out[10] == 0x58);
+    n = fdk_utf8_case("\xCF\x89\xC7\xB1\x61\xE1\xBA\x9B\xC7\xB3", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ωǱaẛǳ' title",
+          n == 10 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA9 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0xB3 && (uint8_t)out[4] == 0x61 && (uint8_t)out[5] == 0xE1 && (uint8_t)out[6] == 0xBA && (uint8_t)out[7] == 0x9B && (uint8_t)out[8] == 0xC7 && (uint8_t)out[9] == 0xB3);
+    n = fdk_utf8_case("\x20\xE1\xBE\x80", out, sizeof(out),
+                     FDK_CASE_UPPER | FDK_CASE_TURKISH);
+    check("case: ' ᾀ' upper turkish",
+          n == 6 && (uint8_t)out[0] == 0x20 && (uint8_t)out[1] == 0xE1 && (uint8_t)out[2] == 0xBC && (uint8_t)out[3] == 0x88 && (uint8_t)out[4] == 0xCE && (uint8_t)out[5] == 0x99);
+    n = fdk_utf8_case("\xC7\x84\x20\xC4\xAE\x69", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'Ǆ Įi' lower turkish",
+          n == 6 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x86 && (uint8_t)out[2] == 0x20 && (uint8_t)out[3] == 0xC4 && (uint8_t)out[4] == 0xAF && (uint8_t)out[5] == 0x69);
+    n = fdk_utf8_case("\xC7\xB1\x69\xE1\xBA\x96\xE1\xBA\x96", out, sizeof(out),
+                     FDK_CASE_UPPER | FDK_CASE_TURKISH);
+    check("case: 'Ǳiẖẖ' upper turkish",
+          n == 10 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0xB1 && (uint8_t)out[2] == 0xC4 && (uint8_t)out[3] == 0xB0 && (uint8_t)out[4] == 0x48 && (uint8_t)out[5] == 0xCC && (uint8_t)out[6] == 0xB1 && (uint8_t)out[7] == 0x48 && (uint8_t)out[8] == 0xCC && (uint8_t)out[9] == 0xB1);
+    n = fdk_utf8_case("\x20\x49\xC7\xB1", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: ' IǱ' upper",
+          n == 4 && (uint8_t)out[0] == 0x20 && (uint8_t)out[1] == 0x49 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0xB1);
+    n = fdk_utf8_case("\xC7\x85\x20\xCF\x82", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ǅ ς' lower",
+          n == 5 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x86 && (uint8_t)out[2] == 0x20 && (uint8_t)out[3] == 0xCF && (uint8_t)out[4] == 0x82);
+    n = fdk_utf8_case("\x59\x69\xCD\xB0\xCF\x89\x62\xCF\x89", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'YiͰωbω' lower",
+          n == 9 && (uint8_t)out[0] == 0x79 && (uint8_t)out[1] == 0x69 && (uint8_t)out[2] == 0xCD && (uint8_t)out[3] == 0xB1 && (uint8_t)out[4] == 0xCF && (uint8_t)out[5] == 0x89 && (uint8_t)out[6] == 0x62 && (uint8_t)out[7] == 0xCF && (uint8_t)out[8] == 0x89);
+    n = fdk_utf8_case("\x63\xCE\x91\xCE\x8C", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'cΑΌ' title",
+          n == 5 && (uint8_t)out[0] == 0x43 && (uint8_t)out[1] == 0xCE && (uint8_t)out[2] == 0xB1 && (uint8_t)out[3] == 0xCF && (uint8_t)out[4] == 0x8C);
+    n = fdk_utf8_case("\x69\xE1\xBA\x96\xC7\xB3\x49\x61\xEF\xBD\x81", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'iẖǳIaａ' upper",
+          n == 11 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0x48 && (uint8_t)out[2] == 0xCC && (uint8_t)out[3] == 0xB1 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0xB1 && (uint8_t)out[6] == 0x49 && (uint8_t)out[7] == 0x41 && (uint8_t)out[8] == 0xEF && (uint8_t)out[9] == 0xBC && (uint8_t)out[10] == 0xA1);
+    n = fdk_utf8_case("\xCF\x89", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ω' lower",
+          n == 2 && (uint8_t)out[0] == 0xCF && (uint8_t)out[1] == 0x89);
+    n = fdk_utf8_case("\x69\xE1\xBA\x9E\xCE\x91", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'iẞΑ' title",
+          n == 5 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0xC3 && (uint8_t)out[2] == 0x9F && (uint8_t)out[3] == 0xCE && (uint8_t)out[4] == 0xB1);
+    n = fdk_utf8_case("\xC7\xB3\x69", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ǳi' title",
+          n == 3 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0xB1 && (uint8_t)out[2] == 0x69);
+    n = fdk_utf8_case("\x69\x69\x69\xEF\xBD\x81\xCE\x86\xC7\xB3\xC7\xB3", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'iiiａΆǳǳ' title turkish",
+          n == 13 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0x69 && (uint8_t)out[3] == 0x69 && (uint8_t)out[4] == 0xEF && (uint8_t)out[5] == 0xBD && (uint8_t)out[6] == 0x81 && (uint8_t)out[7] == 0xCE && (uint8_t)out[8] == 0xAC && (uint8_t)out[9] == 0xC7 && (uint8_t)out[10] == 0xB3 && (uint8_t)out[11] == 0xC7 && (uint8_t)out[12] == 0xB3);
+    n = fdk_utf8_case("\xC7\xB2\xC7\x84\x61\xCE\x86\xC4\xAE\xC4\xB0", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ǲǄaΆĮİ' lower",
+          n == 12 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0xB3 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0x86 && (uint8_t)out[4] == 0x61 && (uint8_t)out[5] == 0xCE && (uint8_t)out[6] == 0xAC && (uint8_t)out[7] == 0xC4 && (uint8_t)out[8] == 0xAF && (uint8_t)out[9] == 0x69 && (uint8_t)out[10] == 0xCC && (uint8_t)out[11] == 0x87);
+    n = fdk_utf8_case("\x49\x49\xC3\x80\xCF\x82", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'IIÀς' lower",
+          n == 6 && (uint8_t)out[0] == 0x69 && (uint8_t)out[1] == 0x69 && (uint8_t)out[2] == 0xC3 && (uint8_t)out[3] == 0xA0 && (uint8_t)out[4] == 0xCF && (uint8_t)out[5] == 0x82);
+    n = fdk_utf8_case("\xC7\x85\xCF\x89\xCF\x82\x69", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'ǅωςi' title turkish",
+          n == 7 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x84 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x89 && (uint8_t)out[4] == 0xCF && (uint8_t)out[5] == 0x82 && (uint8_t)out[6] == 0x69);
+    n = fdk_utf8_case("\xC7\x86\x69\xEF\xBD\x81\x20\xCE\xA3", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ǆiａ Σ' lower",
+          n == 9 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x86 && (uint8_t)out[2] == 0x69 && (uint8_t)out[3] == 0xEF && (uint8_t)out[4] == 0xBD && (uint8_t)out[5] == 0x81 && (uint8_t)out[6] == 0x20 && (uint8_t)out[7] == 0xCF && (uint8_t)out[8] == 0x83);
+    n = fdk_utf8_case("\xCF\x82\xCF\x89\x20\xE1\xBE\x80", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ςω ᾀ' title",
+          n == 10 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA3 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x89 && (uint8_t)out[4] == 0x20 && (uint8_t)out[5] == 0xE1 && (uint8_t)out[6] == 0xBC && (uint8_t)out[7] == 0x88 && (uint8_t)out[8] == 0xCE && (uint8_t)out[9] == 0x99);
+    n = fdk_utf8_case("\xC7\xB2\xC7\xB2\xC7\xB2\xC7\xB1\x49\xCF\x82\xCE\x8C", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ǲǲǲǱIςΌ' lower",
+          n == 13 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0xB3 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0xB3 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0xB3 && (uint8_t)out[6] == 0xC7 && (uint8_t)out[7] == 0xB3 && (uint8_t)out[8] == 0x69 && (uint8_t)out[9] == 0xCF && (uint8_t)out[10] == 0x82 && (uint8_t)out[11] == 0xCF && (uint8_t)out[12] == 0x8C);
+    n = fdk_utf8_case("\xCE\x91\xC4\xB1\xC7\xB1\xCE\x86\x69", out, sizeof(out),
+                     FDK_CASE_UPPER | FDK_CASE_TURKISH);
+    check("case: 'ΑıǱΆi' upper turkish",
+          n == 9 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0x91 && (uint8_t)out[2] == 0x49 && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0xB1 && (uint8_t)out[5] == 0xCE && (uint8_t)out[6] == 0x86 && (uint8_t)out[7] == 0xC4 && (uint8_t)out[8] == 0xB0);
+    n = fdk_utf8_case("\xE1\xBC\x80\xC7\x84\xC7\xB1\x62\xCF\x82\xC4\xB0\xE1\xBC\x80", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ἀǄǱbςİἀ' title",
+          n == 16 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBC && (uint8_t)out[2] == 0x88 && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0x86 && (uint8_t)out[5] == 0xC7 && (uint8_t)out[6] == 0xB3 && (uint8_t)out[7] == 0x62 && (uint8_t)out[8] == 0xCF && (uint8_t)out[9] == 0x82 && (uint8_t)out[10] == 0x69 && (uint8_t)out[11] == 0xCC && (uint8_t)out[12] == 0x87 && (uint8_t)out[13] == 0xE1 && (uint8_t)out[14] == 0xBC && (uint8_t)out[15] == 0x80);
+    n = fdk_utf8_case("\x58\xC7\xB1\xC4\xB0\xC7\x86\x20\xC7\x84\xCD\xB0", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'XǱİǆ ǄͰ' lower",
+          n == 13 && (uint8_t)out[0] == 0x78 && (uint8_t)out[1] == 0xC7 && (uint8_t)out[2] == 0xB3 && (uint8_t)out[3] == 0x69 && (uint8_t)out[4] == 0xCC && (uint8_t)out[5] == 0x87 && (uint8_t)out[6] == 0xC7 && (uint8_t)out[7] == 0x86 && (uint8_t)out[8] == 0x20 && (uint8_t)out[9] == 0xC7 && (uint8_t)out[10] == 0x86 && (uint8_t)out[11] == 0xCD && (uint8_t)out[12] == 0xB1);
+    n = fdk_utf8_case("\xCD\x85\x20\xE1\xBA\x9E", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ͅ ẞ' title",
+          n == 6 && (uint8_t)out[0] == 0xCD && (uint8_t)out[1] == 0x85 && (uint8_t)out[2] == 0x20 && (uint8_t)out[3] == 0xE1 && (uint8_t)out[4] == 0xBA && (uint8_t)out[5] == 0x9E);
+    n = fdk_utf8_case("\xC4\xB1\xE1\xBE\x80\x5A\xC4\xAE", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ıᾀZĮ' lower",
+          n == 8 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB1 && (uint8_t)out[2] == 0xE1 && (uint8_t)out[3] == 0xBE && (uint8_t)out[4] == 0x80 && (uint8_t)out[5] == 0x7A && (uint8_t)out[6] == 0xC4 && (uint8_t)out[7] == 0xAF);
+    n = fdk_utf8_case("\xE1\xBA\x96\xC3\x80\xE1\xBA\x96", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'ẖÀẖ' lower turkish",
+          n == 8 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x96 && (uint8_t)out[3] == 0xC3 && (uint8_t)out[4] == 0xA0 && (uint8_t)out[5] == 0xE1 && (uint8_t)out[6] == 0xBA && (uint8_t)out[7] == 0x96);
+    n = fdk_utf8_case("\xC7\xB1\xC4\xAE\x49\xCE\xA3\xCF\x89\x63\x20", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'ǱĮIΣωc ' lower",
+          n == 11 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0xB3 && (uint8_t)out[2] == 0xC4 && (uint8_t)out[3] == 0xAF && (uint8_t)out[4] == 0x69 && (uint8_t)out[5] == 0xCF && (uint8_t)out[6] == 0x83 && (uint8_t)out[7] == 0xCF && (uint8_t)out[8] == 0x89 && (uint8_t)out[9] == 0x63 && (uint8_t)out[10] == 0x20);
+    n = fdk_utf8_case("\xCD\xB0\x59", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ͰY' title",
+          n == 3 && (uint8_t)out[0] == 0xCD && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0x79);
+    n = fdk_utf8_case("\xC4\xB0\xCE\x8C\xC7\xB2\xE1\xBE\x80", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'İΌǲᾀ' upper",
+          n == 11 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0x8C && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0xB1 && (uint8_t)out[6] == 0xE1 && (uint8_t)out[7] == 0xBC && (uint8_t)out[8] == 0x88 && (uint8_t)out[9] == 0xCE && (uint8_t)out[10] == 0x99);
+    n = fdk_utf8_case("\xC4\xB1", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ı' upper",
+          n == 1 && (uint8_t)out[0] == 0x49);
+    n = fdk_utf8_case("\xE1\xBA\x9E\xC7\x84\x69\xCF\x82\x20\xE1\xBC\x80\xCF\x82", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ẞǄiς ἀς' upper",
+          n == 14 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x9E && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0x84 && (uint8_t)out[5] == 0x49 && (uint8_t)out[6] == 0xCE && (uint8_t)out[7] == 0xA3 && (uint8_t)out[8] == 0x20 && (uint8_t)out[9] == 0xE1 && (uint8_t)out[10] == 0xBC && (uint8_t)out[11] == 0x88 && (uint8_t)out[12] == 0xCE && (uint8_t)out[13] == 0xA3);
+    n = fdk_utf8_case("\xCF\x89\xC7\x85\xCF\x82\xCD\xB0\xC3\xA9", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ωǅςͰé' upper",
+          n == 10 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA9 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0x84 && (uint8_t)out[4] == 0xCE && (uint8_t)out[5] == 0xA3 && (uint8_t)out[6] == 0xCD && (uint8_t)out[7] == 0xB0 && (uint8_t)out[8] == 0xC3 && (uint8_t)out[9] == 0x89);
+    n = fdk_utf8_case("\xE1\xBA\x96\xC7\xB1\xC4\xB1\xE1\xBA\x9B", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ẖǱıẛ' title",
+          n == 10 && (uint8_t)out[0] == 0x48 && (uint8_t)out[1] == 0xCC && (uint8_t)out[2] == 0xB1 && (uint8_t)out[3] == 0xC7 && (uint8_t)out[4] == 0xB3 && (uint8_t)out[5] == 0xC4 && (uint8_t)out[6] == 0xB1 && (uint8_t)out[7] == 0xE1 && (uint8_t)out[8] == 0xBA && (uint8_t)out[9] == 0x9B);
+    n = fdk_utf8_case("\xE1\xBA\x9E", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'ẞ' lower turkish",
+          n == 2 && (uint8_t)out[0] == 0xC3 && (uint8_t)out[1] == 0x9F);
+    n = fdk_utf8_case("\xC4\xB0\xE1\xBC\x80\x69\x59\xE1\xBA\x96\xC7\x85\x20", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'İἀiYẖǅ ' title",
+          n == 13 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xE1 && (uint8_t)out[3] == 0xBC && (uint8_t)out[4] == 0x80 && (uint8_t)out[5] == 0x69 && (uint8_t)out[6] == 0x79 && (uint8_t)out[7] == 0xE1 && (uint8_t)out[8] == 0xBA && (uint8_t)out[9] == 0x96 && (uint8_t)out[10] == 0xC7 && (uint8_t)out[11] == 0x86 && (uint8_t)out[12] == 0x20);
+    n = fdk_utf8_case("\xCE\x86", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'Ά' title",
+          n == 2 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0x86);
+    n = fdk_utf8_case("\x62\xC4\xAE\xCD\xB0\x58\xCE\x8C\xC4\xB0", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'bĮͰXΌİ' upper",
+          n == 10 && (uint8_t)out[0] == 0x42 && (uint8_t)out[1] == 0xC4 && (uint8_t)out[2] == 0xAE && (uint8_t)out[3] == 0xCD && (uint8_t)out[4] == 0xB0 && (uint8_t)out[5] == 0x58 && (uint8_t)out[6] == 0xCE && (uint8_t)out[7] == 0x8C && (uint8_t)out[8] == 0xC4 && (uint8_t)out[9] == 0xB0);
+    n = fdk_utf8_case("\xCE\x86\xC7\xB2\xCE\x91\xE1\xBA\x9B\xCD\x85\x49", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ΆǲΑẛͅI' title",
+          n == 12 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0x86 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0xB3 && (uint8_t)out[4] == 0xCE && (uint8_t)out[5] == 0xB1 && (uint8_t)out[6] == 0xE1 && (uint8_t)out[7] == 0xBA && (uint8_t)out[8] == 0x9B && (uint8_t)out[9] == 0xCD && (uint8_t)out[10] == 0x85 && (uint8_t)out[11] == 0x69);
+    n = fdk_utf8_case("\xCE\x91\xC7\x84\xCE\x8C\x49\xC7\xB3", out, sizeof(out),
+                     FDK_CASE_LOWER | FDK_CASE_TURKISH);
+    check("case: 'ΑǄΌIǳ' lower turkish",
+          n == 10 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xB1 && (uint8_t)out[2] == 0xC7 && (uint8_t)out[3] == 0x86 && (uint8_t)out[4] == 0xCF && (uint8_t)out[5] == 0x8C && (uint8_t)out[6] == 0xC4 && (uint8_t)out[7] == 0xB1 && (uint8_t)out[8] == 0xC7 && (uint8_t)out[9] == 0xB3);
+    n = fdk_utf8_case("\xC7\x85\xC4\xB0\x20\xEF\xBD\x81\xC4\xAE\xC7\xB2\xC4\xB0", out, sizeof(out),
+                     FDK_CASE_TITLE | FDK_CASE_TURKISH);
+    check("case: 'ǅİ ａĮǲİ' title turkish",
+          n == 16 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x84 && (uint8_t)out[2] == 0x69 && (uint8_t)out[3] == 0xCC && (uint8_t)out[4] == 0x87 && (uint8_t)out[5] == 0x20 && (uint8_t)out[6] == 0xEF && (uint8_t)out[7] == 0xBC && (uint8_t)out[8] == 0xA1 && (uint8_t)out[9] == 0xC4 && (uint8_t)out[10] == 0xAF && (uint8_t)out[11] == 0xC7 && (uint8_t)out[12] == 0xB3 && (uint8_t)out[13] == 0x69 && (uint8_t)out[14] == 0xCC && (uint8_t)out[15] == 0x87);
+    n = fdk_utf8_case("\xCF\x82\xCE\x8C\xC3\x80", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ςΌÀ' title",
+          n == 6 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA3 && (uint8_t)out[2] == 0xCF && (uint8_t)out[3] == 0x8C && (uint8_t)out[4] == 0xC3 && (uint8_t)out[5] == 0xA0);
+    n = fdk_utf8_case("\xC7\x84\xC3\x9F\xCD\x85\xC4\xB1\xC7\x84\xE1\xBC\x80", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'ǄßͅıǄἀ' upper",
+          n == 12 && (uint8_t)out[0] == 0xC7 && (uint8_t)out[1] == 0x84 && (uint8_t)out[2] == 0x53 && (uint8_t)out[3] == 0x53 && (uint8_t)out[4] == 0xCE && (uint8_t)out[5] == 0x99 && (uint8_t)out[6] == 0x49 && (uint8_t)out[7] == 0xC7 && (uint8_t)out[8] == 0x84 && (uint8_t)out[9] == 0xE1 && (uint8_t)out[10] == 0xBC && (uint8_t)out[11] == 0x88);
+    n = fdk_utf8_case("\x62", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'b' upper",
+          n == 1 && (uint8_t)out[0] == 0x42);
+    n = fdk_utf8_case("\xC4\xB0\xCF\x89\xC7\x86", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'İωǆ' upper",
+          n == 6 && (uint8_t)out[0] == 0xC4 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xCE && (uint8_t)out[3] == 0xA9 && (uint8_t)out[4] == 0xC7 && (uint8_t)out[5] == 0x84);
+    n = fdk_utf8_case("\x49\xCD\xB0\xCE\x8C\x69\x59\xE1\xBA\x96\xC7\x84", out, sizeof(out),
+                     FDK_CASE_UPPER);
+    check("case: 'IͰΌiYẖǄ' upper",
+          n == 12 && (uint8_t)out[0] == 0x49 && (uint8_t)out[1] == 0xCD && (uint8_t)out[2] == 0xB0 && (uint8_t)out[3] == 0xCE && (uint8_t)out[4] == 0x8C && (uint8_t)out[5] == 0x49 && (uint8_t)out[6] == 0x59 && (uint8_t)out[7] == 0x48 && (uint8_t)out[8] == 0xCC && (uint8_t)out[9] == 0xB1 && (uint8_t)out[10] == 0xC7 && (uint8_t)out[11] == 0x84);
+    n = fdk_utf8_case("\xE1\xBA\x9B\x49\xCD\xB0\x62\xC4\xB1", out, sizeof(out),
+                     FDK_CASE_UPPER | FDK_CASE_TURKISH);
+    check("case: 'ẛIͰbı' upper turkish",
+          n == 8 && (uint8_t)out[0] == 0xE1 && (uint8_t)out[1] == 0xB9 && (uint8_t)out[2] == 0xA0 && (uint8_t)out[3] == 0x49 && (uint8_t)out[4] == 0xCD && (uint8_t)out[5] == 0xB0 && (uint8_t)out[6] == 0x42 && (uint8_t)out[7] == 0x49);
+    n = fdk_utf8_case("\x61", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'a' title",
+          n == 1 && (uint8_t)out[0] == 0x41);
+    n = fdk_utf8_case("\xCF\x89\xE1\xBE\x80", out, sizeof(out),
+                     FDK_CASE_TITLE);
+    check("case: 'ωᾀ' title",
+          n == 5 && (uint8_t)out[0] == 0xCE && (uint8_t)out[1] == 0xA9 && (uint8_t)out[2] == 0xE1 && (uint8_t)out[3] == 0xBE && (uint8_t)out[4] == 0x80);
+    n = fdk_utf8_case("\xC4\xB0\xE1\xBE\x80\xC7\x85\xC7\x84\xC4\xAE\xC4\xB1", out, sizeof(out),
+                     FDK_CASE_LOWER);
+    check("case: 'İᾀǅǄĮı' lower",
+          n == 14 && (uint8_t)out[0] == 0x69 && (uint8_t)out[1] == 0xCC && (uint8_t)out[2] == 0x87 && (uint8_t)out[3] == 0xE1 && (uint8_t)out[4] == 0xBE && (uint8_t)out[5] == 0x80 && (uint8_t)out[6] == 0xC7 && (uint8_t)out[7] == 0x86 && (uint8_t)out[8] == 0xC7 && (uint8_t)out[9] == 0x86 && (uint8_t)out[10] == 0xC4 && (uint8_t)out[11] == 0xAF && (uint8_t)out[12] == 0xC4 && (uint8_t)out[13] == 0xB1);
+
+    /* Indic basics: pre-base matras move before their consonant
+     * cluster (spacing matras end the cluster) */
+    n = fdk_shape_indic("\xE0\xA4\x95\xE0\xA4\xBF", out, sizeof(out));
+    check("indic: ki",
+          n == 6 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xA4 && (uint8_t)out[2] == 0xBF && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xA4 && (uint8_t)out[5] == 0x95);
+    n = fdk_shape_indic("\xE0\xA4\x95\xE0\xA5\x8D\xE0\xA4\xB7\xE0\xA4\xBF", out, sizeof(out));
+    check("indic: kSa+i conjunct cluster",
+          n == 12 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xA4 && (uint8_t)out[2] == 0xBF && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xA4 && (uint8_t)out[5] == 0x95 && (uint8_t)out[6] == 0xE0 && (uint8_t)out[7] == 0xA5 && (uint8_t)out[8] == 0x8D && (uint8_t)out[9] == 0xE0 && (uint8_t)out[10] == 0xA4 && (uint8_t)out[11] == 0xB7);
+    n = fdk_shape_indic("\xE0\xA4\x95\xE0\xA4\xBE\xE0\xA4\xBF", out, sizeof(out));
+    check("indic: kA+i spacing matra breaks cluster",
+          n == 9 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xA4 && (uint8_t)out[2] == 0x95 && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xA4 && (uint8_t)out[5] == 0xBE && (uint8_t)out[6] == 0xE0 && (uint8_t)out[7] == 0xA4 && (uint8_t)out[8] == 0xBF);
+    n = fdk_shape_indic("\xE0\xA6\x95\xE0\xA6\xBF", out, sizeof(out));
+    check("indic: bengali ki",
+          n == 6 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xA6 && (uint8_t)out[2] == 0xBF && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xA6 && (uint8_t)out[5] == 0x95);
+    n = fdk_shape_indic("\xE0\xAE\x95\xE0\xAE\xBF", out, sizeof(out));
+    check("indic: tamil ki",
+          n == 6 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xAE && (uint8_t)out[2] == 0xBF && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xAE && (uint8_t)out[5] == 0x95);
+    n = fdk_shape_indic("\xE0\xB0\x95\xE0\xB0\xBF", out, sizeof(out));
+    check("indic: telugu ki",
+          n == 6 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xB0 && (uint8_t)out[2] == 0xBF && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xB0 && (uint8_t)out[5] == 0x95);
+    n = fdk_shape_indic("\x61\x62", out, sizeof(out));
+    check("indic: latin passes through",
+          n == 2 && (uint8_t)out[0] == 0x61 && (uint8_t)out[1] == 0x62);
+    n = fdk_shape_indic("\xE0\xA4\x95\xE0\xA5\x8D\xE0\xA4\xB0\xE0\xA4\xBF", out, sizeof(out));
+    check("indic: kri-ish with virama-ra",
+          n == 12 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xA4 && (uint8_t)out[2] == 0xBF && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xA4 && (uint8_t)out[5] == 0x95 && (uint8_t)out[6] == 0xE0 && (uint8_t)out[7] == 0xA5 && (uint8_t)out[8] == 0x8D && (uint8_t)out[9] == 0xE0 && (uint8_t)out[10] == 0xA4 && (uint8_t)out[11] == 0xB0);
+    n = fdk_shape_indic("\xE0\xA4\x95\xE0\xA4\xBF\xE0\xA4\xAE\xE0\xA4\xBF", out, sizeof(out));
+    check("indic: kimi two matras",
+          n == 12 && (uint8_t)out[0] == 0xE0 && (uint8_t)out[1] == 0xA4 && (uint8_t)out[2] == 0xBF && (uint8_t)out[3] == 0xE0 && (uint8_t)out[4] == 0xA4 && (uint8_t)out[5] == 0x95 && (uint8_t)out[6] == 0xE0 && (uint8_t)out[7] == 0xA4 && (uint8_t)out[8] == 0xBF && (uint8_t)out[9] == 0xE0 && (uint8_t)out[10] == 0xA4 && (uint8_t)out[11] == 0xAE);
+
     if (fails) {
         printf("ucd_test: %d FAILURES\n", fails);
         return 1;

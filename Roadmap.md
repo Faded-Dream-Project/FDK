@@ -203,7 +203,16 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       NFC composition with blocking (941 pairs; exclusions drop out of
       the generation's own NFC round trip; compatibility
       decompositions are never applied), differential-tested 616
-      normalizations byte-exact against Python's unicodedata 15.0.0)
+      normalizations byte-exact against Python's unicodedata 15.0.0;
+      fifth slice: full case conversion `fdk_utf8_case` — the 102
+      multi-character upper + 1 lower mappings, the Final_Sigma
+      context rule, titlecase (first cased letter of each word),
+      Turkish/Azeri dotted-I modes; `fdk_utf8_case` string API with
+      the 1:1 per-code-point pair kept; sixth slice: Indic basics —
+      `fdk_shape_indic` moves each pre-base matra (the VOWEL SIGN I
+      of the nine scripts) before its consonant cluster (conjunct
+      chains through viramas; spacing matras end the cluster), wired
+      into the widget display pipeline after the Arabic shaper)
 - [ ] BiDi and complex text layout (built-in shaper: Arabic, Indic basics;
       HarfBuzz optional via dlopen, never required)
 - [x] Message catalogs and plural rules (`.fdkmo` format: key = value

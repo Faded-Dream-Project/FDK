@@ -260,6 +260,66 @@ def main():
                  "(int)(sizeof(nfc_compose) / sizeof((nfc_compose)[0]))")
     lines.append("")
 
+    # Full case mappings (SpecialCasing + multi-char): Python's
+    # str.upper()/str.lower() implement them per UCD. Only mappings
+    # that differ from the simple 1:1 tables matter — everything else
+    # keeps using those. Results cap at 3 code points.
+    full_upper, full_lower = [], []
+    for cp in range(0x110000):
+        if cp == 0xAD or 0xD800 <= cp <= 0xDFFF:
+            continue  # soft hyphen stays; surrogates never
+        ch = chr(cp)
+        u, l = ch.upper(), ch.lower()
+        if len(u) > 1 and len(u) <= 3:
+            full_upper.append((cp, [ord(c) for c in u]))
+        if len(l) > 1 and len(l) <= 3:
+            full_lower.append((cp, [ord(c) for c in l]))
+
+    def emit_case(name, table):
+        lines.append(f"/* full case mappings ({name}): {len(table)} "
+                     "multi-character results, max 3 code points */")
+        lines.append(f"static const struct {{ uint32_t cp, n, c1, c2, "
+                     f"c3; }} case_full_{name}[] = {{")
+        row = []
+        for cp, seq in table:
+            cs = seq + [0] * (3 - len(seq))
+            row.append(f"{{0x{cp:04X}, {len(seq)}, 0x{cs[0]:04X}, "
+                       f"0x{cs[1]:04X}, 0x{cs[2]:04X}}}")
+            if len(row) == 4:
+                lines.append("    " + ", ".join(row) + ",")
+                row = []
+        if row:
+            lines.append("    " + ", ".join(row) + ",")
+        lines.append("};")
+        lines.append(f"#define FDK_UCD_CASE_FULL_{name.upper()}_N "
+                     f"(int)(sizeof(case_full_{name}) / "
+                     f"sizeof((case_full_{name})[0]))")
+        lines.append("")
+
+    emit_case("upper", full_upper)
+    emit_case("lower", full_lower)
+    # Indic basics: the pre-base matras ("VOWEL SIGN I", one per
+    # script) render LEFT of their consonant cluster, so the shaper
+    # moves them before the run of consonants/virama/nukta that
+    # precedes them. The fuller pre-base set (e/ee matras, reph,
+    # ra-kar) arrives with the optional HarfBuzz path.
+    left_matras = []
+    for cp in range(0x0900, 0x0E00):
+        name = unicodedata.name(chr(cp), "")
+        if name.endswith("VOWEL SIGN I"):
+            left_matras.append(cp)
+    lines.append(f"/* Indic pre-base matras (VOWEL SIGN I per script, "
+                 f"{len(left_matras)}): the shaper moves each one left "
+                 "of its consonant cluster */")
+    lines.append("static const uint32_t indic_matra_left[] = {")
+    row = [f"0x{cp:04X}" for cp in left_matras]
+    lines.append("    " + ", ".join(row) + ",")
+    lines.append("};")
+    lines.append("#define FDK_UCD_MATRA_LEFT_N "
+                 "(int)(sizeof(indic_matra_left) / "
+                 "sizeof((indic_matra_left)[0]))")
+    lines.append("")
+
     lines.append("#endif")
     with open(HDR, "w") as f:
         f.write("\n".join(lines) + "\n")
