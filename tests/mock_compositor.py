@@ -555,8 +555,9 @@ xkb_keymap {
 
     def run_widgets_script_start(self):
         """Commit 1: keyboard setup (keymap + focus) and pointer enter
-        over the Hello button (42,52 — deterministic with the generated
-        test font), then one interaction per following commit."""
+        over the Hello button — deterministic, the widget font is the
+        generated test font via FDK_FONT_PATH (rects measured with
+        FDK_WIDGET_DEBUG). One interaction per following commit."""
         if not self.keyboard:
             raise ProtocolError("widgets scenario: client created no keyboard")
         kb = self.keyboard
@@ -569,7 +570,7 @@ xkb_keymap {
         self.send(kb, 0, struct.pack("<II", 1, len(data)), fd=f.fileno())
         f.close()
         self.send(kb, 1, struct.pack("<III", ser, self.surface, 0))
-        self.event_pointer_enter(40, 74)  # Hello button center
+        self.event_pointer_enter(45, 70)  # Hello button center
 
     def run_widgets_step(self, frame):
         """One event per commit:
@@ -588,7 +589,7 @@ xkb_keymap {
         elif frame == 3:
             self.event_pointer_button(False)
         elif frame == 4:
-            self.event_pointer_motion(59, 120)  # entry center
+            self.event_pointer_motion(66, 113)  # entry center
         elif frame == 5:
             self.event_pointer_button(True)
         elif frame == 6:
@@ -606,13 +607,13 @@ xkb_keymap {
         elif frame == 12:
             key(14, False)
         elif frame == 13:
-            self.event_pointer_motion(28, 166)  # checkbox box
+            self.event_pointer_motion(27, 156)  # checkbox box
         elif frame == 14:
             self.event_pointer_button(True)
         elif frame == 15:
             self.event_pointer_button(False)
         elif frame == 16:
-            self.event_pointer_motion(66, 250)  # medium radio
+            self.event_pointer_motion(62, 234)  # medium radio
         elif frame == 17:
             self.event_pointer_button(True)
         elif frame == 18:
@@ -859,13 +860,17 @@ def main():
                        capture_output=True)
         extra = ["--font", ttf]
     elif scenario == "widgets":
+        # widgets draw with the picker's default font: pin it to the
+        # generated test font so the layout (and the click targets
+        # below) are identical on every machine
         import tempfile as _tf
         fdir = _tf.mkdtemp(prefix="fdk-mock-wfonts-")
         gen = os.path.join(root, "tests", "gen_test_font.py")
-        ttf = os.path.join(fdir, "fdktest.ttf")
-        subprocess.run([sys.executable, gen, ttf, "FDK Test", "Regular"],
-                       check=True, capture_output=True)
-        extra = ["--font", ttf]
+        subprocess.run([sys.executable, gen,
+                        os.path.join(fdir, "z-good.ttf"),
+                        "DejaVu Sans", "Regular"], check=True,
+                       capture_output=True)
+        env = dict(env, FDK_FONT_PATH=fdir)
     elif scenario == "cursor":
         import tempfile as _tf
         icons = _tf.mkdtemp(prefix="fdk-mock-cursors-")
