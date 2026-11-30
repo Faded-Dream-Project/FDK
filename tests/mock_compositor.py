@@ -392,9 +392,10 @@ class Server:
         if not getattr(self, "configured", False):
             # first commit: reply with configure, expect an ack
             self.configured = True
-            self.event_toplevel_configure(self.toplevel, 640, 480)
+            # 0x0: use your own size — the app knows what it asked for
+            self.event_toplevel_configure(self.toplevel, 0, 0)
             self.event_xdg_configure(self.xdg_surface, 1)
-            self.log("-> configure 640x480, serial 1")
+            self.log("-> configure (own size), serial 1")
             return
         if not self.acks:
             raise ProtocolError("commit before ack_configure")
@@ -430,6 +431,22 @@ class Server:
             self.log("-> text buffer dumped, close")
         elif self.scenario == "scroll" and self.buf_frames == 1:
             self.run_scroll_script()
+        elif self.scenario == "calc" and self.buf_frames == 1:
+            self.event_pointer_enter(122, 30)  # the display
+        elif self.scenario == "calc" and 2 <= self.buf_frames <= 16:
+            self.run_calc_step(self.buf_frames)
+        elif self.scenario == "calc" and self.buf_frames >= 17:
+            self.dump_buffer_ppm("/tmp/fdk-mock-calc.ppm")
+            self.log("-> calc window dumped")
+            self.event_toplevel_close(self.toplevel)
+        elif self.scenario == "theme" and self.buf_frames == 1:
+            self.event_pointer_enter(151, 28)  # the Choose button
+        elif self.scenario == "theme" and 2 <= self.buf_frames <= 15:
+            self.run_theme_step(self.buf_frames)
+        elif self.scenario == "theme" and self.buf_frames >= 16:
+            self.dump_buffer_ppm("/tmp/fdk-mock-theme.ppm")
+            self.log("-> theme window dumped")
+            self.event_toplevel_close(self.toplevel)
         elif self.scenario == "widgets" and self.buf_frames == 1:
             self.run_widgets_script_start()
         elif self.scenario == "widgets" and self.buf_frames >= 19:
@@ -556,6 +573,45 @@ xkb_keymap {
             key(116)  # Down arrow
         key(117)     # PageDown
         # Escape is sent later, after the scrolled page was dumped
+
+    def run_calc_step(self, frame):
+        """Three events per key (move, press, release): 1, 2, +, 3, =
+        -> "= 15" (keypad rects from FDK_WIDGET_DEBUG with the test
+        font; wl_pointer.button carries no coordinates, so the motion
+        before each press aims the click)."""
+        keys = {
+            2: (48, 182),   # 1
+            5: (116, 182),  # 2
+            8: (252, 230),  # +
+            11: (184, 182), # 3
+            14: (184, 230), # =
+        }
+        if frame in keys:
+            self.event_pointer_motion(*keys[frame])
+        elif frame in (3, 6, 9, 12, 15):
+            self.event_pointer_button(True)
+        elif frame in (4, 7, 10, 13, 16):
+            self.event_pointer_button(False)
+
+    def run_theme_step(self, frame):
+        """One event per commit: open the menu, pick a theme, select a
+        list row, drag the scrollbar, toggle the scale checkbox."""
+        motions = {
+            2: None,
+            4: (184, 104),  # popup item "Ink (dark accent)"
+            7: (97, 149),   # list row "widget_bg"
+            10: (197, 166), # scrollbar at value 0.5
+            13: (27, 366),  # checkbox box
+        }
+        if frame in motions:
+            if motions[frame]:
+                self.event_pointer_motion(*motions[frame])
+            else:
+                self.event_pointer_button(True)  # press "Choose..."
+        elif frame in (3, 6, 9, 12, 15):
+            self.event_pointer_button(False)
+        elif frame in (5, 8, 11, 14):
+            self.event_pointer_button(True)
 
     def run_widgets_script_start(self):
         """Commit 1: keyboard setup (keymap + focus) and pointer enter
@@ -830,6 +886,10 @@ def main():
         example = os.path.join(root, "build", "examples", "cursor_demo")
     elif scenario == "widgets":
         example = os.path.join(root, "build", "examples", "widget_gallery")
+    elif scenario == "calc":
+        example = os.path.join(root, "build", "examples", "calculator")
+    elif scenario == "theme":
+        example = os.path.join(root, "build", "examples", "theme_preview")
 
     log_lines = []
 
@@ -853,7 +913,8 @@ def main():
     env["WAYLAND_DISPLAY"] = "fdk-mock"
     env.pop("DISPLAY", None)
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
-    out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets") else None
+    out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
+                                          "calc", "theme") else None
     extra = []
     if scenario == "text":
         import tempfile as _tf
@@ -863,7 +924,7 @@ def main():
         subprocess.run([sys.executable, gen, ttf], check=True,
                        capture_output=True)
         extra = ["--font", ttf]
-    elif scenario == "widgets":
+    elif scenario in ("widgets", "calc", "theme"):
         # widgets draw with the picker's default font: pin it to the
         # generated test font so the layout (and the click targets
         # below) are identical on every machine
@@ -875,6 +936,8 @@ def main():
                         "DejaVu Sans", "Regular"], check=True,
                        capture_output=True)
         env = dict(env, FDK_FONT_PATH=fdir)
+        if scenario in ("calc", "theme"):
+            env = dict(env, FDK_WIDGET_DEBUG="1")  # rect traces in stdout
     elif scenario == "cursor":
         import tempfile as _tf
         icons = _tf.mkdtemp(prefix="fdk-mock-cursors-")
@@ -943,6 +1006,61 @@ def main():
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 
+
+    if scenario == "calc":
+        expected = ["= 15"]
+        missing = [l for l in expected if l not in client_out]
+        with open("/tmp/fdk-mock-calc.ppm", "rb") as f:
+            assert f.readline().strip() == b"P6"
+            line = f.readline()
+            while line.startswith(b"#"):
+                line = f.readline()
+            ww, hh = map(int, line.split())
+            assert f.readline().strip() == b"255"
+            data = f.read(ww * hh * 3)
+        # the display shows the result: ink (text) pixels in the
+        # display row band
+        band = sum(1 for o in range(0, len(data), 3)
+                   if (data[o], data[o + 1], data[o + 2]) != (0x12, 0x12, 0x1A)
+                   and o // 3 // ww < 52)
+        ok = (not missing and rc == 0 and band > 20)
+        for m in missing:
+            print("calc missing output:", m)
+        print(f"calc: {band} display-band ink pixels, rc={rc}")
+        check("calculator: grid keypad clicks compute 12+3", ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
+
+    if scenario == "theme":
+        expected = [
+            "theme: Ink (dark accent)",
+            "select: widget_bg",
+            "scroll: 0.50",
+            "scale: 1.5",
+        ]
+        missing = [l for l in expected if l not in client_out]
+        with open("/tmp/fdk-mock-theme.ppm", "rb") as f:
+            assert f.readline().strip() == b"P6"
+            line = f.readline()
+            while line.startswith(b"#"):
+                line = f.readline()
+            ww, hh = map(int, line.split())
+            assert f.readline().strip() == b"255"
+            data = f.read(ww * hh * 3)
+        # the Ink theme switched the window background to #0d0d14
+        o = (250 * ww + 250) * 3
+        bg = (data[o], data[o + 1], data[o + 2])
+        ok = (not missing and rc == 0 and bg == (0x0D, 0x0D, 0x14))
+        for m in missing:
+            print("theme missing output:", m)
+        print(f"theme: {len(expected) - len(missing)}/{len(expected)} "
+              f"interactions, bg #{bg[0]:02x}{bg[1]:02x}{bg[2]:02x}, rc={rc}")
+        check("theme_preview: menu, list, scrollbar, scale, theme switch",
+              ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
 
     if scenario == "widgets":
         # every interaction prints; the final frame must show the

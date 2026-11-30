@@ -363,6 +363,9 @@ typedef enum {
     FDK_W_CHECKBOX,  /* label + toggle box                       */
     FDK_W_RADIO,     /* label + radio dot; radios in the same
                         parent form a group                      */
+    FDK_W_TEXTVIEW,  /* multi-line read-only text, wraps, scrolls */
+    FDK_W_LIST,      /* selectable rows, scrolled                */
+    FDK_W_SCROLLBAR, /* vertical scrollbar (drag with grab)      */
 } fdk_widget_type;
 
 /* theme: the default is a clean flat theme; a .fdktheme file is
@@ -391,8 +394,9 @@ typedef struct {
     void (*on_edit)(fdk_widget *w, void *user);    /* entry text edit */
 } fdk_widget_handlers;
 
-/* layout: a container stacks its children vertically or horizontally */
-typedef enum { FDK_DIR_V, FDK_DIR_H } fdk_direction;
+/* layout: a container stacks its children vertically or horizontally,
+ * or fills a grid (children in row-major cell order) */
+typedef enum { FDK_DIR_V, FDK_DIR_H, FDK_DIR_GRID } fdk_direction;
 typedef enum {
     FDK_ALIGN_START, /* children at the leading edge   */
     FDK_ALIGN_CENTER,
@@ -424,9 +428,37 @@ void fdk_widget_set_handlers(fdk_widget *w, const fdk_widget_handlers *h,
 void fdk_widget_set_size(fdk_widget *w, int width, int height);
 void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align,
                            int pad, int spacing);
+/* grid layout: cols cells per row, pad/spacing between cells; column
+ * widths and row heights start at each cell's natural size and share
+ * the container's extra space equally */
+void fdk_widget_set_grid(fdk_widget *w, int cols, int pad, int spacing);
+
+/* absolute position (window coordinates), outside the parent's
+ * layout — for popups (menus): a popup hides when a press lands on
+ * any other widget; added last to the root it paints on top */
+void fdk_widget_set_pos(fdk_widget *w, int x, int y);
+void fdk_widget_set_popup(fdk_widget *w, bool popup);
 /* the theme in effect for the tree (the default theme until changed;
  * fdk_theme_load()s a .fdktheme over the defaults) */
 void fdk_widget_set_theme(fdk_window *win, const fdk_theme *theme);
+/* metric scale (>= 0.25, <= 4.0; 1.0 = none): font size, padding and
+ * spacing of the theme scale by it — the widget answer to HiDPI (the
+ * per-monitor Wayland buffer scale remains protocol work) */
+void fdk_widget_set_scale(fdk_window *win, double scale);
+
+/* scrolling widgets (list, text view): vertical offset in pixels */
+void fdk_widget_set_scroll(fdk_widget *w, int px);
+int fdk_widget_scroll(fdk_widget *w);
+/* scrollbar: value 0..1 (top..bottom), drag with the pointer;
+ * thumb = visible fraction (0.05..1.0, default 0.25) */
+void fdk_widget_set_value(fdk_widget *w, double value);
+double fdk_widget_value(fdk_widget *w);
+void fdk_widget_set_thumb(fdk_widget *w, double ratio);
+
+/* list rows (in order); returns the row index */
+int fdk_widget_list_add(fdk_widget *w, const char *utf8);
+/* the selected row of a list (-1 = none) */
+int fdk_widget_selected(fdk_widget *w);
 
 /* feed one event into the tree; returns true when a widget consumed it */
 bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev);

@@ -121,6 +121,8 @@ int main(int argc, char **argv)
         if (fdk_theme_load(&theme, getenv("FDK_THEME")) == 0)
             fdk_widget_set_theme(win, &theme);
     }
+    if (getenv("FDK_WIDGET_SCALE"))
+        fdk_widget_set_scale(win, atof(getenv("FDK_WIDGET_SCALE")));
 
     int presented = 0;
     if (getenv("FDK_WIDGET_DEBUG")) {

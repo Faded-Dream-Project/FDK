@@ -1,11 +1,13 @@
 /*
- * FDK test helper — injects synthetic pointer motion so the self-test
- * can drive the real X11 cursor path (test-only tool). Synthetic
- * MotionNotify events via XSendEvent reach the app exactly like real
- * ones: its event loop sets the hovered zone's cursor, which builds
- * the actual server cursor from the theme image.
+ * FDK test helper — injects synthetic pointer motion (and optionally
+ * a click per point) so the self-test can drive real X11 paths
+ * (test-only tool). Synthetic events via XSendEvent reach the app
+ * exactly like real ones: its event loop sets the hovered zone's
+ * cursor (the real server cursor from the theme image) and dispatches
+ * clicks into the widget tree.
  *
  * Usage: x11_cursor_helper <window-title> <x> <y> [<x> <y> ...]
+ *        X11_CLICK=1 env: also click (press + release) each point
  *
  * Finds the window by title, then sends one MotionNotify per point.
  */
@@ -60,6 +62,7 @@ int main(int argc, char **argv)
         XCloseDisplay(dpy);
         return 1;
     }
+    int click = getenv("X11_CLICK") && getenv("X11_CLICK")[0] == '1';
     for (int i = 2; i + 1 < argc; i += 2) {
         int x = atoi(argv[i]), y = atoi(argv[i + 1]);
         XEvent ev;
@@ -78,6 +81,29 @@ int main(int argc, char **argv)
         XSendEvent(dpy, win, False, PointerMotionMask, &ev);
         XSync(dpy, False);
         usleep(120 * 1000); /* let the app's event loop run per point */
+        if (click) {
+            for (int st = ButtonPress; st <= ButtonRelease; st++) {
+                XEvent bev;
+                memset(&bev, 0, sizeof(bev));
+                bev.type = st;
+                bev.xbutton.type = st;
+                bev.xbutton.display = dpy;
+                bev.xbutton.window = win;
+                bev.xbutton.root = DefaultRootWindow(dpy);
+                bev.xbutton.button = Button1;
+                bev.xbutton.x = x;
+                bev.xbutton.y = y;
+                bev.xbutton.x_root = x;
+                bev.xbutton.y_root = y;
+                bev.xbutton.same_screen = True;
+                XSendEvent(dpy, win, False,
+                           st == ButtonPress ? ButtonPressMask
+                                              : ButtonReleaseMask,
+                           &bev);
+                XSync(dpy, False);
+                usleep(120 * 1000);
+            }
+        }
     }
     XCloseDisplay(dpy);
     return 0;
