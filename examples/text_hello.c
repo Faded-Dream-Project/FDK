@@ -2,10 +2,12 @@
  * text_hello — the Phase 2 "it works": real text, rendered by FDK's own
  * TrueType rasterizer, using the system's fonts (or --font).
  *
- * Draws a title, a pangram, a metrics diagram (baseline, ascent,
- * descent), and a deterministic marker block. With FDK's generated test
- * font at --size 100 the marker geometry is pixel-exact, which is what
- * the self-tests sample.
+ * Draws a title, a pangram, a metrics sample row ("Hxpg baseline"), and
+ * a deterministic marker block. With FDK's generated test font at
+ * --size 100 the marker geometry is pixel-exact, which is what the
+ * self-tests sample. Metric guide lines (ascent / baseline / descent)
+ * are off by default; FDK_DEBUG_METRICS=1 draws them as 1px ticks in
+ * the left margin, never over the glyphs.
  */
 #include "args.h"
 
@@ -16,7 +18,6 @@
 
 static void draw(fdk_canvas *cv, fdk_font *font, fdk_font *big)
 {
-    int w = fdk_canvas_width(cv);
     fdk_canvas_clear(cv, BG);
 
     char line[256];
@@ -40,24 +41,34 @@ static void draw(fdk_canvas *cv, fdk_font *font, fdk_font *big)
                          ACCENT);
     y += lh;
 
-    /* metrics diagram around one sample row */
+    /* metrics sample row: H (ascender), x (x-height), p/g (descenders).
+     * The guide lines are debug aids, not demo content — full-width
+     * lines cut through the glyphs. With FDK_DEBUG_METRICS=1 they are
+     * drawn as short 1px ticks in the left margin (x <= 18, text
+     * starts at 24): same width, length and style for all three, so
+     * they never touch the text in any mode. */
     int base = y;
     int asc = base - fdk_font_ascent(font);
     int desc = base + fdk_font_descent(font);
-    fdk_canvas_draw_line(cv, 0, base, w - 1, base, ACCENT);
-    fdk_canvas_draw_line(cv, 0, asc, 288, asc, DIM);
-    fdk_canvas_draw_line(cv, 0, desc, 288, desc, DIM);
     snprintf(line, sizeof(line), "Hxpg baseline");
     fdk_canvas_draw_text(cv, font, 24, base, line, -1, FG);
+    bool debug_metrics = getenv("FDK_DEBUG_METRICS") != NULL;
+    if (debug_metrics) {
+        fdk_canvas_draw_line(cv, 0, asc, 18, asc, DIM);
+        fdk_canvas_draw_line(cv, 0, base, 18, base, DIM);
+        fdk_canvas_draw_line(cv, 0, desc, 18, desc, DIM);
+    }
 
     /* the deterministic marker block (pixel-exact with the test font) */
     if (big) {
         int m1 = 320; /* baseline of "ABC" */
         int m2 = 430; /* baseline of "AC" (kerned) */
-        fdk_canvas_draw_line(cv, 0, m1, w - 1, m1, DIM);
-        fdk_canvas_draw_line(cv, 0, m2, w - 1, m2, DIM);
         fdk_canvas_draw_text(cv, big, 16, m1, "ABC", -1, ACCENT);
         fdk_canvas_draw_text(cv, big, 16, m2, "AC", -1, FG);
+        if (debug_metrics) {
+            fdk_canvas_draw_line(cv, 0, m1, 18, m1, DIM);
+            fdk_canvas_draw_line(cv, 0, m2, 18, m2, DIM);
+        }
         snprintf(line, sizeof(line), "advance ABC=%d AC=%d",
                  fdk_text_width(big, "ABC", -1), fdk_text_width(big, "AC", -1));
         fdk_canvas_draw_text(cv, font, 300, m1 - 40, line, -1, DIM);

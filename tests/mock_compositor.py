@@ -691,6 +691,8 @@ def main():
         print(f"  [mock] {msg}", flush=True)
 
     runtime = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    # a fresh sandbox (or CI container) may not have the runtime dir yet
+    os.makedirs(runtime, exist_ok=True)
     sock_path = os.path.join(runtime, "fdk-mock")
     if os.path.exists(sock_path):
         os.unlink(sock_path)

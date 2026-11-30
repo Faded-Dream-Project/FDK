@@ -338,8 +338,7 @@ def suite_x11_text(env, tmp):
         return False
 
     # line spacing: with the generated font (asc 26 desc 6 line 38 at
-    # 32px) the four text lines must be fully separated bands and the
-    # baseline/ascent/descent guides must sit at the metric positions
+    # 32px) the four text lines must be fully separated bands
     genpath = os.path.join(fontdir, "fdktest.ttf")
     subprocess.run([sys.executable, gen, genpath, "FDK Test", "Regular"],
                    check=True, capture_output=True)
@@ -368,14 +367,53 @@ def suite_x11_text(env, tmp):
                 in_band = False
         if in_band:
             bands.append((start, base + desc + 1))
-        ok = len(bands) >= 5 and all(
+        # four text bands now — the guide lines are gone from the
+        # default render (title, pangram, UTF-8, Hxpg)
+        ok = len(bands) == 4 and all(
             bands[i + 1][0] > bands[i][1] for i in range(len(bands) - 1))
-        guides = (pix(px, w, 10, base) == (0x53, 0xE0, 0xD3)
-                  and pix(px, w, 10, base - asc) == (0x50, 0x50, 0x64)
-                  and pix(px, w, 10, base + desc) == (0x50, 0x50, 0x64))
-        ok = ok and guides
-    if not report("text_hello line pitch = line height, guides on metrics",
+    if not report("text_hello line pitch = line height",
                   ok, f"stdout: {line1!r}"):
+        return False
+
+    # guide lines: off by default; with FDK_DEBUG_METRICS=1 they are
+    # 1px ticks in the left margin (x <= 18, text starts at 24) —
+    # guide pixels must never fall inside the glyph ink area
+    dim = (0x50, 0x50, 0x64)
+    w, h, px = load_ppm(dump)
+    def dim_pixels(x0, x1, y0, y1):
+        return sum(1 for y in range(y0, y1)
+                   for x in range(x0, x1)
+                   if pix(px, w, x, y) == dim)
+    asc, desc, lh = 26, 6, 38
+    base = 60 + 3 * lh
+    ok = (dim_pixels(0, 600, 20, base + desc + 2) == 0
+          and dim_pixels(0, 600, 300, 470) == 0)
+    if not report("text_hello guide lines off by default", ok):
+        return False
+
+    dump_dbg = os.path.join(tmp, "text_lines_dbg.ppm")
+    denv = dict(env, FDK_DEBUG_METRICS="1")
+    proc = subprocess.run(
+        [text, "--backend", "x11", "--font", genpath, "--size", "32",
+         "--frames", "2", "--dump", dump_dbg],
+        env=denv, capture_output=True, text=True)
+    ok = proc.returncode == 0
+    if ok:
+        w, h, px = load_ppm(dump_dbg)
+        ticks = (pix(px, w, 10, base - asc) == dim
+                 and pix(px, w, 10, base) == dim
+                 and pix(px, w, 10, base + desc) == dim
+                 and pix(px, w, 10, 320) == dim
+                 and pix(px, w, 10, 430) == dim)
+        # ticks stay in the margin; nothing guide-colored over glyphs
+        # (the marker baselines 320/430; the "advance" readout at
+        # x=300 is text, not a guide, and sits outside these bands)
+        over_text = (dim_pixels(20, 600, base - asc - 1, base + desc + 2)
+                     + dim_pixels(20, 600, 316, 325)
+                     + dim_pixels(20, 600, 426, 435))
+        ok = ticks and over_text == 0
+    if not report("text_hello FDK_DEBUG_METRICS=1: margin ticks, "
+                  "never over glyphs", ok, f"rc={proc.returncode}"):
         return False
 
     # font_browser: fixed columns must never overlap — the gutters
