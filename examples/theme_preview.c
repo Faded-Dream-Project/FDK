@@ -67,6 +67,8 @@ static void on_select(fdk_widget *w, void *user)
         "themeable", "damage-driven", "retained tree", "grid layout",
         "scrollbar grab", "list rows", "text view wrap", "menu popups",
         "metric scale", "UTF-8 entry", "radio groups", "checkboxes",
+        /* RTL: the row renders its Hebrew right-to-left (Phase 4) */
+        "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D \xD7\xA2\xD7\x95\xD7\x9C\xD7\x9D",
     };
     int sel = fdk_widget_selected(w);
     printf("select: %s\n",
@@ -155,6 +157,8 @@ int main(int argc, char **argv)
         "themeable", "damage-driven", "retained tree", "grid layout",
         "scrollbar grab", "list rows", "text view wrap", "menu popups",
         "metric scale", "UTF-8 entry", "radio groups", "checkboxes",
+        /* RTL: the row renders its Hebrew right-to-left (Phase 4) */
+        "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D \xD7\xA2\xD7\x95\xD7\x9C\xD7\x9D",
     };
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
         fdk_widget_list_add(list, rows[i]);

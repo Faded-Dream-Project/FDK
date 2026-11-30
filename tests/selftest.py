@@ -483,6 +483,47 @@ def suite_x11():
         if not report(f"x11 theme_preview resize reflow ({detail})", ok):
             return False
 
+        # --- RTL rendering in widgets (Phase 4): wheel the list to its
+        # bottom (25 rows -> 25 notches) and the Hebrew row's band must
+        # render ink (the reorder itself is unit-tested; here it goes
+        # through the widget paint path with a system font)
+        rtl_dump = os.path.join(tmp, "tprev_rtl.ppm")
+        rtl_env = dict(env, X11_WHEEL="25")
+        proc = subprocess.Popen([tprev2, "--backend", "x11", "--frames",
+                                 "300", "--dump", rtl_dump],
+                                env=rtl_env, stdout=subprocess.DEVNULL)
+        time.sleep(1.0)
+        subprocess.run([hov_helper, "FDK theme preview", "97", "120"],
+                       env=rtl_env, capture_output=True)
+        proc.wait(timeout=30)
+        ink = 0
+        try:
+            with open(rtl_dump, "rb") as f:
+                assert f.readline().strip() == b"P6"
+                line = f.readline()
+                while line.startswith(b"#"):
+                    line = f.readline()
+                ww, hh = map(int, line.split())
+                assert f.readline().strip() == b"255"
+                data = f.read(ww * hh * 3)
+            # the last list row's band (system-font layout: 25 rows,
+            # scrolled to the bottom): TEXT pixels only — the row fill
+            # (widget_bg) and window bg do not count as ink
+            def rtl_px(x, y):
+                o = (y * ww + x) * 3
+                return (data[o], data[o + 1], data[o + 2])
+
+            ink = sum(
+                1 for y in range(200, 240, 2) for x in range(16, 178, 2)
+                if rtl_px(x, y) != (0x12, 0x12, 0x1A)
+                and rtl_px(x, y) != (0x1C, 0x1C, 0x28))
+        except Exception:  # noqa: BLE001
+            ink = 0
+        if not report(
+                f"x11 theme_preview RTL row renders after full wheel "
+                f"scroll ({ink} ink px)", ink > 60):
+            return False
+
         # --- calculator: grid keypad renders; scale grows the metrics
         calc = os.path.join(BUILD, "examples", "calculator")
         dump = os.path.join(tmp, "calc.ppm")

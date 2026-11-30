@@ -156,6 +156,41 @@ uint32_t fdk_utf8_grapheme_next(const char *s, size_t *i)
     return cp; /* the base: direction and width come from it */
 }
 
+/* Bidi mirroring: paired brackets swap inside an RTL run (U+3008 and
+ * friends mirror too; the ASCII pairs cover the common cases) */
+static uint32_t mirror_pair(uint32_t cp)
+{
+    switch (cp) {
+    case '(': return ')';
+    case ')': return '(';
+    case '[': return ']';
+    case ']': return '[';
+    case '{': return '}';
+    case '}': return '{';
+    case '<': return '>';
+    case '>': return '<';
+    case 0x00AB: return 0x00BB; /* guillemets */
+    case 0x00BB: return 0x00AB;
+    default: return cp;
+    }
+}
+
+/* strong-L approximation for run joining (UAX #9 N1, simplified):
+ * letters and digits stay out of RTL runs, everything that is neither
+ * R/AL nor letter-like is neutral and joins the run it sits in.
+ * CJK between RTL clusters joins too (its bidi class is L; rare in
+ * practice, documented divergence until the full algorithm lands) */
+static bool is_ltr_strong(uint32_t cp)
+{
+    return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z')
+           || (cp >= 'a' && cp <= 'z')
+           || (cp >= 0x00C0 && cp <= 0x024F)   /* Latin-1 + ext */
+           || (cp >= 0x0370 && cp <= 0x03FF)   /* Greek */
+           || (cp >= 0x0400 && cp <= 0x04FF)   /* Cyrillic */
+           || (cp >= 0x0530 && cp <= 0x058F)   /* Armenian */
+           || (cp >= 0x0900 && cp <= 0x0DFF); /* Indic + SE Asian */
+}
+
 size_t fdk_bidi_reorder(const char *utf8, char *out, size_t cap)
 {
     if (!utf8 || !out || cap == 0)
@@ -190,15 +225,34 @@ size_t fdk_bidi_reorder(const char *utf8, char *out, size_t cap)
     }
     /* reverse maximal RTL runs of clusters (a run's RTL-ness comes
      * from its base character) */
+    /* run flags: mirror only clusters that were inside an RTL run */
+    uint8_t *rtl_run = calloc((size_t)n, 1);
+    if (!rtl_run) {
+        free(start);
+        free(end);
+        free(lead);
+        return 0;
+    }
     int a = 0;
     while (a < n) {
         if (!fdk_utf8_is_rtl(lead[a])) {
             a++;
             continue;
         }
-        int b = a;
-        while (b < n && fdk_utf8_is_rtl(lead[b]))
+        /* the run extends past interior neutrals (spaces, brackets,
+         * punctuation) while a further RTL cluster follows; trailing
+         * neutrals return to the base (LTR) direction */
+        int b = a + 1;
+        int last_r = a;
+        while (b < n) {
+            if (fdk_utf8_is_rtl(lead[b]))
+                last_r = b;
+            else if (is_ltr_strong(lead[b]))
+                break;
             b++;
+        }
+        b = last_r + 1; /* run ends after the last RTL cluster */
+        memset(rtl_run + a, 1, (size_t)(b - a));
         for (int l = a, r = b - 1; l < r; l++, r--) {
             size_t s = start[l], e = end[l];
             uint32_t c = lead[l];
@@ -213,10 +267,21 @@ size_t fdk_bidi_reorder(const char *utf8, char *out, size_t cap)
     }
     size_t o = 0;
     for (int k = 0; k < n; k++) {
-        memcpy(out + o, utf8 + start[k], end[k] - start[k]);
-        o += end[k] - start[k];
+        /* clusters of an RTL run mirror their paired brackets */
+        size_t len = end[k] - start[k];
+        unsigned char c0 = (unsigned char)utf8[start[k]];
+        if (rtl_run[k] && len == 1 && c0 != 0 && c0 < 0x80) {
+            uint32_t m = mirror_pair(c0);
+            if (m < 0x80) {
+                out[o++] = (char)m;
+                continue;
+            }
+        }
+        memcpy(out + o, utf8 + start[k], len);
+        o += len;
     }
     out[o] = '\0';
+    free(rtl_run);
     free(start);
     free(end);
     free(lead);

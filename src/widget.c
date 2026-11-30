@@ -12,6 +12,8 @@
  */
 #include "fdk_internal.h"
 
+#include "fdk/fdk_unicode.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -602,11 +604,27 @@ static void layout_root(fdk_window *win)
 
 /* ---------------------------------------------------------------- paint --- */
 
+/* display text for labels, buttons, list rows and text view lines:
+ * RTL runs reorder for rendering (Phase 4's base-LTR rule). The entry
+ * keeps logical order — its caret and editing move on logical bytes.
+ * Pure ASCII (the common case) skips the reorder entirely. */
+static const char *display_text(const char *text, char *buf, size_t cap)
+{
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p < 0x80)
+            continue;
+        size_t n = fdk_bidi_reorder(text, buf, cap);
+        return n ? buf : text; /* 0 = overflow: fall back to logical */
+    }
+    return text;
+}
+
 static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                          fdk_font *font)
 {
     if (!w->visible)
         return;
+    char dbuf[TEXT_MAX]; /* reorder scratch for display text */
     fdk_color bg = t->widget_bg;
     if (w->hover && (w->type == FDK_W_BUTTON || w->type == FDK_W_SCROLLBAR))
         bg = w->pressed ? t->widget_bg_active : t->widget_bg_hover;
@@ -631,13 +649,15 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, bg);
         fdk_canvas_draw_text(cv, font, w->x + t->pad,
                              w->y + t->pad + fdk_font_ascent(font),
-                             w->text, -1, fg);
+                             display_text(w->text, dbuf, sizeof dbuf), -1,
+                             fg);
         fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
         break;
     case FDK_W_LABEL:
         fdk_canvas_draw_text(cv, font, w->x + t->pad,
                              w->y + t->pad + fdk_font_ascent(font),
-                             w->text, -1, fg);
+                             display_text(w->text, dbuf, sizeof dbuf),
+                             -1, fg);
         break;
     case FDK_W_ENTRY: {
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, bg);
@@ -693,10 +713,20 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                 line_end = q > line ? q : line + 1;
                 len = (int)(line_end - line);
             }
-            if (y + lh > w->y + t->pad)
+            if (y + lh > w->y + t->pad) {
+                /* the wrapped segment reorders for display */
+                char seg[TEXT_MAX];
+                if (len >= 0 && (size_t)len < sizeof seg) {
+                    memcpy(seg, line, (size_t)len);
+                    seg[len] = '\0';
+                } else {
+                    snprintf(seg, sizeof seg, "%s", line);
+                }
                 fdk_canvas_draw_text(cv, font, w->x + t->pad,
-                                     y + fdk_font_ascent(font), line, len,
-                                     fg);
+                                     y + fdk_font_ascent(font),
+                                     display_text(seg, dbuf, sizeof dbuf),
+                                     -1, fg);
+            }
             y += lh;
             total_h += lh;
             if (!*line_end)
@@ -728,7 +758,9 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                                      t->widget_bg_hover);
             fdk_canvas_draw_text(cv, font, w->x + t->pad,
                                  ry + t->pad + fdk_font_ascent(font),
-                                 w->items[i], -1, fg);
+                                 display_text(w->items[i], dbuf,
+                                              sizeof dbuf),
+                                 -1, fg);
         }
         w->content_h = w->n_items * row_h + 2; /* for scroll_max */
         fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
@@ -767,7 +799,9 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                                         t->accent);
         }
         fdk_canvas_draw_text(cv, font, w->x + t->pad + box + 8,
-                             w->y + w->h - t->pad, w->text, -1, fg);
+                             w->y + t->pad + fdk_font_ascent(font),
+                             display_text(w->text, dbuf, sizeof dbuf), -1,
+                             fg);
         break;
     }
     }
