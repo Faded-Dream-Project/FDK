@@ -799,7 +799,9 @@ fdk_widget *fdk_widget_create(fdk_window *win)
         return NULL;
     }
     fdk_theme_default(&ws->theme);
-    ws->scale = 1.0;
+    /* a Wayland per-monitor scale grew the canvas: the tree grows with
+     * it (fonts, pads, fixed sizes) so scale-2 surfaces render sharp */
+    ws->scale = win->buffer_scale > 0 ? (double)win->buffer_scale : 1.0;
     fdk_widget *root = calloc(1, sizeof(*root));
     if (!root) {
         free(ws);
