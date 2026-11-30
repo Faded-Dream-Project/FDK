@@ -471,6 +471,27 @@ void fdk_widget_focus(fdk_widget *w);
  * text surfaces call it around their focus changes. */
 void fdk_ime_enable(fdk_window *win);
 void fdk_ime_disable(fdk_window *win);
+
+/* The widget tree as an accessibility outline (Phase 4): one node per
+ * visible widget, depth-first in layout order — the surface a screen
+ * reader (or any assistive bridge) consumes. TAB cycles focus through
+ * the interactive widgets; ENTER/SPACE work the focused button,
+ * checkbox and radio like a click — the keyboard path works everywhere
+ * even with no assistive tech installed (list arrows stay with the
+ * app's own key handling). */
+typedef struct {
+    int depth;            /* tree depth (root = 0) */
+    fdk_widget_type type;
+    char name[256];        /* the text (lists: the selected row) */
+    bool visible, enabled, focused, checked, selected;
+    int x, y, w, h;       /* window geometry */
+    int n_children;
+} fdk_a11y_node;
+
+/* node count (0..count-1 for fdk_a11y_get) */
+int fdk_a11y_count(fdk_window *win);
+/* fetch one node; false when index is out of range */
+bool fdk_a11y_get(fdk_window *win, int index, fdk_a11y_node *out);
 void fdk_widget_set_checked(fdk_widget *w, bool checked);
 bool fdk_widget_checked(const fdk_widget *w);
 void fdk_widget_set_enabled(fdk_widget *w, bool enabled);
