@@ -363,6 +363,107 @@ def suite_x11():
                             dump2, checks):
             return False
 
+        # --- calculator: grid keypad renders; scale grows the metrics
+        calc = os.path.join(BUILD, "examples", "calculator")
+        dump = os.path.join(tmp, "calc.ppm")
+        cenv = dict(env, FDK_WIDGET_DEBUG="1")
+        proc = subprocess.run([calc, "--backend", "x11", "--frames", "2",
+                               "--dump", dump],
+                              env=cenv, capture_output=True, text=True)
+        if proc.returncode != 0 or not report("x11 calculator runs",
+                                              proc.returncode == 0):
+            return False
+        rects = {}
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 4 and parts[0] == "rect":
+                x, y = parts[2].split(",")
+                rects[parts[1]] = (int(x), int(y),
+                                   int(parts[3].split("x")[0]),
+                                   int(parts[3].split("x")[1]))
+        need = ("display", "key0", "key3", "key15")
+        if not all(k in rects for k in need):
+            return report("x11 calculator rect dump", False,
+                          proc.stdout[-200:])
+        WBGC = (0x1C, 0x1C, 0x28)
+        WINBG = (0x12, 0x12, 0x1A)
+        checks = [
+            ("calc display fill", rects["display"][0] + rects["display"][2] // 2,
+             rects["display"][1] + rects["display"][3] // 2, WBGC),
+            ("calc key0 fill", rects["key0"][0] + rects["key0"][2] // 2,
+             rects["key0"][1] + rects["key0"][3] // 2, WBGC),
+            ("calc window bg", 285, 380, WINBG),
+        ]
+        if not check_pixels("x11 calculator pixels (grid layout)", dump,
+                            checks):
+            return False
+
+        # metric scale: 1.5x grows the natural-sized widgets (the
+        # calculator's rects are clamped by its fixed window and sizes)
+        gproc = subprocess.run([gallery, "--backend", "x11", "--frames",
+                                "2"],
+                               env=dict(env, FDK_WIDGET_DEBUG="1",
+                                        FDK_WIDGET_SCALE="1.5"),
+                               capture_output=True, text=True)
+        grects = {}
+        for line in gproc.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 4 and parts[0] == "rect":
+                x, y = parts[2].split(",")
+                grects[parts[1]] = (int(x), int(y),
+                                   int(parts[3].split("x")[0]),
+                                   int(parts[3].split("x")[1]))
+        bproc = subprocess.run([gallery, "--backend", "x11", "--frames",
+                                "2"],
+                                env=dict(env, FDK_WIDGET_DEBUG="1"),
+                                capture_output=True, text=True)
+        brects = {}
+        for line in bproc.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 4 and parts[0] == "rect":
+                x, y = parts[2].split(",")
+                brects[parts[1]] = (int(x), int(y),
+                                   int(parts[3].split("x")[0]),
+                                   int(parts[3].split("x")[1]))
+        grew = all(k in grects and k in brects
+                   and grects[k][2] > brects[k][2] + 8
+                   and grects[k][3] > brects[k][3] + 4
+                   for k in ("b1", "entry", "cb", "title"))
+        if not report("x11 widget metric scale (1.5x grows natural sizes)",
+                      grew and gproc.returncode == 0, gproc.stdout[-200:]):
+            return False
+
+        # --- theme_preview: list + scrollbar + text view + hidden popup
+        tprev = os.path.join(BUILD, "examples", "theme_preview")
+        dump = os.path.join(tmp, "tprev.ppm")
+        proc = subprocess.run([tprev, "--backend", "x11", "--frames", "2",
+                               "--dump", dump],
+                              env=dict(env, FDK_WIDGET_DEBUG="1"),
+                              capture_output=True, text=True)
+        if proc.returncode != 0 or not report("x11 theme_preview runs",
+                                              proc.returncode == 0):
+            return False
+        trects = {}
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 4 and parts[0] == "rect":
+                x, y = parts[2].split(",")
+                trects[parts[1]] = (int(x), int(y),
+                                   int(parts[3].split("x")[0]),
+                                   int(parts[3].split("x")[1]))
+        if not all(k in trects for k in ("list", "sbar", "tview")):
+            return report("x11 theme_preview rect dump", False,
+                          proc.stdout[-200:])
+        checks = [
+            ("list fill", trects["list"][0] + trects["list"][2] // 2,
+             trects["list"][1] + trects["list"][3] // 2, WBGC),
+            ("scrollbar fill", trects["sbar"][0] + trects["sbar"][2] // 2,
+             trects["sbar"][1] + trects["sbar"][3] // 2, WBGC),
+        ]
+        if not check_pixels("x11 theme_preview pixels (list, scrollbar)",
+                            dump, checks):
+            return False
+
         # --- events_probe driven by the X11 helper: resize + WM delete
         helper = os.path.join(BUILD, "x11_helper")
         hcc = subprocess.run(
@@ -630,6 +731,14 @@ def suite_wayland():
     rc = subprocess.run([sys.executable, mock, "--scenario", "widgets"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland widgets (clicks, entry editing, check state)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "calc"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland calculator (grid keypad clicks compute 12+3)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "theme"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland theme_preview (menu, list, scrollbar, scale)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
     return ok
 

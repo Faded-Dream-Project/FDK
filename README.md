@@ -119,6 +119,8 @@ back to X11 (set `FDK_BACKEND=x11|wayland` to force one).
 | `clipboard_demo` | UTF-8 clipboard copy/paste on both backends |
 | `cursor_demo` | cursor shapes from the system cursor themes, per-zone |
 | `widget_gallery` | retained widget tree: layout, damage redraw, callbacks, theming |
+| `calculator` | grid keypad layout + entry display + working arithmetic |
+| `theme_preview` | menu popups, list + scrollbar, text view, metric scale, .fdktheme |
 
 Run any of them with `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`
 or `--wait-close` (used by the self-tests).

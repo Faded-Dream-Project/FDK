@@ -1434,6 +1434,10 @@ static fdk_font *try_text_font(const fdk_font_info *info, int pixel_height)
 
 fdk_font *fdk_font_load_default(int pixel_height)
 {
+    /* a degenerate size (0 from an unset scale once reached this and
+     * the scaler never terminated); sizes below readable are clamped */
+    if (pixel_height < 4)
+        pixel_height = 4;
     /* well-known text families, sans first, then mono, then serif */
     static const char *preferred[] = {
         "DejaVu Sans", "Liberation Sans", "Noto Sans", "FreeSans",

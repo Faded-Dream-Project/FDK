@@ -35,6 +35,15 @@ struct fdk_widget {
     fdk_direction dir;
     fdk_align align;
     int pad, spacing;
+    int grid_cols;         /* FDK_DIR_GRID: cells per row */
+    bool abs;              /* positioned by set_pos, not layout */
+    bool popup;            /* hides when a press hits elsewhere */
+    double value;          /* scrollbar: 0..1 */
+    double thumb;          /* scrollbar: visible fraction */
+    int scroll;            /* list/textview: vertical px offset */
+    char **items;          /* list rows */
+    int n_items, cap_items;
+    int selected;          /* list row (-1 = none) */
 
     fdk_widget_handlers handlers;
     void *user;
@@ -44,7 +53,9 @@ struct fdk_widget {
 typedef struct {
     fdk_widget *root;
     fdk_widget *hover, *focus; /* hover and focused widgets */
+    fdk_widget *grab;         /* motion goes here while pressed */
     fdk_theme theme;
+    double scale;              /* metric scale over the theme */
 } widget_win;
 
 static widget_win *wstate(fdk_window *win)
@@ -52,6 +63,22 @@ static widget_win *wstate(fdk_window *win)
     if (!win || !win->widgets)
         return NULL;
     return win->widgets;
+}
+
+/* layout and paint see the theme with its metrics scaled */
+static fdk_theme theme_of(widget_win *ws)
+{
+    fdk_theme t = ws->theme;
+    /* calloc zeroed the scale once; a scale <= 0 is never meaningful */
+    double s = ws->scale > 0 ? ws->scale : 1.0;
+    if (s != 1.0) {
+        if (t.font_size * s < 4)
+            return t; /* never scale text below readable */
+        t.font_size = (int)(t.font_size * s + 0.5);
+        t.pad = (int)(t.pad * s + 0.5);
+        t.spacing = (int)(t.spacing * s + 0.5);
+    }
+    return t;
 }
 
 /* -------------------------------------------------------------- theme --- */
@@ -172,12 +199,63 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                               int *mh)
 {
     int main = 0, cross = 0, n = 0;
+    if (w->dir == FDK_DIR_GRID) {
+        int cols = w->grid_cols > 0 ? w->grid_cols : 1;
+        int *colw = calloc((size_t)cols, sizeof(int));
+        int *rowh = calloc((size_t)(w->n_children / cols + 1), sizeof(int));
+        if (!colw || !rowh) {
+            free(colw);
+            free(rowh);
+            *mw = w->pad * 2;
+            *mh = w->pad * 2;
+            return;
+        }
+        int rows = 0;
+        for (int i = 0; i < w->n_children; i++) {
+            fdk_widget *c = w->children[i];
+            if (c->abs || !c->visible)
+                continue;
+            int cw, ch;
+            widget_measure(c, t, &cw, &ch);
+            /* fixed sizes override the natural ones — the assign
+             * branch honors them; the measure must too, or the
+             * container's own rect ended before its children
+             * (hits below it then missed) */
+            if (c->fixed_w > 0)
+                cw = c->fixed_w;
+            if (c->fixed_h > 0)
+                ch = c->fixed_h;
+            int col = i % cols, row = i / cols;
+            if (cw > colw[col])
+                colw[col] = cw;
+            if (ch > rowh[row])
+                rowh[row] = ch;
+            rows = row + 1;
+        }
+        int width = w->pad * 2, height = w->pad * 2;
+        for (int c = 0; c < cols; c++)
+            width += colw[c] + (c ? w->spacing : 0);
+        for (int r = 0; r < rows; r++)
+            height += rowh[r] + (r ? w->spacing : 0);
+        free(colw);
+        free(rowh);
+        *mw = width;
+        *mh = height;
+        return;
+    }
     for (int i = 0; i < w->n_children; i++) {
         fdk_widget *c = w->children[i];
-        if (!c->visible)
+        if (c->abs || !c->visible)
             continue;
         int cw, ch;
         widget_measure(c, t, &cw, &ch);
+        /* a fixed size overrides the natural one in both branches
+         * (a fixed-size list once leaked its natural 800px height
+         * into its row's measure) */
+        if (c->fixed_w > 0)
+            cw = c->fixed_w;
+        if (c->fixed_h > 0)
+            ch = c->fixed_h;
         if (w->dir == FDK_DIR_V) {
             main += ch;
             if (cw > cross)
@@ -200,6 +278,12 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         *mw = main + w->pad * 2;
         *mh = cross + w->pad * 2;
     }
+}
+
+static int line_height(const fdk_theme *t, fdk_font *f)
+{
+    (void)t;
+    return fdk_font_ascent(f) + fdk_font_descent(f);
 }
 
 static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
@@ -229,17 +313,60 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         *mw = tw + t->pad * 2 + th + 8; /* box + gap + text */
         *mh = th + t->pad * 2;
         break;
+    case FDK_W_TEXTVIEW: {
+        fdk_font *f = default_font(t->font_size);
+        if (!f)
+            break;
+        int widest = 0, lines = 0;
+        const char *line = w->text;
+        for (;;) {
+            const char *nl = strchr(line, '\n');
+            size_t len = nl ? (size_t)(nl - line) : strlen(line);
+            if ((int)len > widest)
+                widest = (int)len;
+            lines++;
+            if (!nl)
+                break;
+            line = nl + 1;
+        }
+        /* per-character width of the widest line: wrapping happens at
+         * the assigned size, the natural size is the unwrapped hint */
+        *mw = fdk_text_width(f, w->text, widest > 0 ? widest : 1)
+              + t->pad * 2;
+        *mh = lines * line_height(t, f) + t->pad * 2;
+        break;
+    }
+    case FDK_W_LIST: {
+        fdk_font *f = default_font(t->font_size);
+        if (!f)
+            break;
+        int widest = 0;
+        for (int i = 0; i < w->n_items; i++) {
+            int wpx = fdk_text_width(f, w->items[i], -1);
+            if (wpx > widest)
+                widest = wpx;
+        }
+        *mw = widest + t->pad * 2;
+        *mh = w->n_items * (line_height(t, f) + 2 * t->pad) + t->pad * 2;
+        break;
+    }
+    case FDK_W_SCROLLBAR:
+        *mw = 14;
+        *mh = 24 + t->pad * 2; /* small until the layout stretches it */
+        break;
     }
 }
 
 /* -------------------------------------------------------------- layout --- */
 
 /* bottom-up content sizes, then top-down assignment */
+static void assign_abs_children(fdk_widget *w, fdk_theme *t);
+
 static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
 {
     w->x = x;
     w->y = y;
-    fdk_theme *t = &wstate(w->win)->theme;
+    fdk_theme t = theme_of(wstate(w->win));
 
     /* fixed size widgets keep their own footprint */
     if (w->fixed_w > 0)
@@ -252,23 +379,94 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
     if (w->type != FDK_W_CONTAINER || w->n_children == 0)
         return;
 
+    int inner_x = x + w->pad, inner_y = y + w->pad;
+    int inner_w = width - w->pad * 2, inner_h = height - w->pad * 2;
+
+    if (w->dir == FDK_DIR_GRID) {
+        /* cells at natural size, extra space shared equally per
+         * column and per row (keypads, tables) */
+        int cols = w->grid_cols > 0 ? w->grid_cols : 1;
+        int nrows = 0, ncells = 0;
+        for (int i = 0; i < w->n_children; i++) {
+            fdk_widget *c = w->children[i];
+            if (!c->abs && c->visible)
+                ncells++;
+        }
+        nrows = (ncells + cols - 1) / cols;
+        int *colw = calloc((size_t)cols, sizeof(int));
+        int *rowh = calloc((size_t)(nrows > 0 ? nrows : 1), sizeof(int));
+        if (!colw || !rowh) {
+            free(colw);
+            free(rowh);
+            return;
+        }
+        for (int i = 0; i < w->n_children; i++) {
+            fdk_widget *c = w->children[i];
+            if (c->abs || !c->visible)
+                continue;
+            int cw, ch;
+            widget_measure(c, &t, &cw, &ch);
+            if (c->fixed_w > 0)
+                cw = c->fixed_w;
+            if (c->fixed_h > 0)
+                ch = c->fixed_h;
+            int col = i % cols, row = i / cols;
+            if (cw > colw[col])
+                colw[col] = cw;
+            if (ch > rowh[row])
+                rowh[row] = ch;
+        }
+        int used_w = 0, used_h = 0;
+        for (int c = 0; c < cols; c++)
+            used_w += colw[c];
+        for (int r = 0; r < nrows; r++)
+            used_h += rowh[r];
+        int extra_w = inner_w - used_w - w->spacing * (cols - 1);
+        int extra_h = inner_h - used_h - w->spacing * (nrows - 1);
+        if (extra_w > 0 && cols > 0)
+            for (int c = 0; c < cols; c++)
+                colw[c] += extra_w / cols;
+        if (extra_h > 0 && nrows > 0)
+            for (int r = 0; r < nrows; r++)
+                rowh[r] += extra_h / nrows;
+        int cy = inner_y;
+        int cell = 0;
+        for (int i = 0; i < w->n_children; i++) {
+            fdk_widget *c = w->children[i];
+            if (c->abs || !c->visible)
+                continue;
+            int col = i % cols, row = i / cols;
+            if (col == 0 && cell > 0)
+                cy += (rowh[row - 1] + w->spacing);
+            int cx = inner_x;
+            for (int k = 0; k < col; k++)
+                cx += colw[k] + w->spacing;
+            layout_assign(c, cx, cy, colw[col], rowh[row]);
+            cell++;
+        }
+        free(colw);
+        free(rowh);
+        assign_abs_children(w, &t);
+        return;
+    }
+
     int total = 0; /* space consumed along the layout axis */
+    int n = 0;
     for (int i = 0; i < w->n_children; i++) {
         fdk_widget *c = w->children[i];
-        if (!c->visible)
+        if (c->abs || !c->visible)
             continue;
         int cw, ch;
-        widget_measure(c, t, &cw, &ch);
+        widget_measure(c, &t, &cw, &ch);
         if (c->fixed_w > 0)
             cw = c->fixed_w;
         if (c->fixed_h > 0)
             ch = c->fixed_h;
         total += (w->dir == FDK_DIR_V) ? ch : cw;
+        n++;
     }
-    total += w->spacing * (w->n_children - 1);
+    total += w->spacing * (n > 1 ? n - 1 : 0);
 
-    int inner_x = x + w->pad, inner_y = y + w->pad;
-    int inner_w = width - w->pad * 2, inner_h = height - w->pad * 2;
     int extra = ((w->dir == FDK_DIR_V) ? inner_h : inner_w) - total;
     if (extra < 0)
         extra = 0;
@@ -276,18 +474,16 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
     int pos = (w->dir == FDK_DIR_V) ? inner_y : inner_x;
     for (int i = 0; i < w->n_children; i++) {
         fdk_widget *c = w->children[i];
-        if (!c->visible)
+        if (c->abs || !c->visible)
             continue;
         int cw, ch;
-        widget_measure(c, t, &cw, &ch);
+        widget_measure(c, &t, &cw, &ch);
         if (c->fixed_w > 0)
             cw = c->fixed_w;
         if (c->fixed_h > 0)
             ch = c->fixed_h;
         if (w->dir == FDK_DIR_V) {
             int ch_alloc = ch;
-            /* FILL on the cross axis (width); the main axis stays
-             * content-sized except ALIGN_FILL stretches the last child */
             int cw_alloc = (w->align == FDK_ALIGN_FILL) ? inner_w : cw;
             if (w->align == FDK_ALIGN_CENTER)
                 layout_assign(c, inner_x + (inner_w - cw_alloc) / 2, pos,
@@ -312,6 +508,26 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
             pos += cw_alloc + w->spacing;
         }
     }
+    assign_abs_children(w, &t);
+}
+
+/* absolute children (popups) keep the position set for them, but
+ * their own subtree still needs a layout pass (their children once
+ * kept 0x0 rects and painted nowhere) */
+static void assign_abs_children(fdk_widget *w, fdk_theme *t)
+{
+    for (int i = 0; i < w->n_children; i++) {
+        fdk_widget *c = w->children[i];
+        if (!c->abs || !c->visible)
+            continue;
+        int cw, ch;
+        widget_measure(c, t, &cw, &ch);
+        if (c->fixed_w > 0)
+            cw = c->fixed_w;
+        if (c->fixed_h > 0)
+            ch = c->fixed_h;
+        layout_assign(c, c->x, c->y, cw, ch);
+    }
 }
 
 static void layout_root(fdk_window *win)
@@ -332,7 +548,7 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     if (!w->visible)
         return;
     fdk_color bg = t->widget_bg;
-    if (w->hover && w->type == FDK_W_BUTTON)
+    if (w->hover && (w->type == FDK_W_BUTTON || w->type == FDK_W_SCROLLBAR))
         bg = w->pressed ? t->widget_bg_active : t->widget_bg_hover;
     fdk_color fg = w->enabled ? t->text : t->text_dim;
 
@@ -361,6 +577,91 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
             fdk_canvas_fill_rect(cv, w->x + t->pad + cw, w->y + 4, 1,
                                  w->h - 8, t->accent);
         }
+        break;
+    }
+    case FDK_W_TEXTVIEW: {
+        /* wrap to the widget width, scroll under the clip */
+        fdk_color b = (wstate(w->win)->focus == w) ? t->accent : t->border;
+        fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, b);
+        fdk_canvas_fill_rect(cv, w->x + 1, w->y + 1, w->w - 2, w->h - 2,
+                             t->widget_bg);
+        int max_w = w->w - t->pad * 2 - 2;
+        int lh = fdk_font_ascent(font) + fdk_font_descent(font);
+        int y = w->y + t->pad - w->scroll;
+        const char *line = w->text;
+        while (y < w->y + w->h && *line) {
+            /* wrap: measure word by word; break long words anywhere */
+            const char *p = line;
+            const char *line_end = NULL;
+            while (*p && *p != '\n') {
+                while (*p && *p != '\n' && *p != ' ')
+                    p++; /* skip a word */
+                const char *after = p;
+                while (*after == ' ')
+                    after++;
+                int wpx = fdk_text_width(font, line,
+                                          (int)(after - line));
+                if (line_end && wpx > max_w)
+                    break;
+                line_end = p;
+                p = after;
+            }
+            int len = line_end ? (int)(line_end - line) : 0;
+            if (len == 0 && *p && *p != '\n') {
+                /* single word longer than the line: hard break */
+                const char *q = line;
+                while (*q && *q != '\n'
+                       && fdk_text_width(font, line, (int)(q - line + 1))
+                              <= max_w)
+                    q++;
+                line_end = q > line ? q : line + 1;
+                len = (int)(line_end - line);
+            }
+            if (y + lh > w->y + t->pad)
+                fdk_canvas_draw_text(cv, font, w->x + t->pad, y + lh - 2,
+                                     line, len, fg);
+            y += lh;
+            if (!*line_end)
+                break;
+            line = *line_end == '\n' ? line_end + 1 : line_end;
+        }
+        break;
+    }
+    case FDK_W_LIST: {
+        fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
+        fdk_canvas_fill_rect(cv, w->x + 1, w->y + 1, w->w - 2, w->h - 2,
+                             t->widget_bg);
+        int lh = fdk_font_ascent(font) + fdk_font_descent(font);
+        int row_h = lh + t->pad * 2;
+        int i0 = w->scroll / (row_h ? row_h : 1);
+        for (int i = i0; i < w->n_items; i++) {
+            int ry = w->y + 1 + i * row_h - w->scroll;
+            if (ry >= w->y + w->h - 1)
+                break;
+            if (ry + row_h < w->y + 1)
+                continue;
+            if (i == w->selected)
+                fdk_canvas_fill_rect(cv, w->x + 1, ry, w->w - 2, row_h,
+                                     t->widget_bg_active);
+            fdk_canvas_draw_text(cv, font, w->x + t->pad, ry + row_h - t->pad,
+                                 w->items[i], -1, fg);
+        }
+        break;
+    }
+    case FDK_W_SCROLLBAR: {
+        /* vertical: track + thumb at value, thumb = visible fraction */
+        fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
+        fdk_canvas_fill_rect(cv, w->x + 1, w->y + 1, w->w - 2, w->h - 2,
+                             bg);
+        int track = w->h - 4;
+        int th = (int)(track * (w->thumb > 0.0 ? w->thumb : 0.25));
+        if (th < 8)
+            th = 8;
+        if (th > track)
+            th = track;
+        int ty = w->y + 2 + (int)((track - th) * w->value);
+        fdk_color tc = w->hover ? t->accent : t->border;
+        fdk_canvas_fill_rect(cv, w->x + 3, ty, w->w - 6, th, tc);
         break;
     }
     case FDK_W_CHECKBOX:
@@ -420,6 +721,7 @@ fdk_widget *fdk_widget_create(fdk_window *win)
         return NULL;
     }
     fdk_theme_default(&ws->theme);
+    ws->scale = 1.0;
     fdk_widget *root = calloc(1, sizeof(*root));
     if (!root) {
         free(ws);
@@ -465,6 +767,8 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
     w->visible = true;
     w->enabled = true;
     w->dirty = true;
+    w->thumb = 0.25;
+    w->selected = -1;
     if (type == FDK_W_CONTAINER) {
         w->dir = FDK_DIR_V;
         w->align = FDK_ALIGN_START;
@@ -482,6 +786,9 @@ void fdk_widget_destroy(fdk_widget *w)
         return;
     for (int i = 0; i < w->n_children; i++)
         fdk_widget_destroy(w->children[i]);
+    for (int i = 0; i < w->n_items; i++)
+        free(w->items[i]);
+    free(w->items);
     if (w->parent) {
         fdk_widget *p = w->parent;
         for (int i = 0; i < p->n_children; i++) {
@@ -621,6 +928,112 @@ void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align,
     layout_root(w->win);
 }
 
+void fdk_widget_set_grid(fdk_widget *w, int cols, int pad, int spacing)
+{
+    if (!w || w->type != FDK_W_CONTAINER || cols < 1)
+        return;
+    w->dir = FDK_DIR_GRID;
+    w->grid_cols = cols;
+    w->pad = pad;
+    w->spacing = spacing;
+    mark_dirty(w);
+    layout_root(w->win);
+}
+
+void fdk_widget_set_pos(fdk_widget *w, int x, int y)
+{
+    if (!w)
+        return;
+    w->abs = true;
+    w->x = x;
+    w->y = y;
+    mark_dirty(w);
+}
+
+void fdk_widget_set_popup(fdk_widget *w, bool popup)
+{
+    if (!w)
+        return;
+    w->popup = popup;
+}
+
+void fdk_widget_set_scroll(fdk_widget *w, int px)
+{
+    if (!w || px < 0)
+        return;
+    if (w->type == FDK_W_LIST || w->type == FDK_W_TEXTVIEW) {
+        w->scroll = px;
+        mark_dirty(w);
+    }
+}
+
+int fdk_widget_scroll(fdk_widget *w)
+{
+    return w ? w->scroll : 0;
+}
+
+void fdk_widget_set_value(fdk_widget *w, double value)
+{
+    if (!w)
+        return;
+    if (value < 0)
+        value = 0;
+    if (value > 1)
+        value = 1;
+    w->value = value;
+    mark_dirty(w);
+}
+
+double fdk_widget_value(fdk_widget *w)
+{
+    return w ? w->value : 0.0;
+}
+
+void fdk_widget_set_thumb(fdk_widget *w, double ratio)
+{
+    if (!w)
+        return;
+    if (ratio < 0.05)
+        ratio = 0.05;
+    if (ratio > 1.0)
+        ratio = 1.0;
+    w->thumb = ratio;
+    mark_dirty(w);
+}
+
+int fdk_widget_list_add(fdk_widget *w, const char *utf8)
+{
+    if (!w || w->type != FDK_W_LIST || !utf8)
+        return -1;
+    if (w->n_items == w->cap_items) {
+        int cap = w->cap_items ? w->cap_items * 2 : 16;
+        char **items = realloc(w->items, (size_t)cap * sizeof(char *));
+        if (!items)
+            return -1;
+        w->items = items;
+        w->cap_items = cap;
+    }
+    w->items[w->n_items] = strdup(utf8);
+    if (!w->items[w->n_items])
+        return -1;
+    return w->n_items++;
+}
+
+int fdk_widget_selected(fdk_widget *w)
+{
+    return (w && w->type == FDK_W_LIST) ? w->selected : -1;
+}
+
+void fdk_widget_set_scale(fdk_window *win, double scale)
+{
+    widget_win *ws = wstate(win);
+    if (!ws || scale < 0.25 || scale > 4.0)
+        return;
+    ws->scale = scale;
+    if (ws->root)
+        mark_dirty(ws->root);
+}
+
 void fdk_widget_set_theme(fdk_window *win, const fdk_theme *theme)
 {
     widget_win *ws = wstate(win);
@@ -666,6 +1079,24 @@ static int next_utf8(const char *s, int i)
     return i;
 }
 
+/* a press that does not land inside a visible popup hides it; true
+ * when a popup was closed (the press is consumed) */
+static bool close_popups(fdk_widget *w, fdk_widget *hit)
+{
+    bool closed = false;
+    for (int i = 0; i < w->n_children; i++) {
+        fdk_widget *c = w->children[i];
+        if (c->popup && c->visible && c != hit
+            && (!hit || hit->parent != c)) {
+            c->visible = false;
+            mark_dirty(c);
+            closed = true;
+        }
+        closed |= close_popups(c, hit);
+    }
+    return closed;
+}
+
 bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
 {
     widget_win *ws = wstate(win);
@@ -674,6 +1105,21 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
 
     switch (ev->type) {
     case FDK_EVENT_POINTER_MOTION: {
+        /* while a scrollbar is grabbed the drag goes to it alone */
+        if (ws->grab) {
+            fdk_widget *g = ws->grab;
+            double v = (double)(ev->as.motion.y - g->y - 2)
+                       / (double)(g->h - 4 > 1 ? g->h - 4 : 1);
+            if (v < 0)
+                v = 0;
+            if (v > 1)
+                v = 1;
+            g->value = v;
+            mark_dirty(g);
+            if (g->handlers.on_change)
+                g->handlers.on_change(g, g->user);
+            return true;
+        }
         fdk_widget *hit = hit_test(ws->root, ev->as.motion.x,
                                    ev->as.motion.y);
         if (hit != ws->hover) {
@@ -691,11 +1137,53 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         int x = ev->as.button.x, y = ev->as.button.y;
         bool down = ev->as.button.down;
         fdk_widget *hit = hit_test(ws->root, x, y);
-        if (!down && ws->focus && ws->focus->type == FDK_W_ENTRY) {
-            /* release outside the entry still ends the press */
-        }
+
+
+        /* a press outside any visible popup closes it (menus) */
+        if (down && close_popups(ws->root, hit))
+            return true;
         if (!hit)
             return false;
+
+        if (hit->type == FDK_W_SCROLLBAR) {
+            if (down) {
+                hit->pressed = true;
+                ws->grab = hit; /* pointer capture until release */
+                double v = (double)(y - hit->y - 2)
+                           / (double)(hit->h - 4 > 1 ? hit->h - 4 : 1);
+                if (v < 0)
+                    v = 0;
+                if (v > 1)
+                    v = 1;
+                hit->value = v;
+                mark_dirty(hit);
+                if (hit->handlers.on_change)
+                    hit->handlers.on_change(hit, hit->user);
+            } else {
+                hit->pressed = false;
+                ws->grab = NULL;
+                mark_dirty(hit);
+            }
+            return true;
+        }
+        if (hit->type == FDK_W_LIST) {
+            if (!down && hit->enabled) {
+                fdk_theme t = theme_of(ws);
+                fdk_font *f = default_font(t.font_size);
+                int lh = f ? fdk_font_ascent(f) + fdk_font_descent(f) : 16;
+                int row_h = lh + t.pad * 2;
+                int row = (y - hit->y - 1 + hit->scroll) / (row_h ? row_h : 1);
+                if (row >= 0 && row < hit->n_items) {
+                    if (hit->selected != row) {
+                        hit->selected = row;
+                        mark_dirty(hit);
+                    }
+                    if (hit->handlers.on_click)
+                        hit->handlers.on_click(hit, hit->user);
+                }
+            }
+            return true;
+        }
         if (hit->type == FDK_W_BUTTON) {
             hit->pressed = down;
             mark_dirty(hit);
@@ -711,6 +1199,11 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         }
         if (hit->type == FDK_W_ENTRY) {
             ws->focus = hit; /* entry: click to focus */
+            mark_dirty(hit);
+            return true;
+        }
+        if (hit->type == FDK_W_TEXTVIEW) {
+            ws->focus = hit;
             mark_dirty(hit);
             return true;
         }
@@ -819,15 +1312,17 @@ void fdk_widget_frame(fdk_window *win)
 
     if (ws->root->dirty || ws->root->w != w || ws->root->h != h) {
         /* window resize or a full-tree dirty: relayout + repaint all */
+        fdk_theme t = theme_of(ws);
         layout_root(win);
-        fdk_canvas_clear(cv, ws->theme.window_bg);
-        fdk_font *font = default_font(ws->theme.font_size);
-        paint_widget(cv, ws->root, &ws->theme, font);
+        fdk_canvas_clear(cv, t.window_bg);
+        fdk_font *font = default_font(t.font_size);
+        paint_widget(cv, ws->root, &t, font);
         clear_subtree(ws->root);
     } else {
-        fdk_font *font = default_font(ws->theme.font_size);
+        fdk_theme t = theme_of(ws);
+        fdk_font *font = default_font(t.font_size);
         for (int i = 0; i < ws->root->n_children; i++)
-            repaint_dirty(cv, ws->root->children[i], &ws->theme, font);
+            repaint_dirty(cv, ws->root->children[i], &t, font);
     }
     fdk_window_present(win);
 }

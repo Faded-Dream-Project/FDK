@@ -129,32 +129,44 @@ drives the pointer through all 12 zones and verifies every
 `wl_pointer.set_cursor` (serial, hotspot, premultiplied ARGB image
 bytes, hidden cursor with a NULL surface).
 
-## Phase 3 — Widget system (in progress)
+## Phase 3 — Widget system (nearly done: Wayland per-monitor scale left)
 
 **Goal:** the first real applications become comfortable.
 
 - [x] Retained widget tree with damage-driven redraw (one root per
       window; fdk_widget_dispatch feeds input, fdk_widget_frame
       repaints dirty rects with the canvas clip confined to them)
-- [x] Layout engine: stacks, boxes, insets, alignment — vertical and
-      horizontal stacks, content-natural sizes, fixed sizes,
-      start/center/end/fill alignment (grids pending)
-- [ ] Core widgets: button, label, entry (with IME-ready editor),
-      checkbox, radio ✅ shipped — list, menu, scrollbar, text view
-      pending. The entry edits on UTF-8 boundaries (insert, Backspace,
-      Delete, Left/Right/Home/End, caret at the insertion point)
+- [x] Layout engine: stacks, boxes, grids, insets, alignment —
+      vertical/horizontal stacks and grids (natural sizes, fixed
+      sizes, start/center/end/fill alignment; grid cells share extra
+      space)
+- [x] Core widgets: button, label, entry (with IME-ready editor),
+      checkbox, radio, list (selectable rows), scrollbar (pointer
+      grab), text view (word wrap, scroll) — a menu is composed, not
+      a class: a button plus a popup container (absolute position,
+      added last to paint on top, closes on an outside click). The
+      entry edits on UTF-8 boundaries (insert, BackSpace, Delete,
+      Left/Right/Home/End, caret at the insertion point)
 - [x] Theming: a default clean theme and the `.fdktheme` description
       format (`key = #rrggbb` over the defaults)
+- [x] Metric scaling: `fdk_widget_set_scale` (font size, padding,
+      spacing; `FDK_WIDGET_SCALE=` in the examples)
 - [ ] DPI / fractional scaling, per-monitor scale on Wayland
-- Examples: `widget_gallery` ✅ shipped (`calculator`,
-      `theme_preview` pending)
+      (wl_output scale events → surface buffer scale; the metric
+      scale API is the userland half of it)
+- Examples: `widget_gallery`, `calculator` (grid keypad + working
+      immediate-execution arithmetic), `theme_preview` (menu, list +
+      scrollbar, text view, metric scale toggle) ✅ all shipped
 
-**First slice verified (2026-11-30):** `make check` green 31/31 —
-gallery pixel checks on X11 (buttons, entry, borders, layout), a
-`.fdktheme` color override run, and a mock-compositor widgets scenario
-that clicks a button, focuses the entry, types `qw` + BackSpace and
-toggles a checkbox and a radio group, asserting every callback line and
-the checked-state pixels (595 accent px).
+**Verified (2026-11-30):** `make check` green 39/39 — gallery pixel
+checks on X11 (buttons, entry, borders, layout), a `.fdktheme` color
+override run, a metric-scale run (1.5x grows every natural-sized
+widget), and four mock-compositor scenarios asserting every callback
+line and pixel state: the widget gallery (click, entry typing with
+BackSpace, checkbox, radio group), the calculator (a real `1 2 + 3 =`
+keypad run → `= 15`, grid layout exactness), and theme_preview (menu
+popup open + theme switch with the new background pixels, list
+selection, scrollbar drag at 0.5, scale toggle to 1.5).
 
 ## Phase 4 — i18n and accessibility
 
