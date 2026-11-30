@@ -35,11 +35,16 @@ $(info FDK backends: none — the library builds but fdk_init() will fail)
 endif
 
 CORE_SRCS := src/core.c src/window.c src/event.c src/render.c src/font.c \
+             src/glyph.c src/cff.c \
              src/keymap.c src/clipboard.c src/cursor.c src/widget.c \
              src/ucd.c src/i18n.c src/hbshape.c src/compose.c
 PLAT_SRCS := $(if $(HAVE_X11),src/platform_x11.c) $(if $(HAVE_WAYLAND),src/platform_wayland.c)
 SRCS      := $(CORE_SRCS) $(PLAT_SRCS)
 OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)
+
+# the text engine's gamma tables need pow(); it comes with the C library
+# everywhere but must still be listed after the objects using it
+LIBM := -lm
 
 # Object files are compiled with the backend set; when that set changes
 # (a backend source appears or disappears) every object must rebuild, so
@@ -51,7 +56,7 @@ BACKEND_STAMP := $(BUILD)/.flags$(if $(HAVE_X11),-x11)$(if $(HAVE_WAYLAND),-wayl
 # has no .d files at all, and when a struct or vtable changed there,
 # make kept five stale objects linking old layouts against new ones —
 # every example segfaulted in the event loop (the 583093d incident).
-LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h
+LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h src/fdk_font.h
 
 # Every .c file in examples/ is an app — that is the examples policy.
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%,$(wildcard examples/*.c))
@@ -75,10 +80,10 @@ $(LIB_A): $(OBJS)
 	$(AR) rcs $@ $^
 
 $(LIB_SO): $(OBJS)
-	$(CC) -shared -o $@ $^ $(BACKEND_LIBS)
+	$(CC) -shared -o $@ $^ $(BACKEND_LIBS) $(LIBM)
 
 $(BUILD)/examples/%: examples/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/examples
-	$(CC) $(CFLAGS) $< $(LIB_A) $(BACKEND_LIBS) -o $@
+	$(CC) $(CFLAGS) $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # header dependencies (a vtable or struct change once shipped a stale
 # mixed-ABI build: new objects wrote one layout, old ones read another)

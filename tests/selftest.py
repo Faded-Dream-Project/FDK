@@ -83,8 +83,10 @@ def check_pixels(name, path, checks):
 def suite_canvas():
     src = os.path.join(ROOT, "tests", "canvas_test.c")
     exe = os.path.join(BUILD, "canvas_test")
-    # the static lib contains the X11 backend when it was built with one
+    # the static lib contains the X11 backend when it was built with one;
+    # the text engine's gamma tables need the math library
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
+    libs = libs + ["-lm"]
     cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                          "-I" + os.path.join(ROOT, "include"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
@@ -1057,7 +1059,7 @@ def suite_unicode():
     ucc = subprocess.run(
         ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "ucd_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o", ucd_bin],
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",ucd_bin],
         capture_output=True, text=True)
     if ucc.returncode != 0:
         return report("ucd test (compile)", False, ucc.stderr)
@@ -1072,7 +1074,7 @@ def suite_unicode():
     hcc = subprocess.run(
         ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "hbshape_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o", hb_bin],
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",hb_bin],
         capture_output=True, text=True)
     if hcc.returncode != 0:
         return report("hbshape test (compile)", False, hcc.stderr)
@@ -1092,7 +1094,7 @@ def suite_i18n():
     icc = subprocess.run(
         ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "i18n_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o", i18n_bin],
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",i18n_bin],
         capture_output=True, text=True)
     if icc.returncode != 0:
         return report("i18n test (compile)", False, icc.stderr)
@@ -1117,7 +1119,7 @@ def suite_font_speed(tmp):
     fcc = subprocess.run(
         ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "font_speed_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o", fspeed],
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",fspeed],
         capture_output=True, text=True)
     if fcc.returncode != 0:
         return report("font speed test (compile)", False, fcc.stderr)

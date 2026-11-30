@@ -26,6 +26,17 @@ void fdk__canvas_free(fdk_canvas *cv);
 /* non-premultiplied "source over" blend (render.c; shared by font.c) */
 fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src);
 
+/*
+ * Blend an 8-bit coverage glyph (font.c's rasterizer output) in one
+ * color at (gx, gy): `a8` is w*h bytes, clipped to the canvas and its
+ * clip rect. `lut` remaps every coverage value first (the gamma/contrast
+ * table of the text color; a 256-entry identity table keeps raw
+ * coverage). render.c; this is the kernel the SIMD blitters specialize.
+ */
+void fdk__canvas_draw_glyph(fdk_canvas *cv, int gx, int gy, const uint8_t *a8,
+                            int w, int h, fdk_color color,
+                            const uint8_t *lut);
+
 /* ------------------------------------------------------------------ window */
 
 struct fdk_window {

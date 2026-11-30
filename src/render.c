@@ -98,6 +98,52 @@ fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src)
     return FDK_RGBA(r, g, b, oa);
 }
 
+void fdk__canvas_draw_glyph(fdk_canvas *cv, int gx, int gy, const uint8_t *a8,
+                            int w, int h, fdk_color color,
+                            const uint8_t *lut)
+{
+    if (!cv || !cv->pixels || !a8 || w <= 0 || h <= 0)
+        return;
+    /* the glyph box ∩ clip rect ∩ canvas */
+    int64_t x0 = cv->clip_x, y0 = cv->clip_y;
+    int64_t x1 = (int64_t)cv->clip_x + cv->clip_w;
+    int64_t y1 = (int64_t)cv->clip_y + cv->clip_h;
+    if (x0 < 0)
+        x0 = 0;
+    if (y0 < 0)
+        y0 = 0;
+    if (x1 > cv->w)
+        x1 = cv->w;
+    if (y1 > cv->h)
+        y1 = cv->h;
+    if (gx > x0)
+        x0 = gx;
+    if (gy > y0)
+        y0 = gy;
+    if ((int64_t)gx + w < x1)
+        x1 = (int64_t)gx + w;
+    if ((int64_t)gy + h < y1)
+        y1 = (int64_t)gy + h;
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    uint32_t r = fdk_color_r(color), g = fdk_color_g(color),
+             b = fdk_color_b(color);
+    uint32_t ca = fdk_color_a(color);
+    size_t row = cv->stride / 4;
+    for (int64_t y = y0; y < y1; y++) {
+        const uint8_t *src = a8 + (size_t)(y - gy) * (size_t)w + (size_t)(x0 - gx);
+        fdk_color *d = cv->pixels + (size_t)y * row + (size_t)x0;
+        for (int64_t x = x0; x < x1; x++, src++, d++) {
+            unsigned a = lut[*src];
+            if (a == 0)
+                continue;
+            unsigned a2 = ca < 255 ? (a * ca + 127u) / 255u : a;
+            *d = a2 == 255u ? color
+                           : fdk__blend_pixel(*d, FDK_RGBA(r, g, b, a2));
+        }
+    }
+}
+
 static inline void plot(fdk_canvas *cv, int x, int y, fdk_color c)
 {
     if (x < cv->clip_x || y < cv->clip_y ||

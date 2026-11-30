@@ -286,8 +286,25 @@ int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path);
  * fontconfig needed): standard font directories, XDG data dirs, and the
  * FDK_FONT_PATH environment variable (colon-separated directories,
  * searched first). Parsing and rasterization are built into FDK as raw C
- * (TrueType outlines with gray antialiasing); no FreeType.
+ * (TrueType 'glyf', OpenType/CFF Type 2 and .ttc collections; no
+ * FreeType). Every glyph is rasterized with exact area coverage at its
+ * quarter-pixel position, grid-fitted vertically at text sizes and
+ * blended through a gamma/contrast table, so text is placed exactly and
+ * keeps its weight on light and dark backgrounds.
+ *
+ * Layout runs in 26.6 fixed point (1/64 px): advances accumulate without
+ * rounding, so a string's width, a caret's position and the pen after
+ * the last glyph always agree. The classic whole-pixel API rounds the
+ * result; the *_266 variants keep the fraction.
  */
+
+/* 26.6 fixed point helpers */
+#define FDK_26_6_ONE 64
+#define FDK_26_6(v) ((int)((v) * 64.0 + 0.5)) /* px -> 26.6 */
+#define FDK_INT_TO_26_6(v) ((v) * 64)
+#define FDK_26_6_ROUND(v) (((v) + 32) >> 6) /* nearest px */
+#define FDK_26_6_FLOOR(v) ((v) >> 6)
+#define FDK_26_6_TO_DBL(v) ((v) / 64.0)
 
 typedef struct fdk_font fdk_font;
 
@@ -297,6 +314,7 @@ typedef struct {
     char style[32];    /* e.g. "Regular", "Bold"                           */
     int weight;        /* OS/2 usWeightClass (400 = regular), 0 = unknown  */
     bool italic_face;  /* OS/2 fsSelection ITALIC bit                      */
+    bool pictorial;    /* PANOSE says symbols/emoji, not text              */
 } fdk_font_info;
 
 /* Enumerate the system fonts (recursive, deterministic order, capped at
@@ -304,9 +322,13 @@ typedef struct {
 int fdk_font_enumerate(fdk_font_info *out, int max_out);
 
 /* Load a font face at a pixel height (size in px per em). face_index
- * selects a face inside a .ttc collection (use 0 otherwise). Returns NULL
- * and sets fdk_last_error() on failure. */
+ * selects a face inside a .ttc/.otc collection (use 0 otherwise).
+ * Returns NULL and sets fdk_last_error() on failure. */
 fdk_font *fdk_font_load(const char *path, int face_index, int pixel_height);
+
+/* Same, with a fractional size (a 1.5x scaled UI asks for 18.75 px, and
+ * rounding it to 19 makes every line 1/64 px too wide per glyph). */
+fdk_font *fdk_font_load_px(const char *path, int face_index, double px);
 
 /* The best text font found on the system: well-known families first
  * (DejaVu Sans, Liberation Sans, Noto Sans, ...), then any family that
@@ -315,6 +337,7 @@ fdk_font *fdk_font_load(const char *path, int face_index, int pixel_height);
  * if no text font exists the call fails with a clear error instead of
  * silently rendering garbage. */
 fdk_font *fdk_font_load_default(int pixel_height);
+fdk_font *fdk_font_load_default_px(double px);
 
 /* Identify a loaded font (family, style, file) — what the default picker
  * chose, for diagnostics and font browsers. */
@@ -324,19 +347,38 @@ void fdk_font_destroy(fdk_font *font);
 
 /* Change the pixel height; clears the glyph cache. */
 int fdk_font_set_size(fdk_font *font, int pixel_height);
+int fdk_font_set_size_px(fdk_font *font, double px);
+double fdk_font_pixel_height(const fdk_font *font);
+
+/* Vertical grid fitting (light autohinting): on by default. It snaps
+ * baselines, x-height and flat strokes to whole pixels below 36 px and
+ * is bypassed above that (display sizes keep their exact outlines). */
+void fdk_font_set_grid_fit(fdk_font *font, bool on);
+bool fdk_font_grid_fit(const fdk_font *font);
 
 int fdk_font_ascent(const fdk_font *font);   /* px above the baseline */
 int fdk_font_descent(const fdk_font *font);   /* px below the baseline */
 int fdk_font_line_height(const fdk_font *font);
+/* the same metrics unrounded (26.6 px) */
+int fdk_font_ascent_266(const fdk_font *font);
+int fdk_font_descent_266(const fdk_font *font);
+int fdk_font_line_height_266(const fdk_font *font);
 
 /* Draw UTF-8 text with the baseline at (x, y). len < 0 means NUL-
- * terminated. Returns the pen position after the last glyph. */
+ * terminated. Returns the pen position after the last glyph (rounded
+ * to whole pixels; see fdk_canvas_draw_text_266 for the exact pen). */
 int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
                          const char *utf8, int len, fdk_color color);
 
-/* One shaped glyph: the glyph id, its placement (26.6-ish pixel
- * positions scaled to the font size) and the byte index it came
- * from. */
+/* The exact-pen variants: x and the return value are 26.6 px. Draw a
+ * line in several calls and the pieces join where the pen left off; the
+ * returned pen equals fdk_text_width_266 of the text plus x. */
+int fdk_canvas_draw_text_266(fdk_canvas *cv, const fdk_font *font, int x266,
+                             int y, const char *utf8, int len,
+                             fdk_color color);
+
+/* One shaped glyph: the glyph id, its placement in 26.6 px (x_advance,
+ * x_offset, y_offset) and the byte index it came from. */
 typedef struct {
     uint32_t gid;
     int x_advance, x_offset, y_offset;
@@ -361,12 +403,32 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
 int fdk_canvas_draw_shaped(fdk_canvas *cv, const fdk_font *font, int x,
                            int y, const fdk_shaped_glyph *glyphs,
                            size_t n, fdk_color color);
+int fdk_canvas_draw_shaped_266(fdk_canvas *cv, const fdk_font *font,
+                               int x266, int y,
+                               const fdk_shaped_glyph *glyphs, size_t n,
+                               fdk_color color);
 
 /* True when libharfbuzz was found and shapes fdk_font_shape calls. */
 bool fdk_harfbuzz_available(void);
 
 /* Advance width of UTF-8 text in pixels (no drawing). */
 int fdk_text_width(const fdk_font *font, const char *utf8, int len);
+int fdk_text_width_266(const fdk_font *font, const char *utf8, int len);
+
+/*
+ * Antialiasing gamma correction. A 50% covered pixel of black text on
+ * white is 50% of the pixel voltage, but only about 22% of the light —
+ * so raw coverage blends make dark text look smeared and light text on
+ * a dark background look thin. FDK builds a per-text-color coverage
+ * table (the model Skia uses): gamma is the display's transfer exponent
+ * (2.2 ≈ sRGB), contrast in 0..1 boosts the mid tones of dark text
+ * (0.5 is Skia's default). The defaults can be overridden per process
+ * with FDK_TEXT_GAMMA and FDK_TEXT_CONTRAST and changed at run time.
+ */
+void fdk_text_set_gamma(double gamma);
+void fdk_text_set_contrast(double contrast);
+double fdk_text_gamma(void);
+double fdk_text_contrast(void);
 
 /* -------------------------------------------------------------- clipboard */
 
