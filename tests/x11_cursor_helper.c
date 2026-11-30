@@ -9,6 +9,8 @@
  * Usage: x11_cursor_helper <window-title> <x> <y> [<x> <y> ...]
  *        X11_CLICK=1 env: also click (press + release) each point
  *        X11_WHEEL=<n> env: also send n wheel-down notches per point
+ *        X11_RESIZE=WxH env: after the points, resize the window
+ *        (a synthetic ConfigureNotify; real WMs send real ones)
  *
  * Finds the window by title, then sends one MotionNotify per point.
  */
@@ -69,6 +71,13 @@ int main(int argc, char **argv)
         wheel = atoi(getenv("X11_WHEEL"));
     if (wheel < 0)
         wheel = 0;
+    int rw = 0, rh = 0;
+    if (getenv("X11_RESIZE")) {
+        if (sscanf(getenv("X11_RESIZE"), "%dx%d", &rw, &rh) != 2)
+            rw = rh = 0;
+        if (rw < 50 || rw > 4000 || rh < 50 || rh > 4000)
+            rw = rh = 0;
+    }
     for (int i = 2; i + 1 < argc; i += 2) {
         int x = atoi(argv[i]), y = atoi(argv[i + 1]);
         XEvent ev;
@@ -125,6 +134,28 @@ int main(int argc, char **argv)
                 XSync(dpy, False);
                 usleep(120 * 1000);
             }
+        }
+    }
+    if (rw > 0 && rh > 0) {
+        XWindowAttributes wa;
+        if (XGetWindowAttributes(dpy, win, &wa)) {
+            XEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = ConfigureNotify;
+            ev.xconfigure.type = ConfigureNotify;
+            ev.xconfigure.display = dpy;
+            ev.xconfigure.event = win;
+            ev.xconfigure.window = win;
+            ev.xconfigure.x = wa.x;
+            ev.xconfigure.y = wa.y;
+            ev.xconfigure.width = rw;
+            ev.xconfigure.height = rh;
+            ev.xconfigure.border_width = wa.border_width;
+            ev.xconfigure.above = None;
+            ev.xconfigure.override_redirect = False;
+            XSendEvent(dpy, win, False, StructureNotifyMask, &ev);
+            XSync(dpy, False);
+            usleep(250 * 1000); /* let the app reflow + repaint */
         }
     }
     XCloseDisplay(dpy);

@@ -673,6 +673,11 @@ xkb_keymap {
         point (it must select a different row — that proves the wheel
         scrolled and never clicked), drag the scrollbar, toggle the
         metric scale last (it reflows the whole window)."""
+        if frame == 4:
+            # the popup just opened: snapshot it — its padding and
+            # item gaps must be a solid panel (the content behind the
+            # menu once showed through: 'something behind the box')
+            self.dump_buffer_ppm("/tmp/fdk-mock-popup-open.ppm")
         if frame == 10:
             self.event_pointer_axis(-2)  # two notches down
             return
@@ -1170,8 +1175,26 @@ def main():
         # glyphs (they reach x~191)
         popup_gone_list = ppx(150, 107) == (0x24, 0x24, 0x30)
         popup_gone_bg = ppx(200, 60) == (0x0D, 0x0D, 0x14)
+        # the popup-open snapshot: the menu is a solid panel (gen-font
+        # layout: popup at x97, items from x101) — the left padding at
+        # the title's text rows must be panel fill, and the panel has
+        # a border
+        ow, oh, odata = read_ppm("/tmp/fdk-mock-popup-open.ppm")
+
+        def opx(x, y):
+            o = (y * ow + x) * 3
+            return (odata[o], odata[o + 1], odata[o + 2])
+
+        # gen-font layout: the popup rect starts at x=96 (open button
+        # 96,12 110x32 -> popup at y=46), border 1px, items from x=100
+        panel_fill = opx(99, 70) == (0x1C, 0x1C, 0x28)
+        panel_border = opx(96, 70) == (0x50, 0x50, 0x64)
+        panel = panel_fill and panel_border
+        if not panel:
+            print(f"theme popup panel: fill {opx(99, 70)}, "
+                  f"border {opx(96, 70)}")
         ok = (not missing and rc == 0 and bg == (0x0D, 0x0D, 0x14)
-              and popup_gone_list and popup_gone_bg)
+              and popup_gone_list and popup_gone_bg and panel)
         for m in missing:
             print("theme missing output:", m)
         if not popup_gone_list or not popup_gone_bg:
