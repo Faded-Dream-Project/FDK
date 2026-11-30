@@ -898,6 +898,29 @@ static void pointer_button(void *data, struct wl_pointer *proxy,
                            uint32_t serial, uint32_t time, uint32_t button,
                            uint32_t state);
 
+static void pointer_axis(void *data, struct wl_pointer *proxy,
+                        uint32_t time, uint32_t axis, int32_t value)
+{
+    (void)data;
+    (void)proxy;
+    (void)time;
+    /* the seat is bound at v1: no axis frame or discrete events, each
+     * axis event is one gesture; the value is wl_fixed (24.8) and 10
+     * pointer units = one wheel notch (dividing the raw fixed value
+     * once scrolled 512 notches per click) */
+    double units = (double)value / 256.0;
+    int notches = (int)(units < 0 ? units / 10 - 0.5 : units / 10 + 0.5);
+    if (notches == 0 || !wl.ptr_focus)
+        return;
+    fdk_event ev = { .type = FDK_EVENT_POINTER_WHEEL,
+                     .window = wl.ptr_focus };
+    if (axis == 0)
+        ev.as.wheel.dy = notches;
+    else
+        ev.as.wheel.dx = notches;
+    fdk__push_event(&ev);
+}
+
 static const struct wl_pointer_listener {
     void (*enter)(void *data, struct wl_pointer *proxy, uint32_t serial,
                   struct wl_surface *surface, int32_t sx, int32_t sy);
@@ -918,7 +941,7 @@ static const struct wl_pointer_listener {
                           uint32_t axis, int32_t discrete);
 } pointer_listener_impl = {
     pointer_enter, pointer_leave, pointer_motion, pointer_button,
-    NULL, NULL, NULL, NULL, NULL,
+    pointer_axis, NULL, NULL, NULL, NULL,
 };
 
 static void pointer_enter(void *data, struct wl_pointer *proxy,

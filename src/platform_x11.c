@@ -453,10 +453,26 @@ static void handle_event(XEvent *ev)
     case ButtonRelease:
         win = find_by_xid(ev->xbutton.window);
         if (win) {
-            fdk_event e = { .type = FDK_EVENT_POINTER_BUTTON, .window = win };
+            unsigned btn = ev->xbutton.button;
+            if (btn >= 4 && btn <= 7) {
+                /* wheel: press only (the paired release is noise);
+                 * delivered as plain button clicks once, wheeling over
+                 * a list selected rows */
+                if (ev->type == ButtonRelease)
+                    break;
+                fdk_event e = {
+                    .type = FDK_EVENT_POINTER_WHEEL, .window = win
+                };
+                e.as.wheel.dx = btn == 6 ? -1 : btn == 7 ? 1 : 0;
+                e.as.wheel.dy = btn == 4 ? 1 : btn == 5 ? -1 : 0;
+                fdk__push_event(&e);
+                break;
+            }
+            fdk_event e = { .type = FDK_EVENT_POINTER_BUTTON,
+                            .window = win };
             e.as.button.x = ev->xbutton.x;
             e.as.button.y = ev->xbutton.y;
-            e.as.button.button = ev->xbutton.button;
+            e.as.button.button = btn;
             e.as.button.down = (ev->type == ButtonPress);
             fdk__push_event(&e);
         }
@@ -484,6 +500,20 @@ static void handle_event(XEvent *ev)
             if (n > 0) { /* Latin-1: byte value == Unicode code point */
                 buf[n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1] = '\0';
                 e.as.key.codepoint = (unsigned char)buf[0];
+            } else if (!e.as.key.sym && sym >= 0xffb0 && sym <= 0xffb9) {
+                /* keypad digits without NumLock: XK_KP_0..XK_KP_9 */
+                e.as.key.codepoint = '0' + (sym - 0xffb0);
+            } else if (!e.as.key.sym) {
+                /* keypad operators, whatever the NumLock state */
+                switch (sym) {
+                case 0xffab: e.as.key.codepoint = '+'; break; /* KP_Add */
+                case 0xffad: e.as.key.codepoint = '-'; break; /* KP_Sub */
+                case 0xffaa: e.as.key.codepoint = '*'; break; /* KP_Mul */
+                case 0xffaf: e.as.key.codepoint = '/'; break; /* KP_Div */
+                case 0xff9e: e.as.key.codepoint = '.'; break; /* KP_Dec */
+                case 0xff8b: e.as.key.sym = FDK_KEY_ENTER; break; /* KP_Ent */
+                default: break;
+                }
             }
             fdk__push_event(&e);
         }
@@ -622,36 +652,56 @@ static Cursor x11_font_cursor(fdk_cursor shape)
 }
 
 /* pack a w*h bit-per-pixel plane; XCreateImage in XYBitmap format */
-static Pixmap bitmap_from_plane(const uint8_t *bits, int w, int h)
+/* Pure packing: a 1-bit plane into a scanline-padded XYBitmap buffer
+ * at the server's bit order (testable without a display). */
+void fdk__x11_pack_bitmap(uint8_t *dst, int dst_stride, int order,
+                          const uint8_t *bits, int w, int h)
 {
-    /* pack in the server's bitmap bit order (LSBFirst on most servers,
-     * but MSBFirst servers exist and would mirror the plane) */
-    int order = BitmapBitOrder(dpy) == LSBFirst ? LSBFirst : MSBFirst;
-    int stride = (w + 7) / 8;
-    char *data = calloc((size_t)stride * h, 1);
-    if (!data)
-        return None;
     for (int y = 0; y < h; y++) {
+        char *row = (char *)dst + (size_t)y * dst_stride;
         for (int x = 0; x < w; x++) {
             if (!bits[y * w + x])
                 continue;
             if (order == LSBFirst)
-                data[y * stride + x / 8] |= (char)(1u << (x % 8));
+                row[x / 8] |= (char)(1u << (x % 8));
             else
-                data[y * stride + x / 8] |= (char)(0x80u >> (x % 8));
+                row[x / 8] |= (char)(0x80u >> (x % 8));
         }
     }
+}
+
+Pixmap fdk__x11_cursor_bitmap_from_plane(const uint8_t *bits, int w, int h)
+{
+    /* Create the image FIRST: with bytes_per_line = 0 XCreateImage
+     * computes the row stride itself (scanline-padded to the bitmap
+     * unit — 4 bytes for a 24px-wide row). Packing at the unpadded
+     * (w+7)/8 stride once smeared every row over the next one: the
+     * mask came out almost all-ones and the themed cursor rendered
+     * as a black box with the cursor shape faintly inside. */
+    int order = BitmapBitOrder(dpy) == LSBFirst ? LSBFirst : MSBFirst;
     XImage *img = XCreateImage(dpy, DefaultVisual(dpy, scr),
-                               1, XYBitmap, 0, data, (unsigned)w,
+                               1, XYBitmap, 0, NULL, (unsigned)w,
                                (unsigned)h, 8, 0);
-    if (!img) {
-        free(data);
+    if (!img)
+        return None;
+    char *data = calloc((size_t)img->bytes_per_line * h, 1);
+    if (!data) {
+        XDestroyImage(img);
         return None;
     }
+    img->data = data;
+    fdk__x11_pack_bitmap((uint8_t *)data, img->bytes_per_line, order, bits,
+                        w, h);
     img->bitmap_bit_order = order;
     Pixmap pm = XCreatePixmap(dpy, DefaultRootWindow(dpy),
                               (unsigned)w, (unsigned)h, 1);
-    GC gc = XCreateGC(dpy, pm, 0, NULL);
+    /* XYBitmap XPutImage is a stencil pass: 1-bits draw the GC
+     * foreground, 0-bits the background. A default GC (fg = bg = 0)
+     * once wrote inverted planes: the cursor mask covered everything
+     * and themed cursors rendered as a black box with the shape
+     * outlined. */
+    XGCValues gcv = { .foreground = 1, .background = 0 };
+    GC gc = XCreateGC(dpy, pm, GCForeground | GCBackground, &gcv);
     XPutImage(dpy, pm, gc, img, 0, 0, 0, 0, (unsigned)w, (unsigned)h);
     XFreeGC(dpy, gc);
     XDestroyImage(img); /* frees data */
@@ -679,8 +729,8 @@ static Cursor x11_theme_cursor(const fdk_cursor_image *img)
         mask[i] = 1;
         shape[i] = (r * 299 + g * 587 + b * 114) < 128 * 1000 ? 1 : 0;
     }
-    Pixmap src = bitmap_from_plane(shape, w, h);
-    Pixmap msk = bitmap_from_plane(mask, w, h);
+    Pixmap src = fdk__x11_cursor_bitmap_from_plane(shape, w, h);
+    Pixmap msk = fdk__x11_cursor_bitmap_from_plane(mask, w, h);
     free(shape);
     free(mask);
     if (src == None || msk == None) {

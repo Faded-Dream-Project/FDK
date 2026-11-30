@@ -79,14 +79,9 @@ static void on_select(fdk_widget *w, void *user)
 static void on_scroll(fdk_widget *w, void *user)
 {
     (void)user;
-    /* map 0..1 over the list's scrollable range */
-    int n = 24;
-    int x, y, ww, hh;
-    fdk_widget_rect(list, &x, &y, &ww, &hh);
-    int lh = 20 + 16; /* line height + list padding (estimate) */
-    int max = n * lh - hh;
-    if (max < 0)
-        max = 0;
+    /* map 0..1 over the list's real scrollable range (the library
+     * measured it during the last paint) */
+    int max = fdk_widget_scroll_max(list);
     fdk_widget_set_scroll(list, (int)(fdk_widget_value(w) * max + 0.5));
     printf("scroll: %.2f\n", fdk_widget_value(w));
     fflush(stdout);
@@ -113,8 +108,8 @@ int main(int argc, char **argv)
     }
 
     fdk_window_desc desc = {
-        .width = 460,
-        .height = 460,
+        .width = 480,
+        .height = 560,
         .title = "FDK theme preview",
         .app_id = "org.fadeddream.fdk.themepreview",
         .resizable = false,
@@ -134,7 +129,8 @@ int main(int argc, char **argv)
     }
 
     fdk_widget *root = fdk_widget_create(g_win);
-    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_START, 12, 10);
+    /* FILL: bar, tview and rows stretch to the window width */
+    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 12, 10);
 
     fdk_widget *bar = fdk_widget_add(root, FDK_W_CONTAINER);
     fdk_widget_set_layout(bar, FDK_DIR_H, FDK_ALIGN_START, 0, 8);
@@ -179,7 +175,7 @@ int main(int argc, char **argv)
         "Metric scaling (fonts, padding, spacing) is fdk_widget_set_scale; "
         "FDK_WIDGET_SCALE=1.5 sets it here at startup, and the "
         "'bigger metrics' checkbox toggles it at runtime.");
-    fdk_widget_set_size(tview, 410, 96);
+    fdk_widget_set_size(tview, 0, 96); /* width stretches (FILL) */
 
     g_cb = fdk_widget_add(root, FDK_W_CHECKBOX);
     fdk_widget_set_text(g_cb, "bigger metrics (1.5x)");

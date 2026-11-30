@@ -183,6 +183,13 @@ class Server:
         self.send(self.pointer, 3,
                   struct.pack("<IIII", serial, 1000, 272, 1 if down else 0))
 
+    def event_pointer_axis(self, dy):
+        # wl_pointer.axis (opcode 4), vertical axis 0; 10 units = 1
+        # wheel notch (the client is bound at seat v1: no frame event,
+        # each axis event is one gesture)
+        self.send(self.pointer, 4,
+                  struct.pack("<IIi", 1000, 0, dy * 10 << 8))
+
     # ---- request decoding ----------------------------------------------
 
     def decode(self, obj, opcode, payload):
@@ -433,17 +440,17 @@ class Server:
             self.run_scroll_script()
         elif self.scenario == "calc" and self.buf_frames == 1:
             self.event_pointer_enter(122, 30)  # the display
-        elif self.scenario == "calc" and 2 <= self.buf_frames <= 16:
+        elif self.scenario == "calc" and 2 <= self.buf_frames <= 15:
             self.run_calc_step(self.buf_frames)
-        elif self.scenario == "calc" and self.buf_frames >= 17:
+        elif self.scenario == "calc" and self.buf_frames >= 16:
             self.dump_buffer_ppm("/tmp/fdk-mock-calc.ppm")
             self.log("-> calc window dumped")
             self.event_toplevel_close(self.toplevel)
         elif self.scenario == "theme" and self.buf_frames == 1:
-            self.event_pointer_enter(151, 28)  # the Choose button
-        elif self.scenario == "theme" and 2 <= self.buf_frames <= 15:
+            self.event_pointer_enter(142, 29)  # the Choose button
+        elif self.scenario == "theme" and 2 <= self.buf_frames <= 19:
             self.run_theme_step(self.buf_frames)
-        elif self.scenario == "theme" and self.buf_frames >= 16:
+        elif self.scenario == "theme" and self.buf_frames >= 20:
             self.dump_buffer_ppm("/tmp/fdk-mock-theme.ppm")
             self.log("-> theme window dumped")
             self.event_toplevel_close(self.toplevel)
@@ -503,6 +510,10 @@ xkb_keymap {
         maximum = 255;
         <ESC> = 9;
         <AE01> = 10;
+        <AE02> = 11;
+        <AE03> = 12;
+        <AE11> = 20;
+        <AE12> = 21;
         <RTRN> = 36;
         <AD01> = 24;
         <AD02> = 25;
@@ -527,6 +538,10 @@ xkb_keymap {
         name[Group1]= "US/ASCII";
         key <ESC> { [ Escape ] };
         key <AE01> { [ 1, exclam ] };
+        key <AE02> { [ 2, at ] };
+        key <AE03> { [ 3, numbersign ] };
+        key <AE11> { [ minus, underscore ] };
+        key <AE12> { [ equal, plus ] };
         key <AD01> { [ q, Q ] };
         key <AD02> { [ w, W, U00E9, U00C9 ] };
         key <SPCE> { [ space ] };
@@ -575,42 +590,82 @@ xkb_keymap {
         # Escape is sent later, after the scrolled page was dumped
 
     def run_calc_step(self, frame):
-        """Three events per key (move, press, release): 1, 2, +, 3, =
-        -> "= 15" (keypad rects from FDK_WIDGET_DEBUG with the test
-        font; wl_pointer.button carries no coordinates, so the motion
-        before each press aims the click)."""
-        keys = {
-            2: (48, 182),   # 1
-            5: (116, 182),  # 2
-            8: (252, 230),  # +
-            11: (184, 182), # 3
-            14: (184, 230), # =
+        """Clicks for 1 and 2, then the real keyboard for 3 - 1 = (the
+        calculator must work from the keyboard too): the display shows
+        12, keys append 3 ('3'), '-' starts the pending operation, '1'
+        the operand, '=' computes -> "= 122". Keypad rects from
+        FDK_WIDGET_DEBUG with the test font; wl_pointer.button carries
+        no coordinates, so the motion before each press aims it. The
+        keymap and keyboard focus ride with the first key press — they
+        alone produce no app event, and without an event the client
+        never commits (the choreography would deadlock)."""
+        clicks = {
+            2: (48, 182),  # 1
+            5: (116, 182), # 2
         }
-        if frame in keys:
-            self.event_pointer_motion(*keys[frame])
-        elif frame in (3, 6, 9, 12, 15):
+        keys = {
+            8: 4,   # '3'  (wire  4 = xkb <AE03> 12)
+            10: 12, # '-'  (wire 12 = xkb <AE11> 20)
+            12: 2,  # '1'  (wire  2 = xkb <AE01> 10)
+            14: 13, # '='  (wire 13 = xkb <AE12> 21)
+        }
+        if frame in clicks:
+            self.event_pointer_motion(*clicks[frame])
+        elif frame in (3, 6):
             self.event_pointer_button(True)
-        elif frame in (4, 7, 10, 13, 16):
+        elif frame in (4, 7):
             self.event_pointer_button(False)
+        elif frame in keys:
+            if frame == 8:
+                # first key: keyboard setup rides along
+                import tempfile
+                kb = self.keyboard
+                data = self.KEYMAP.encode()
+                f = tempfile.TemporaryFile()
+                f.write(data)
+                f.flush()
+                self.send(kb, 0, struct.pack("<II", 1, len(data)),
+                          fd=f.fileno())
+                f.close()
+                self.send(kb, 1, struct.pack("<III", 100, self.surface, 0))
+            self.send(self.keyboard, 3,
+                      struct.pack("<IIII", 100, 1000, keys[frame], 1))
+        elif frame in (9, 11, 13, 15):
+            self.send(self.keyboard, 3,
+                      struct.pack("<IIII", 100, 1000,
+                                  keys[frame - 1], 0))
 
     def run_theme_step(self, frame):
-        """One event per commit: open the menu, pick a theme, select a
-        list row, drag the scrollbar, toggle the scale checkbox."""
+        """One event per commit: open the menu, pick a theme, verify the
+        list under the pointer, wheel-scroll two rows and click the same
+        point (it must select a different row — that proves the wheel
+        scrolled and never clicked), drag the scrollbar, toggle the
+        metric scale last (it reflows the whole window)."""
+        if frame == 10:
+            self.event_pointer_axis(-2)  # two notches down
+            return
+        if frame == 7:
+            # snapshot right after the popup closed: its pixels must
+            # already be gone (they once stayed on screen until an
+            # unrelated repaint); taken at the 1.0x layout, before the
+            # scale toggle reflows everything
+            self.dump_buffer_ppm("/tmp/fdk-mock-theme-popup.ppm")
         motions = {
-            2: None,
-            4: (184, 104),  # popup item "Ink (dark accent)"
-            7: (97, 149),   # list row "widget_bg"
-            10: (197, 166), # scrollbar at value 0.5
-            13: (27, 366),  # checkbox box
+            2: None,          # press "Choose..." (at the enter point)
+            4: (185, 107),    # popup item "Ink (dark accent)"
+            7: (97, 155),     # list row 1 "widget_bg" (scroll = 0)
+            11: (97, 155),    # same point, two rows scrolled
+            14: (197, 166),   # scrollbar at value 0.5
+            17: (27, 375),    # checkbox box
         }
         if frame in motions:
             if motions[frame]:
                 self.event_pointer_motion(*motions[frame])
             else:
-                self.event_pointer_button(True)  # press "Choose..."
-        elif frame in (3, 6, 9, 12, 15):
+                self.event_pointer_button(True)
+        elif frame in (3, 6, 9, 13, 16, 19):
             self.event_pointer_button(False)
-        elif frame in (5, 8, 11, 14):
+        elif frame in (5, 8, 12, 15, 18):
             self.event_pointer_button(True)
 
     def run_widgets_script_start(self):
@@ -673,7 +728,7 @@ xkb_keymap {
         elif frame == 15:
             self.event_pointer_button(False)
         elif frame == 16:
-            self.event_pointer_motion(62, 234)  # medium radio
+            self.event_pointer_motion(62, 214)  # medium radio
         elif frame == 17:
             self.event_pointer_button(True)
         elif frame == 18:
@@ -1008,7 +1063,8 @@ def main():
 
 
     if scenario == "calc":
-        expected = ["= 15"]
+        # clicks build "12", the keyboard appends 3, -, 1, = -> 123-1
+        expected = ["= 122"]
         missing = [l for l in expected if l not in client_out]
         with open("/tmp/fdk-mock-calc.ppm", "rb") as f:
             assert f.readline().strip() == b"P6"
@@ -1027,7 +1083,7 @@ def main():
         for m in missing:
             print("calc missing output:", m)
         print(f"calc: {band} display-band ink pixels, rc={rc}")
-        check("calculator: grid keypad clicks compute 12+3", ok)
+        check("calculator: keypad clicks + keyboard input compute 123-1", ok)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
               else "WAYLAND MOCK COMPOSITOR: FAILED")
         return 0 if ok else 1
@@ -1038,26 +1094,59 @@ def main():
             "select: widget_bg",
             "scroll: 0.50",
             "scale: 1.5",
+            # the wheel scrolled the list two rows: the same click point
+            # then selected a different row — wheel-as-clicks or a
+            # non-scrolling wheel both break this line
+            "select: widget_bg_active",
         ]
         missing = [l for l in expected if l not in client_out]
-        with open("/tmp/fdk-mock-theme.ppm", "rb") as f:
-            assert f.readline().strip() == b"P6"
-            line = f.readline()
-            while line.startswith(b"#"):
+
+        def read_ppm(path):
+            with open(path, "rb") as f:
+                assert f.readline().strip() == b"P6"
                 line = f.readline()
-            ww, hh = map(int, line.split())
-            assert f.readline().strip() == b"255"
-            data = f.read(ww * hh * 3)
+                while line.startswith(b"#"):
+                    line = f.readline()
+                ww, hh = map(int, line.split())
+                assert f.readline().strip() == b"255"
+                return ww, hh, f.read(ww * hh * 3)
+
+        # final frame (scale 1.5 reflowed everything: sample a point
+        # that is window background at both scales)
+        ww, hh, data = read_ppm("/tmp/fdk-mock-theme.ppm")
+
+        def px(x, y):
+            o = (y * ww + x) * 3
+            return (data[o], data[o + 1], data[o + 2])
+
         # the Ink theme switched the window background to #0d0d14
-        o = (250 * ww + 250) * 3
-        bg = (data[o], data[o + 1], data[o + 2])
-        ok = (not missing and rc == 0 and bg == (0x0D, 0x0D, 0x14))
+        bg = px(475, 555)
+        # the mid-run snapshot (1.0x layout, right after the popup
+        # closed): its old rectangle must already be repainted — a
+        # point over the list where the popup's item fill was, and one
+        # over the bare window where its first item row was (the popup
+        # once stayed on screen until an unrelated repaint)
+        pw, ph, pdata = read_ppm("/tmp/fdk-mock-theme-popup.ppm")
+
+        def ppx(x, y):
+            o = (y * pw + x) * 3
+            return (pdata[o], pdata[o + 1], pdata[o + 2])
+
+        # 200,60: inside the popup's old area but clear of the title's
+        # glyphs (they reach x~191)
+        popup_gone_list = ppx(150, 107) == (0x24, 0x24, 0x30)
+        popup_gone_bg = ppx(200, 60) == (0x0D, 0x0D, 0x14)
+        ok = (not missing and rc == 0 and bg == (0x0D, 0x0D, 0x14)
+              and popup_gone_list and popup_gone_bg)
         for m in missing:
             print("theme missing output:", m)
+        if not popup_gone_list or not popup_gone_bg:
+            print(f"theme popup not erased: list point {ppx(150, 107)}, "
+                  f"bg point {ppx(200, 60)}")
         print(f"theme: {len(expected) - len(missing)}/{len(expected)} "
               f"interactions, bg #{bg[0]:02x}{bg[1]:02x}{bg[2]:02x}, rc={rc}")
-        check("theme_preview: menu, list, scrollbar, scale, theme switch",
-              ok)
+        check("theme_preview: menu, list, scrollbar, wheel scroll, scale, "
+              "theme switch, popup erase", ok)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
               else "WAYLAND MOCK COMPOSITOR: FAILED")
         return 0 if ok else 1
@@ -1087,13 +1176,26 @@ def main():
             1 for o in range(0, len(data), 3)
             if (data[o], data[o + 1], data[o + 2]) == accent)
         # caret (1x25) + checkbox fill (11x11) + radio dot (r=4) > 100
-        ok = (not missing and rc == 0 and n_accent > 100)
+
+        def px(x, y):
+            o = (y * ww + x) * 3
+            return (data[o], data[o + 1], data[o + 2])
+
+        # the BackSpace shrank the entry ("type hereqw" -> "type hereq"):
+        # the pixels of its old, wider rect must be gone — shrinking
+        # text once left the erased tail as ghost pixels on screen
+        # (the entry now ends at x 127, the qw version reached 139)
+        ghost = px(131, 110) == (0x12, 0x12, 0x1A)  # window bg
+        ok = (not missing and rc == 0 and n_accent > 100 and ghost)
         for m in missing:
             print("widgets missing output:", m)
+        if not ghost:
+            print(f"widgets: entry ghost pixels at (131,110): "
+                  f"{px(131, 110)}")
         print(f"widgets: {len(expected) - len(missing)}/{len(expected)} "
               f"interactions, {n_accent} accent pixels, rc={rc}")
-        check("widget_gallery: layout, callbacks, editing, check state",
-              ok)
+        check("widget_gallery: layout, callbacks, editing, check state, "
+              "no entry ghost pixels", ok)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
               else "WAYLAND MOCK COMPOSITOR: FAILED")
         return 0 if ok else 1

@@ -1219,6 +1219,34 @@ static void font_os2(const uint8_t *data, size_t size, int *weight,
     *italic = (be_u16(os2 + 62) & 0x0001u) != 0; /* ITALIC bit */
 }
 
+/* parse one font file into an info record (shared by the enumerate
+ * walk and the default-font fast path) */
+static bool font_info_from_path(const char *path, fdk_font_info *info)
+{
+    memset(info, 0, sizeof(*info));
+    char family[96] = "", style[32] = "";
+    FILE *fp = fopen(path, "rb");
+    if (fp) {
+        /* the name table can live far into the file (DejaVu's is at
+         * ~680KB), so read the whole thing, not a prefix */
+        uint8_t *buf = malloc(32u * 1024u * 1024u);
+        if (buf) {
+            size_t n = fread(buf, 1, 32u * 1024u * 1024u, fp);
+            font_names(buf, n, family, sizeof(family), style,
+                       sizeof(style));
+            font_os2(buf, n, &info->weight, &info->italic_face);
+            free(buf);
+        }
+        fclose(fp);
+    }
+    snprintf(info->path, sizeof(info->path), "%s", path);
+    snprintf(info->family, sizeof(info->family), "%s",
+             family[0] ? family : "Unknown");
+    snprintf(info->style, sizeof(info->style), "%s",
+             style[0] ? style : "Regular");
+    return family[0] != '\0';
+}
+
 int fdk_font_enumerate(fdk_font_info *out, int max_out)
 {
     found_paths f;
@@ -1227,29 +1255,8 @@ int fdk_font_enumerate(fdk_font_info *out, int max_out)
     int fill = max_out < f.n ? max_out : f.n;
     for (int i = 0; i < fill; i++) {
         fdk_font_info *info = out ? &out[i] : NULL;
-        char family[96] = "", style[32] = "";
-        if (info) {
-            memset(info, 0, sizeof(*info));
-            FILE *fp = fopen(f.paths[i], "rb");
-            if (fp) {
-                /* the name table can live far into the file (DejaVu's is
-                 * at ~680KB), so read the whole thing, not a prefix */
-                uint8_t *buf = malloc(32u * 1024u * 1024u);
-                if (buf) {
-                    size_t n = fread(buf, 1, 32u * 1024u * 1024u, fp);
-                    font_names(buf, n, family, sizeof(family), style,
-                               sizeof(style));
-                    font_os2(buf, n, &info->weight, &info->italic_face);
-                    free(buf);
-                }
-                fclose(fp);
-            }
-            snprintf(info->path, sizeof(info->path), "%s", f.paths[i]);
-            snprintf(info->family, sizeof(info->family), "%s",
-                     family[0] ? family : "Unknown");
-            snprintf(info->style, sizeof(info->style), "%s",
-                     style[0] ? style : "Regular");
-        }
+        if (info)
+            font_info_from_path(f.paths[i], info);
     }
     for (int i = 0; i < f.n; i++)
         free(f.paths[i]);
@@ -1448,6 +1455,41 @@ fdk_font *fdk_font_load_default(int pixel_height)
         "Noto Serif Display", "Source Serif", "Times New Roman",
         NULL,
     };
+    /* Fast path: the top preference (DejaVu Sans) is on virtually
+     * every Linux and its files are named dejavu*. Parse only those
+     * files instead of every font on the system — a full enumeration
+     * opens and parses thousands of files, which once made every app
+     * take seconds to open. With FDK_FONT_PATH set the search order
+     * matters (tests craft directories whose fonts must win over the
+     * system's), so the override always takes the full, ordered scan.
+     * Missing or broken, the full scan below still decides. */
+    if (!getenv("FDK_FONT_PATH")) {
+        found_paths f;
+        discover(&f);
+        for (int i = 0; i < f.n; i++) {
+            const char *base = strrchr(f.paths[i], '/');
+            base = base ? base + 1 : f.paths[i];
+            if (!strcasestr(base, "dejavu"))
+                continue;
+            fdk_font_info info;
+            if (!font_info_from_path(f.paths[i], &info))
+                continue;
+            if (strcasecmp(info.family, preferred[0]) != 0
+                || !info_is_regular(&info))
+                continue;
+            fdk_font *fast = try_text_font(&info, pixel_height);
+            if (fast) {
+                for (int k = 0; k < f.n; k++)
+                    free(f.paths[k]);
+                free(f.paths);
+                return fast;
+            }
+        }
+        for (int i = 0; i < f.n; i++)
+            free(f.paths[i]);
+        free(f.paths);
+    }
+
     /* large systems carry thousands of faces; the Regular one is not
      * necessarily in the first 256 scan slots */
     enum { PICK_SCAN = 4096 };

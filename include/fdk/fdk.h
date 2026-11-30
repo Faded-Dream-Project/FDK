@@ -165,6 +165,7 @@ typedef enum {
     FDK_EVENT_POINTER_MOTION,
     FDK_EVENT_POINTER_BUTTON,
     FDK_EVENT_KEY,
+    FDK_EVENT_POINTER_WHEEL,
 } fdk_event_type;
 
 /* Normalized pointer buttons (X11 buttons and Wayland evdev codes map here). */
@@ -217,6 +218,7 @@ typedef struct {
         struct { uint32_t codepoint; /* Unicode, 0 when non-printable */
                  uint32_t sym;       /* fdk_key value, FDK_KEY_NONE when printable */
                  bool down; } key;
+        struct { int dx, dy; } wheel; /* notches; dy > 0 = wheel up */
     } as;
 } fdk_event;
 
@@ -449,6 +451,10 @@ void fdk_widget_set_scale(fdk_window *win, double scale);
 /* scrolling widgets (list, text view): vertical offset in pixels */
 void fdk_widget_set_scroll(fdk_widget *w, int px);
 int fdk_widget_scroll(fdk_widget *w);
+/* the largest useful scroll offset (content height - view height); pair
+ * a scrollbar with a scrolling widget by mapping its 0..1 value over
+ * fdk_widget_scroll_max() */
+int fdk_widget_scroll_max(fdk_widget *w);
 /* scrollbar: value 0..1 (top..bottom), drag with the pointer;
  * thumb = visible fraction (0.05..1.0, default 0.25) */
 void fdk_widget_set_value(fdk_widget *w, double value);
