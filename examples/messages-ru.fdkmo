@@ -1,0 +1,5 @@
+# FDK message catalog — Russian sample (examples/messages-ru.fdkmo)
+# key = singular form|few form|many form; {n} substitutes the count
+lang = ru
+hello = Привет
+apples = {n} яблоко|{n} яблока|{n} яблок

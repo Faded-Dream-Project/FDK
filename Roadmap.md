@@ -194,7 +194,13 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       paired brackets inside RTL runs. Normalization pending)
 - [ ] BiDi and complex text layout (built-in shaper: Arabic, Indic basics;
       HarfBuzz optional via dlopen, never required)
-- [ ] Message catalogs and plural rules (`.fdkmo` format)
+- [x] Message catalogs and plural rules (`.fdkmo` format: key = value
+      lines, `#` comments, an optional `lang = xx` picking the plural
+      rule family — 1-form CJK, 2-form default, 3-form Slavic, 6-form
+      Arabic — `|`-separated forms, `{n}` substitution;
+      `include/fdk/fdk_i18n.h`, `examples/i18n_sample.c` +
+      `examples/messages-ru.fdkmo`, unit-tested for all four rule
+      families including the Russian one/few/many edges 11, 101, 111)
 - [ ] IME on Wayland (text-input protocol) and X11
 - [ ] Accessibility bridge (AT-SPI via optional dlopen; self-sufficient
       fallback: keyboard navigation everywhere)

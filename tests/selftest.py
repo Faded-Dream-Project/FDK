@@ -920,6 +920,22 @@ def suite_x11_text(env, tmp):
                   f"only {ink} ink pixels"):
         return False
 
+    # i18n_sample (Phase 4): loads the shipped Russian catalog and
+    # prints every plural form the rule picks
+    i18n = os.path.join(BUILD, "examples", "i18n_sample")
+    proc = subprocess.run([i18n, "--backend", "x11", "--frames", "2"],
+                          capture_output=True, text=True, env=env,
+                          cwd=ROOT)
+    ok = (proc.returncode == 0
+          and "ru: \u041f\u0440\u0438\u0432\u0435\u0442" in proc.stdout
+          and "ru n=1: 1 \u044f\u0431\u043b\u043e\u043a\u043e" in proc.stdout
+          and "ru n=3: 3 \u044f\u0431\u043b\u043e\u043a\u0430" in proc.stdout
+          and "ru n=11: 11 \u044f\u0431\u043b\u043e\u043a" in proc.stdout
+          and "ru n=101: 101 \u044f\u0431\u043b\u043e\u043a\u043e" in proc.stdout)
+    if not report("i18n_sample (catalog + Russian plural forms)",
+                  ok, proc.stdout + proc.stderr):
+        return False
+
     # bidi_sample (Phase 4): the in-tree reorder prints the visual
     # line with the Hebrew in reversed byte order (logical
     # D7A9 D79C D795 D79D -> visual D79D D795 D79C D7A9) and renders
@@ -965,6 +981,29 @@ def suite_unicode():
                   rc.returncode == 0, rc.stdout + rc.stderr):
         return False
 
+    return True
+
+
+# ------------------------------------------------------------- i18n suite
+
+def suite_i18n():
+    """Phase 4 message catalogs: loader, plural rules, {n}."""
+    i18n_bin = os.path.join(BUILD, "i18n_test")
+    icc = subprocess.run(
+        ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+         os.path.join(ROOT, "tests", "i18n_test.c"),
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o", i18n_bin],
+        capture_output=True, text=True)
+    if icc.returncode != 0:
+        return report("i18n test (compile)", False, icc.stderr)
+    tmp = os.path.join(BUILD, "selftest-tmp", "i18n")
+    os.makedirs(tmp, exist_ok=True)
+    rc = subprocess.run([i18n_bin, tmp], capture_output=True, text=True)
+    if not report("message catalogs (load, plural rules, {n})",
+                  rc.returncode == 0, rc.stdout + rc.stderr):
+        return False
+    # the example loads the shipped catalog and prints every plural
+    # form (its rendering is ink-checked with any system font)
     return True
 
 
@@ -1073,6 +1112,7 @@ def main():
     ok &= suite_canvas()
     ok &= suite_x11()
     ok &= suite_unicode()
+    ok &= suite_i18n()
     tmp = os.path.join(ROOT, "build", "selftest-tmp")
     os.makedirs(tmp, exist_ok=True)
     ok &= suite_font_speed(tmp)
