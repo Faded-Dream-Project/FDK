@@ -875,8 +875,56 @@ def suite_x11_text(env, tmp):
     w, h, px = load_ppm(dump)
     ink = sum(1 for y in range(0, h, 2) for x in range(0, w, 2)
               if pix(px, w, x, y) != BG)
-    return report("text_hello system default", ink > 300,
-                  f"only {ink} ink pixels")
+    if not report("text_hello system default", ink > 300,
+                  f"only {ink} ink pixels"):
+        return False
+
+    # bidi_sample (Phase 4): the in-tree reorder prints the visual
+    # line with the Hebrew in reversed byte order (logical
+    # D7A9 D79C D795 D79D -> visual D79D D795 D79C D7A9) and renders
+    # it (any font carrying Hebrew glyphs; DejaVu Sans has them)
+    bidi = os.path.join(BUILD, "examples", "bidi_sample")
+    b_dump = os.path.join(tmp, "bidi.ppm")
+    proc = subprocess.run([bidi, "--backend", "x11", "--frames", "2",
+                           "--dump", b_dump],
+                          capture_output=True, text=True, env=env)
+    seq_ok = False
+    for line in proc.stdout.splitlines():
+        if line.startswith("visual:") and "abc" in line:
+            b = line.encode("utf-8", "surrogateescape")
+            seq_ok = (b.find(b"\xD7\x9D\xD7\x95\xD7\x9C\xD7\xA9")
+                      != -1)
+    try:
+        w, h, px = load_ppm(b_dump)
+        ink = sum(1 for y in range(0, h, 2) for x in range(0, w, 2)
+                  if pix(px, w, x, y) != BG)
+    except Exception:  # noqa: BLE001
+        ink = 0
+    return report(
+        f"bidi_sample renders + prints the reorder ({ink} ink px)",
+        proc.returncode == 0 and seq_ok and ink > 300,
+        proc.stdout + proc.stderr)
+
+
+# ------------------------------------------------------------ unicode
+
+def suite_unicode():
+    """Phase 4: the in-tree Unicode tables + the base-LTR reorder."""
+    # a pure unit test: known code points, known visual orders
+    ucd_bin = os.path.join(BUILD, "ucd_test")
+    ucc = subprocess.run(
+        ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+         os.path.join(ROOT, "tests", "ucd_test.c"),
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o", ucd_bin],
+        capture_output=True, text=True)
+    if ucc.returncode != 0:
+        return report("ucd test (compile)", False, ucc.stderr)
+    rc = subprocess.run([ucd_bin], capture_output=True, text=True)
+    if not report("unicode tables (case, bidi, width, graphemes)",
+                  rc.returncode == 0, rc.stdout + rc.stderr):
+        return False
+
+    return True
 
 
 # ------------------------------------------------------------ font speed
@@ -983,6 +1031,7 @@ def main():
     ok = True
     ok &= suite_canvas()
     ok &= suite_x11()
+    ok &= suite_unicode()
     tmp = os.path.join(ROOT, "build", "selftest-tmp")
     os.makedirs(tmp, exist_ok=True)
     ok &= suite_font_speed(tmp)
