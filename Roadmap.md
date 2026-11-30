@@ -177,11 +177,16 @@ keypad run → `= 15`, grid layout exactness), and theme_preview (menu
 popup open + theme switch with the new background pixels, list
 selection, scrollbar drag at 0.5, scale toggle to 1.5).
 
-## Phase 4 — i18n and accessibility
+## Phase 4 — i18n and accessibility (started: UCD + base reorder shipped)
 
 **Goal:** FDK apps are world-ready without ICU.
 
-- [ ] Full Unicode in-tree (embedded tables, normalization, case mapping)
+- [~] Full Unicode in-tree (first slice shipped: generated tables
+      `src/ucd_tables.h` — Unicode 15.0.0, `tests/gen_ucd.py` — with
+      simple case mapping, bidi classes R/AL, East Asian width; the
+      `fdk/fdk_unicode.h` API: utf8 decode, upper/lower, is_rtl,
+      grapheme walk, width, base-LTR reorder; `examples/bidi_sample`.
+      Normalization pending)
 - [ ] BiDi and complex text layout (built-in shaper: Arabic, Indic basics;
       HarfBuzz optional via dlopen, never required)
 - [ ] Message catalogs and plural rules (`.fdkmo` format)
