@@ -133,7 +133,7 @@ fdk_compose *fdk_compose_open(uint32_t (*resolve)(const char *name))
                 break;
             }
             *close = '\0';
-            const char *name = tok + 1;
+            char *name = tok + 1; /* strtok_r tokens stay mutable */
             while (*name == ' ')
                 name++;
             /* `<keysym modifier>`: keep the first word only */
