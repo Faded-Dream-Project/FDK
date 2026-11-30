@@ -213,8 +213,21 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       of the nine scripts) before its consonant cluster (conjunct
       chains through viramas; spacing matras end the cluster), wired
       into the widget display pipeline after the Arabic shaper)
-- [ ] BiDi and complex text layout (built-in shaper: Arabic, Indic basics;
-      HarfBuzz optional via dlopen, never required)
+- [x] BiDi and complex text layout (built-in shaper: Arabic done with
+      tables derived from the presentation forms' own decompositions,
+      Indic basics — the pre-base matras of the nine scripts reorder
+      before their consonant clusters; HarfBuzz optional via dlopen,
+      never required: `fdk_font_shape` + `fdk_canvas_draw_shaped` —
+      when libharfbuzz.so is present it shapes everything the font
+      covers (script itemization, contextual forms, mark attachment,
+      ligatures, GPOS), pinning LTR for the visual-ordered input
+      draw_text receives by contract; without it, one glyph per code
+      point through the cmap with kern format-0. Cross-validated in
+      the suite: harfbuzz on the logical string agrees with harfbuzz
+      on our own shaped+reordered presentation forms; the fallback
+      path runs in a child with FDK_DISABLE_HARFBUZZ=1; pure-ASCII
+      keeps the byte-wise fast path). draw_text and the widget
+      display pipeline use it end to end)
 - [x] Message catalogs and plural rules (`.fdkmo` format: key = value
       lines, `#` comments, an optional `lang = xx` picking the plural
       rule family — 1-form CJK, 2-form default, 3-form Slavic, 6-form

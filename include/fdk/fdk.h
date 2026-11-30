@@ -326,6 +326,37 @@ int fdk_font_line_height(const fdk_font *font);
 int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
                          const char *utf8, int len, fdk_color color);
 
+/* One shaped glyph: the glyph id, its placement (26.6-ish pixel
+ * positions scaled to the font size) and the byte index it came
+ * from. */
+typedef struct {
+    uint32_t gid;
+    int x_advance, x_offset, y_offset;
+    uint32_t cluster;
+} fdk_shaped_glyph;
+
+/* Shape UTF-8 into glyphs. With libharfbuzz (dlopen'd when present,
+ * never linked or required) this is full OpenType shaping — script
+ * itemization, contextual forms, mark attachment, ligatures, GPOS
+ * positioning — for every script the font covers. Without it the
+ * built-in fallback returns one glyph per code point through the
+ * font cmap, kern format-0 pairs applied, no substitutions.
+ * Returns the glyph count, or 0 on error / max too small.
+ * FDK_SHAPE_VISUAL: the input is already in visual order (an RTL
+ * line FDK reordered before): the direction is pinned LTR so
+ * libharfbuzz will not reverse it again. */
+#define FDK_SHAPE_VISUAL 1
+size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
+                      fdk_shaped_glyph *out, size_t max, int flags);
+
+/* Draw a shaped run (the baseline at x, y). Returns the new pen. */
+int fdk_canvas_draw_shaped(fdk_canvas *cv, const fdk_font *font, int x,
+                           int y, const fdk_shaped_glyph *glyphs,
+                           size_t n, fdk_color color);
+
+/* True when libharfbuzz was found and shapes fdk_font_shape calls. */
+bool fdk_harfbuzz_available(void);
+
 /* Advance width of UTF-8 text in pixels (no drawing). */
 int fdk_text_width(const fdk_font *font, const char *utf8, int len);
 
