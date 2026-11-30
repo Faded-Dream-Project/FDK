@@ -74,10 +74,11 @@ int main(int argc, char **argv)
         fdk_shutdown();
         return 1;
     }
-    printf("font: %s at %dpx, ascent %d descent %d line %d\n",
-           args.font ? args.font : "(system default)", args.font_size,
-           fdk_font_ascent(font), fdk_font_descent(font),
-           fdk_font_line_height(font));
+    fdk_font_info info;
+    fdk_font_get_info(font, &info);
+    printf("font: %s %s at %dpx, ascent %d descent %d line %d\n%s\n",
+           info.family, info.style, args.font_size, fdk_font_ascent(font),
+           fdk_font_descent(font), fdk_font_line_height(font), info.path);
 
     /* the marker block is pixel-exact at size 100 (units_per_em 100) */
     fdk_font *big = args.font ? fdk_font_load(args.font, 0, 100) : NULL;

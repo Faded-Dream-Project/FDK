@@ -271,9 +271,17 @@ int fdk_font_enumerate(fdk_font_info *out, int max_out);
  * and sets fdk_last_error() on failure. */
 fdk_font *fdk_font_load(const char *path, int face_index, int pixel_height);
 
-/* The best sans-serif font found on the system (DejaVu Sans, Liberation
- * Sans, Noto Sans, FreeSans, ... any). */
+/* The best text font found on the system: well-known families first
+ * (DejaVu Sans, Liberation Sans, Noto Sans, ...), then any family that
+ * names itself Sans/Serif/Mono. Candidates must actually render basic
+ * latin text — symbols, emoji and pictorial fonts are never picked, and
+ * if no text font exists the call fails with a clear error instead of
+ * silently rendering garbage. */
 fdk_font *fdk_font_load_default(int pixel_height);
+
+/* Identify a loaded font (family, style, file) — what the default picker
+ * chose, for diagnostics and font browsers. */
+void fdk_font_get_info(const fdk_font *font, fdk_font_info *out);
 
 void fdk_font_destroy(fdk_font *font);
 
