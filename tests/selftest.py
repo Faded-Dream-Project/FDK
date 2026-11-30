@@ -262,7 +262,10 @@ def suite_x11():
         # --- widget_gallery: retained tree, layout, damage redraw
         gallery = os.path.join(BUILD, "examples", "widget_gallery")
         dump = os.path.join(tmp, "gallery.ppm")
-        genpath = os.path.join(tmp, "fdktest.ttf")  # from the text suite
+        genpath = os.path.join(tmp, "galleryfont.ttf")
+        genfont = os.path.join(ROOT, "tests", "gen_test_font.py")
+        subprocess.run([sys.executable, genfont, genpath, "FDK Test",
+                       "Regular"], check=True, capture_output=True)
         rc = subprocess.run([gallery, "--backend", "x11", "--font", genpath,
                              "--frames", "2", "--dump", dump],
                             env=env).returncode
