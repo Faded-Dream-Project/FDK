@@ -133,6 +133,46 @@ int main(void)
     check("reorder: neutral space joins RTL words",
           n == strlen(phrase) && strcmp(out, want_phrase) == 0);
 
+    /* Arabic contextual shaping: presentation forms chosen by the
+     * joinable neighbours (0628 has all four forms, 0627/0631 only
+     * isolated+final; the mandatory lam-alef ligature; tatweel and
+     * transparent marks) */
+    /* "بت" -> FE91 FE96 */
+    n = fdk_shape_arabic("\xD8\xA8\xD8\xAA", out, sizeof(out));
+    check("shape: beh-initial + teh-final",
+          n == 6 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x91 && (uint8_t)out[3] == 0xEF && (uint8_t)out[4] == 0xBA && (uint8_t)out[5] == 0x96);
+    /* "بتب" -> FE91 FE98 FE90 */
+    n = fdk_shape_arabic("\xD8\xA8\xD8\xAA\xD8\xA8", out, sizeof(out));
+    check("shape: initial + medial + final",
+          n == 9 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x91 && (uint8_t)out[3] == 0xEF && (uint8_t)out[4] == 0xBA && (uint8_t)out[5] == 0x98 && (uint8_t)out[6] == 0xEF && (uint8_t)out[7] == 0xBA && (uint8_t)out[8] == 0x90);
+    /* "بر" -> FE91 FEAE */
+    n = fdk_shape_arabic("\xD8\xA8\xD8\xB1", out, sizeof(out));
+    check("shape: reh takes final after beh",
+          n == 6 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x91 && (uint8_t)out[3] == 0xEF && (uint8_t)out[4] == 0xBA && (uint8_t)out[5] == 0xAE);
+    /* "رب" -> FEAD FE8F */
+    n = fdk_shape_arabic("\xD8\xB1\xD8\xA8", out, sizeof(out));
+    check("shape: isolated reh + isolated beh",
+          n == 6 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0xAD && (uint8_t)out[3] == 0xEF && (uint8_t)out[4] == 0xBA && (uint8_t)out[5] == 0x8F);
+    /* "لا" -> FEFB */
+    n = fdk_shape_arabic("\xD9\x84\xD8\xA7", out, sizeof(out));
+    check("shape: lam-alef ligature isolated",
+          n == 3 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xBB && (uint8_t)out[2] == 0xBB);
+    /* "بلا" -> FE91 FEFC */
+    n = fdk_shape_arabic("\xD8\xA8\xD9\x84\xD8\xA7", out, sizeof(out));
+    check("shape: lam-alef ligature final",
+          n == 6 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x91 && (uint8_t)out[3] == 0xEF && (uint8_t)out[4] == 0xBB && (uint8_t)out[5] == 0xBC);
+    /* "بـت" -> FE91 0640 FE96 */
+    n = fdk_shape_arabic("\xD8\xA8\xD9\x80\xD8\xAA", out, sizeof(out));
+    check("shape: tatweel joins both sides",
+          n == 8 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x91 && (uint8_t)out[3] == 0xD9 && (uint8_t)out[4] == 0x80 && (uint8_t)out[5] == 0xEF && (uint8_t)out[6] == 0xBA && (uint8_t)out[7] == 0x96);
+    /* "بَت" -> FE91 064E FE96 */
+    n = fdk_shape_arabic("\xD8\xA8\xD9\x8E\xD8\xAA", out, sizeof(out));
+    check("shape: marks are transparent",
+          n == 8 && (uint8_t)out[0] == 0xEF && (uint8_t)out[1] == 0xBA && (uint8_t)out[2] == 0x91 && (uint8_t)out[3] == 0xD9 && (uint8_t)out[4] == 0x8E && (uint8_t)out[5] == 0xEF && (uint8_t)out[6] == 0xBA && (uint8_t)out[7] == 0x96);
+    /* Latin passes through untouched */
+    n = fdk_shape_arabic("a b", out, sizeof(out));
+    check("shape: Latin passes through", n == 3 && strcmp(out, "a b") == 0);
+
     if (fails) {
         printf("ucd_test: %d FAILURES\n", fails);
         return 1;

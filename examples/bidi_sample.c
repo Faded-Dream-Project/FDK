@@ -32,6 +32,12 @@ static const char *MIXED =
 static const char *CLUSTER =
     "a\xCC\x81" " + " "\xD7\xA9\xD6\xB9" " + " "e\xCC\x82";
 
+/* Arabic needs contextual forms on top of the reorder: the shaper
+ * picks each letter's isolated/initial/medial/final presentation
+ * form (lam-alef takes its mandatory ligature) */
+static const char *ARABIC = "abc " "\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7"
+                            " " "\xD8\xB9\xD8\xA7\xD9\x84\xD9\x85";
+
 static void draw(fdk_canvas *cv, fdk_font *font)
 {
     fdk_canvas_clear(cv, BG);
@@ -58,6 +64,17 @@ static void draw(fdk_canvas *cv, fdk_font *font)
     fdk_canvas_draw_text(cv, font, 24, y, "graphemes:", -1, DIM);
     y += lh;
     fdk_canvas_draw_text(cv, font, 24, y, CLUSTER, -1, FG);
+    y += lh + 6;
+
+    /* Arabic: contextual forms first, then the RTL reorder */
+    fdk_canvas_draw_text(cv, font, 24, y, "arabic (shaped + RTL):", -1,
+                         DIM);
+    y += lh;
+    char arabic[128], visual2[128];
+    size_t sn = fdk_shape_arabic(ARABIC, arabic, sizeof arabic);
+    size_t rn = sn ? fdk_bidi_reorder(arabic, visual2, sizeof visual2)
+                   : 0;
+    fdk_canvas_draw_text(cv, font, 24, y, rn ? visual2 : ARABIC, -1, FG);
     y += lh + 6;
 
     /* case map a mixed-script sample: é α а z */
@@ -126,6 +143,12 @@ int main(int argc, char **argv)
     fdk_bidi_reorder(MIXED, visual, sizeof(visual));
     printf("unicode: %s\nlogical: %s\nvisual:  %s\n", "15.0.0", MIXED,
            visual);
+    char arabic[128], visual2[128];
+    size_t sn = fdk_shape_arabic(ARABIC, arabic, sizeof arabic);
+    size_t rn = sn ? fdk_bidi_reorder(arabic, visual2, sizeof visual2)
+                   : 0;
+    printf("shaped:   %s\n", sn ? arabic : "(overflow)");
+    printf("arabic:   %s\n", rn ? visual2 : "(overflow)");
     fflush(stdout);
 
     fdk_window_desc desc = {

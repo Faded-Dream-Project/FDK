@@ -101,6 +101,75 @@ def main():
     emit_ranges("wide", "East Asian Wide and Fullwidth (width 2)",
                 fold(wide))
 
+    # Arabic contextual shaping: presentation forms B (FE70-FEFF)
+    # carry the joining data — their compatibility decompositions map
+    # each form back to its base letter(s) with the <isolated>,
+    # <initial>, <medial>, <final> tag. The join flags derive from
+    # which forms exist: initial|medial -> joins toward the following
+    # letter, final|medial -> toward the preceding one.
+    forms = {}
+    for cp in range(0xFE70, 0xFF00):
+        d = unicodedata.decomposition(chr(cp))
+        if not d:
+            continue
+        parts = d.split()
+        if parts[0].startswith("<"):
+            tag, seq = parts[0][1:-1], parts[1:]
+        else:
+            tag, seq = None, parts
+        base = tuple(int(x, 16) for x in seq)
+        forms.setdefault(base, {})[tag or "isolated"] = cp
+    letters, ligatures = [], []
+    for base, fs in sorted(forms.items()):
+        if len(base) == 1:
+            ini, med, fin, iso = (fs.get("initial", 0), fs.get("medial", 0),
+                                 fs.get("final", 0), fs.get("isolated", 0))
+            join = ((1 if (fin or med) else 0)   # toward preceding
+                    | (2 if (ini or med) else 0))  # toward following
+            letters.append((base[0], join, iso, fin, ini, med))
+        elif len(base) == 2 and base[0] == 0x0644 and fs.get("isolated") \
+                and fs.get("final"):
+            # mandatory ligatures: lam + the alef variants only (the
+            # other two-codepoint bases are spaced tanween marks)
+            ligatures.append((base[0], base[1],
+                              fs["isolated"], fs["final"]))
+
+    lines.append(f"/* Arabic shaping: {len(letters)} letters with their")
+    lines.append(" * presentation forms (join bit 1 = toward the")
+    lines.append(" * preceding letter, 2 = toward the following one) */")
+    lines.append("static const struct { uint32_t base, join, iso, fin, "
+                 "ini, med; } arabic_forms[] = {")
+    row = []
+    for base, join, iso, fin, ini, med in letters:
+        row.append(f"{{0x{base:04X}, 0x{join:X}, 0x{iso:04X}, "
+                   f"0x{fin:04X}, 0x{ini:04X}, 0x{med:04X}}}")
+        if len(row) == 4:
+            lines.append("    " + ", ".join(row) + ",")
+            row = []
+    if row:
+        lines.append("    " + ", ".join(row) + ",")
+    lines.append("};")
+    lines.append("#define FDK_UCD_ARABIC_FORMS_N "
+                 "(int)(sizeof(arabic_forms) / sizeof((arabic_forms)[0]))")
+    lines.append("")
+    lines.append(f"/* mandatory lam-alef ligatures ({len(ligatures)} "
+                 "variants): isolated and final forms */")
+    lines.append("static const struct { uint32_t first, second, iso, fin; } "
+                 "arabic_ligatures[] = {")
+    row = []
+    for a, b, iso, fin in ligatures:
+        row.append(f"{{0x{a:04X}, 0x{b:04X}, 0x{iso:04X}, 0x{fin:04X}}}")
+        if len(row) == 4:
+            lines.append("    " + ", ".join(row) + ",")
+            row = []
+    if row:
+        lines.append("    " + ", ".join(row) + ",")
+    lines.append("};")
+    lines.append("#define FDK_UCD_ARABIC_LIGATURES_N "
+                 "(int)(sizeof(arabic_ligatures) / "
+                 "sizeof((arabic_ligatures)[0]))")
+    lines.append("")
+
     lines.append("#endif")
     with open(HDR, "w") as f:
         f.write("\n".join(lines) + "\n")

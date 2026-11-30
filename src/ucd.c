@@ -191,6 +191,170 @@ static bool is_ltr_strong(uint32_t cp)
            || (cp >= 0x0900 && cp <= 0x0DFF); /* Indic + SE Asian */
 }
 
+/* Arabic shaping (Phase 4): contextual presentation forms. The join
+ * flags come from the generated forms table; marks are transparent
+ * for joining, the tatweel joins both sides without a form of its
+ * own, and lam + an alef variant takes its mandatory ligature. */
+
+/* the generated Arabic tables are anonymous structs of this shape */
+typedef struct {
+    uint32_t base, join, iso, fin, ini, med;
+} ucd_arabic_form;
+
+static const ucd_arabic_form *arabic_lookup(uint32_t cp)
+{
+    const ucd_arabic_form *tab = (const ucd_arabic_form *)arabic_forms;
+    int lo = 0, hi = FDK_UCD_ARABIC_FORMS_N - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (tab[mid].base == cp)
+            return &tab[mid];
+        if (tab[mid].base < cp)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return NULL;
+}
+
+/* transparent for joining: the Arabic combining marks */
+static bool arabic_transparent(uint32_t cp)
+{
+    return (cp >= 0x0610 && cp <= 0x061A) || (cp >= 0x064B && cp <= 0x065F)
+           || cp == 0x0670 || (cp >= 0x06D6 && cp <= 0x06DC)
+           || (cp >= 0x06DF && cp <= 0x06E4) || (cp >= 0x06E7 && cp <= 0x06E8)
+           || (cp >= 0x06EA && cp <= 0x06ED);
+}
+
+/* join flags of a code point: 1 = toward the preceding letter,
+ * 2 = toward the following one; the tatweel joins both sides */
+static int arabic_join(uint32_t cp)
+{
+    if (cp == 0x0640) /* tatweel: join-causing, no form */
+        return 3;
+    const ucd_arabic_form *f = arabic_lookup(cp);
+    return f ? (int)f->join : 0;
+}
+
+size_t fdk_shape_arabic(const char *utf8, char *out, size_t cap)
+{
+    if (!utf8 || !out || cap == 0)
+        return 0;
+    size_t len = strlen(utf8);
+    if (len + 1 > cap)
+        return 0;
+    /* code points + consumed flags: the alef of a lam-alef ligature
+     * is consumed by the lam */
+    uint32_t *cps = malloc((len + 1) * sizeof(uint32_t));
+    uint8_t *skip = calloc(len + 2, 1);
+    uint32_t *shaped = malloc((len + 1) * sizeof(uint32_t));
+    if (!cps || !skip || !shaped) {
+        free(cps);
+        free(skip);
+        free(shaped);
+        return 0;
+    }
+    int n = 0;
+    for (size_t i = 0; i < len;)
+        cps[n++] = fdk_utf8_next(utf8, &i);
+    for (int i = 0; i < n; i++)
+        shaped[i] = cps[i];
+
+    /* joinable neighbours, looking through transparent marks */
+    int prev_join_left(int idx, int before) {
+        for (int j = idx - 1; j >= before; j--) {
+            if (arabic_transparent(cps[j]))
+                continue;
+            return (arabic_join(cps[j]) & 2) != 0;
+        }
+        return 0;
+    }
+    int next_join_right(int idx) {
+        for (int j = idx + 1; j < n; j++) {
+            if (arabic_transparent(cps[j]))
+                continue;
+            return (arabic_join(cps[j]) & 1) != 0;
+        }
+        return 0;
+    }
+
+    for (int i = 0; i < n; i++) {
+        if (cps[i] < 0x0600 || cps[i] > 0x06FF || skip[i])
+            continue;
+        int joins_prev = ((arabic_join(cps[i]) & 1) != 0)
+                          && prev_join_left(i, 0);
+        int joins_next = ((arabic_join(cps[i]) & 2) != 0)
+                          && next_join_right(i);
+        if (cps[i] == 0x0640)
+            continue; /* tatweel: joins, never substitutes */
+        /* lam + alef variant -> mandatory ligature */
+        bool ligated = false;
+        if (cps[i] == 0x0644 && joins_next) {
+            int j = i + 1;
+            while (j < n && arabic_transparent(cps[j]))
+                j++;
+            if (j < n) {
+                for (int k = 0; k < FDK_UCD_ARABIC_LIGATURES_N; k++) {
+                    if (arabic_ligatures[k].first == 0x0644
+                        && arabic_ligatures[k].second == cps[j]) {
+                        shaped[i] = joins_prev ? arabic_ligatures[k].fin
+                                               : arabic_ligatures[k].iso;
+                        skip[j] = 1;
+                        shaped[j] = 0;
+                        ligated = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (ligated)
+            continue; /* the ligature is the form */
+        const ucd_arabic_form *f = arabic_lookup(cps[i]);
+        if (!f)
+            continue;
+        if (joins_prev && joins_next)
+            shaped[i] = f->med ? f->med : f->fin;
+        else if (joins_next)
+            shaped[i] = f->ini;
+        else if (joins_prev)
+            shaped[i] = f->fin;
+        else
+            shaped[i] = f->iso;
+    }
+
+    size_t o = 0;
+    for (int i = 0; i < n; i++) {
+        if (skip[i])
+            continue;
+        uint32_t cp = shaped[i];
+        if (cp < 0x80 && o + 1 < cap) {
+            out[o++] = (char)cp;
+        } else if (cp < 0x800 && o + 2 < cap) {
+            out[o++] = (char)(0xC0 | (cp >> 6));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000 && o + 3 < cap) {
+            out[o++] = (char)(0xE0 | (cp >> 12));
+            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else if (o + 4 < cap) {
+            out[o++] = (char)(0xF0 | (cp >> 18));
+            out[o++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            free(cps);
+            free(skip);
+            free(shaped);
+            return 0; /* cap too small */
+        }
+    }
+    out[o] = '\0';
+    free(cps);
+    free(skip);
+    free(shaped);
+    return o;
+}
+
 size_t fdk_bidi_reorder(const char *utf8, char *out, size_t cap)
 {
     if (!utf8 || !out || cap == 0)

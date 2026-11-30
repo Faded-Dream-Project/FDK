@@ -191,7 +191,13 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       pure-ASCII fast path; the entry keeps logical order for editing),
       reorder joins interior neutrals (N1-style: spaces and
       punctuation between RTL clusters belong to the run) and mirrors
-      paired brackets inside RTL runs. Normalization pending)
+      paired brackets inside RTL runs; third slice: Arabic contextual
+      shaping — `fdk_shape_arabic` picks each letter's presentation
+      form from its joinable neighbours (marks transparent, tatweel
+      join-causing, mandatory lam-alef ligatures) with all tables
+      derived from the presentation forms' own decompositions, and
+      it runs before the reorder in the widget display pipeline.
+      Normalization pending)
 - [ ] BiDi and complex text layout (built-in shaper: Arabic, Indic basics;
       HarfBuzz optional via dlopen, never required)
 - [x] Message catalogs and plural rules (`.fdkmo` format: key = value

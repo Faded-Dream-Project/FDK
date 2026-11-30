@@ -48,6 +48,15 @@ uint32_t fdk_utf8_grapheme_next(const char *s, size_t *i);
 /* Terminal-style width: 2 for East Asian Wide and Fullwidth, else 1. */
 int fdk_utf8_width(uint32_t cp);
 
+/* Arabic contextual shaping: substitute each Arabic letter with its
+ * presentation form (isolated, initial, medial or final) chosen by its
+ * joinable neighbours — marks are transparent, the tatweel joins both
+ * sides, and lam+alef takes its mandatory ligature. Non-Arabic text
+ * passes through unchanged. out receives NUL-terminated UTF-8 (cap
+ * bytes incl. the NUL); returns the byte length written, or 0 when
+ * out is too small. */
+size_t fdk_shape_arabic(const char *utf8, char *out, size_t cap);
+
 /* Reorder a base-LTR line into visual order: maximal RTL runs (bidi
  * R/AL code points) are reversed in place. Grapheme clusters stay
  * intact. out receives NUL-terminated UTF-8 (cap bytes incl. the NUL);
