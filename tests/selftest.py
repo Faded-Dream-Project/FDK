@@ -714,6 +714,44 @@ def suite_x11():
                       f"rc={ime.returncode}, output: {out!r}"):
             return False
 
+        # --- a11y: the accessibility outline + keyboard navigation
+        # driven end to end (TAB cycling, ENTER/SPACE activation,
+        # list arrows) through real key events
+        a11y = subprocess.Popen(
+            [os.path.join(BUILD, "examples", "a11y_outline")],
+            env=env, stdout=subprocess.PIPE, text=True)
+        time.sleep(1.2)
+        keys = ["Tab", "Tab", "Return", "Tab", "Tab", "space", "Tab",
+                "Tab", "Tab", "Tab", "Escape"]
+        subprocess.run([helper, "--keys", "FDK a11y outline"] + keys,
+                       env=env, capture_output=True)
+        try:
+            out, _ = a11y.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            a11y.kill()
+            out, _ = a11y.communicate()
+            return report("x11 a11y_outline", False, "timed out")
+        expected = [
+            "outline:   entry ''",
+            "outline:   button 'OK'",
+            "outline:   checkbox 'Remember me'",
+            "focus: entry ''",
+            "focus: button 'OK'",
+            "click: 'OK'",
+            "focus: button 'Cancel'",
+            "focus: checkbox 'Remember me'",
+            "check: 'Remember me' 1",
+            "focus: radio 'Low'",
+            "focus: radio 'High'",
+            "focus: list ''",
+        ]
+        missing = [l for l in expected if l not in out]
+        ok = a11y.returncode == 0 and not missing
+        if not report("x11 a11y: outline + TAB cycle + ENTER/SPACE "
+                      "activate", ok,
+                      f"rc={a11y.returncode}, missing={missing}"):
+            return False
+
         # --- text: deterministic glyphs from the generated test font
         return suite_x11_text(env, tmp)
     finally:

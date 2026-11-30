@@ -10,6 +10,7 @@
  * dispatched to the tree by fdk_widget_dispatch: hit-testing for
  * pointer events, focus for keys.
  */
+#include <limits.h>
 #include "fdk_internal.h"
 
 #include "fdk/fdk_unicode.h"
@@ -1304,6 +1305,96 @@ static int list_row_at(fdk_widget *w, int y)
     return (row >= 0 && row < w->n_items) ? row : -1;
 }
 
+/* ------------------------------------------------------- accessibility --- */
+
+/* TAB order: the interactive widgets in layout (tree) order */
+static void collect_focusable(fdk_widget *w, fdk_widget **arr, int *n,
+                              int cap)
+{
+    if (!w || !w->visible || *n >= cap)
+        return;
+    if (w->type == FDK_W_BUTTON || w->type == FDK_W_ENTRY
+        || w->type == FDK_W_CHECKBOX || w->type == FDK_W_RADIO
+        || w->type == FDK_W_LIST)
+        arr[(*n)++] = w;
+    for (int i = 0; i < w->n_children; i++)
+        collect_focusable(w->children[i], arr, n, cap);
+}
+
+static fdk_widget *focus_next(widget_win *ws, fdk_widget *current)
+{
+    fdk_widget *arr[256];
+    int n = 0;
+    collect_focusable(ws->root, arr, &n, 256);
+    if (n == 0)
+        return NULL;
+    if (!current)
+        return arr[0];
+    for (int i = 0; i < n; i++)
+        if (arr[i] == current)
+            return arr[(i + 1) % n]; /* wraps to the first */
+    return arr[0];
+}
+
+/* the accessibility tree walk: depth-first, layout order */
+static bool a11y_walk(fdk_widget *w, int depth, int *index, int want,
+                     fdk_a11y_node *out)
+{
+    if (!w || !w->visible)
+        return false;
+    if (*index == want && out) {
+        memset(out, 0, sizeof *out);
+        out->depth = depth;
+        out->type = w->type;
+        out->visible = w->visible;
+        out->enabled = w->enabled;
+        out->checked = w->checked;
+        out->selected = (w->type == FDK_W_LIST && w->selected >= 0);
+        out->focused = (wstate(w->win)->focus == w);
+        out->x = w->x;
+        out->y = w->y;
+        out->w = w->w;
+        out->h = w->h;
+        out->n_children = w->n_children;
+        if (w->type == FDK_W_LIST && w->selected >= 0
+            && w->items && w->n_items > w->selected)
+            snprintf(out->name, sizeof out->name, "%s",
+                     w->items[w->selected]);
+        else
+            snprintf(out->name, sizeof out->name, "%s", w->text);
+    }
+    (*index)++;
+    if (*index > want)
+        return true; /* the whole subtree below is done */
+    for (int i = 0; i < w->n_children; i++)
+        if (a11y_walk(w->children[i], depth + 1, index, want, out))
+            return true;
+    return false;
+}
+
+int fdk_a11y_count(fdk_window *win)
+{
+    if (!win)
+        return 0;
+    widget_win *ws = wstate(win);
+    if (!ws || !ws->root)
+        return 0;
+    int index = 0;
+    a11y_walk(ws->root, 0, &index, INT_MAX, NULL);
+    return index;
+}
+
+bool fdk_a11y_get(fdk_window *win, int index, fdk_a11y_node *out)
+{
+    if (!win || !out || index < 0)
+        return false;
+    widget_win *ws = wstate(win);
+    if (!ws || !ws->root)
+        return false;
+    int i = 0;
+    return a11y_walk(ws->root, 0, &i, index, out);
+}
+
 /* insert a NUL-terminated UTF-8 string at the entry caret (the IME
  * commit path; the keyboard path inserts single code points above) */
 static void entry_insert_utf8(fdk_widget *e, const char *utf8)
@@ -1491,13 +1582,42 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         return false; /* apps observe FDK_EVENT_IME too */
     }
     case FDK_EVENT_KEY: {
-        if (!ev->as.key.down || !ws->focus)
+        if (!ev->as.key.down)
+            return false;
+        fdk_key sym = ev->as.key.sym;
+        /* keyboard navigation everywhere (the accessibility
+         * fallback): TAB cycles focus through the interactive
+         * widgets; arrows walk lists; ENTER/SPACE work the focused
+         * button, checkbox and radio like a click */
+        if (sym == FDK_KEY_TAB) {
+            fdk_widget *next = focus_next(ws, ws->focus);
+            if (next)
+                fdk_widget_focus(next);
+            return true;
+        }
+        if (!ws->focus)
             return false;
         fdk_widget *e = ws->focus;
+        /* space arrives as the printable codepoint 0x20, not as
+         * FDK_KEY_SPACE (the printable keys deliver codepoints) */
+        bool space = sym == FDK_KEY_SPACE
+                     || (sym == FDK_KEY_NONE
+                         && ev->as.key.codepoint == 0x20);
+        if (e->type == FDK_W_BUTTON
+            && (sym == FDK_KEY_ENTER || space)
+            && e->enabled && e->handlers.on_click) {
+            e->handlers.on_click(e, e->user);
+            return true;
+        }
+        if ((e->type == FDK_W_CHECKBOX || e->type == FDK_W_RADIO)
+            && space && e->enabled) {
+            fdk_widget_set_checked(
+                e, e->type == FDK_W_RADIO ? true : !e->checked);
+            return true;
+        }
         if (e->type != FDK_W_ENTRY)
             return false;
         uint32_t cp = ev->as.key.codepoint;
-        fdk_key sym = ev->as.key.sym;
         int len = (int)strlen(e->text);
         if (sym == FDK_KEY_BACKSPACE) {
             if (e->caret > 0) {

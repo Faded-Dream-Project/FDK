@@ -177,7 +177,8 @@ keypad run → `= 15`, grid layout exactness), and theme_preview (menu
 popup open + theme switch with the new background pixels, list
 selection, scrollbar drag at 0.5, scale toggle to 1.5).
 
-## Phase 4 — i18n and accessibility (started: UCD + base reorder shipped)
+## Phase 4 — i18n and accessibility (shipped: full Unicode, shaping,
+## bidi, catalogs, IME both backends, a11y fallback + tree surface)
 
 **Goal:** FDK apps are world-ready without ICU.
 
@@ -252,9 +253,22 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       a mock-compositor `ime` scenario scripting the input method —
       enter, preedit batch, commit batch — asserting the printed
       preedit/commit/edit lines and the rendered entry pixels)
-- [ ] Accessibility bridge (AT-SPI via optional dlopen; self-sufficient
-      fallback: keyboard navigation everywhere)
-- Examples: `bidi_sample`, `ime_test`, `a11y_outline`
+- [x] Accessibility (the self-sufficient fallback shipped: keyboard
+      navigation everywhere — TAB cycles focus through the interactive
+      widgets in layout order (wrapping), ENTER/SPACE work the focused
+      button, checkbox and radio exactly like a click, so a keyboard
+      user can run any FDK app with no assistive tech installed; the
+      bridge surface shipped: `fdk_a11y_count`/`fdk_a11y_get` walk the
+      widget tree depth-first in layout order — type, name (lists: the
+      selected row), enabled/focused/checked/selected states,
+      geometry, child count — which is exactly what a screen-reader
+      bridge consumes; `examples/a11y_outline` prints the outline and
+      reports every focus change and activation, driven end to end on
+      Xvfb through real key events in the suite. The AT-SPI wire
+      itself (D-Bus provider: needs glib/atk-bridge object glue, not a
+      raw libatspi dlopen) stays a scoped remainder with the tree API
+      as its surface)
+- Examples: `bidi_sample`, `ime_test` ✅, `a11y_outline` ✅
 
 ## Phase 5 — CPU acceleration
 
