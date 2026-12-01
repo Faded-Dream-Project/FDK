@@ -8,6 +8,8 @@
  * so both backends run the very same code; every event that arrives is
  * drained before a timed wait. Jobs' handles are never touched after
  * their callback ran (FDK freed them), as fdk_job_run() documents.
+ * Callbacks that queue no event of their own make the wait return a
+ * tick: that is what keeps a drawing loop alive on a timer.
  */
 #include <fdk/fdk.h>
 #include <stdatomic.h>
@@ -47,23 +49,19 @@ static void drain_events(void)
     }
 }
 
-/* A timed fdk_wait_event() that reports the time until the timeout
- * return; events that arrive meanwhile are drained and the wait goes on
- * with what is left of the budget. */
-static bool wait_timeout(int ms, uint64_t *elapsed)
+/* Waits for the tick that reports the callbacks of one wait; whatever
+ * else arrives on the way is ignored. Returns how long it took, or
+ * UINT64_MAX when none came within the budget. */
+static uint64_t wait_tick(int ms)
 {
     uint64_t t0 = now_ms();
     for (;;) {
         fdk_event ev;
         uint64_t left = t0 + (uint64_t)ms - now_ms();
-        if (!fdk_wait_event(&ev, left > INT32_MAX ? INT32_MAX : (int)left)) {
-            *elapsed = now_ms() - t0;
-            return false;
-        }
-        if (now_ms() - t0 >= (uint64_t)ms) {
-            *elapsed = now_ms() - t0;
-            return true;
-        }
+        if (!fdk_wait_event(&ev, left > INT32_MAX ? INT32_MAX : (int)left))
+            return UINT64_MAX;
+        if (ev.type == FDK_EVENT_TICK)
+            return now_ms() - t0;
     }
 }
 
@@ -424,36 +422,73 @@ static void wake_timer(void *user)
     atomic_fetch_add(&wake_fires, 1);
 }
 
-static void test_wait_event(void)
+static void close_timer(void *user)
 {
-    /* a job finishing on a worker interrupts the blocked poll through
-     * the wake pipe: its callback ran long before the wait's own
-     * deadline. The wait itself keeps waiting for an event until then
-     * (event.c's loop), so it returns false at about 500 ms. */
+    fdk_window_request_close(user); /* an event of the callback's own */
+}
+
+static void test_wait_event(fdk_window *win)
+{
+    fdk_event ev;
+    uint64_t t0, dt;
+
+    /* A job finishing on a worker interrupts the blocked poll through
+     * the wake pipe: its callback runs on the main thread long before
+     * the wait's own deadline, and the wait returns a tick — the
+     * callback queued no event — instead of waiting for input. */
     drain_events();
     static struct S s = { .ms = 30 };
     CHECK(fdk_job_run(sleep_work, s_done, &s));
-    uint64_t t0 = now_ms();
-    uint64_t dt = 0;
-    wait_timeout(500, &dt);
-    CHECK(dt >= 450 && dt < 900);
+    t0 = now_ms();
+    dt = wait_tick(500);
+    CHECK(dt >= 25 && dt < 400);
     CHECK(atomic_load(&s.cb) == 1);
-    CHECK(s.cb_time - t0 < 200);
+    CHECK(s.cb_time - t0 >= 25 && s.cb_time - t0 < 300);
     printf("async: wake: callback %llu ms after the wait began\n",
            (unsigned long long)(s.cb_time - t0));
-    wait_timeout(400, &dt);
-    CHECK(dt >= 380 && dt < 900);
+    /* nothing is due any more: the next wait runs to its timeout */
+    CHECK(!fdk_wait_event(&ev, 80));
 
-    /* the wait is clamped to the next due timer: it fires long before
-     * the wait's own timeout, which still returns false */
-    drain_events();
+    /* a due timer wakes the wait the same way, about when it is due */
     atomic_store(&wake_fires, 0);
     CHECK(fdk_timer_after(20, wake_timer, NULL) >= 1);
     t0 = now_ms();
-    wait_timeout(120, &dt);
-    CHECK(dt >= 100);
+    dt = wait_tick(200);
+    CHECK(dt >= 15 && dt < 150);
     CHECK(atomic_load(&wake_fires) == 1);
     CHECK(wake_fire_t - t0 >= 15 && wake_fire_t - t0 < 80);
+    CHECK(!fdk_wait_event(&ev, 80));
+
+    /* a repeating timer paces the loop: one tick per fire, each wait
+     * blocking until the next beat (cancelled by itself after 3) */
+    atomic_store(&fires, 0);
+    repeat_id = fdk_timer_every(10, repeat_fire, NULL);
+    CHECK(repeat_id >= 1);
+    t0 = now_ms();
+    for (int i = 0; i < 3; i++) {
+        dt = wait_tick(500);
+        CHECK(dt < 400);
+    }
+    CHECK(atomic_load(&fires) == 3);
+    CHECK(now_ms() - t0 >= 20 && now_ms() - t0 < 300);
+    CHECK(!fdk_wait_event(&ev, 80));
+
+    /* a callback that queues an event of its own: that event, and no
+     * tick behind it */
+    CHECK(fdk_timer_after(0, close_timer, win) >= 1);
+    t0 = now_ms();
+    CHECK(fdk_wait_event(&ev, 500));
+    CHECK(ev.type == FDK_EVENT_WINDOW_CLOSE && ev.window == win);
+    CHECK(now_ms() - t0 < 200);
+    CHECK(!fdk_wait_event(&ev, 80));
+
+    /* the non-blocking path reports the tick as well */
+    atomic_store(&wake_fires, 0);
+    CHECK(fdk_timer_after(0, wake_timer, NULL) >= 1);
+    CHECK(fdk_next_event(&ev) && ev.type == FDK_EVENT_TICK);
+    CHECK(ev.window == NULL);
+    CHECK(atomic_load(&wake_fires) == 1);
+    CHECK(!fdk_next_event(&ev));
 }
 
 int main(void)
@@ -478,7 +513,7 @@ int main(void)
     test_chain();
     test_timers();
     test_wait_all();
-    test_wait_event();
+    test_wait_event(win);
 
     fdk_window_destroy(win);
     fdk_shutdown();

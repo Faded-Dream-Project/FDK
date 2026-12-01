@@ -46,6 +46,13 @@ void fdk__push_event(const fdk_event *ev)
     count++;
 }
 
+/* Whether anything is queued: core's pump asks before it reports what its
+ * callbacks did (see FDK_EVENT_TICK). */
+bool fdk__events_pending(void)
+{
+    return count > 0;
+}
+
 static bool pop(fdk_event *out)
 {
     if (count == 0)

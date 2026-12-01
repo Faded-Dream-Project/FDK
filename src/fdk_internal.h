@@ -63,6 +63,9 @@ int fdk__window_resized(fdk_window *win, int new_w, int new_h);
 /* ------------------------------------------------------------------ events */
 
 void fdk__push_event(const fdk_event *ev);
+/* Whether any event is queued (core.c's pump reports a tick when its
+ * callbacks ran and queued none). */
+bool fdk__events_pending(void);
 
 /* the platform hook behind fdk_ime_enable/disable (window.c provides
  * the no-op default; platform_wayland overrides it) */
