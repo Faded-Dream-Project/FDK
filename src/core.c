@@ -3,15 +3,90 @@
  */
 #include "fdk_internal.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 const fdk_backend *fdk__backend;
 fdk_window *fdk__window_list;
 
 static bool fdk_initialized;
+
+/*
+ * The event loop (event.c) reaches the platform only through
+ * fdk__backend->pump(). core publishes the backend with its pump
+ * replaced by async_pump(), so every wait first runs the due timers and
+ * the finished jobs' callbacks and then never sleeps past the next due
+ * timer. The real vtable stays behind `platform`.
+ */
+static const fdk_backend *platform;
+static fdk_backend async_backend;
+static int wake_rd = -1, wake_wr = -1; /* the self-pipe, -1 = none */
+
+void fdk__wake_drain(int fd)
+{
+    char buf[256];
+    while (read(fd, buf, sizeof(buf)) > 0) {
+        /* a full pipe needs several reads; EAGAIN ends the loop */
+    }
+}
+
+/* The wait the backend gets for the wait the application asked for:
+ * clamped to the next due timer, and capped at 20 ms when a finishing
+ * job cannot interrupt the poll (no wake hook) while jobs or timers are
+ * pending. Nothing changes for an app that uses neither. */
+static int wait_timeout(int timeout_ms)
+{
+    int t = timeout_ms;
+    int due = fdk__async_next_due();
+    if (due >= 0 && (t < 0 || due < t))
+        t = due;
+    bool wakeable = wake_rd >= 0 && platform->set_wake_fd != NULL;
+    if (!wakeable && (due >= 0 || fdk__async_busy()) && (t < 0 || t > 20))
+        t = 20;
+    return t;
+}
+
+static void async_pump(int timeout_ms)
+{
+    int ran = fdk_async_poll();
+    if (ran > 0 && timeout_ms != 0) {
+        /* a callback may have queued an FDK event: hand control back
+         * instead of blocking, the caller's loop re-checks the queue */
+        platform->pump(0);
+        return;
+    }
+    platform->pump(wait_timeout(timeout_ms));
+}
+
+static void wake_pipe_open(void)
+{
+    if (!platform->set_wake_fd)
+        return; /* the backend polls with the 20 ms cap instead */
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) {
+        fdk__set_error("fdk_init: no wake pipe (%s)", strerror(errno));
+        return;
+    }
+    wake_rd = fds[0];
+    wake_wr = fds[1];
+    platform->set_wake_fd(wake_rd);
+    fdk__async_set_wake_fd(wake_wr);
+}
+
+static void wake_pipe_close(void)
+{
+    fdk__async_set_wake_fd(-1);
+    if (wake_rd >= 0)
+        close(wake_rd);
+    if (wake_wr >= 0)
+        close(wake_wr);
+    wake_rd = wake_wr = -1;
+}
 
 /* ------------------------------------------------------------------ errors */
 
@@ -64,7 +139,11 @@ static int try_backend(const fdk_backend *b)
         return -1;
     if (b->init() != 0)
         return -1;
-    fdk__backend = b;
+    platform = b;
+    async_backend = *b; /* a copy with the async-aware pump */
+    async_backend.pump = async_pump;
+    fdk__backend = &async_backend;
+    wake_pipe_open();
     return 0;
 }
 
@@ -137,12 +216,18 @@ void fdk_shutdown(void)
 {
     if (!fdk_initialized)
         return;
+    /* running jobs finish and the workers are joined before anything a
+     * job or callback could touch goes away; no one writes to the wake
+     * pipe after this */
+    fdk__async_shutdown();
+    wake_pipe_close();
     while (fdk__window_list)
         fdk_window_destroy(fdk__window_list);
     if (fdk__backend && fdk__backend->shutdown)
         fdk__backend->shutdown();
     fdk__cursor_shutdown();
     fdk__backend = NULL;
+    platform = NULL;
     fdk_initialized = false;
 }
 

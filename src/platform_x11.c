@@ -49,6 +49,15 @@ static char *clip_text;
 static Window clip_win = None;
 static bool clip_got; /* SelectionNotify for our convert arrived */
 
+/* core's wake pipe (async jobs): polled next to the X connection so a
+ * finished job interrupts fdk_wait_event; -1 = none */
+static int x11_wake_fd = -1;
+
+static void x11_set_wake_fd(int fd)
+{
+    x11_wake_fd = fd;
+}
+
 /* --------------------------------------------------------------------- init */
 
 /* keysym-name resolver for the compose engine: KeySym is unsigned
@@ -145,6 +154,7 @@ static void x11_shutdown(void)
         XCloseDisplay(dpy);
         dpy = NULL;
     }
+    x11_wake_fd = -1; /* core closed the pipe */
 }
 
 /* ------------------------------------------------------------------ windows */
@@ -594,10 +604,22 @@ static void x11_pump(int timeout_ms)
     if (XPending(dpy) == 0) {
         if (timeout_ms == 0)
             return;
-        struct pollfd pfd = { .fd = ConnectionNumber(dpy), .events = POLLIN };
-        int rc = poll(&pfd, 1, timeout_ms < 0 ? -1 : timeout_ms);
+        struct pollfd pfds[2];
+        nfds_t n = 1;
+        pfds[0].fd = ConnectionNumber(dpy);
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        if (x11_wake_fd >= 0) {
+            pfds[1].fd = x11_wake_fd;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            n = 2;
+        }
+        int rc = poll(pfds, n, timeout_ms < 0 ? -1 : timeout_ms);
         if (rc <= 0)
             return;
+        if (n == 2 && (pfds[1].revents & POLLIN))
+            fdk__wake_drain(x11_wake_fd); /* a job finished: the caller polls */
     }
     while (XPending(dpy)) {
         XEvent ev;
@@ -856,6 +878,7 @@ static const fdk_backend x11_backend = {
     .window_set_cursor = x11_set_cursor,
     .present = x11_present,
     .pump = x11_pump,
+    .set_wake_fd = x11_set_wake_fd,
     .clipboard_set = x11_clipboard_set,
     .clipboard_get = x11_clipboard_get,
 };

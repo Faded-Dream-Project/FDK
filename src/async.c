@@ -1,0 +1,667 @@
+/*
+ * FDK — async: worker pool, jobs, timers, main-thread callbacks.
+ *
+ * Jobs (fdk_job_run) run on a small pool of C11 threads created lazily
+ * by the first job. A finished job moves to a completion list; its done
+ * callback runs from fdk_async_poll() on the calling thread, in
+ * completion order. Timers sit in a list sorted by due time and run from
+ * the same poll, earliest first. One mutex guards the three lists and the
+ * counters; user code (job functions, callbacks) is never run under it.
+ * Without <threads.h> a job runs inside fdk_job_run() and only the
+ * callback still comes from the poll, so the contract is the same.
+ */
+#include "fdk_internal.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef FDK_HAVE_THREADS
+#include <threads.h>
+#endif
+
+enum { QUEUED, RUNNING, FINISHED, CALLING };
+
+struct fdk_job {
+    fdk_job_fn fn;
+    fdk_job_done_fn done;
+    void *user;
+    struct fdk_job *qnext; /* queue, FIFO */
+    struct fdk_job *cnext; /* completion list, FIFO */
+    int state;
+#ifdef FDK_HAVE_THREADS
+    thrd_t worker;         /* the thread running it (RUNNING only) */
+#endif
+};
+
+typedef struct timer {
+    struct timer *next;    /* due-time order, FIFO among equal due times */
+    uint64_t due;
+    int interval_ms;       /* 0 = one-shot */
+    int id;                /* >= 1 (FDK_TIMER_NONE is 0) */
+    bool firing;           /* inside its callback right now */
+    bool dead;             /* cancelled while firing: unlink afterwards */
+    void (*fn)(void *user);
+    void *user;
+} timer;
+
+#ifdef FDK_HAVE_THREADS
+enum { MAX_WORKERS = 4 };
+#endif
+
+static struct {
+    struct fdk_job *queue_head, *queue_tail;
+    struct fdk_job *done_head, *done_tail;
+    timer *timers;
+    int queued, running;
+    int next_timer_id;
+    _Atomic int wake_fd;   /* write end of core's wake pipe, -1 = none */
+#ifdef FDK_HAVE_THREADS
+    mtx_t lock;
+    cnd_t work_cnd;        /* workers: a job arrived, or the pool stops */
+    cnd_t done_cnd;        /* main thread: a job finished, or a job was
+                            * cancelled/finished and the lists changed */
+    thrd_t workers[MAX_WORKERS];
+    int nworkers;
+    bool stopping;
+#endif
+} async = { .wake_fd = -1 };
+
+/* ------------------------------------------------------------------ locks */
+
+#ifdef FDK_HAVE_THREADS
+
+static once_flag async_once = ONCE_FLAG_INIT;
+
+static void async_init(void)
+{
+    mtx_init(&async.lock, mtx_plain);
+    cnd_init(&async.work_cnd);
+    cnd_init(&async.done_cnd);
+}
+
+static void async_enter(void)
+{
+    call_once(&async_once, async_init);
+}
+
+static void lock(void)
+{
+    mtx_lock(&async.lock);
+}
+
+static void unlock(void)
+{
+    mtx_unlock(&async.lock);
+}
+
+#else /* no threads: everything runs on the calling thread */
+
+static void async_enter(void)
+{
+}
+
+static void lock(void)
+{
+}
+
+static void unlock(void)
+{
+}
+
+#endif
+
+/* ------------------------------------------------------------- job lists */
+
+static void enqueue(struct fdk_job *job) /* lock held */
+{
+    job->qnext = NULL;
+    if (async.queue_tail)
+        async.queue_tail->qnext = job;
+    else
+        async.queue_head = job;
+    async.queue_tail = job;
+}
+
+static bool dequeue(struct fdk_job *job) /* lock held; false when absent */
+{
+    struct fdk_job *prev = NULL;
+    for (struct fdk_job *j = async.queue_head; j; prev = j, j = j->qnext) {
+        if (j != job)
+            continue;
+        if (prev)
+            prev->qnext = j->qnext;
+        else
+            async.queue_head = j->qnext;
+        if (!j->qnext)
+            async.queue_tail = prev;
+        return true;
+    }
+    return false;
+}
+
+static void complete(struct fdk_job *job) /* lock held */
+{
+    job->cnext = NULL;
+    if (async.done_tail)
+        async.done_tail->cnext = job;
+    else
+        async.done_head = job;
+    async.done_tail = job;
+}
+
+static bool uncomplete(struct fdk_job *job) /* lock held; false when absent */
+{
+    struct fdk_job *prev = NULL;
+    for (struct fdk_job *j = async.done_head; j; prev = j, j = j->cnext) {
+        if (j != job)
+            continue;
+        if (prev)
+            prev->cnext = j->cnext;
+        else
+            async.done_head = j->cnext;
+        if (!j->cnext)
+            async.done_tail = prev;
+        return true;
+    }
+    return false;
+}
+
+static void free_queue(struct fdk_job *list)
+{
+    while (list) {
+        struct fdk_job *next = list->qnext;
+        free(list);
+        list = next;
+    }
+}
+
+/* One byte tells the backend's poll that a completion is waiting; the
+ * pipe is non-blocking, and EAGAIN only means a wake is pending already. */
+static void wake(void)
+{
+    int fd = atomic_load(&async.wake_fd);
+    if (fd < 0)
+        return;
+    char b = 0;
+    if (write(fd, &b, 1) < 0) {
+        /* nothing to do: the reader is either about to drain the pipe
+         * or will poll again on its own */
+    }
+}
+
+/* --------------------------------------------------------------- the pool */
+
+#ifdef FDK_HAVE_THREADS
+
+static int worker_main(void *arg)
+{
+    (void)arg;
+    lock();
+    for (;;) {
+        while (!async.queue_head && !async.stopping)
+            cnd_wait(&async.work_cnd, &async.lock);
+        if (!async.queue_head)
+            break; /* stopping with an empty queue: exit */
+        struct fdk_job *job = async.queue_head;
+        dequeue(job);
+        async.queued--;
+        async.running++;
+        job->state = RUNNING;
+        job->worker = thrd_current();
+        unlock();
+
+        job->fn(job->user);
+
+        lock();
+        async.running--;
+        job->state = FINISHED;
+        complete(job);
+        cnd_broadcast(&async.done_cnd);
+        unlock();
+        wake();
+        lock();
+    }
+    unlock();
+    return 0;
+}
+
+/* Start the pool with max(1, min(4, CPUs - 1)) workers; one is kept
+ * free for the main thread. Called with the lock held; false (error
+ * set) when not a single worker could be created. */
+static bool pool_start(void)
+{
+    if (async.nworkers > 0)
+        return true;
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    int n = (cpus > 0 ? (int)cpus - 1 : 0);
+    if (n > MAX_WORKERS)
+        n = MAX_WORKERS;
+    if (n < 1)
+        n = 1;
+    while (async.nworkers < n) {
+        thrd_t t;
+        if (thrd_create(&t, worker_main, NULL) != thrd_success)
+            break;
+        async.workers[async.nworkers++] = t;
+    }
+    if (async.nworkers == 0) {
+        fdk__set_error("fdk_job_run: cannot create a worker thread (%s)",
+                       strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+#endif
+
+/* ------------------------------------------------------------------ jobs */
+
+/*
+ * Queue fn(user) for a worker thread. Once the work finished, done (when
+ * not NULL) runs on the thread that calls fdk_async_poll() — the main
+ * thread of an event loop, because fdk_wait_event() and fdk_next_event()
+ * poll before they touch the platform.
+ *
+ * Ownership: FDK frees the job right after its done callback returned, so
+ * the handle must not be used afterwards (and a callback must not call
+ * fdk_job_free() on itself). A job with done == NULL is never freed by
+ * FDK: release it with fdk_job_free() once fdk_job_finished() is true.
+ * Returns NULL when nothing could be queued (see fdk_last_error()).
+ */
+fdk_job *fdk_job_run(fdk_job_fn fn, fdk_job_done_fn done, void *user)
+{
+    if (!fn) {
+        fdk__set_error("fdk_job_run: fn is required");
+        return NULL;
+    }
+    struct fdk_job *job = calloc(1, sizeof(*job));
+    if (!job) {
+        fdk__set_error("fdk_job_run: out of memory");
+        return NULL;
+    }
+    job->fn = fn;
+    job->done = done;
+    job->user = user;
+
+    async_enter();
+#ifdef FDK_HAVE_THREADS
+    lock();
+    if (!pool_start()) {
+        unlock();
+        free(job);
+        return NULL;
+    }
+    job->state = QUEUED;
+    enqueue(job);
+    async.queued++;
+    cnd_signal(&async.work_cnd);
+    unlock();
+#else
+    /* no threads: the work runs here and now, the callback still comes
+     * from fdk_async_poll() so the callback contract is unchanged */
+    job->state = RUNNING;
+    fn(user);
+    lock();
+    job->state = FINISHED;
+    complete(job);
+    unlock();
+#endif
+    return job;
+}
+
+/* Whether the work finished — not whether its callback ran: that is
+ * fdk_async_poll()'s job. */
+bool fdk_job_finished(const fdk_job *job)
+{
+    if (!job)
+        return false;
+    async_enter();
+    lock();
+    bool finished = job->state >= FINISHED;
+    unlock();
+    return finished;
+}
+
+/*
+ * Cancel a job that has not started (true when it did) and free the
+ * handle. A running job is waited for; its callback never runs after
+ * this. A job whose callback already ran was freed by FDK: passing such
+ * a handle is use-after-free by contract.
+ */
+bool fdk_job_free(fdk_job *job)
+{
+    if (!job)
+        return false;
+    async_enter();
+    lock();
+#ifdef FDK_HAVE_THREADS
+    if (job->state == RUNNING && thrd_equal(job->worker, thrd_current())) {
+        unlock(); /* a job freeing itself could never be waited for */
+        return false;
+    }
+    while (job->state == RUNNING)
+        cnd_wait(&async.done_cnd, &async.lock);
+#endif
+    bool cancelled = false;
+    if (job->state == QUEUED) {
+        dequeue(job);
+        async.queued--;
+        cancelled = true;
+    } else if (job->state == FINISHED) {
+        uncomplete(job); /* drop the queued callback */
+    } else {
+        unlock(); /* CALLING: its callback is running, FDK frees it */
+        return false;
+    }
+    unlock();
+    free(job);
+    return cancelled;
+}
+
+/* ---------------------------------------------------------------- timers */
+
+/* Lock held: a free id >= 1, never one that is still in use (so a stale
+ * id cannot cancel a new timer). */
+static int timer_new_id(void)
+{
+    for (;;) {
+        async.next_timer_id = (async.next_timer_id <= 0 ||
+                               async.next_timer_id == INT_MAX)
+                                  ? 1
+                                  : async.next_timer_id + 1;
+        bool used = false;
+        for (const timer *t = async.timers; t; t = t->next)
+            used = used || t->id == async.next_timer_id;
+        if (!used)
+            return async.next_timer_id;
+    }
+}
+
+static void timer_insert(timer *t) /* lock held */
+{
+    timer **p = &async.timers;
+    while (*p && (*p)->due <= t->due)
+        p = &(*p)->next;
+    t->next = *p;
+    *p = t;
+}
+
+static fdk_timer timer_add(int delay_ms, int interval_ms, void (*fn)(void *user),
+                           void *user)
+{
+    if (!fn) {
+        fdk__set_error("fdk_timer: fn is required");
+        return FDK_TIMER_NONE;
+    }
+    timer *t = calloc(1, sizeof(*t));
+    if (!t) {
+        fdk__set_error("fdk_timer: out of memory");
+        return FDK_TIMER_NONE;
+    }
+    t->fn = fn;
+    t->user = user;
+    t->interval_ms = interval_ms;
+    t->due = fdk_time_ms() + (uint64_t)(delay_ms < 0 ? 0 : delay_ms);
+    async_enter();
+    lock();
+    t->id = timer_new_id();
+    timer_insert(t);
+    unlock();
+    return t->id;
+}
+
+/* Fire once, delay_ms from now (0 = on the next poll). */
+fdk_timer fdk_timer_after(int delay_ms, void (*fn)(void *user), void *user)
+{
+    return timer_add(delay_ms, 0, fn, user);
+}
+
+/* Fire every interval_ms (at least 1: the first fire is one interval
+ * from now). Missed beats are skipped, never replayed in a burst. */
+fdk_timer fdk_timer_every(int interval_ms, void (*fn)(void *user), void *user)
+{
+    int iv = interval_ms < 1 ? 1 : interval_ms;
+    return timer_add(iv, iv, fn, user);
+}
+
+/* Unknown ids (an expired one-shot, FDK_TIMER_NONE) are ignored. A
+ * timer may cancel itself from its own callback. */
+void fdk_timer_cancel(fdk_timer id)
+{
+    if (id <= 0)
+        return;
+    async_enter();
+    lock();
+    for (timer **p = &async.timers; *p; p = &(*p)->next) {
+        timer *t = *p;
+        if (t->id != id)
+            continue;
+        if (t->firing)
+            t->dead = true; /* fdk_async_poll() unlinks it afterwards */
+        else {
+            *p = t->next;
+            free(t);
+        }
+        break;
+    }
+    unlock();
+}
+
+/* Lock held: the earliest due time of the list as a timeout. */
+static int next_due(uint64_t now)
+{
+    timer *t = async.timers;
+    if (!t)
+        return -1;
+    if (t->due <= now)
+        return 0;
+    uint64_t left = t->due - now;
+    return left > INT32_MAX ? INT32_MAX : (int)left;
+}
+
+/* ----------------------------------------------------------------- poll */
+
+/*
+ * Run the due timers (earliest first) and then the finished jobs'
+ * callbacks (completion order) on the calling thread; returns how many
+ * ran. Nothing here blocks: this is what an event loop calls between
+ * waits.
+ */
+int fdk_async_poll(void)
+{
+    int ran = 0;
+    async_enter();
+
+    /* The loop measures against the time the poll started: a repeating
+     * timer always lands after it, so the loop ends even when the
+     * callbacks took longer than the interval. */
+    uint64_t now = fdk_time_ms();
+    for (;;) {
+        timer *t;
+        lock();
+        /* a timer that is firing belongs to an outer poll (a callback
+         * called us): leave it alone */
+        for (t = async.timers; t && t->due <= now; t = t->next)
+            if (!t->firing)
+                break;
+        if (!t || t->due > now) {
+            unlock();
+            break;
+        }
+        t->firing = true;
+        unlock();
+
+        t->fn(t->user);
+        ran++;
+
+        lock();
+        t->firing = false;
+        if (t->dead) {
+            /* cancelled from its own callback: fall through to free */
+        } else if (t->interval_ms > 0) {
+            /* reschedule from the due time, skipping every beat missed
+             * while the main thread was busy */
+            while (t->due <= now)
+                t->due += (uint64_t)t->interval_ms;
+            for (timer **p = &async.timers; *p; p = &(*p)->next) {
+                if (*p == t) {
+                    *p = t->next;
+                    break;
+                }
+            }
+            timer_insert(t);
+            unlock();
+            continue;
+        }
+        for (timer **p = &async.timers; *p; p = &(*p)->next) {
+            if (*p == t) {
+                *p = t->next;
+                break;
+            }
+        }
+        unlock();
+        free(t);
+    }
+
+    /* Detach the completions first: the callbacks may queue jobs (a
+     * chain) or cancel timers, none of which may see a half-run list. */
+    lock();
+    struct fdk_job *list = async.done_head;
+    async.done_head = async.done_tail = NULL;
+    unlock();
+    while (list) {
+        struct fdk_job *job = list;
+        list = job->cnext;
+        if (!job->done)
+            continue; /* the caller frees it (see fdk_job_run) */
+        job->state = CALLING;
+        job->done(job->user);
+        free(job);
+        ran++;
+    }
+    return ran;
+}
+
+/*
+ * Block until no job is queued or running, at most timeout_ms (< 0: no
+ * limit). Polls on the way, so due timers and finished callbacks run
+ * here too; a wait ends early whenever a job finishes.
+ */
+void fdk_async_wait_all(int timeout_ms)
+{
+    uint64_t deadline = timeout_ms < 0 ? UINT64_MAX
+                                       : fdk_time_ms() + (uint64_t)timeout_ms;
+    async_enter();
+    for (;;) {
+        fdk_async_poll();
+        lock();
+        if (async.queued == 0 && async.running == 0) {
+            unlock();
+            return;
+        }
+#ifdef FDK_HAVE_THREADS
+        uint64_t now = fdk_time_ms();
+        if (now >= deadline) {
+            unlock();
+            return;
+        }
+        /* Wait for the next completion, but never past the next timer
+         * (the poll above has to run it) and never long: cnd_timedwait
+         * takes wall-clock time, which may jump. */
+        uint64_t wait = deadline - now;
+        int due = next_due(now);
+        if (due >= 0 && (uint64_t)due < wait)
+            wait = (uint64_t)due;
+        if (wait > 20)
+            wait = 20;
+        struct timespec ts = { 0, 0 };
+        if (timespec_get(&ts, TIME_UTC) == TIME_UTC) {
+            ts.tv_sec += (time_t)(wait / 1000);
+            ts.tv_nsec += (long)(wait % 1000) * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec++;
+                ts.tv_nsec -= 1000000000L;
+            }
+            cnd_timedwait(&async.done_cnd, &async.lock, &ts);
+            unlock();
+        } else {
+            unlock();
+            thrd_sleep(&(struct timespec){ .tv_nsec = (long)wait * 1000000L },
+                       NULL);
+        }
+#else
+        /* jobs run inside fdk_job_run(): nothing is ever pending here */
+        unlock();
+        return;
+#endif
+    }
+}
+
+/* ------------------------------------------------------- core's queries */
+
+int fdk__async_next_due(void)
+{
+    async_enter();
+    lock();
+    int due = async.timers ? next_due(fdk_time_ms()) : -1;
+    unlock();
+    return due;
+}
+
+bool fdk__async_busy(void)
+{
+    async_enter();
+    lock();
+    bool busy = async.queued > 0 || async.running > 0;
+    unlock();
+    return busy;
+}
+
+void fdk__async_set_wake_fd(int fd)
+{
+    atomic_store(&async.wake_fd, fd);
+}
+
+void fdk__async_shutdown(void)
+{
+    async_enter();
+    lock();
+    /* queued jobs are dropped, never run */
+    struct fdk_job *queued = async.queue_head;
+    async.queue_head = async.queue_tail = NULL;
+    async.queued = 0;
+    while (async.timers) {
+        timer *t = async.timers;
+        async.timers = t->next;
+        free(t);
+    }
+#ifdef FDK_HAVE_THREADS
+    async.stopping = true;
+    cnd_broadcast(&async.work_cnd);
+    int n = async.nworkers;
+    unlock();
+    for (int i = 0; i < n; i++)
+        thrd_join(async.workers[i], NULL);
+    lock();
+    async.nworkers = 0;
+    async.stopping = false; /* a later fdk_job_run() starts a new pool */
+#endif
+    /* whatever finished meanwhile (or was waiting) never runs; this
+     * list is chained through cnext, the queue through qnext */
+    while (async.done_head) {
+        struct fdk_job *next = async.done_head->cnext;
+        free(async.done_head);
+        async.done_head = next;
+    }
+    async.done_tail = NULL;
+    async.running = 0;
+    atomic_store(&async.wake_fd, -1);
+    unlock();
+    free_queue(queued);
+}
+
