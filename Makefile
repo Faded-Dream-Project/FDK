@@ -27,6 +27,11 @@ HAVE_X11      := $(shell test -f src/platform_x11.c && test -e /usr/include/X11/
 HAVE_WAYLAND  := $(shell test -f src/platform_wayland.c && echo 1)
 BACKEND_FLAGS := $(if $(HAVE_X11),-DFDK_HAVE_X11=1) $(if $(HAVE_WAYLAND),-DFDK_HAVE_WAYLAND=1)
 BACKEND_LIBS  := $(if $(HAVE_X11),-lX11) $(if $(HAVE_WAYLAND),-ldl)
+# The async jobs (src/async.c) use C11 threads: in libc since glibc 2.34,
+# a separate library before; -pthread is harmless on either. Without
+# <threads.h> the jobs run inline on the main thread.
+HAVE_THREADS  := $(shell printf '#include <threads.h>\n' | $(CC) -E -x c - >/dev/null 2>&1 && echo 1)
+THREAD_FLAGS  := $(if $(HAVE_THREADS),-pthread -DFDK_HAVE_THREADS=1)
 
 ifneq ($(HAVE_X11)$(HAVE_WAYLAND),)
 $(info FDK backends:$(if $(HAVE_X11), x11)$(if $(HAVE_WAYLAND), wayland))
@@ -34,10 +39,9 @@ else
 $(info FDK backends: none — the library builds but fdk_init() will fail)
 endif
 
-CORE_SRCS := src/core.c src/window.c src/event.c src/render.c src/font.c \
-             src/glyph.c src/cff.c \
-             src/keymap.c src/clipboard.c src/cursor.c src/widget.c \
-             src/ucd.c src/i18n.c src/hbshape.c src/compose.c
+# Every src/*.c that is not a platform backend is core; a new source
+# file needs no registration (the same rule as examples/).
+CORE_SRCS := $(filter-out src/platform_%,$(wildcard src/*.c))
 PLAT_SRCS := $(if $(HAVE_X11),src/platform_x11.c) $(if $(HAVE_WAYLAND),src/platform_wayland.c)
 SRCS      := $(CORE_SRCS) $(PLAT_SRCS)
 OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)
@@ -74,16 +78,16 @@ $(BACKEND_STAMP): | $(BUILD)
 	touch $@
 
 $(BUILD)/%.o: src/%.c $(BACKEND_STAMP) $(LIB_HEADERS) | $(BUILD)
-	$(CC) $(CFLAGS) $(BACKEND_FLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -c $< -o $@
 
 $(LIB_A): $(OBJS)
 	$(AR) rcs $@ $^
 
 $(LIB_SO): $(OBJS)
-	$(CC) -shared -o $@ $^ $(BACKEND_LIBS) $(LIBM)
+	$(CC) -shared -o $@ $^ $(THREAD_FLAGS) $(BACKEND_LIBS) $(LIBM)
 
 $(BUILD)/examples/%: examples/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/examples
-	$(CC) $(CFLAGS) $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # header dependencies (a vtable or struct change once shipped a stale
 # mixed-ABI build: new objects wrote one layout, old ones read another)

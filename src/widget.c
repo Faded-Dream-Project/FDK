@@ -337,6 +337,11 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         *mw = tw + t->pad * 2 + 2;
         *mh = th + t->pad * 2 + 2;
         break;
+    case FDK_W_TEXTEDIT: /* sized by fdk_widget_set_size until Phase 7's
+                           * widgets are drawn (layout fallback) */
+    case FDK_W_MENUBAR:
+    case FDK_W_TABS:
+        break;
     case FDK_W_CHECKBOX:
     case FDK_W_RADIO:
         text_size(t, w->text, &tw, &th);
@@ -656,6 +661,10 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     fdk_color fg = w->enabled ? t->text : t->text_dim;
 
     switch (w->type) {
+    case FDK_W_TEXTEDIT: /* Phase 7 widgets: painted by their own code */
+    case FDK_W_MENUBAR:
+    case FDK_W_TABS:
+        break;
     case FDK_W_CONTAINER:
         if (w->popup) {
             /* a menu paints a solid panel: the window background once

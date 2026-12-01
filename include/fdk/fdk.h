@@ -493,6 +493,9 @@ typedef enum {
     FDK_W_TEXTVIEW,  /* multi-line read-only text, wraps, scrolls */
     FDK_W_LIST,      /* selectable rows, scrolled                */
     FDK_W_SCROLLBAR, /* vertical scrollbar (drag with grab)      */
+    FDK_W_TEXTEDIT,  /* multi-line text editor (see Phase 7)      */
+    FDK_W_MENUBAR,   /* a row of menus (fdk_widget_menu_add)      */
+    FDK_W_TABS,      /* a row of tabs (fdk_widget_tabs_add)       */
 } fdk_widget_type;
 
 /* theme: the default is a clean flat theme; a .fdktheme file is
@@ -514,11 +517,13 @@ typedef struct {
 void fdk_theme_default(fdk_theme *t);
 int fdk_theme_load(fdk_theme *t, const char *path); /* .fdktheme, 0 on ok */
 
-/* widget callbacks: fire from fdk_widget_dispatch */
+/* widget callbacks: fire from fdk_widget_dispatch and fdk_widget_frame */
 typedef struct {
     void (*on_click)(fdk_widget *w, void *user);   /* button         */
-    void (*on_change)(fdk_widget *w, void *user);  /* check/radio    */
+    void (*on_change)(fdk_widget *w, void *user);  /* check/radio, text edit */
     void (*on_edit)(fdk_widget *w, void *user);    /* entry text edit */
+    void (*on_menu)(fdk_widget *w, int item, void *user);   /* menu item, tab */
+    void (*on_close)(fdk_widget *w, int item, void *user);  /* a tab's close box */
 } fdk_widget_handlers;
 
 /* layout: a container stacks its children vertically or horizontally,
@@ -628,6 +633,284 @@ int fdk_widget_selected(fdk_widget *w);
 bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev);
 /* repaint dirty widgets and present the window; call from the app loop */
 void fdk_widget_frame(fdk_window *win);
+
+/* --------------------------------------------------------------- Phase 5 ---
+ * CPU acceleration. Every canvas primitive marks the rectangle it touched
+ * (its damage) and fdk_window_present() sends only the damaged rectangles
+ * to the server — X11: one XPutImage per rectangle, through MIT-SHM
+ * shared memory when the server has it; Wayland: wl_surface.damage_buffer
+ * on a reused buffer. Writes made directly through fdk_canvas_pixels()
+ * bypass the primitives and must be marked with fdk_canvas_invalidate().
+ * The fill, copy and glyph-blend kernels are written in C intrinsics
+ * (SSE2, AVX2, AVX-512 on x86-64, NEON on aarch64) and chosen once at
+ * start-up from the CPU — fdk_cpu_features() names the choice. */
+
+/* Mark a rectangle damaged (the whole canvas when w or h is <= 0). */
+void fdk_canvas_invalidate(fdk_canvas *cv, int x, int y, int w, int h);
+/* The damaged rectangles since the last present (merged when they
+ * overlap, at most 64 — more become their union). */
+int fdk_canvas_damage_count(const fdk_canvas *cv);
+void fdk_canvas_damage_rect(const fdk_canvas *cv, int index, int *x, int *y,
+                            int *w, int *h);
+/* Pixels FDK sent in the last fdk_window_present() of this window (0 when
+ * nothing had changed): a 1x1 change in a 1080p window reads 1. */
+unsigned long fdk_window_last_present_pixels(fdk_window *win);
+
+/*
+ * Frame pacing. A Wayland compositor reports every frame it shows; while
+ * one is still on its way (fdk_window_frame_pending()) a present() is
+ * only remembered and is sent once the frame is shown, so a loop that
+ * draws every iteration never renders ahead of the display, and a loop
+ * with nothing to change sends nothing at all. X11 reports nothing: a
+ * frame is never pending there.
+ */
+bool fdk_window_frame_pending(fdk_window *win);
+
+/* "sse2", "avx2", "avx512" or "neon" — "scalar" when none; the
+ * FDK_SIMD=<name> environment variable pins one (for tests). */
+const char *fdk_cpu_features(void);
+
+/*
+ * Worker-thread presentation (optional; the single-threaded path stays
+ * the default). With threads > 0, fdk_window_present() hands the damaged
+ * rectangles to a worker that copies them into the upload buffer while
+ * the application already draws the next frame; the next present() waits
+ * for that copy at most once. Returns the previous thread count. The
+ * canvas itself is never touched by a worker while present() runs.
+ */
+int fdk_set_render_threads(int threads);
+
+/* --------------------------------------------------------------- Phase 6 ---
+ * OpenGL presentation. The application keeps the same 2D API and the
+ * same CPU canvas; with the GPU backend the damaged rectangles of a
+ * frame are uploaded into a texture (glTexSubImage2D) and the frame is
+ * drawn by the platform's own GL — GLX on X11, EGL on Wayland — both
+ * dlopen'd at run time, never linked, no GL headers needed to build FDK.
+ * Fractional HiDPI scaling is filtered on the GPU and the swap paces the
+ * frames. When no usable GL 2.1 / GL ES 2.0 class context can be made
+ * (no driver, no libGL, a server without GLX), FDK falls back to the CPU
+ * path by itself; fdk_render_backend_name() says which one is active.
+ */
+typedef enum {
+    FDK_RENDER_AUTO = 0, /* GPU when a context can be made, else CPU */
+    FDK_RENDER_CPU,      /* never GL */
+    FDK_RENDER_GPU,      /* window creation fails when GL is unavailable */
+} fdk_render_backend;
+
+/* For windows created after the call (FDK_RENDER=auto|cpu|gpu overrides
+ * it). Returns 0, or -1 on a bad value. */
+int fdk_set_render_backend(fdk_render_backend backend);
+/* "gpu" or "cpu": the path new windows get. */
+const char *fdk_render_backend_name(void);
+
+/* ------------------------------------------------------- foundation (7) ---
+ * The containers a real application needs, so that building one needs no
+ * second library: a UTF-8 string, a generic vector, a string-keyed map
+ * and an arena. Every function that can fail returns 0 or -1 (out of
+ * memory); a container that failed stays valid and unchanged. */
+
+typedef struct {
+    char *data;   /* NUL-terminated; data == NULL until first use */
+    size_t len;   /* bytes, without the NUL */
+    size_t cap;
+} fdk_str;
+
+void fdk_str_init(fdk_str *s);
+void fdk_str_free(fdk_str *s);
+void fdk_str_clear(fdk_str *s);
+int fdk_str_reserve(fdk_str *s, size_t cap);
+/* len = (size_t)-1 means strlen(utf8). */
+int fdk_str_set(fdk_str *s, const char *utf8, size_t len);
+int fdk_str_append(fdk_str *s, const char *utf8, size_t len);
+int fdk_str_append_str(fdk_str *s, const fdk_str *other);
+int fdk_str_appendf(fdk_str *s, const char *fmt, ...);
+/* One code point, encoded as UTF-8. */
+int fdk_str_append_char(fdk_str *s, uint32_t cp);
+/* Remove len bytes at byte position pos; false when out of range. */
+bool fdk_str_erase(fdk_str *s, size_t pos, size_t len);
+int fdk_str_insert(fdk_str *s, size_t pos, const char *utf8, size_t len);
+
+typedef struct fdk_arena fdk_arena;
+/* Chunks of `chunk` bytes (minimum 4096) are allocated as needed. */
+fdk_arena *fdk_arena_create(size_t chunk);
+void *fdk_arena_alloc(fdk_arena *a, size_t size, size_t align);
+char *fdk_arena_strdup(fdk_arena *a, const char *s);
+/* Keep the first chunk, free the rest. */
+void fdk_arena_reset(fdk_arena *a);
+void fdk_arena_destroy(fdk_arena *a);
+
+typedef struct {
+    void *data;
+    size_t len, cap;
+    size_t elem; /* bytes per element */
+} fdk_vec;
+
+void fdk_vec_init(fdk_vec *v, size_t elem_size);
+void fdk_vec_free(fdk_vec *v);
+int fdk_vec_reserve(fdk_vec *v, size_t cap);
+int fdk_vec_push(fdk_vec *v, const void *elem); /* copies elem_size bytes */
+int fdk_vec_insert(fdk_vec *v, size_t index, const void *elem);
+void fdk_vec_remove(fdk_vec *v, size_t index);
+void fdk_vec_remove_range(fdk_vec *v, size_t index, size_t count);
+void fdk_vec_clear(fdk_vec *v);
+/* NULL when index is out of range. */
+void *fdk_vec_at(const fdk_vec *v, size_t index);
+void fdk_vec_sort(fdk_vec *v, int (*cmp)(const void *, const void *));
+
+typedef struct fdk_map fdk_map;
+/* Values are the caller's: removing or destroying never frees them. */
+fdk_map *fdk_map_create(void);
+void fdk_map_destroy(fdk_map *m);
+int fdk_map_set(fdk_map *m, const char *key, void *value);
+void *fdk_map_get(const fdk_map *m, const char *key); /* NULL when absent */
+bool fdk_map_remove(fdk_map *m, const char *key);     /* true when it existed */
+size_t fdk_map_count(const fdk_map *m);
+typedef bool (*fdk_map_visit)(const char *key, void *value, void *user);
+void fdk_map_foreach(fdk_map *m, fdk_map_visit visit, void *user);
+
+/* --------------------------------------------------------------- async ---
+ * Jobs run on worker threads (C11 threads); their completion callbacks
+ * and the timers run on the main thread from fdk_async_poll(), which
+ * fdk_wait_event() calls before it blocks — a normal event loop needs
+ * nothing else. Callbacks must not call fdk_job_free() on themselves.
+ */
+typedef struct fdk_job fdk_job;
+typedef void (*fdk_job_fn)(void *user);     /* worker thread */
+typedef void (*fdk_job_done_fn)(void *user); /* main thread */
+fdk_job *fdk_job_run(fdk_job_fn fn, fdk_job_done_fn done, void *user);
+bool fdk_job_finished(const fdk_job *job);
+/* Cancel a job that has not started (true when it did); free the handle.
+ * A running job is waited for; its done callback never runs after this. */
+bool fdk_job_free(fdk_job *job);
+
+typedef int fdk_timer;
+#define FDK_TIMER_NONE 0
+fdk_timer fdk_timer_after(int delay_ms, void (*fn)(void *user), void *user);
+fdk_timer fdk_timer_every(int interval_ms, void (*fn)(void *user), void *user);
+void fdk_timer_cancel(fdk_timer id);
+/* Run due timers and finished jobs' callbacks. Returns how many ran. */
+int fdk_async_poll(void);
+/* Block until every job finished, at most timeout_ms. */
+void fdk_async_wait_all(int timeout_ms);
+
+/* ------------------------------------------------------------ settings ---
+ * A tiny key-value store for application settings, one file per app:
+ * $XDG_CONFIG_HOME/<app_id>/settings.conf ("key = value" lines, UTF-8,
+ * '#' starts a comment). Values are kept in memory and written on
+ * fdk_settings_save() and fdk_settings_close(). */
+typedef struct fdk_settings fdk_settings;
+fdk_settings *fdk_settings_open(const char *app_id); /* NULL on failure */
+void fdk_settings_close(fdk_settings *s);
+const char *fdk_settings_get(fdk_settings *s, const char *key,
+                             const char *def);
+int fdk_settings_get_int(fdk_settings *s, const char *key, int def);
+double fdk_settings_get_double(fdk_settings *s, const char *key, double def);
+bool fdk_settings_get_bool(fdk_settings *s, const char *key, bool def);
+/* value NULL or "" removes the key. */
+int fdk_settings_set(fdk_settings *s, const char *key, const char *value);
+int fdk_settings_set_int(fdk_settings *s, const char *key, int value);
+int fdk_settings_set_double(fdk_settings *s, const char *key, double value);
+int fdk_settings_set_bool(fdk_settings *s, const char *key, bool value);
+int fdk_settings_save(fdk_settings *s);
+
+/* --------------------------------------------------------------- images ---
+ * Decoded images (straight, non-premultiplied ARGB8888, row-major, no row
+ * padding) loaded by FDK itself — PNG (all colour types, no interlace),
+ * BMP, TGA and binary PPM/PGM; no libpng, no libjpeg. */
+typedef struct {
+    int w, h;
+    uint32_t *pixels;
+} fdk_image;
+
+/* 0 on success; -1 with fdk_last_error() on an unsupported or broken file. */
+int fdk_image_load(const char *path, fdk_image *out);
+void fdk_image_free(fdk_image *img);
+/* Source-over blend, clipped; the scaled variants filter bilinearly. */
+void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y);
+void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, int x,
+                                  int y, int w, int h);
+
+/* --------------------------------------------------- system integration ---
+ * Everything a desktop application expects from its platform, drawn or
+ * spoken by FDK itself — no other toolkit. D-Bus (the session bus) is
+ * implemented in raw C for the parts of the desktop that are D-Bus
+ * (file chooser portal, notifications); the rest are FDK windows. */
+
+typedef struct {
+    const char *title;      /* NULL -> "Open" / "Save as" */
+    const char *start_dir;  /* NULL -> the current directory */
+    /* "Text\t*.txt;*.md\0Images\t*.png;*.jpg\0\0": name, tab, patterns
+     * separated by ';', NUL between filters, empty string at the end.
+     * NULL -> every file. */
+    const char *filters;
+    const char *suggested;  /* save dialog: the default file name */
+} fdk_dialog_desc;
+
+/* Modal file dialogs: a self-drawn FDK chooser (directory list, places,
+ * name entry, filter choice — works with and without a desktop), unless
+ * the session has the freedesktop file-chooser portal, which is used
+ * instead when FDK_FILE_DIALOG is "portal" or unset. Blocks in its own
+ * loop until the user decides. The chosen absolute path is copied into
+ * out. Returns false on cancel or error (fdk_last_error()). */
+bool fdk_dialog_open_file(fdk_window *parent, const fdk_dialog_desc *desc,
+                          char *out, size_t cap);
+bool fdk_dialog_save_file(fdk_window *parent, const fdk_dialog_desc *desc,
+                          char *out, size_t cap);
+
+/* A desktop notification: org.freedesktop.Notifications when a daemon
+ * owns the name, else a self-drawn toast window for timeout_ms (0: the
+ * daemon's default, 8 s for a toast; -1: until dismissed). Returns 0. */
+int fdk_notify(fdk_window *parent, const char *summary, const char *body,
+               int timeout_ms);
+
+/* Hand a URI (or a path) to the desktop's handler — xdg-open, started
+ * detached. Returns 0 when it was started, -1 when there is none. */
+int fdk_open_uri(const char *uri);
+
+/* A system-tray icon: X11's freedesktop tray (XEmbed) or, on Wayland,
+ * the StatusNotifierItem D-Bus protocol. The icon canvas is copied.
+ * `on_activate` runs on the main thread when the user clicks the icon
+ * (an application then shows its menu with fdk_widget_set_popup widgets
+ * on a borderless window). NULL when the desktop has no tray. */
+typedef struct fdk_tray_icon fdk_tray_icon;
+fdk_tray_icon *fdk_tray_icon_create(const fdk_canvas *icon, const char *tooltip,
+                                    void (*on_activate)(void *user),
+                                    void *user);
+void fdk_tray_icon_set_icon(fdk_tray_icon *tray, const fdk_canvas *icon);
+void fdk_tray_icon_destroy(fdk_tray_icon *tray);
+
+/* ------------------------------------------------------- application widgets
+ * Menus, tabs and the multi-line editor the example applications are
+ * built from. */
+
+/* Menu bar: a horizontal bar of menus. fdk_widget_menu_add(bar, "File")
+ * adds one and returns it; fdk_widget_menu_item(menu, "&Open…", "Ctrl+O")
+ * appends an item and returns its index; choosing one fires the menu's
+ * on_menu handler (fdk_widget_handlers) with that index. Items are
+ * dispatched from fdk_widget_frame(), so no extra loop is needed. */
+fdk_widget *fdk_widget_menu_add(fdk_widget *bar, const char *title);
+int fdk_widget_menu_item(fdk_widget *menu, const char *label, const char *shortcut);
+
+/* Tabs: one row of tabs (fdk_widget_tabs_add), the selected tab is
+ * highlighted; choosing one fires on_menu with its index; a tab's close
+ * box (when closable) fires on_close with the index. */
+int fdk_widget_tabs_add(fdk_widget *tabs, const char *label, bool closable);
+void fdk_widget_tabs_select(fdk_widget *tabs, int index);
+void fdk_widget_tabs_remove(fdk_widget *tabs, int index);
+int fdk_widget_tabs_selected(const fdk_widget *tabs);
+/* Which widget a tab's page is: shown while its tab is selected. */
+void fdk_widget_tabs_set_page(fdk_widget *tabs, int index, fdk_widget *page);
+
+/* Multi-line editor (FDK_W_TEXTEDIT): plain UTF-8 text in w->text with
+ * '\n' line breaks, optional soft wrap (on by default), caret, selection
+ * (Shift + arrows, Ctrl+A), typing, clipboard cut/copy/paste (Ctrl+X,
+ * Ctrl+C, Ctrl+V), undo/redo (Ctrl+Z, Ctrl+Y) and wheel scrolling. */
+void fdk_widget_textedit_set_wrap(fdk_widget *edit, bool wrap);
+void fdk_widget_textedit_select(fdk_widget *edit, int start_byte, int end_byte);
+void fdk_widget_textedit_caret(fdk_widget *edit, int *byte_pos, int *line, int *column);
+/* whether the text changed since the last save mark */
+void fdk_widget_textedit_set_modified(fdk_widget *edit, bool modified);
+bool fdk_widget_textedit_modified(const fdk_widget *edit);
 
 #ifdef __cplusplus
 }
