@@ -396,7 +396,10 @@ static int font_kern(const fdk_font *f, uint32_t left, uint32_t right)
 #define LUT_BUCKETS 32
 
 typedef struct {
-    int key; /* text luminance 0..255, -1 = empty */
+    int key; /* text luminance + 1; 0 = empty. Off by one so that the
+              * zero-initialized static table is empty, and black text
+              * (luminance 0) builds its table instead of finding a
+              * never-built one */
     uint8_t t[256];
 } text_lut;
 
@@ -408,7 +411,7 @@ static bool text_env_read;
 static void luts_reset(void)
 {
     for (int i = 0; i < LUT_BUCKETS; i++)
-        luts[i].key = -1;
+        luts[i].key = 0;
 }
 
 static double clampd(double v, double lo, double hi)
@@ -458,9 +461,9 @@ static const uint8_t *text_table(fdk_color color)
                19 * fdk_color_b(color)) >>
               8;
     text_lut *L = &luts[lum >> 3];
-    if (L->key != lum) {
+    if (L->key != lum + 1) {
         lut_build(L->t, lum / 255.0, text_contrast, text_gamma);
-        L->key = lum;
+        L->key = lum + 1;
     }
     return L->t;
 }
