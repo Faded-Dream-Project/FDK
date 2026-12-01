@@ -86,7 +86,15 @@ void fdk__cff_done(fdk_sfnt *t); /* releases cff_ctx */
  * ink between them are a stroke and are placed a stroke width apart (a
  * stroke of 0.75 px or more is at least one pixel wide). Vertical stems
  * snap to the pixel columns the same way: the whole stem moves so its
- * left edge lies on a pixel boundary and the width (the weight) is kept.
+ * left edge lies on a pixel boundary and the width (the weight) is kept
+ * — except for strokes of the face's standard width when that width is
+ * two pixels or more: they all take the same width, the nearest whole
+ * pixel if rounding changes the weight by at most a fifth (a bold
+ * face's 2.8 px stems are three solid pixels like its 3.0 px ones
+ * instead of ending in an 80% column that differs between letters),
+ * else the standard width itself, so the fringe is the same in every
+ * letter. Strokes that round to one pixel keep their exact width:
+ * taking a fifth from the thinnest stroke of a face lightens it.
  * Every other point is interpolated between the features around it
  * (TrueType's IUP), and keeps its fractional x position (subpixel
  * positioning).
@@ -107,6 +115,12 @@ typedef struct {
     double under;     /* how far inside the flat line a feature of the same
                        * height may sit (px) and still snap to it */
     double ppem;      /* the size in pixels, for size-dependent limits */
+    double stem;      /* the face's vertical stem width (px): the median
+                      * over reference letters, 0 when it has none */
+    double bar;       /* the same for horizontal strokes */
+    double stem_snap; /* the width stems within 0.35 px of `stem` take: a
+                      * whole pixel, or `stem`; 0 = exact widths */
+    double bar_snap;  /* the same for bars */
 } fdk_zones;
 
 void fdk__zones_init(fdk_zones *zf, const fdk_sfnt *sf, double scale);

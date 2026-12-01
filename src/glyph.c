@@ -709,6 +709,10 @@ static void add_zone(fdk_zones *zf, double center, bool bottom)
     zf->n++;
 }
 
+static double face_width(const fdk_sfnt *sf, double scale,
+                         const uint32_t *cps, int n, bool vertical);
+static double standard_px(double std);
+
 void fdk__zones_init(fdk_zones *zf, const fdk_sfnt *sf, double scale)
 {
     memset(zf, 0, sizeof(*zf));
@@ -766,6 +770,17 @@ void fdk__zones_init(fdk_zones *zf, const fdk_sfnt *sf, double scale)
         add_zone(zf, v, false);
     if (refs_extreme(sf, cjk, 5, scale, false, &v))
         add_zone(zf, v, true);
+    /* the face's stem and stroke widths (stroke_width_px) */
+    static const uint32_t stems[] = { 'H', 'l', 'n', 'u', 'm' };
+    static const uint32_t bars[] = { 'H', 'E', 'e', 'f' };
+    zf->stem = face_width(sf, scale, stems, 5, true);
+    zf->bar = face_width(sf, scale, bars, 4, false);
+    zf->stem_snap = standard_px(zf->stem);
+    zf->bar_snap = standard_px(zf->bar);
+#ifdef FDK_GLYPH_DEBUG
+    fprintf(stderr, "face: stem %.3f -> %.3f bar %.3f -> %.3f (ppem %.2f)\n",
+            zf->stem, zf->stem_snap, zf->bar, zf->bar_snap, ppem);
+#endif
 }
 
 /* Snapped position for an edge inside a zone band, INT_MIN when it is in
@@ -1080,26 +1095,61 @@ static void place_all(hedge *e, int ne)
  * edges that end up closer than a pixel are pushed apart again, and
  * every other point is interpolated between the edges around it.
  */
-static void grid_fit(fdk_outline *o, const fdk_zones *zf)
-{
-    int npts = 0;
-    for (int c = 0; c < o->n; c++)
-        npts += o->c[c].n;
-    if (npts == 0)
-        return;
-    hedge *e = malloc((size_t)npts * sizeof(*e));
-    double *org = malloc((size_t)npts * sizeof(*org));
-    double *cur = malloc((size_t)npts * sizeof(*cur));
-    double *shift = calloc((size_t)npts, sizeof(*shift));
-    int *moved = calloc((size_t)npts, sizeof(*moved));
-    int *start = malloc((size_t)o->n * sizeof(*start));
-    int *ord = malloc((size_t)npts * sizeof(*ord));
-    int *pk = malloc((size_t)npts * 2 * sizeof(*pk)); /* stroke pairs */
-    double *pw = malloc((size_t)npts * sizeof(*pw));
-    if (!e || !org || !cur || !shift || !moved || !start || !ord || !pk || !pw)
-        goto done;
+/* ------------------------------------------------- stroke widths on the grid ---
+ * stroke_width_px: the width a stroke takes on the pixel grid */
 
-    /* the edges */
+/*
+ * The width strokes of the face's standard width `std` (px: the median over
+ * reference letters) take on the pixel grid; 0 when they keep their exact
+ * widths.
+ *
+ * A face's strokes are one width by design, but not exactly: a bold face at
+ * 16 px has 2.8 px stems and 3.0 px ones in its H, drawn as 2 + 0.8 and as
+ * 3 solid — an 80% column at the end of most letters and a full one at the
+ * end of some, the uneven look of hinted bold text. So strokes of the
+ * standard width (within 0.35 px of it) all take the same width: the
+ * nearest whole pixel when that changes the weight by at most a fifth
+ * (those stems: three solid pixels); otherwise the standard width itself
+ * (the same face at 13 px: bars of 1.5 to 1.85 px are all 1.625 px), so
+ * the fringe at the end of a stroke is the same in every letter.
+ *
+ * Only for strokes of two pixels or more (std >= 1.5). A stroke that rounds
+ * to one pixel is the thinnest the face has at this size, and taking weight
+ * from it (a fifth of 1.2 px bars) lightens the whole face: the regular
+ * face's 1.2 px bars and 1.4 px stems stay as they are.
+ */
+static double standard_px(double std)
+{
+    if (std < 1.5)
+        return 0.0;
+    double r = floor(std + 0.5);
+    return fabs(r - std) <= 0.2 * std ? r : std;
+}
+
+/*
+ * The width a stroke of `w` px takes on the pixel grid. A stroke of 0.75
+ * px or more is at least one pixel wide. Otherwise the exact width — the
+ * weight — is kept, unless the stroke has the face's standard width (`std`,
+ * the median over reference glyphs, 0 when unknown; strokes within 0.35 px
+ * of it count) and that width has a common form (`snap`, see standard_px;
+ * 0 when it has none).
+ */
+static double stroke_width_px(double w, double std, double snap)
+{
+    if (w >= 0.75 && w < 1.0)
+        return 1.0;
+    if (snap > 0 && fabs(w - std) <= 0.35)
+        return snap;
+    return w;
+}
+
+/*
+ * The horizontal edges of a glyph — flat segments, plateaus and extrema —
+ * with the side their stroke is on; start[c] is contour c's first point
+ * index. Returns the edge count.
+ */
+static int collect_hedges(fdk_outline *o, hedge *e, int *start)
+{
     int ne = 0, base = 0;
     for (int c = 0; c < o->n; c++) {
         fdk_contour *ct = &o->c[c];
@@ -1107,7 +1157,6 @@ static void grid_fit(fdk_outline *o, const fdk_zones *zf)
         start[c] = base;
         int ori = n >= 3 ? contour_side(ct) : 0;
         for (int i = 0; i < n; i++, base++) {
-            org[base] = ct->pts[i].y;
             if (n < 3 || !ct->pts[i].on)
                 continue;
             const fdk_gpoint *p = &ct->pts[i];
@@ -1193,16 +1242,20 @@ static void grid_fit(fdk_outline *o, const fdk_zones *zf)
         }
     }
 
-    for (int i = 0; i < ne; i++) {
-        int t = zone_target(zf, e[i].y);
-        e[i].zoned = t != INT_MIN;
-        e[i].target = e[i].zoned ? t : iround(e[i].y);
-    }
+    return ne;
+}
 
+/* Strokes of a glyph: the pairs (top edge, bottom edge) with only ink
+ * between them, thinnest first. pk holds the edge pairs, pw their widths
+ * in px; strokes maxw px wide or wider are not strokes. Returns the
+ * stroke count. */
+static int pair_strokes(const fdk_outline *o, const hedge *e, int ne,
+                        double ppem, int *pk, double *pw)
+{
     /* strokes: a top edge and the nearest bottom edge below it that
      * shares some x and has only ink in between — looked up from both
      * sides, so an edge split in pieces is found from every piece */
-    double maxw = 2.0 + 0.12 * zf->ppem;
+    double maxw = 2.0 + 0.12 * ppem;
     int np = 0;
     for (int i = 0; i < ne; i++) {
         int best = -1;
@@ -1261,6 +1314,43 @@ static void grid_fit(fdk_outline *o, const fdk_zones *zf)
         pk[2 * j] = t;
         pk[2 * j + 1] = b;
     }
+    return np;
+}
+
+static void grid_fit(fdk_outline *o, const fdk_zones *zf)
+{
+    int npts = 0;
+    for (int c = 0; c < o->n; c++)
+        npts += o->c[c].n;
+    if (npts == 0)
+        return;
+    hedge *e = malloc((size_t)npts * sizeof(*e));
+    double *org = malloc((size_t)npts * sizeof(*org));
+    double *cur = malloc((size_t)npts * sizeof(*cur));
+    double *shift = calloc((size_t)npts, sizeof(*shift));
+    int *moved = calloc((size_t)npts, sizeof(*moved));
+    int *start = malloc((size_t)o->n * sizeof(*start));
+    int *ord = malloc((size_t)npts * sizeof(*ord));
+    int *pk = malloc((size_t)npts * 2 * sizeof(*pk)); /* stroke pairs */
+    double *pw = malloc((size_t)npts * sizeof(*pw));
+    if (!e || !org || !cur || !shift || !moved || !start || !ord || !pk || !pw)
+        goto done;
+
+    /* the edges */
+    int ne = collect_hedges(o, e, start);
+    int base = 0;
+    for (int c = 0; c < o->n; c++)
+        for (int p = 0; p < o->c[c].n; p++, base++)
+            org[base] = o->c[c].pts[p].y;
+
+    for (int i = 0; i < ne; i++) {
+        int t = zone_target(zf, e[i].y);
+        e[i].zoned = t != INT_MIN;
+        e[i].target = e[i].zoned ? t : iround(e[i].y);
+    }
+
+    int np = pair_strokes(o, e, ne, zf->ppem, pk, pw);
+
     /* One edge of a stroke is the anchor and keeps its row, the other
      * follows it a stroke width away; an edge already in a stroke is
      * placed against, never made to follow, so the chains stay open. A
@@ -1283,9 +1373,7 @@ static void grid_fit(fdk_outline *o, const fdk_zones *zf)
                 continue;
         }
         hedge *a = f == t ? b : t;
-        double w = pw[k];
-        if (w >= 0.75 && w < 1.0)
-            w = 1.0;
+        double w = stroke_width_px(pw[k], zf->bar, zf->bar_snap);
         f->width = w;
         f->partner = a - e;
         f->follows = true;
@@ -1338,10 +1426,10 @@ static void grid_fit(fdk_outline *o, const fdk_zones *zf)
 #ifdef FDK_GLYPH_DEBUG
     for (int k = 0; k < ne; k++) {
         const hedge *h = &e[ord[k]];
-        fprintf(stderr, "edge %c y %.3f x %.1f..%.1f -> %.3f%s%s%s\n",
+        fprintf(stderr, "edge %c y %.3f x %.1f..%.1f -> %.3f%s%s%s w %.3f\n",
                 h->side > 0 ? 'T' : 'B', h->y, h->x0, h->x1, h->target,
                 h->zoned ? " zone" : "", h->partner >= 0 ? " stroke" : "",
-                h->follows ? " follows" : "");
+                h->follows ? " follows" : "", h->follows ? h->width : 0.0);
     }
 #endif
 
@@ -1401,35 +1489,23 @@ typedef struct {
  * contour without a stem (the dot of an i) keeps its place relative to
  * the stems it sits over.
  */
-static void stem_fit(fdk_outline *o, double ppem)
+/*
+ * The vertical stems of a glyph: every straight vertical edge paired with
+ * the nearest opposite edge across its stroke (only ink between them,
+ * the two sharing a stretch of height), collinear pairs (a stem's edge
+ * split in pieces) joined into one stem with the mean x of each side.
+ * pl/pr/ps record the edges and stem of every pair. Returns the stem
+ * count; stems maxw px wide or wider are not stems.
+ */
+static int find_vstems(fdk_outline *o, double ppem, vedge *e, vstem *st,
+                       int *start, int *pl, int *pr, int *ps, int *npairs)
 {
-    int npts = 0;
-    for (int c = 0; c < o->n; c++)
-        npts += o->c[c].n;
-    if (npts == 0)
-        return;
-    vedge *e = malloc((size_t)npts * sizeof(*e));
-    vstem *st = malloc((size_t)npts * sizeof(*st));
-    int *start = malloc((size_t)o->n * sizeof(*start));
-    int *pl = malloc((size_t)npts * sizeof(*pl)); /* pair k: left edge */
-    int *pr = malloc((size_t)npts * sizeof(*pr)); /* pair k: right edge */
-    int *ps = malloc((size_t)npts * sizeof(*ps)); /* pair k: its stem */
-    double *orgx = malloc((size_t)npts * sizeof(*orgx));
-    double *cur = malloc((size_t)npts * sizeof(*cur));
-    double *shift = calloc((size_t)npts, sizeof(*shift));
-    int *cnt = calloc((size_t)npts, sizeof(*cnt));
-    if (!e || !st || !start || !pl || !pr || !ps || !orgx || !cur || !shift ||
-        !cnt)
-        goto out;
-
-    /* the straight vertical edges, and which side their stroke is on */
     int ne = 0, base = 0;
     for (int c = 0; c < o->n; c++) {
         fdk_contour *ct = &o->c[c];
         start[c] = base;
         int ori = ct->n >= 3 ? contour_side(ct) : 0;
         for (int i = 0; i < ct->n; i++, base++) {
-            orgx[base] = ct->pts[i].x;
             int j = (i + 1) % ct->n;
             const fdk_gpoint *p = &ct->pts[i], *q = &ct->pts[j];
             if (ori == 0 || !p->on || !q->on)
@@ -1515,14 +1591,49 @@ static void stem_fit(fdk_outline *o, double ppem)
     for (int s = 0; s < ns; s++) {
         st[s].left /= st[s].n;
         st[s].right /= st[s].n;
-        st[s].shift = floor(st[s].left + 0.5) - st[s].left;
+    }
+    *npairs = np;
+    return ns;
+}
+
+static void stem_fit(fdk_outline *o, const fdk_zones *zf)
+{
+    int npts = 0;
+    for (int c = 0; c < o->n; c++)
+        npts += o->c[c].n;
+    if (npts == 0)
+        return;
+    vedge *e = malloc((size_t)npts * sizeof(*e));
+    vstem *st = malloc((size_t)npts * sizeof(*st));
+    int *start = malloc((size_t)o->n * sizeof(*start));
+    int *pl = malloc((size_t)npts * sizeof(*pl)); /* pair k: left edge */
+    int *pr = malloc((size_t)npts * sizeof(*pr)); /* pair k: right edge */
+    int *ps = malloc((size_t)npts * sizeof(*ps)); /* pair k: its stem */
+    double *orgx = malloc((size_t)npts * sizeof(*orgx));
+    double *cur = malloc((size_t)npts * sizeof(*cur));
+    double *shift = calloc((size_t)npts, sizeof(*shift));
+    int *cnt = calloc((size_t)npts, sizeof(*cnt));
+    if (!e || !st || !start || !pl || !pr || !ps || !orgx || !cur || !shift ||
+        !cnt)
+        goto out;
+
+    int np;
+    int ns = find_vstems(o, zf->ppem, e, st, start, pl, pr, ps, &np);
+    int base = 0;
+    for (int c = 0; c < o->n; c++)
+        for (int i = 0; i < o->c[c].n; i++, base++)
+            orgx[base] = o->c[c].pts[i].x;
+    for (int s = 0; s < ns; s++) {
         double w = st[s].right - st[s].left;
-        st[s].widen = w >= 0.75 && w < 1.0 ? 1.0 - w : 0.0;
+        st[s].shift = floor(st[s].left + 0.5) - st[s].left;
+        st[s].widen = stroke_width_px(w, zf->stem, zf->stem_snap) - w;
     }
 #ifdef FDK_GLYPH_DEBUG
     for (int s = 0; s < ns; s++)
-        fprintf(stderr, "stem %g..%g shift %+.3f\n", st[s].left, st[s].right,
-                st[s].shift);
+        fprintf(stderr, "stem %g..%g shift %+.3f width %.3f -> %.3f\n",
+                st[s].left, st[s].right, st[s].shift,
+                st[s].right - st[s].left,
+                st[s].right - st[s].left + st[s].widen);
 #endif
 
     /* the stems' endpoints; a point shared by stems takes the mean */
@@ -1590,6 +1701,87 @@ out:
     free(cur);
     free(shift);
     free(cnt);
+}
+
+/*
+ * The face's stem width (vertical) or stroke width in px at this size:
+ * the median over reference letters with straight stems (H l n u m) or
+ * with bars (H E e f). A face's stems are one width by design — heavier
+ * faces have wider ones — and the median passes over the odd one (H's
+ * stems are a little heavier than the lowercase stems). 0 when the font
+ * has no such letters: italic and symbol fonts keep exact widths.
+ */
+static double face_width(const fdk_sfnt *sf, double scale,
+                         const uint32_t *cps, int n, bool vertical)
+{
+    double v[64];
+    int m = 0;
+    double ppem = scale * sf->units_per_em;
+    for (int i = 0; i < n && m < 64; i++) {
+        uint32_t gid = fdk__cmap_lookup(sf, cps[i]);
+        if (gid == 0 || gid >= sf->num_glyphs)
+            continue;
+        fdk_outline o;
+        memset(&o, 0, sizeof(o));
+        if (!fdk__outline_load(sf, (uint16_t)gid, &o) || o.n == 0) {
+            fdk__outline_free(&o);
+            continue;
+        }
+        /* font units to px, y-down: the scale the renderer fits at */
+        int npts = 0;
+        for (int c = 0; c < o.n; c++) {
+            for (int k = 0; k < o.c[c].n; k++) {
+                o.c[c].pts[k].x *= scale;
+                o.c[c].pts[k].y *= -scale;
+            }
+            npts += o.c[c].n;
+        }
+        int *start = malloc((size_t)(o.n + 1) * sizeof(*start));
+        int *pl = malloc((size_t)npts * sizeof(*pl));
+        int *pr = malloc((size_t)npts * sizeof(*pr));
+        int *ps = malloc((size_t)npts * sizeof(*ps));
+        if (!start || !pl || !pr || !ps || npts == 0)
+            goto next;
+        if (vertical) {
+            vedge *e = malloc((size_t)npts * sizeof(*e));
+            vstem *st = malloc((size_t)npts * sizeof(*st));
+            if (e && st) {
+                int pairs;
+                int ns = find_vstems(&o, ppem, e, st, start, pl, pr, ps,
+                                    &pairs);
+                for (int k = 0; k < ns && m < 64; k++)
+                    v[m++] = st[k].right - st[k].left;
+            }
+            free(e);
+            free(st);
+        } else {
+            hedge *e = malloc((size_t)npts * sizeof(*e));
+            int *pk = malloc((size_t)npts * 2 * sizeof(*pk));
+            double *pw = malloc((size_t)npts * sizeof(*pw));
+            if (e && pk && pw) {
+                int ne = collect_hedges(&o, e, start);
+                int np = pair_strokes(&o, e, ne, ppem, pk, pw);
+                for (int k = 0; k < np && m < 64; k++)
+                    v[m++] = pw[k];
+            }
+            free(e);
+            free(pk);
+            free(pw);
+        }
+next:
+        free(start);
+        free(pl);
+        free(pr);
+        free(ps);
+        fdk__outline_free(&o);
+    }
+#ifdef FDK_GLYPH_DEBUG
+    fprintf(stderr, "face widths (%s):", vertical ? "stems" : "bars");
+    for (int k = 0; k < m; k++)
+        fprintf(stderr, " %.3f", v[k]);
+    fprintf(stderr, "\n");
+#endif
+    return median(v, m);
 }
 
 /* ------------------------------------------------------------- rendering --- */
@@ -1661,7 +1853,7 @@ void fdk__glyph_render(const fdk_outline *o, const fdk_zones *zf,
                 tmp.c[c].pts[i] = (fdk_gpoint){ px[k], py[k], on[k] };
             }
         }
-        stem_fit(&tmp, zf->ppem);
+        stem_fit(&tmp, zf);
         grid_fit(&tmp, zf);
         for (int c = 0; c < ncont; c++)
             for (int i = 0; i < ccount[c]; i++) {
