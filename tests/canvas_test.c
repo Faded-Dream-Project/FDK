@@ -61,6 +61,36 @@ int main(void)
     fdk_canvas_fill_rect(cv, 0, 0, 200, 100, FDK_RGB(1, 2, 3));
     CHECK(fdk_canvas_pixels(cv)[0] == FDK_RGB(1, 2, 3));
 
+    /* text in pure black draws on an offscreen canvas with nothing set up
+     * first (no fdk_init, no gamma call): the text tables are keyed by the
+     * text color's luminance, and black's is 0 — the value a static key
+     * starts with, so black once found a never-built table and drew nothing.
+     * A second color in the same table bucket must rebuild it for itself. */
+    fdk_font *font = fdk_font_load_default_px(16);
+    if (!font)
+        fprintf(stderr, "canvas_test: no font found, text checks skipped\n");
+    else {
+        fdk_canvas_clear(cv, FDK_RGB(255, 255, 255));
+        fdk_canvas_draw_text(cv, font, 10, 30, "Ill1|", -1, FDK_RGB(0, 0, 0));
+        int black = 0;
+        for (int i = 0; i < 200 * 100; i++)
+            black += fdk_canvas_pixels(cv)[i] == FDK_RGB(0, 0, 0);
+        CHECK(black > 20);
+        fdk_canvas_clear(cv, FDK_RGB(255, 255, 255));
+        fdk_canvas_draw_text(cv, font, 10, 30, "Ill1|", -1, FDK_RGB(30, 0, 0));
+        int darkred = 0;
+        for (int i = 0; i < 200 * 100; i++)
+            darkred += fdk_canvas_pixels(cv)[i] == FDK_RGB(30, 0, 0);
+        CHECK(darkred > 20);
+        fdk_canvas_clear(cv, FDK_RGB(255, 255, 255));
+        fdk_canvas_draw_text(cv, font, 10, 30, "Ill1|", -1, FDK_RGB(0, 0, 0));
+        black = 0;
+        for (int i = 0; i < 200 * 100; i++)
+            black += fdk_canvas_pixels(cv)[i] == FDK_RGB(0, 0, 0);
+        CHECK(black > 20);
+        fdk_font_destroy(font);
+    }
+
     fdk_canvas_destroy(cv);
     printf("canvas_test: OK\n");
     return 0;
