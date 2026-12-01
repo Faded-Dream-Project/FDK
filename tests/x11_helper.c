@@ -7,6 +7,12 @@
  *     resize, then send WM_DELETE_WINDOW
  *   x11_helper --keys <window-title> <keysym-name>...
  *     send KeyPress+KeyRelease for each keysym (by name, XStringToKeysym)
+ *   x11_helper --resource "<resource line>" | "" [hold-seconds]
+ *     set the root window's RESOURCE_MANAGER property (what xrdb does;
+ *     an empty value removes it) — the platform's Xft.rgba hint — and
+ *     stay connected for the hold time: an X server resets its
+ *     properties when the last client goes, so the property only lives
+ *     while this connection does
  */
 #define _GNU_SOURCE
 #include <X11/Xatom.h>
@@ -46,6 +52,25 @@ static Window find_by_name(Display *dpy, Window root, const char *title)
 
 int main(int argc, char **argv)
 {
+    if ((argc == 3 || argc == 4) && strcmp(argv[1], "--resource") == 0) {
+        Display *dpy = XOpenDisplay(NULL);
+        if (!dpy) {
+            fprintf(stderr, "x11_helper: cannot open display\n");
+            return 1;
+        }
+        Window root = DefaultRootWindow(dpy);
+        if (argv[2][0])
+            XChangeProperty(dpy, root, XA_RESOURCE_MANAGER, XA_STRING, 8,
+                            PropModeReplace, (const unsigned char *)argv[2],
+                            (int)strlen(argv[2]));
+        else
+            XDeleteProperty(dpy, root, XA_RESOURCE_MANAGER);
+        XSync(dpy, False);
+        if (argc == 4)
+            sleep((unsigned)atoi(argv[3]));
+        XCloseDisplay(dpy);
+        return 0;
+    }
     bool keys_mode = argc > 1 && strcmp(argv[1], "--keys") == 0;
     if (!keys_mode && argc != 4) {
         fprintf(stderr, "usage: %s <title> <new-width> <new-height>\n"

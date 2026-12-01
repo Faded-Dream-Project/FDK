@@ -99,6 +99,11 @@ int main(int argc, char **argv)
     printf("font: %s %s at %dpx, ascent %d descent %d line %d\n%s\n",
            info.family, info.style, args.font_size, fdk_font_ascent(font),
            fdk_font_descent(font), fdk_font_line_height(font), info.path);
+    /* the subpixel mode in force: the --rgba flag, FDK_TEXT_RGBA, or what
+     * the platform knows of the panel (fdk_text_subpixel) */
+    fdk_subpixel sp = fdk_text_subpixel();
+    printf("text: %s\n", sp == FDK_SUBPIXEL_RGB ? "subpixel rgb"
+           : sp == FDK_SUBPIXEL_BGR ? "subpixel bgr" : "grayscale");
 
     /* the marker block is pixel-exact at size 100 (units_per_em 100) */
     fdk_font *big = args.font ? fdk_font_load(args.font, 0, 100) : NULL;

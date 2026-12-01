@@ -868,6 +868,16 @@ static void x11_set_cursor(fdk_window *win, fdk_cursor shape)
                   x11_cursors[shape]);
 }
 
+/* Xft.rgba, the X resource the desktop sets for the panel's sub-pixel
+ * order (fontconfig's rgba reaches GTK and Qt through it or through the
+ * session's settings; this is the part Xlib can see) */
+static fdk_subpixel x11_subpixel(void)
+{
+    const char *v = dpy ? XGetDefault(dpy, "Xft", "rgba") : NULL;
+    int m = fdk__parse_rgba(v);
+    return m >= 0 ? (fdk_subpixel)m : FDK_SUBPIXEL_NONE;
+}
+
 static const fdk_backend x11_backend = {
     .name = "x11",
     .init = x11_init,
@@ -881,6 +891,7 @@ static const fdk_backend x11_backend = {
     .set_wake_fd = x11_set_wake_fd,
     .clipboard_set = x11_clipboard_set,
     .clipboard_get = x11_clipboard_get,
+    .subpixel = x11_subpixel,
 };
 
 const fdk_backend *fdk__x11_backend(void)

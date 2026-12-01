@@ -1463,16 +1463,35 @@ done:
 
 /* ------------------------------------------------------- vertical stems --- */
 
+/* How far from vertical a straight edge may slant (|dx| / |dy|) and still
+ * bound a stroke: the diagonals of V, W, M and y are within this, those of
+ * A, N, X and Z are not. */
+#define SLANT_MAX 0.5
+
 typedef struct {
-    double x, y0, y1; /* mean x and y range of a straight vertical edge */
+    double x, y0, y1; /* mean x and y range of a straight edge */
+    double xa, xb;   /* x at y0 and at y1 (the edge's lower and upper end) */
+    double slope;    /* dx / dy along the edge, 0 for a vertical one */
     int side;         /* +1: the stroke is at larger x (a stem's left
                        * edge), -1: at smaller x */
     int a, b;         /* the edge's endpoints (global point indices) */
+    bool diag;        /* a steep diagonal edge, not a vertical one */
 } vedge;
+
+/* the edge's x at height y (within its range) */
+static double edge_x_at(const vedge *e, double y)
+{
+    if (e->y1 <= e->y0)
+        return e->x;
+    return e->xa + (e->xb - e->xa) * (y - e->y0) / (e->y1 - e->y0);
+}
 
 typedef struct {
     double left, right; /* x of the two edges (means over the pieces) */
     double shift, widen;
+    bool diag;          /* a diagonal stroke: widened, not aligned */
+    double cos;         /* the cosine of a diagonal's angle from vertical:
+                        * its width across the stroke is w * cos */
     int n;
 } vstem;
 
@@ -1488,6 +1507,21 @@ typedef struct {
  * by interpolation, so curves and diagonals bend instead of tearing; a
  * contour without a stem (the dot of an i) keeps its place relative to
  * the stems it sits over.
+ *
+ * Steep diagonals (within SLANT_MAX of vertical) pair the same way, but
+ * are only widened or thinned to the width the face's stems take at this
+ * size, each edge giving way by half: a stroke whose width along a row is
+ * a whole number of pixels shows the same fringe pattern in every row,
+ * where one of, say, 2.45 px alternates between a fringe on the left and
+ * one on the right down its length — the "waves" of a bold V. The width
+ * across the stroke is what compares to the stems (a slanted stroke is
+ * wider along a row), and the stroke's edges must be parallel: a wedge
+ * is no stroke of one width. A diagonal is not moved into a column (no
+ * row of it is vertical); one that shares a point with a vertical stem
+ * keeps its exact width so the stem stays sharp, and so does one meeting
+ * a curve (the leg of an R), which would bend between the moved points.
+ * Only where the face's stems have a common width (stem_snap): the
+ * regular face's thin diagonals keep theirs.
  */
 /*
  * The vertical stems of a glyph: every straight vertical edge paired with
@@ -1511,29 +1545,42 @@ static int find_vstems(fdk_outline *o, double ppem, vedge *e, vstem *st,
             if (ori == 0 || !p->on || !q->on)
                 continue;
             double dx = q->x - p->x, dy = q->y - p->y;
-            if (fabs(dy) < 0.6 || fabs(dx) > 0.08 + 0.06 * fabs(dy))
+            if (fabs(dy) < 0.6 || fabs(dx) > 0.08 + SLANT_MAX * fabs(dy))
                 continue;
             e[ne].x = (p->x + q->x) / 2.0;
             e[ne].y0 = p->y < q->y ? p->y : q->y;
             e[ne].y1 = p->y < q->y ? q->y : p->y;
+            e[ne].xa = p->y < q->y ? p->x : q->x;
+            e[ne].xb = p->y < q->y ? q->x : p->x;
             e[ne].side = dy > 0 ? -ori : ori;
+            e[ne].diag = fabs(dx) > 0.08 + 0.06 * fabs(dy);
+            e[ne].slope = e[ne].diag ? dx / dy : 0.0;
             e[ne].a = base;
             e[ne].b = start[c] + j;
             ne++;
         }
     }
 
-    /* every edge with the nearest opposite edge across its stroke */
+    /* every edge with the nearest opposite edge across its stroke, the
+     * width measured where the two share height (the middle of that
+     * stretch: a diagonal's edges end at different heights) */
+    double *pwl = malloc((size_t)(ne ? ne : 1) * sizeof(*pwl));
+    double *pwr = malloc((size_t)(ne ? ne : 1) * sizeof(*pwr));
+    double *pwc = malloc((size_t)(ne ? ne : 1) * sizeof(*pwc));
+    if (!pwl || !pwr || !pwc) {
+        free(pwl);
+        free(pwr);
+        free(pwc);
+        *npairs = 0;
+        return 0;
+    }
     double maxw = 2.0 + 0.12 * ppem;
     int np = 0;
     for (int i = 0; i < ne; i++) {
         int best = -1;
-        double bestd = maxw;
+        double bestd = maxw, bestl = 0, bestr = 0, bestcos = 1.0;
         for (int j = 0; j < ne; j++) {
-            if (e[j].side == e[i].side)
-                continue;
-            double d = e[i].side > 0 ? e[j].x - e[i].x : e[i].x - e[j].x;
-            if (d < STEM_MIN || d >= bestd)
+            if (e[j].side == e[i].side || e[j].diag != e[i].diag)
                 continue;
             /* the two must share a stretch of height */
             double y0 = e[i].y0 > e[j].y0 ? e[i].y0 : e[j].y0;
@@ -1545,13 +1592,26 @@ static int find_vstems(fdk_outline *o, double ppem, vedge *e, vstem *st,
                 need = 2.5;
             if (y1 - y0 < 1.0 || y1 - y0 < 0.4 * need)
                 continue;
+            double ym = (y0 + y1) / 2.0;
+            double xi = edge_x_at(&e[i], ym), xj = edge_x_at(&e[j], ym);
+            double d = e[i].side > 0 ? xj - xi : xi - xj;
+            if (d < STEM_MIN || d >= bestd)
+                continue;
+            /* a diagonal stroke has parallel edges; a wedge (the leg of
+             * an A) is not one stroke of one width */
+            double slope = (e[i].slope + e[j].slope) / 2.0;
+            if (e[i].diag && fabs(e[i].slope - e[j].slope) > 0.1)
+                continue;
             /* and only ink between them: the middle of the shared
              * stretch lies inside the glyph. This rejects, say, a bowl's
              * outer wall paired with the far side of its counter. */
-            if (!outline_inside(o, (e[i].x + e[j].x) / 2.0, (y0 + y1) / 2.0))
+            if (!outline_inside(o, (xi + xj) / 2.0, ym))
                 continue;
             bestd = d;
             best = j;
+            bestl = e[i].side > 0 ? xi : xj;
+            bestr = e[i].side > 0 ? xj : xi;
+            bestcos = 1.0 / sqrt(1.0 + slope * slope);
         }
         if (best < 0)
             continue;
@@ -1564,6 +1624,9 @@ static int find_vstems(fdk_outline *o, double ppem, vedge *e, vstem *st,
             continue;
         pl[np] = e[i].side > 0 ? i : best;
         pr[np] = e[i].side > 0 ? best : i;
+        pwl[np] = bestl;
+        pwr[np] = bestr;
+        pwc[np] = bestcos;
         np++;
     }
 
@@ -1572,8 +1635,8 @@ static int find_vstems(fdk_outline *o, double ppem, vedge *e, vstem *st,
     for (int k = 0; k < np; k++) {
         int s = -1;
         for (int t = 0; t < ns; t++) {
-            if (fabs(st[t].left / st[t].n - e[pl[k]].x) <= 0.25 &&
-                fabs(st[t].right / st[t].n - e[pr[k]].x) <= 0.25) {
+            if (fabs(st[t].left / st[t].n - pwl[k]) <= 0.25 &&
+                fabs(st[t].right / st[t].n - pwr[k]) <= 0.25) {
                 s = t;
                 break;
             }
@@ -1582,18 +1645,40 @@ static int find_vstems(fdk_outline *o, double ppem, vedge *e, vstem *st,
             s = ns++;
             st[s].left = st[s].right = 0;
             st[s].n = 0;
+            st[s].diag = e[pl[k]].diag;
+            st[s].cos = 0.0;
         }
-        st[s].left += e[pl[k]].x;
-        st[s].right += e[pr[k]].x;
+        st[s].left += pwl[k];
+        st[s].right += pwr[k];
+        st[s].cos += pwc[k];
         st[s].n++;
         ps[k] = s;
     }
     for (int s = 0; s < ns; s++) {
         st[s].left /= st[s].n;
         st[s].right /= st[s].n;
+        st[s].cos /= st[s].n;
     }
+    free(pwl);
+    free(pwr);
+    free(pwc);
     *npairs = np;
     return ns;
+}
+
+/* whether straight segments meet at point p (global index): both of its
+ * neighbours on the contour are on-curve */
+static bool straight_neighbours(const fdk_outline *o, const int *start, int p)
+{
+    for (int c = 0; c < o->n; c++) {
+        int s = start[c], n = o->c[c].n;
+        if (p < s || p >= s + n)
+            continue;
+        const fdk_contour *ct = &o->c[c];
+        int i = p - s;
+        return ct->pts[(i + n - 1) % n].on && ct->pts[(i + 1) % n].on;
+    }
+    return false;
 }
 
 static void stem_fit(fdk_outline *o, const fdk_zones *zf)
@@ -1613,8 +1698,12 @@ static void stem_fit(fdk_outline *o, const fdk_zones *zf)
     double *cur = malloc((size_t)npts * sizeof(*cur));
     double *shift = calloc((size_t)npts, sizeof(*shift));
     int *cnt = calloc((size_t)npts, sizeof(*cnt));
+    bool *held = calloc((size_t)npts, sizeof(*held)); /* a vertical stem's
+                                                       * endpoints */
+    int *dend = calloc((size_t)npts, sizeof(*dend)); /* diagonal edges at
+                                                        a point */
     if (!e || !st || !start || !pl || !pr || !ps || !orgx || !cur || !shift ||
-        !cnt)
+        !cnt || !held || !dend)
         goto out;
 
     int np;
@@ -1625,25 +1714,92 @@ static void stem_fit(fdk_outline *o, const fdk_zones *zf)
             orgx[base] = o->c[c].pts[i].x;
     for (int s = 0; s < ns; s++) {
         double w = st[s].right - st[s].left;
-        st[s].shift = floor(st[s].left + 0.5) - st[s].left;
-        st[s].widen = stroke_width_px(w, zf->stem, zf->stem_snap) - w;
+        if (!st[s].diag) {
+            st[s].shift = floor(st[s].left + 0.5) - st[s].left;
+            st[s].widen = stroke_width_px(w, zf->stem, zf->stem_snap) - w;
+            continue;
+        }
+        /* a diagonal keeps the weight its angle gives it: the width
+         * across the stroke (its horizontal width times the cosine) is
+         * what compares to the stems, and what takes their common width */
+        st[s].shift = 0.0;
+        st[s].widen = 0.0;
+        if (zf->stem_snap > 0) {
+            double target = stroke_width_px(w * st[s].cos, zf->stem,
+                                            zf->stem_snap);
+            st[s].widen = target / st[s].cos - w;
+        }
     }
 #ifdef FDK_GLYPH_DEBUG
     for (int s = 0; s < ns; s++)
-        fprintf(stderr, "stem %g..%g shift %+.3f width %.3f -> %.3f\n",
-                st[s].left, st[s].right, st[s].shift,
-                st[s].right - st[s].left,
+        fprintf(stderr, "stem %s %g..%g shift %+.3f width %.3f -> %.3f\n",
+                st[s].diag ? "diag" : "vert", st[s].left, st[s].right,
+                st[s].shift, st[s].right - st[s].left,
                 st[s].right - st[s].left + st[s].widen);
 #endif
 
-    /* the stems' endpoints; a point shared by stems takes the mean */
+    /* the vertical stems' endpoints; a point shared by stems takes the
+     * mean */
     for (int k = 0; k < np; k++) {
+        if (st[ps[k]].diag)
+            continue;
         int la = e[pl[k]].a, lb = e[pl[k]].b, ra = e[pr[k]].a, rb = e[pr[k]].b;
         double s = st[ps[k]].shift, r = s + st[ps[k]].widen;
         shift[la] += s;
         shift[lb] += s;
         shift[ra] += r;
         shift[rb] += r;
+        cnt[la]++;
+        cnt[lb]++;
+        cnt[ra]++;
+        cnt[rb]++;
+        held[la] = held[lb] = held[ra] = held[rb] = true;
+    }
+    /* how many diagonal edges end at each point: two means a vertex
+     * where strokes meet (the bottom of a V) */
+    for (int k = 0; k < np; k++) {
+        if (!st[ps[k]].diag)
+            continue;
+        dend[e[pl[k]].a]++;
+        dend[e[pl[k]].b]++;
+        dend[e[pr[k]].a]++;
+        dend[e[pr[k]].b]++;
+    }
+    /* a diagonal stroke takes its width when no vertical stem holds any
+     * of its four points and straight segments meet at each (a curve
+     * between moved points would bend). An edge that ends at a vertex
+     * shared with another stroke stays where it is, or the vertex (which
+     * takes the mean of both strokes' shifts) would make the two edges
+     * taper; the other edge moves by the whole width, which keeps the
+     * stroke one width down its length. A stroke whose two edges both
+     * end at shared vertices (the middle of a W) keeps its width, and
+     * one with neither moves each edge by half. */
+    for (int k = 0; k < np; k++) {
+        if (!st[ps[k]].diag || st[ps[k]].widen == 0.0)
+            continue;
+        int la = e[pl[k]].a, lb = e[pl[k]].b, ra = e[pr[k]].a, rb = e[pr[k]].b;
+        if (held[la] || held[lb] || held[ra] || held[rb])
+            continue;
+        if (!straight_neighbours(o, start, la) ||
+            !straight_neighbours(o, start, lb) ||
+            !straight_neighbours(o, start, ra) ||
+            !straight_neighbours(o, start, rb))
+            continue;
+        bool lshared = dend[la] > 1 || dend[lb] > 1;
+        bool rshared = dend[ra] > 1 || dend[rb] > 1;
+        if (lshared && rshared)
+            continue;
+        double ls = 0.0, rs = 0.0;
+        if (lshared)
+            rs = st[ps[k]].widen;
+        else if (rshared)
+            ls = -st[ps[k]].widen;
+        else
+            ls = -(rs = st[ps[k]].widen / 2.0);
+        shift[la] += ls;
+        shift[lb] += ls;
+        shift[ra] += rs;
+        shift[rb] += rs;
         cnt[la]++;
         cnt[lb]++;
         cnt[ra]++;
@@ -1677,7 +1833,7 @@ static void stem_fit(fdk_outline *o, const fdk_zones *zf)
                 x1 = o->c[c].pts[i].x;
         }
         for (int t = 0; t < ns; t++) {
-            if (st[t].right < x0 - 0.75 || st[t].left > x1 + 0.75)
+            if (st[t].diag || st[t].right < x0 - 0.75 || st[t].left > x1 + 0.75)
                 continue;
             sum += st[t].shift;
             hits++;
@@ -1701,6 +1857,8 @@ out:
     free(cur);
     free(shift);
     free(cnt);
+    free(held);
+    free(dend);
 }
 
 /*
@@ -1750,7 +1908,8 @@ static double face_width(const fdk_sfnt *sf, double scale,
                 int ns = find_vstems(&o, ppem, e, st, start, pl, pr, ps,
                                     &pairs);
                 for (int k = 0; k < ns && m < 64; k++)
-                    v[m++] = st[k].right - st[k].left;
+                    if (!st[k].diag)
+                        v[m++] = st[k].right - st[k].left;
             }
             free(e);
             free(st);
@@ -1786,15 +1945,30 @@ next:
 
 /* ------------------------------------------------------------- rendering --- */
 
-void fdk__glyph_render(const fdk_outline *o, const fdk_zones *zf,
-                       double scale, double dx, fdk_glyph_bit *out)
+/* FreeType's default LCD filter (FT_LCD_FILTER_DEFAULT), in 256ths: a
+ * 5-tap FIR over a sub-sample of the 3x render and its neighbours that
+ * turns the coverage of the three sub-pixels into the coverage of the
+ * three colour channels. It spreads a stem's edge over about a third
+ * of a pixel, which keeps the colour fringes fine enough to fuse. */
+static const int lcd_fir[5] = {8, 77, 86, 77, 8};
+
+/* Scale, fit and rasterize an outline into a new bitmap: 8-bit coverage
+ * per pixel, or with lcd = 1 (rgb panel) or 2 (bgr) three coverages per
+ * pixel (r, g, b): the outline is sampled three times per pixel in x,
+ * the rows pass through the LCD filter, and the box carries one pixel
+ * of margin on each side for the filter's taps. The box is returned in
+ * *w, *h and its top-left corner (*x0, *y0). NULL when there is nothing
+ * to draw (or far too much). */
+static uint8_t *render_bitmap(const fdk_outline *o, const fdk_zones *zf,
+                              double scale, double dx, int lcd, int *w,
+                              int *h, int *x0, int *y0)
 {
-    memset(out, 0, sizeof(*out));
+    uint8_t *bitmap = NULL;
     int npts = 0;
     for (int c = 0; c < o->n; c++)
         npts += o->c[c].n;
     if (npts == 0)
-        return;
+        return NULL;
 
     /* scaled copies of the points, y-down, shifted by the subpixel phase */
     double *px = malloc((size_t)npts * sizeof(double));
@@ -1878,25 +2052,59 @@ void fdk__glyph_render(const fdk_outline *o, const fdk_zones *zf,
 #endif
 
     {
-        int x0 = ifloor(minx), x1 = ifloor(maxx) + 1;
-        int y0 = ifloor(miny), y1 = ifloor(maxy) + 1;
-        int w = x1 - x0, h = y1 - y0;
-        if (w < 1 || h < 1 || w > 4096 || h > 4096 ||
-            (int64_t)w * h > 4 * 1024 * 1024)
-            goto out;
-        for (int k = 0; k < base; k++) {
-            X[k] = iround((px[k] - x0) * PONE);
-            Y[k] = iround((py[k] - y0) * PONE);
+        int xa = ifloor(minx), xb = ifloor(maxx) + 1;
+        int ya = ifloor(miny), yb = ifloor(maxy) + 1;
+        if (lcd) {
+            xa--;
+            xb++;
         }
-        uint8_t *bitmap = calloc((size_t)w * (size_t)h, 1);
-        if (!bitmap)
+        int bw = xb - xa, bh = yb - ya;
+        if (bw < 1 || bh < 1 || bw > 4096 || bh > 4096 ||
+            (int64_t)bw * bh > 4 * 1024 * 1024)
             goto out;
-        rasterize(X, Y, on, cstart, ccount, ncont, o->cubic, w, h, bitmap);
-        out->bitmap = bitmap;
-        out->w = w;
-        out->h = h;
-        out->xoff = x0;
-        out->yoff = -y0;
+        int xs = lcd ? 3 : 1; /* samples per pixel in x */
+        int rw = bw * xs;
+        for (int k = 0; k < base; k++) {
+            X[k] = iround((px[k] - xa) * xs * PONE);
+            Y[k] = iround((py[k] - ya) * PONE);
+        }
+        uint8_t *cov = calloc((size_t)rw * (size_t)bh, 1);
+        if (!cov)
+            goto out;
+        rasterize(X, Y, on, cstart, ccount, ncont, o->cubic, rw, bh, cov);
+        if (!lcd) {
+            bitmap = cov;
+        } else {
+            bitmap = malloc((size_t)bw * (size_t)bh * 3);
+            if (bitmap) {
+                for (int y = 0; y < bh; y++) {
+                    const uint8_t *srow = cov + (size_t)y * (size_t)rw;
+                    uint8_t *drow = bitmap + (size_t)y * (size_t)bw * 3;
+                    for (int x = 0; x < bw; x++) {
+                        for (int c = 0; c < 3; c++) {
+                            /* the taps centred on the pixel's sub-sample
+                             * of this channel: red is the leftmost of a
+                             * pixel's three on an rgb panel and the
+                             * rightmost on a bgr one; a tap over the
+                             * margin reads empty */
+                            int cs = lcd == 2 ? 2 - c : c;
+                            int sum = 0;
+                            for (int k = 0; k < 5; k++) {
+                                int i = 3 * x + cs + k - 2;
+                                if (i >= 0 && i < rw)
+                                    sum += lcd_fir[k] * srow[i];
+                            }
+                            drow[x * 3 + c] = (uint8_t)((sum + 128) >> 8);
+                        }
+                    }
+                }
+            }
+            free(cov);
+        }
+        *w = bw;
+        *h = bh;
+        *x0 = xa;
+        *y0 = ya;
     }
 out:
     free(px);
@@ -1906,4 +2114,30 @@ out:
     free(ccount);
     free(X);
     free(Y);
+    return bitmap;
+}
+
+void fdk__glyph_render(const fdk_outline *o, const fdk_zones *zf,
+                       double scale, double dx, fdk_glyph_bit *out)
+{
+    int x0 = 0, y0 = 0;
+    memset(out, 0, sizeof(*out));
+    out->bitmap = render_bitmap(o, zf, scale, dx, 0, &out->w, &out->h, &x0,
+                                &y0);
+    out->xoff = x0;
+    out->yoff = -y0;
+}
+
+void fdk__glyph_render_lcd(const fdk_outline *o, const fdk_zones *zf,
+                           double scale, double dx, int mode,
+                           fdk_glyph_bit *out)
+{
+    int x0 = 0, y0 = 0;
+    memset(out, 0, sizeof(*out));
+    if (mode != FDK_SUBPIXEL_RGB && mode != FDK_SUBPIXEL_BGR)
+        return;
+    out->bitmap = render_bitmap(o, zf, scale, dx, mode, &out->w, &out->h,
+                                &x0, &y0);
+    out->xoff = x0;
+    out->yoff = -y0;
 }

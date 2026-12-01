@@ -128,6 +128,9 @@ void fdk__zones_init(fdk_zones *zf, const fdk_sfnt *sf, double scale);
 /*
  * A rendered glyph: 8-bit area coverage per pixel (0..255), the bitmap
  * box relative to the pen (xoff) and the baseline (yoff, the top edge).
+ * An LCD render has three coverages per pixel (r, g, b in the panel's
+ * order: w*h*3 bytes) and one pixel of margin left and right of the
+ * outline's box for the filter.
  */
 typedef struct {
     uint8_t *bitmap; /* w*h bytes, malloc'd; NULL for an empty glyph */
@@ -143,5 +146,12 @@ typedef struct {
  */
 void fdk__glyph_render(const fdk_outline *o, const fdk_zones *zf,
                        double scale, double dx, fdk_glyph_bit *out);
+
+/* The same fit, sampled three times per pixel in x and passed through the
+ * LCD filter for a panel of the given order (FDK_SUBPIXEL_RGB or
+ * FDK_SUBPIXEL_BGR; anything else renders nothing). */
+void fdk__glyph_render_lcd(const fdk_outline *o, const fdk_zones *zf,
+                           double scale, double dx, int mode,
+                           fdk_glyph_bit *out);
 
 #endif /* FDK_FONT_H */

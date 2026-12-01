@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 /* ------------------------------------------------------------- sfnt files --- */
@@ -256,14 +257,58 @@ static uint32_t fmt12_lookup(const uint8_t *sub, uint32_t len, uint32_t cp)
     return 0;
 }
 
+/* ------------------------------------------------------ subpixel render --- */
+
+/*
+ * The subpixel mode text is rendered in (fdk.h: grayscale, or LCD for an
+ * rgb or bgr panel). Set by the app, else by FDK_TEXT_RGBA, else what
+ * the platform reports for the output; resolved on first use. Glyph
+ * caches are built for one mode at a time (a cache entry's key holds
+ * it): a change moves the epoch and every font empties its cache at its
+ * next glyph.
+ */
+static unsigned text_epoch = 1;
+static fdk_subpixel text_rgba = FDK_SUBPIXEL_NONE;
+static bool text_rgba_read;
+
+int fdk__parse_rgba(const char *s)
+{
+    if (!s)
+        return -1;
+    if (strcasecmp(s, "rgb") == 0)
+        return FDK_SUBPIXEL_RGB;
+    if (strcasecmp(s, "bgr") == 0)
+        return FDK_SUBPIXEL_BGR;
+    if (strcasecmp(s, "none") == 0 || strcasecmp(s, "unknown") == 0 ||
+        strcasecmp(s, "verticalrgb") == 0 || strcasecmp(s, "verticalbgr") == 0)
+        return FDK_SUBPIXEL_NONE;
+    return -1;
+}
+
+/* the mode in force: set by the app or the environment, else what the
+ * platform reports for the output, else grayscale; resolved once */
+static fdk_subpixel text_subpixel(void)
+{
+    if (!text_rgba_read) {
+        text_rgba_read = true;
+        fdk_subpixel mode = FDK_SUBPIXEL_NONE;
+        if (fdk__backend && fdk__backend->subpixel)
+            mode = fdk__backend->subpixel();
+        int env = fdk__parse_rgba(getenv("FDK_TEXT_RGBA"));
+        text_rgba = env >= 0 ? (fdk_subpixel)env : mode;
+    }
+    return text_rgba;
+}
+
 /* ---------------------------------------------------------- font object --- */
 
 #define FDK_FONT_CACHE 4096 /* glyph slots, a power of two */
 #define FDK_HINT_MAX_PX 36.0 /* grid fitting is for text sizes */
 
 typedef struct {
-    uint32_t key; /* gid << 2 | phase */
+    uint32_t key; /* gid << 3 | subpixel mode << 2 | phase */
     bool valid;
+    bool lcd; /* three coverages per pixel (r, g, b), not one */
     uint8_t *bitmap;
     int w, h, xoff, yoff;
 } fdk_cached_glyph;
@@ -282,6 +327,7 @@ struct fdk_font {
     int *adv; /* 26.6 advance per glyph id */
     fdk_zones zones;
     bool grid_fit;
+    unsigned epoch; /* the subpixel mode the cache was built under */
     fdk_cached_glyph *cache;
 };
 
@@ -301,12 +347,18 @@ static int advance_266(const fdk_font *f, uint32_t gid)
     return f->adv[gid];
 }
 
-/* the glyph of a font at a quarter-pixel phase (0..3), from the cache */
-static const fdk_cached_glyph *font_glyph(fdk_font *f, uint32_t gid, int phase)
+/* the glyph of a font at a quarter-pixel phase (0..3), rendered for the
+ * subpixel mode in force, from the cache */
+static const fdk_cached_glyph *font_glyph(fdk_font *f, uint32_t gid, int phase,
+                                          fdk_subpixel sp)
 {
     if (gid >= f->sf.num_glyphs)
         gid = 0; /* .notdef */
-    uint32_t key = gid << 2 | (uint32_t)phase;
+    if (f->epoch != text_epoch) { /* the mode changed: all stale */
+        font_clear_cache(f);
+        f->epoch = text_epoch;
+    }
+    uint32_t key = gid << 3 | (uint32_t)sp << 2 | (uint32_t)phase;
     fdk_cached_glyph *slot = &f->cache[key & (FDK_FONT_CACHE - 1)];
     if (slot->valid && slot->key == key)
         return slot;
@@ -319,8 +371,13 @@ static const fdk_cached_glyph *font_glyph(fdk_font *f, uint32_t gid, int phase)
     if (fdk__outline_load(&f->sf, (uint16_t)gid, &o)) {
         fdk_glyph_bit gb;
         bool hint = f->grid_fit && f->px <= FDK_HINT_MAX_PX;
-        fdk__glyph_render(&o, hint ? &f->zones : NULL, f->scale, phase * 0.25,
-                          &gb);
+        if (sp == FDK_SUBPIXEL_NONE)
+            fdk__glyph_render(&o, hint ? &f->zones : NULL, f->scale,
+                              phase * 0.25, &gb);
+        else
+            fdk__glyph_render_lcd(&o, hint ? &f->zones : NULL, f->scale,
+                                  phase * 0.25, (int)sp, &gb);
+        slot->lcd = sp != FDK_SUBPIXEL_NONE;
         slot->bitmap = gb.bitmap;
         slot->w = gb.w;
         slot->h = gb.h;
@@ -494,6 +551,21 @@ double fdk_text_contrast(void)
     return text_contrast;
 }
 
+void fdk_text_set_subpixel(fdk_subpixel mode)
+{
+    if (mode != FDK_SUBPIXEL_NONE && mode != FDK_SUBPIXEL_RGB &&
+        mode != FDK_SUBPIXEL_BGR)
+        return;
+    text_rgba = mode;
+    text_rgba_read = true;
+    text_epoch++;
+}
+
+fdk_subpixel fdk_text_subpixel(void)
+{
+    return text_subpixel();
+}
+
 /* --------------------------------------------------------------- layout --- */
 
 /* UTF-8 decode; advances *p, returns one codepoint (0 on end, '?' on
@@ -544,12 +616,17 @@ static void draw_one(fdk_canvas *cv, fdk_font *f, int gx266, int y,
                      uint32_t gid, int yoff266, fdk_color color,
                      const uint8_t *lut)
 {
-    const fdk_cached_glyph *g = font_glyph(f, gid, (gx266 >> 4) & 3);
+    fdk_subpixel sp = text_subpixel();
+    const fdk_cached_glyph *g = font_glyph(f, gid, (gx266 >> 4) & 3, sp);
     if (!g->bitmap)
         return;
     int gx = (gx266 >> 6) + g->xoff;
     int gy = y - ((yoff266 + 32) >> 6) - g->yoff;
-    fdk__canvas_draw_glyph(cv, gx, gy, g->bitmap, g->w, g->h, color, lut);
+    if (g->lcd)
+        fdk__canvas_draw_glyph_lcd(cv, gx, gy, g->bitmap, g->w, g->h, color,
+                                  lut);
+    else
+        fdk__canvas_draw_glyph(cv, gx, gy, g->bitmap, g->w, g->h, color, lut);
 }
 
 /* harfbuzz bridge (src/hbshape.c): full shaping when the library is

@@ -2,7 +2,8 @@
 """FDK self-test — `make check`.
 
 Layers, from inside out:
-  1. canvas_test.c    — renderer unit test (no display needed)
+  1. canvas_test.c    — renderer unit test (no display needed);
+                        glyph_test.c — glyph engine: LCD render, strokes
   2. X11 suite        — every example runs under Xvfb; rendered pixels are
                         verified against the deterministic example layouts;
                         events_probe is driven by tests/x11_helper.c
@@ -140,6 +141,48 @@ def suite_canvas():
                   "inheritance)", rc.returncode == 0,
                   rc.stdout.decode(errors="replace"))
 
+
+# ------------------------------------------------------------- glyph test
+
+def suite_glyph():
+    """tests/glyph_test.c: the glyph engine on synthetic outlines — the
+    LCD render (3x sampling, FreeType's filter, channel order) against
+    exact numbers, its blit over opaque and transparent pixels, and the
+    diagonal stroke rule that keeps the strokes of a bold V even."""
+    src = os.path.join(ROOT, "tests", "glyph_test.c")
+    exe = os.path.join(BUILD, "glyph_test")
+    libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
+    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                         "-I" + os.path.join(ROOT, "include"),
+                         "-I" + os.path.join(ROOT, "src"), src,
+                         os.path.join(BUILD, "libfdk.a"), *libs, "-lm",
+                         "-o", exe], capture_output=True, text=True)
+    if cc.returncode != 0:
+        return report("glyph unit test (compile)", False, cc.stderr)
+    rc = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+    return report("glyph unit test (LCD render, diagonal strokes)",
+                  rc.returncode == 0 and "glyph_test: OK" in rc.stdout,
+                  rc.stdout + rc.stderr)
+
+
+def fringe_pixels(px, bg, colours):
+    """Pixels no single blend of bg with one of colours explains: the
+    signature of an LCD render (channels covered by different amounts).
+    A grayscale antialiased pixel is always such a blend."""
+    n = 0
+    for o in range(0, len(px), 3):
+        p = (px[o], px[o + 1], px[o + 2])
+        plain = False
+        for c in colours:
+            # the coverage each channel implies; a channel the colour
+            # hardly moves (red of the teal on this background) is 1
+            # level per 0.016 and left out of the comparison
+            alphas = [(pc - bc) / (cc - bc)
+                      for pc, bc, cc in zip(p, bg, c) if abs(cc - bc) > 24]
+            if alphas and all(abs(a - alphas[0]) <= 0.05 for a in alphas):
+                plain = True
+        n += not plain
+    return n
 
 # ------------------------------------------------------------- async test
 
@@ -1112,6 +1155,114 @@ def suite_x11_text(env, tmp):
                   f"only {ink} ink pixels"):
         return False
 
+    # subpixel (LCD) render through the example: --rgba rgb draws the
+    # glyph edges with colour fringes — pixels no single blend of the
+    # background with one text colour can make — while the ink keeps its
+    # colour; --rgba none leaves no such pixel; the demo prints its mode
+    rgb_dump = os.path.join(tmp, "text_rgb.ppm")
+    none_dump = os.path.join(tmp, "text_none.ppm")
+    proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                           "--rgba", "rgb", "--dump", rgb_dump],
+                          env=env, capture_output=True, text=True)
+    if not report("text_hello --rgba rgb runs", proc.returncode == 0
+                  and "text: subpixel rgb" in proc.stdout,
+                  proc.stdout + proc.stderr):
+        return False
+    w, h, px = load_ppm(rgb_dump)
+    fringes = fringe_pixels(px, BG, (ACCENT, FG))
+    if not report(f"LCD text has colour fringes ({fringes} > 50)",
+                  fringes > 50):
+        return False
+    proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                           "--rgba", "none", "--dump", none_dump],
+                           env=env, capture_output=True, text=True)
+    if not report("text_hello --rgba none runs", proc.returncode == 0
+                  and "text: grayscale" in proc.stdout,
+                  proc.stdout + proc.stderr):
+        return False
+    w, h, px = load_ppm(none_dump)
+    plain = fringe_pixels(px, BG, (ACCENT, FG))
+    if not report(f"grayscale text has no colour fringes ({plain} == 0)",
+                  plain == 0):
+        return False
+    # bgr and rgb have the same amount of fringes, mirrored in colour
+    bgr_dump = os.path.join(tmp, "text_bgr.ppm")
+    subprocess.run([text, "--backend", "x11", "--frames", "2", "--rgba",
+                    "bgr", "--dump", bgr_dump], env=env, capture_output=True,
+                   text=True)
+    w, h, px = load_ppm(bgr_dump)
+    bgr_fringes = fringe_pixels(px, BG, (ACCENT, FG))
+    if not report(f"text_hello --rgba bgr has colour fringes ({bgr_fringes} > 50)",
+                  bgr_fringes > 50):
+        return False
+    # the marker block keeps its exact pixels in LCD (ink is ink); an
+    # empty pixel right next to an ink edge shows the fringe of the LCD
+    # filter, which reaches two thirds of a pixel past the ink (blue
+    # left of A at x=25, red right of C at x=136): those three checks go,
+    # a pixel clear of the filter's reach comes in
+    lcd_checks = [c for c in checks if c[0] not in
+                  ("left of A", "gap A-B", "C right edge+1")]
+    lcd_checks.append(("clear of A", 20, 270, BG))
+    rgb_marker = os.path.join(tmp, "text_rgb_marker.ppm")
+    proc = subprocess.run([text, "--backend", "x11", "--font", ttf,
+                           "--frames", "2", "--rgba", "rgb",
+                           "--dump", rgb_marker], env=env, capture_output=True,
+                          text=True)
+    if proc.returncode != 0 or not check_pixels(
+            "text_hello glyph pixels with --rgba rgb", rgb_marker, lcd_checks):
+        return False
+    # FDK_TEXT_RGBA= selects the mode for every program; an explicit flag
+    # wins over it; an unknown value is refused
+    proc = subprocess.run([text, "--backend", "x11", "--frames", "2"],
+                           env=dict(env, FDK_TEXT_RGBA="bgr"),
+                           capture_output=True, text=True)
+    if not report("FDK_TEXT_RGBA=bgr sets the mode",
+                  proc.returncode == 0 and "text: subpixel bgr" in proc.stdout,
+                  proc.stdout + proc.stderr):
+        return False
+    proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                           "--rgba", "none"],
+                           env=dict(env, FDK_TEXT_RGBA="bgr"),
+                           capture_output=True, text=True)
+    if not report("--rgba wins over FDK_TEXT_RGBA",
+                  proc.returncode == 0 and "text: grayscale" in proc.stdout,
+                  proc.stdout + proc.stderr):
+        return False
+    proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                           "--rgba", "purple"],
+                          env=env, capture_output=True, text=True)
+    if not report("--rgba refuses an unknown value",
+                  proc.returncode != 0 and "unknown rgba" in proc.stderr,
+                  proc.stdout + proc.stderr):
+        return False
+    # the platform's own hint: the Xft.rgba resource (set by the desktop
+    # session for every toolkit, read here through XGetDefault) selects
+    # the mode with no flag and no variable; without it, grayscale
+    # (the helper holds its connection open for the example: an X server
+    # resets its properties when the last client disconnects)
+    helper = os.path.join(BUILD, "x11_helper")
+    if os.path.exists(helper):
+        res_dump = os.path.join(tmp, "text_xft.ppm")
+        for res, want in (("Xft.rgba: rgb", "subpixel rgb"),
+                          ("Xft.rgba: bgr", "subpixel bgr"),
+                          ("", "grayscale")):
+            holder = subprocess.Popen([helper, "--resource", res, "20"],
+                                      env=env)
+            time.sleep(0.4)
+            proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                                   "--dump", res_dump],
+                                  env=env, capture_output=True, text=True)
+            holder.kill()
+            holder.wait()
+            ok = (proc.returncode == 0 and f"text: {want}" in proc.stdout)
+            if ok:
+                w, h, px = load_ppm(res_dump)
+                fringes = fringe_pixels(px, BG, (ACCENT, FG))
+                ok = fringes > 50 if res else fringes == 0
+            if not report(f"X11 resource {res or '(none)'} selects {want}",
+                          ok, proc.stdout + proc.stderr):
+                return False
+
     # i18n_sample (Phase 4): loads the shipped Russian catalog and
     # prints every plural form the rule picks
     i18n = os.path.join(BUILD, "examples", "i18n_sample")
@@ -1290,6 +1441,10 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland text pixels (compositor-side buffer)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "text_lcd"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland LCD text (wl_output subpixel geometry, no flag)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     rc = subprocess.run([sys.executable, mock, "--scenario", "scroll"],
                          capture_output=True, text=True, timeout=180)
     ok &= report("wayland font_browser scroll (keys redraw, columns clean)",
@@ -1333,6 +1488,7 @@ def main():
 
     ok = True
     ok &= suite_canvas()
+    ok &= suite_glyph()
     ok &= suite_x11()
     ok &= suite_unicode()
     ok &= suite_i18n()

@@ -221,9 +221,10 @@ class Server:
                                   "wl_data_device_manager", 1)
                 self.event_global(self.registry, 7,
                                   "zwp_text_input_manager_v3", 1)
-                if self.scenario == "scale":
+                if self.scenario in ("scale", "text_lcd"):
                     # per-monitor scale: the client must bind v2 and
-                    # grow its buffers before the first configure
+                    # grow its buffers before the first configure; the
+                    # LCD scenario announces the panel's subpixel order
                     self.event_global(self.registry, 6, "wl_output", 2)
             elif opcode == WL_DISPLAY_SYNC:
                 cb = u32(payload, 0)
@@ -251,6 +252,17 @@ class Server:
                     self.send(new_id, 3, struct.pack("<i", 2))
                     self.send(new_id, 2)
                     self.log("-> output scale 2")
+                elif self.scenario == "text_lcd":
+                    # wl_output.geometry (opcode 0): x, y, physical size in
+                    # mm, subpixel layout (2 = rgb: red leftmost), make,
+                    # model, transform; then done (opcode 2)
+                    self.send(new_id, 0,
+                              struct.pack("<iiiii", 0, 0, 530, 300, 2)
+                              + self.send_string_arg("mock")
+                              + self.send_string_arg("panel")
+                              + struct.pack("<i", 0))
+                    self.send(new_id, 2)
+                    self.log("-> output geometry: rgb subpixels")
             elif iface == "zwp_text_input_manager_v3":
                 self.ti_manager = new_id
             elif iface == "wl_seat":
@@ -520,9 +532,11 @@ class Server:
             self.dump_buffer_ppm("/tmp/fdk-mock-async.ppm")
             self.event_toplevel_close(self.toplevel)
             self.log("-> async buffer dumped at frame 10, close")
-        elif self.scenario == "text" and self.buf_frames == 1:
+        elif self.scenario in ("text", "text_lcd") and self.buf_frames == 1:
             # dump what the compositor actually sees: the attached buffer
-            self.dump_buffer_ppm("/tmp/fdk-mock-text.ppm")
+            self.dump_buffer_ppm("/tmp/fdk-mock-text.ppm"
+                                 if self.scenario == "text"
+                                 else "/tmp/fdk-mock-text-lcd.ppm")
             self.event_toplevel_close(self.toplevel)
             self.log("-> text buffer dumped, close")
         elif self.scenario == "scroll" and self.buf_frames == 1:
@@ -1027,7 +1041,7 @@ def main():
             root, "build", "examples", "keymap_probe")
     elif scenario == "clipboard":
         example = os.path.join(root, "build", "examples", "clipboard_demo")
-    elif scenario == "text":
+    elif scenario in ("text", "text_lcd"):
         example = os.path.join(root, "build", "examples", "text_hello")
     elif scenario == "scroll":
         example = os.path.join(root, "build", "examples", "font_browser")
@@ -1069,9 +1083,10 @@ def main():
     env.pop("DISPLAY", None)
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
-                                          "calc", "theme", "ime", "async") else None
+                                          "calc", "theme", "ime", "async",
+                                          "text_lcd") else None
     extra = []
-    if scenario == "text":
+    if scenario in ("text", "text_lcd"):
         import tempfile as _tf
         fdir = _tf.mkdtemp(prefix="fdk-mock-fonts-")
         gen = os.path.join(root, "tests", "gen_test_font.py")
@@ -1115,7 +1130,8 @@ def main():
         ttf = os.path.join(fdir, "f0-0.ttf")
         extra = ["--font", ttf]
         env = dict(env, FDK_FONT_PATH=fdir)
-    dump_arg = dump if scenario != "text" else "/tmp/fdk-mock-text-client.ppm"
+    dump_arg = (dump if scenario not in ("text", "text_lcd")
+                else "/tmp/fdk-mock-text-client.ppm")
     proc = subprocess.Popen(
         [example, "--backend", "wayland", "--wait-close", "--dump", dump_arg]
         + extra,
@@ -1497,7 +1513,10 @@ def main():
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0 if ok else 1
 
-    if scenario == "text":
+    if scenario in ("text", "text_lcd"):
+        text_ppm = ("/tmp/fdk-mock-text.ppm" if scenario == "text"
+                    else "/tmp/fdk-mock-text-lcd.ppm")
+
         def read_ppm_rgb(path):
             with open(path, "rb") as f:
                 assert f.readline().strip() == b"P6"
@@ -1509,7 +1528,7 @@ def main():
                 data = f.read(w * h * 3)
             return w, h, data
 
-        w, h, data = read_ppm_rgb("/tmp/fdk-mock-text.ppm")
+        w, h, data = read_ppm_rgb(text_ppm)
 
         def px(x, y):
             o = (y * w + x) * 3
@@ -1518,9 +1537,12 @@ def main():
         BG = (0x14, 0x14, 0x20)
         ACCENT = (0x53, 0xE0, 0xD3)
         FG = (0xE8, 0xE8, 0xF0)
+        # in LCD the filter reaches two thirds of a pixel past the ink
+        # (A starts at x=26: a blue fringe at 25), so the empty pixel
+        # there is taken two further left
         checks = [
             ("Wayland A ink", 46, 270, ACCENT),
-            ("Wayland left of A", 25, 270, BG),
+            ("Wayland left of A", 25 if scenario == "text" else 20, 270, BG),
             ("Wayland B triangle", 116, 285, ACCENT),
             ("Wayland C hole", 186, 280, BG),
             ("Wayland kerned C ring", 86, 390, FG),
@@ -1534,6 +1556,28 @@ def main():
                 ok = False
         check("wayland text pixels (glyphs, kerning, hole)", ok)
         check("client exited cleanly", rc == 0)
+        if scenario == "text_lcd":
+            # the geometry's subpixel order switched the text to LCD
+            # without any flag: edges carry colour fringes — pixels no
+            # single blend of the background with one text colour makes —
+            # and the demo reports the mode it took from the platform
+            fringes = 0
+            for o in range(0, len(data), 3):
+                p = (data[o], data[o + 1], data[o + 2])
+                plain = False
+                for c in (ACCENT, FG):
+                    alphas = [(pc - bc) / (cc - bc)
+                              for pc, bc, cc in zip(p, BG, c)
+                              if abs(cc - bc) > 24]
+                    if alphas and all(abs(a - alphas[0]) <= 0.05
+                                      for a in alphas):
+                        plain = True
+                fringes += not plain
+            log(f"LCD fringe pixels: {fringes}")
+            check(f"LCD render from the output geometry ({fringes} > 10)",
+                  fringes > 10)
+            check("client reports the mode it took from the platform",
+                  "text: subpixel rgb" in client_out)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 

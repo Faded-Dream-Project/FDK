@@ -100,33 +100,41 @@ fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src)
     return FDK_RGBA(r, g, b, oa);
 }
 
+/* the glyph box ∩ clip rect ∩ canvas; false when that is empty */
+static bool glyph_clip(const fdk_canvas *cv, int gx, int gy, int w, int h,
+                       int64_t *x0, int64_t *y0, int64_t *x1, int64_t *y1)
+{
+    *x0 = cv->clip_x;
+    *y0 = cv->clip_y;
+    *x1 = (int64_t)cv->clip_x + cv->clip_w;
+    *y1 = (int64_t)cv->clip_y + cv->clip_h;
+    if (*x0 < 0)
+        *x0 = 0;
+    if (*y0 < 0)
+        *y0 = 0;
+    if (*x1 > cv->w)
+        *x1 = cv->w;
+    if (*y1 > cv->h)
+        *y1 = cv->h;
+    if (gx > *x0)
+        *x0 = gx;
+    if (gy > *y0)
+        *y0 = gy;
+    if ((int64_t)gx + w < *x1)
+        *x1 = (int64_t)gx + w;
+    if ((int64_t)gy + h < *y1)
+        *y1 = (int64_t)gy + h;
+    return *x0 < *x1 && *y0 < *y1;
+}
+
 void fdk__canvas_draw_glyph(fdk_canvas *cv, int gx, int gy, const uint8_t *a8,
                             int w, int h, fdk_color color,
                             const uint8_t *lut)
 {
     if (!cv || !cv->pixels || !a8 || w <= 0 || h <= 0)
         return;
-    /* the glyph box ∩ clip rect ∩ canvas */
-    int64_t x0 = cv->clip_x, y0 = cv->clip_y;
-    int64_t x1 = (int64_t)cv->clip_x + cv->clip_w;
-    int64_t y1 = (int64_t)cv->clip_y + cv->clip_h;
-    if (x0 < 0)
-        x0 = 0;
-    if (y0 < 0)
-        y0 = 0;
-    if (x1 > cv->w)
-        x1 = cv->w;
-    if (y1 > cv->h)
-        y1 = cv->h;
-    if (gx > x0)
-        x0 = gx;
-    if (gy > y0)
-        y0 = gy;
-    if ((int64_t)gx + w < x1)
-        x1 = (int64_t)gx + w;
-    if ((int64_t)gy + h < y1)
-        y1 = (int64_t)gy + h;
-    if (x0 >= x1 || y0 >= y1)
+    int64_t x0, y0, x1, y1;
+    if (!glyph_clip(cv, gx, gy, w, h, &x0, &y0, &x1, &y1))
         return;
     uint32_t r = fdk_color_r(color), g = fdk_color_g(color),
              b = fdk_color_b(color);
@@ -142,6 +150,75 @@ void fdk__canvas_draw_glyph(fdk_canvas *cv, int gx, int gy, const uint8_t *a8,
             unsigned a2 = ca < 255 ? (a * ca + 127u) / 255u : a;
             *d = a2 == 255u ? color
                            : fdk__blend_pixel(*d, FDK_RGBA(r, g, b, a2));
+        }
+    }
+}
+
+/* source-over with a coverage of its own per channel. Over an opaque
+ * pixel each channel blends on its own; otherwise the result is built
+ * premultiplied (its alpha is the largest of the three channel alphas) and
+ * divided back out, as fdk__blend_pixel does with one coverage. */
+static fdk_color blend_lcd(fdk_color dst, uint32_t r, uint32_t g, uint32_t b,
+                           unsigned ar, unsigned ag, unsigned ab)
+{
+    uint32_t da = fdk_color_a(dst);
+    uint32_t dr = fdk_color_r(dst), dg = fdk_color_g(dst),
+             db = fdk_color_b(dst);
+    if (da == 255) {
+        return FDK_RGBA((r * ar + (255u - ar) * dr + 127u) / 255u,
+                        (g * ag + (255u - ag) * dg + 127u) / 255u,
+                        (b * ab + (255u - ab) * db + 127u) / 255u, 255);
+    }
+    uint32_t pr = FDK_DIV255(dr * da), pg = FDK_DIV255(dg * da),
+             pb = FDK_DIV255(db * da);
+    uint32_t qr = (r * ar + pr * (255u - ar) + 127u) / 255u;
+    uint32_t qg = (g * ag + pg * (255u - ag) + 127u) / 255u;
+    uint32_t qb = (b * ab + pb * (255u - ab) + 127u) / 255u;
+    uint32_t oar = ar + FDK_DIV255(da * (255u - ar));
+    uint32_t oag = ag + FDK_DIV255(da * (255u - ag));
+    uint32_t oab = ab + FDK_DIV255(da * (255u - ab));
+    uint32_t oa = oar > oag ? oar : oag;
+    if (oab > oa)
+        oa = oab;
+    if (oa == 0)
+        return 0;
+    uint32_t or_ = (qr * 255u + oa / 2) / oa;
+    uint32_t og = (qg * 255u + oa / 2) / oa;
+    uint32_t ob = (qb * 255u + oa / 2) / oa;
+    return FDK_RGBA(or_ > 255u ? 255u : or_, og > 255u ? 255u : og,
+                    ob > 255u ? 255u : ob, oa);
+}
+
+void fdk__canvas_draw_glyph_lcd(fdk_canvas *cv, int gx, int gy,
+                                const uint8_t *rgb, int w, int h,
+                                fdk_color color, const uint8_t *lut)
+{
+    if (!cv || !cv->pixels || !rgb || w <= 0 || h <= 0)
+        return;
+    int64_t x0, y0, x1, y1;
+    if (!glyph_clip(cv, gx, gy, w, h, &x0, &y0, &x1, &y1))
+        return;
+    uint32_t r = fdk_color_r(color), g = fdk_color_g(color),
+             b = fdk_color_b(color);
+    uint32_t ca = fdk_color_a(color);
+    size_t row = cv->stride / 4;
+    for (int64_t y = y0; y < y1; y++) {
+        const uint8_t *src = rgb +
+            ((size_t)(y - gy) * (size_t)w + (size_t)(x0 - gx)) * 3;
+        fdk_color *d = cv->pixels + (size_t)y * row + (size_t)x0;
+        for (int64_t x = x0; x < x1; x++, src += 3, d++) {
+            unsigned ar = lut[src[0]], ag = lut[src[1]], ab = lut[src[2]];
+            if (!(ar | ag | ab))
+                continue;
+            if (ca < 255) {
+                ar = (ar * ca + 127u) / 255u;
+                ag = (ag * ca + 127u) / 255u;
+                ab = (ab * ca + 127u) / 255u;
+            }
+            if ((ar & ag & ab) == 255u)
+                *d = color;
+            else
+                *d = blend_lcd(*d, r, g, b, ar, ag, ab);
         }
     }
 }
