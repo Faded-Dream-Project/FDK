@@ -104,12 +104,43 @@ typedef struct fdk_backend {
      * timeout_ms (-1 forever, 0 non-blocking) when no data is ready.
      */
     void (*pump)(int timeout_ms);
+    /*
+     * Optional (core, async jobs): the read end of core's non-blocking
+     * wake pipe. A backend that has the hook includes the fd in every
+     * blocking poll of pump() and drains it with fdk__wake_drain() when
+     * readable, so a job that finished on a worker interrupts a blocked
+     * fdk_wait_event() at once instead of at the timeout. core owns the
+     * fd and closes it after shutdown(); it is never -1.
+     */
+    void (*set_wake_fd)(int fd);
     /* clipboard (optional; NULL when the backend cannot do it) */
     int (*clipboard_set)(const char *utf8, size_t len);
     int (*clipboard_get)(char *buf, size_t cap, int timeout_ms);
 } fdk_backend;
 
 extern const fdk_backend *fdk__backend;
+
+/* Empty a non-blocking wake fd (the self-pipe core hands to the
+ * backends): reads until EAGAIN, so one wake costs one poll return. */
+void fdk__wake_drain(int fd);
+
+/* ------------------------------------------------------------------ async */
+
+/* Milliseconds until the earliest timer is due (0 = due now), -1 when no
+ * timer is pending. Reads the clock only when a timer exists. */
+int fdk__async_next_due(void);
+/* true while a job is queued or running. */
+bool fdk__async_busy(void);
+/* The write end of the wake pipe (-1 = none): a worker writes one byte
+ * to it after queuing a completion. */
+void fdk__async_set_wake_fd(int fd);
+/*
+ * Stop the worker pool and free everything: running jobs are joined (they
+ * finish), queued jobs are dropped, callbacks and timers still pending
+ * never run. Called by fdk_shutdown() before anything a job might touch
+ * goes away. The pool starts again on the next fdk_job_run().
+ */
+void fdk__async_shutdown(void);
 
 /* ------------------------------------------------------------- cursors ---
  * src/cursor.c — system cursor theme loading, shared by the backends. */

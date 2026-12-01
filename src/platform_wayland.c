@@ -668,6 +668,15 @@ static struct {
 
 enum { WL_POINTER_SET_CURSOR = 0 };
 
+/* core's wake pipe (async jobs): polled next to libwayland's socket so
+ * a finished job interrupts fdk_wait_event; -1 = none */
+static int wl_wake_fd = -1;
+
+static void wl_set_wake_fd(int fd)
+{
+    wl_wake_fd = fd;
+}
+
 static wl_window *wl_state(fdk_window *win)
 {
     return win->backend;
@@ -1969,6 +1978,7 @@ static void wl_backend_shutdown(void)
     free(wl.clip_text);
     wl.clip_text = NULL;
     memset(&wl, 0, sizeof(wl));
+    wl_wake_fd = -1; /* core closed the pipe */
 }
 
 static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
@@ -2145,11 +2155,20 @@ static void wl_pump(int timeout_ms)
     if (rc == -1 && errno != EAGAIN)
         goto err;
 
-    struct pollfd pfd = { .fd = wl_display_get_fd(wl.display),
-                          .events = POLLIN };
+    struct pollfd pfds[2];
+    nfds_t nfds = 1;
+    pfds[0].fd = wl_display_get_fd(wl.display);
+    pfds[0].events = POLLIN;
+    pfds[0].revents = 0;
     if (rc == -1)
-        pfd.events |= POLLOUT;
-    int pr = poll(&pfd, 1, timeout_ms < 0 ? -1 : timeout_ms);
+        pfds[0].events |= POLLOUT;
+    if (wl_wake_fd >= 0) {
+        pfds[1].fd = wl_wake_fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        nfds = 2;
+    }
+    int pr = poll(pfds, nfds, timeout_ms < 0 ? -1 : timeout_ms);
     if (pr < 0) {
         if (errno == EINTR)
             return;
@@ -2157,11 +2176,15 @@ static void wl_pump(int timeout_ms)
     }
     if (pr == 0)
         return; /* timeout */
-    if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
+    if (nfds == 2 && (pfds[1].revents & POLLIN))
+        fdk__wake_drain(wl_wake_fd); /* a job finished: the caller polls */
+    /* only the display fd may send us into libwayland: its dispatch
+     * blocks when nothing was read, and a wake byte is not protocol */
+    if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
         if (wl_display_dispatch(wl.display) == -1)
             goto err;
     }
-    if (pfd.revents & POLLOUT) {
+    if (pfds[0].revents & POLLOUT) {
         if (wl_display_flush(wl.display) == -1 && errno != EAGAIN)
             goto err;
     }
@@ -2185,6 +2208,7 @@ static const fdk_backend wayland_backend = {
     .window_set_cursor = wl_set_cursor,
     .present = wl_present,
     .pump = wl_pump,
+    .set_wake_fd = wl_set_wake_fd,
     .clipboard_set = wl_clipboard_set,
     .clipboard_get = wl_clipboard_get,
 };

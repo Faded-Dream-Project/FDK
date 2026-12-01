@@ -140,6 +140,81 @@ def suite_canvas():
                   rc.stdout.decode(errors="replace"))
 
 
+# ------------------------------------------------------------- async test
+
+_async_exe = []
+
+
+def build_async_test():
+    """tests/async_test.c: jobs, timers and the wake path of the event
+    loop — one binary, run once per backend."""
+    if _async_exe:
+        return _async_exe[0]
+    src = os.path.join(ROOT, "tests", "async_test.c")
+    exe = os.path.join(BUILD, "async_test")
+    libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
+    libs = libs + ["-ldl", "-lm"]
+    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                         "-pthread", "-I" + os.path.join(ROOT, "include"), src,
+                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                        capture_output=True, text=True)
+    if cc.returncode != 0:
+        report("async unit test (compile)", False, cc.stderr)
+        _async_exe.append(None)
+    else:
+        _async_exe.append(exe)
+    return _async_exe[0]
+
+
+def run_async_test(exe, env, name):
+    rc = subprocess.run([exe], env=env, capture_output=True, text=True,
+                        timeout=120)
+    return report(name, rc.returncode == 0 and "async: ok" in rc.stdout,
+                  rc.stdout + rc.stderr)
+
+
+def suite_async_wayland():
+    """The wake fd in wl_pump: the mock compositor plays the handshake
+    for the test's (never presented) window. Its scenario checks are
+    hello_window-specific, so the Server is driven directly here."""
+    exe = build_async_test()
+    if not exe:
+        return False
+    sys.path.insert(0, os.path.join(ROOT, "tests"))
+    import mock_compositor
+    import socket
+    runtime = tempfile.mkdtemp(prefix="fdk-async-wl-")
+    name = "fdk-async"
+    sock_path = os.path.join(runtime, name)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    srv.listen(1)
+    srv.settimeout(30.0)
+    env = dict(os.environ, XDG_RUNTIME_DIR=runtime, WAYLAND_DISPLAY=name)
+    env.pop("DISPLAY", None)
+    proc = subprocess.Popen([exe], env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    try:
+        conn, _ = srv.accept()
+        server = mock_compositor.Server(lambda msg: None, "hello")
+        server.start(conn)
+        server.run()  # until the client exits and the socket closes
+        conn.close()
+    except Exception as e:  # the client never connected or broke the rules
+        proc.kill()
+        srv.close()
+        os.unlink(sock_path)
+        out, _ = proc.communicate()
+        return report("wayland async (wake fd in wl_pump)", False,
+                      repr(e) + out[-400:])
+    srv.close()
+    os.unlink(sock_path)
+    out, _ = proc.communicate(timeout=30)
+    return report("wayland async (wake fd in wl_pump)",
+                  proc.returncode == 0 and "async: ok" in out
+                  and "backend wayland" in out, out)
+
+
 # --------------------------------------------------------------- X11 suite
 
 def wait_for_display(env, timeout=10.0):
@@ -760,6 +835,12 @@ def suite_x11():
                       f"rc={a11y.returncode}, missing={missing}"):
             return False
 
+        # --- async: jobs, timers and the wake pipe through the X11 pump
+        exe = build_async_test()
+        if exe and not run_async_test(
+                exe, env, "x11 async (jobs, timers, wake fd in x11_pump)"):
+            return False
+
         # --- text: deterministic glyphs from the generated test font
         return suite_x11_text(env, tmp)
     finally:
@@ -1212,6 +1293,7 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland IME (zwp_text_input_v3 preedit + commit)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    ok &= suite_async_wayland()
     return ok
 
 
