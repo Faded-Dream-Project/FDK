@@ -93,7 +93,8 @@ $(BUILD)/examples/%: examples/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BU
 # mixed-ABI build: new objects wrote one layout, old ones read another)
 -include $(OBJS:.o=.d) $(EXAMPLES:%=%.d)
 
-check:
+# the suite tests what is in build/: never run it on stale objects
+check: all
 	@python3 tests/selftest.py
 
 clean:
