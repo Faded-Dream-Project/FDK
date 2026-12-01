@@ -167,6 +167,10 @@ typedef enum {
     FDK_EVENT_KEY,
     FDK_EVENT_POINTER_WHEEL,
     FDK_EVENT_IME,           /* input method: preedit or committed text */
+    /* A timer fired or a job's callback ran while the loop waited for
+     * events, and queued no event of its own; the window is NULL. One
+     * per wait, so a loop that draws on every event animates on a timer. */
+    FDK_EVENT_TICK,
 } fdk_event_type;
 
 /* Normalized pointer buttons (X11 buttons and Wayland evdev codes map here). */
@@ -235,7 +239,10 @@ typedef struct {
 bool fdk_next_event(fdk_event *out);
 
 /* Pop the next event, waiting up to timeout_ms (-1 = forever) for one to
- * arrive. Returns false on timeout or backend failure. */
+ * arrive. Returns false on timeout or backend failure. Due timers and
+ * finished jobs' callbacks run first, on the calling thread; when they
+ * ran and queued nothing, an FDK_EVENT_TICK is returned instead of
+ * waiting on. */
 bool fdk_wait_event(fdk_event *out, int timeout_ms);
 
 /* ----------------------------------------------------------------- canvas */
@@ -770,27 +777,47 @@ void fdk_map_foreach(fdk_map *m, fdk_map_visit visit, void *user);
 
 /* --------------------------------------------------------------- async ---
  * Jobs run on worker threads (C11 threads); their completion callbacks
- * and the timers run on the main thread from fdk_async_poll(), which
- * fdk_wait_event() calls before it blocks — a normal event loop needs
- * nothing else. Callbacks must not call fdk_job_free() on themselves.
+ * and the timers run on the thread that calls fdk_async_poll() — the
+ * main thread of an event loop, because fdk_wait_event() and
+ * fdk_next_event() poll before they touch the platform. A wait in which
+ * callbacks ran returns FDK_EVENT_TICK when they queued no event, so a
+ * loop that draws on every event keeps running on a timer by itself.
  */
 typedef struct fdk_job fdk_job;
 typedef void (*fdk_job_fn)(void *user);     /* worker thread */
 typedef void (*fdk_job_done_fn)(void *user); /* main thread */
+/* Queue fn(user) on a worker; done (may be NULL) runs from fdk_async_poll()
+ * once the work finished. Returns the job, NULL when nothing could be
+ * queued (fdk_last_error()).
+ *
+ * Ownership: FDK frees a job that has a done callback right after that
+ * callback returned — clear your pointer inside the callback and never
+ * touch the handle after it. A job without a callback is never freed by
+ * FDK: release it with fdk_job_free() once fdk_job_finished() is true. */
 fdk_job *fdk_job_run(fdk_job_fn fn, fdk_job_done_fn done, void *user);
+/* Whether the work finished (not whether its callback ran yet). Valid
+ * until the callback ran. */
 bool fdk_job_finished(const fdk_job *job);
 /* Cancel a job that has not started (true when it did); free the handle.
- * A running job is waited for; its done callback never runs after this. */
+ * A running job is waited for; its done callback never runs after this.
+ * NULL is a no-op; false when the job was not cancelled (it had started,
+ * or its callback is running — FDK frees it then). */
 bool fdk_job_free(fdk_job *job);
 
 typedef int fdk_timer;
-#define FDK_TIMER_NONE 0
+#define FDK_TIMER_NONE 0 /* what a failed fdk_timer_after/every returns */
+/* Call fn(user) from fdk_async_poll() once, delay_ms from now (0 = on the
+ * next poll), or after every interval_ms (at least 1). A callback may
+ * cancel its own timer. */
 fdk_timer fdk_timer_after(int delay_ms, void (*fn)(void *user), void *user);
 fdk_timer fdk_timer_every(int interval_ms, void (*fn)(void *user), void *user);
+/* Unknown and expired ids are ignored. */
 void fdk_timer_cancel(fdk_timer id);
-/* Run due timers and finished jobs' callbacks. Returns how many ran. */
+/* Run due timers (earliest first) and finished jobs' callbacks on the
+ * calling thread. Returns how many ran. Never blocks. */
 int fdk_async_poll(void);
-/* Block until every job finished, at most timeout_ms. */
+/* Block until no job is queued or running, at most timeout_ms (-1: no
+ * limit). Polls on the way, so due timers and callbacks run here too. */
 void fdk_async_wait_all(int timeout_ms);
 
 /* ------------------------------------------------------------ settings ---

@@ -14,6 +14,7 @@ Exits non-zero on the first failure. Xvfb/libX11 missing => the X11 suite
 is skipped with a warning (CI installs them).
 """
 import os
+import re
 import shutil
 import signal
 import struct
@@ -146,8 +147,9 @@ _async_exe = []
 
 
 def build_async_test():
-    """tests/async_test.c: jobs, timers and the wake path of the event
-    loop — one binary, run once per backend."""
+    """tests/async_test.c: jobs, timers, the wake path of the event loop
+    and the tick that returns a wait after callbacks ran — one binary,
+    run once per backend."""
     if _async_exe:
         return _async_exe[0]
     src = os.path.join(ROOT, "tests", "async_test.c")
@@ -205,12 +207,12 @@ def suite_async_wayland():
         srv.close()
         os.unlink(sock_path)
         out, _ = proc.communicate()
-        return report("wayland async (wake fd in wl_pump)", False,
+        return report("wayland async (wake fd in wl_pump, tick on idle callbacks)", False,
                       repr(e) + out[-400:])
     srv.close()
     os.unlink(sock_path)
     out, _ = proc.communicate(timeout=30)
-    return report("wayland async (wake fd in wl_pump)",
+    return report("wayland async (wake fd in wl_pump, tick on idle callbacks)",
                   proc.returncode == 0 and "async: ok" in out
                   and "backend wayland" in out, out)
 
@@ -835,10 +837,33 @@ def suite_x11():
                       f"rc={a11y.returncode}, missing={missing}"):
             return False
 
-        # --- async: jobs, timers and the wake pipe through the X11 pump
+        # --- async: jobs, timers, the wake pipe and the tick through the X11 pump
         exe = build_async_test()
         if exe and not run_async_test(
-                exe, env, "x11 async (jobs, timers, wake fd in x11_pump)"):
+                exe, env, "x11 async (jobs, timers, wake fd, tick on idle callbacks)"):
+            return False
+
+        # --- async_demo: no input at all — a 16 ms timer's ticks draw
+        # the frames and end the run at 30 of them; the worker's job
+        # result is on the canvas (its dot turned green)
+        demo = os.path.join(BUILD, "examples", "async_demo")
+        dump = os.path.join(tmp, "async_demo.ppm")
+        dproc = subprocess.run([demo, "--backend", "x11", "--frames", "30",
+                                "--dump", dump], env=env, capture_output=True,
+                               text=True, timeout=60)
+        m_ticks = re.search(r"async: ticks (\d+)", dproc.stdout)
+        m_knob = re.search(r"knob (\d+) (\d+)", dproc.stdout)
+        ok_demo = (dproc.returncode == 0 and m_ticks
+                   and int(m_ticks.group(1)) == 30 and m_knob is not None
+                   and "148933 primes below 2000000" in dproc.stdout
+                   and "job done" in dproc.stdout)
+        if not report("x11 async_demo runs (30 timer ticks, no input, job done)",
+                     ok_demo, dproc.stdout + dproc.stderr):
+            return False
+        kx, ky = int(m_knob.group(1)), int(m_knob.group(2))
+        if not check_pixels("x11 async_demo pixels (knob at its tick, job dot green)",
+                            dump, [("knob", kx, ky, (0x53, 0xE0, 0xD3)),
+                                   ("job dot", 32, 200, (0x3F, 0xD0, 0x68))]):
             return False
 
         # --- text: deterministic glyphs from the generated test font
@@ -1294,6 +1319,10 @@ def suite_wayland():
     ok &= report("wayland IME (zwp_text_input_v3 preedit + commit)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
     ok &= suite_async_wayland()
+    rc = subprocess.run([sys.executable, mock, "--scenario", "async"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland async_demo (timer ticks deliver frames without input)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     return ok
 
 

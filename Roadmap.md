@@ -305,7 +305,7 @@ no Vulkan ones. FDK's GPU path must run where its users are.
 **Goal:** building a complex FDK app needs no second library.
 
 - [ ] Foundation: dynamic strings, vectors, hashmaps, arenas, UTF-8 helpers
-- [ ] Async: jobs, timers, a main-loop-integrated event system
+- [x] Async: jobs, timers, a main-loop-integrated event system (`examples/async_demo`)
 - [ ] System integration: native file dialogs, notifications, app menus,
       system tray, URI opening — implemented per platform inside FDK
 - [ ] Persistence: a tiny key-value store for app settings

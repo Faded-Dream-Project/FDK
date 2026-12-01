@@ -514,6 +514,12 @@ class Server:
             self.dump_buffer_ppm("/tmp/fdk-mock-ime.ppm")
             self.log("-> ime window dumped")
             self.event_toplevel_close(self.toplevel)
+        elif self.scenario == "async" and self.buf_frames == 10:
+            # ten frames reached the compositor with no input sent at
+            # all: the timer's ticks drew them. Snapshot, then close.
+            self.dump_buffer_ppm("/tmp/fdk-mock-async.ppm")
+            self.event_toplevel_close(self.toplevel)
+            self.log("-> async buffer dumped at frame 10, close")
         elif self.scenario == "text" and self.buf_frames == 1:
             # dump what the compositor actually sees: the attached buffer
             self.dump_buffer_ppm("/tmp/fdk-mock-text.ppm")
@@ -1037,6 +1043,8 @@ def main():
         example = os.path.join(root, "build", "examples", "calculator")
     elif scenario == "theme":
         example = os.path.join(root, "build", "examples", "theme_preview")
+    elif scenario == "async":
+        example = os.path.join(root, "build", "examples", "async_demo")
 
     log_lines = []
 
@@ -1061,7 +1069,7 @@ def main():
     env.pop("DISPLAY", None)
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
-                                          "calc", "theme", "ime") else None
+                                          "calc", "theme", "ime", "async") else None
     extra = []
     if scenario == "text":
         import tempfile as _tf
@@ -1177,6 +1185,45 @@ def main():
             print("ime missing output:", m)
         print(f"ime: {ink} ink pixels, rc={rc}")
         check("ime: text-input preedit + commit + rendered entry", ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
+
+    if scenario == "async":
+        # The compositor sent nothing but the handshake and a close: the
+        # ten frames came from the client's own 16 ms timer, each tick an
+        # FDK_EVENT_TICK that returned its wait; the worker's job turned
+        # the status dot green meanwhile.
+        m_ticks = re.search(r"async: ticks (\d+)", client_out)
+        ticks = int(m_ticks.group(1)) if m_ticks else -1
+        job_done = "148933 primes below 2000000" in client_out
+        with open("/tmp/fdk-mock-async.ppm", "rb") as f:
+            assert f.readline().strip() == b"P6"
+            line = f.readline()
+            while line.startswith(b"#"):
+                line = f.readline()
+            ww, hh = map(int, line.split())
+            assert f.readline().strip() == b"255"
+            data = f.read(ww * hh * 3)
+
+        def px(x, y):
+            o = (y * ww + x) * 3
+            return (data[o], data[o + 1], data[o + 2])
+
+        accent = (0x53, 0xE0, 0xD3)
+        # the knob is the only accent in the track's band (rows 114..134;
+        # the "tick N" line above ends at row 110); it starts at x = 32
+        xs = [x for y in range(114, 135) for x in range(ww)
+              if px(x, y) == accent]
+        knob_x = sum(xs) / len(xs) if xs else 0
+        dot = px(32, 200)
+        ok = (rc == 0 and "backend: wayland" in client_out and ticks >= 7
+              and job_done and dot == (0x3F, 0xD0, 0x68) and len(xs) >= 150
+              and knob_x > 45)
+        print(f"async: ticks {ticks}, knob at x={knob_x:.0f} ({len(xs)} px), "
+              f"dot {dot}, rc={rc}")
+        check("async_demo: timer ticks deliver frames without input; "
+              "a worker's job reports back", ok)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
               else "WAYLAND MOCK COMPOSITOR: FAILED")
         return 0 if ok else 1

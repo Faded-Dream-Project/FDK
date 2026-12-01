@@ -105,6 +105,14 @@ int main(void) {
 `FDK_PLATFORM_AUTO` picks Wayland when `WAYLAND_DISPLAY` is set and falls
 back to X11 (set `FDK_BACKEND=x11|wayland` to force one).
 
+Timers and jobs plug into that same loop. `fdk_timer_every(16, on_frame, NULL)`
+calls `on_frame` every 16 ms on the main thread, and each time it fired the
+`fdk_wait_event()` above returns an `FDK_EVENT_TICK` instead of waiting for
+input — so the loop simply draws again (`examples/async_demo.c`). A job,
+`fdk_job_run(work, done, user)`, runs `work` on a worker thread and `done`
+on the main thread from the same wait; FDK frees the job right after `done`
+returned, so clear your pointer inside the callback.
+
 ## Examples
 
 | Example | Shows |
@@ -121,6 +129,7 @@ back to X11 (set `FDK_BACKEND=x11|wayland` to force one).
 | `widget_gallery` | retained widget tree: layout, damage redraw, callbacks, theming |
 | `calculator` | grid keypad layout + entry display + working arithmetic |
 | `theme_preview` | menu popups, list + scrollbar, text view, metric scale, .fdktheme |
+| `async_demo` | a timer's ticks drive the redraws; a job on a worker thread reports back |
 
 Run any of them with `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`
 or `--wait-close` (used by the self-tests).

@@ -51,13 +51,20 @@ static int wait_timeout(int timeout_ms)
     return t;
 }
 
+/* What the event loop calls through fdk__backend->pump(): the due timers
+ * and the finished jobs' callbacks run first, then the platform's pump.
+ * After callbacks ran it never blocks — a callback may have queued an
+ * event — and when none did, a tick is queued in its place: that is what
+ * gives a loop which waits before it draws control back at all (without
+ * it, a timer's effect would stay invisible until the next input). */
 static void async_pump(int timeout_ms)
 {
-    int ran = fdk_async_poll();
-    if (ran > 0 && timeout_ms != 0) {
-        /* a callback may have queued an FDK event: hand control back
-         * instead of blocking, the caller's loop re-checks the queue */
+    if (fdk_async_poll() > 0) {
         platform->pump(0);
+        if (!fdk__events_pending()) {
+            fdk_event tick = { .type = FDK_EVENT_TICK };
+            fdk__push_event(&tick);
+        }
         return;
     }
     platform->pump(wait_timeout(timeout_ms));

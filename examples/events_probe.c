@@ -18,6 +18,9 @@ static const char *type_name(fdk_event_type t)
     case FDK_EVENT_POINTER_MOTION: return "POINTER_MOTION";
     case FDK_EVENT_POINTER_BUTTON: return "POINTER_BUTTON";
     case FDK_EVENT_KEY: return "KEY";
+    case FDK_EVENT_POINTER_WHEEL: return "POINTER_WHEEL";
+    case FDK_EVENT_IME: return "IME";
+    case FDK_EVENT_TICK: return "TICK";
     default: return "?";
     }
 }
