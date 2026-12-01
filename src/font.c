@@ -5,9 +5,9 @@
  * kerning (kern format 0; GPOS through the harfbuzz bridge), UTF-8 layout
  * and a self-reliant system font discovery that walks the standard font
  * directories and the FDK_FONT_PATH override. The glyph engine itself is
- * glyph.c (outlines, vertical grid fitting, exact area-coverage
- * rasterization) and cff.c (Type 2 charstrings). FDK never bundles fonts —
- * it uses whatever the system already installed.
+ * glyph.c (outlines, grid fitting of stems and horizontal features, exact
+ * area-coverage rasterization) and cff.c (Type 2 charstrings). FDK never
+ * bundles fonts — it uses whatever the system already installed.
  *
  * Layout runs in 26.6 fixed point: advances accumulate exactly and every
  * glyph is rasterized at its quarter-pixel phase, so a string is as wide
@@ -387,7 +387,11 @@ static int font_kern(const fdk_font *f, uint32_t left, uint32_t right)
  * linear light, converted back to the display curve and undone to the
  * alpha that reproduces that value in the canvas's plain source-over
  * blend. gamma is the display's transfer exponent (2.2 ≈ sRGB), contrast
- * in 0..1 darkens the mid tones of dark text (0.5 is Skia's default).
+ * in 0..1 darkens the mid tones of dark text. The default is the
+ * identity table (gamma 1, contrast 0): plain coverage, which is how
+ * FreeType — and through it GTK and Qt — blend text; it is the darker,
+ * sharper of the two looks on a 1x display. Skia's is gamma 2.2 with
+ * contrast 0.5.
  */
 #define LUT_BUCKETS 32
 
@@ -397,8 +401,8 @@ typedef struct {
 } text_lut;
 
 static text_lut luts[LUT_BUCKETS];
-static double text_gamma = 2.2;
-static double text_contrast = 0.5;
+static double text_gamma = 1.0;
+static double text_contrast = 0.0;
 static bool text_env_read;
 
 static void luts_reset(void)
