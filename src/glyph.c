@@ -1,6 +1,7 @@
 /*
- * FDK — glyph engine: TrueType outline loading, outline scaling, vertical
- * grid fitting and the rasterizer.
+ * FDK — glyph engine: TrueType outline loading, outline scaling, grid
+ * fitting (stems and horizontal features to the pixel grid) and the
+ * rasterizer.
  *
  * Rasterizer: an analytic area-coverage scanline filler (the "cell"
  * algorithm). Every outline edge is split at pixel-row boundaries and the
@@ -16,12 +17,16 @@
 #include "fdk_font.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef FDK_GLYPH_DEBUG
+#include <stdio.h>
+#endif
 
 /* ------------------------------------------------------------ tiny math --- */
 
-static int fdiv(int v, int n)
+static int div266(int v, int n)
 {
     int q = v / n;
     if (v % n != 0 && ((v < 0) != (n < 0)))
@@ -420,7 +425,7 @@ static void render_scanline(raster *r, int ey, int x0, int y0, int dx,
 {
     int xa = cross_x(x0, y0, dx, dy, ya);
     int xb = cross_x(x0, y0, dx, dy, yb);
-    int ex1 = fdiv(xa, PONE), ex2 = fdiv(xb, PONE);
+    int ex1 = div266(xa, PONE), ex2 = div266(xb, PONE);
     if (ex1 == ex2) {
         cell_add(r, ex1, ey, xa - ex1 * PONE, xb - ex1 * PONE,
                  (yb - ya) * sign);
@@ -453,7 +458,7 @@ static void render_line(raster *r, int x0, int y0, int x1, int y1)
         sign = -1;
     }
     int dx = x1 - x0, dy = y1 - y0;
-    int ey0 = fdiv(y0, PONE), ey1 = fdiv(y1, PONE);
+    int ey0 = div266(y0, PONE), ey1 = div266(y1, PONE);
     for (int ey = ey0; ; ey++) {
         int ya = ey == ey0 ? y0 : ey * PONE;
         int yb = ey < ey1 ? (ey + 1) * PONE : y1;
@@ -720,7 +725,12 @@ void fdk__zones_init(fdk_zones *zf, const fdk_sfnt *sf, double scale)
     zf->overshoot = 0.28 + 0.012 * ppem;
     if (zf->overshoot > 0.75)
         zf->overshoot = 0.75;
+    /* inside the line, features of the same height differ a little by
+     * design tolerance; further in is another feature — the inner edge of
+     * a stroke — which keeps a place of its own */
+    zf->under = 0.15 + 0.008 * ppem;
 
+    zf->ppem = ppem;
     add_zone(zf, 0.0, true); /* baseline */
     /* x-height and cap height are declared by OS/2 when present */
     double xh = 0, cap = 0;
@@ -758,32 +768,27 @@ void fdk__zones_init(fdk_zones *zf, const fdk_sfnt *sf, double scale)
         add_zone(zf, v, true);
 }
 
-/* snapped position for a point inside a zone band; INT_MIN when it is
- * in none (the nearest zone wins when bands overlap) */
+/* Snapped position for an edge inside a zone band, INT_MIN when it is in
+ * none (the nearest zone wins when bands overlap). The band reaches
+ * `overshoot` beyond the flat line — round letters overshoot it by 1–2%
+ * of the em — and `under` inside it, where a feature of the same height
+ * may sit within design tolerance. It is deliberately narrow: the inner
+ * edge of a stroke at a zone is a feature of its own, and snapping it
+ * onto the zone would close the stroke. */
 static int zone_target(const fdk_zones *zf, double py)
 {
     int best = INT_MIN;
     double bestd = 1e30;
     for (int i = 0; i < zf->n; i++) {
         const fdk_zone *z = &zf->z[i];
-        int target;
-        double d;
-        if (z->bottom) {
-            if (py < z->target - 0.5 || py > z->center + zf->overshoot)
-                continue;
-            d = py - z->center;
-            target = z->target + (d >= 0.5 ? 1 : 0);
-        } else {
-            if (py > z->target + 0.5 || py < z->center - zf->overshoot)
-                continue;
-            d = z->center - py;
-            target = z->target - (d >= 0.5 ? 1 : 0);
-        }
-        d = py - z->center;
-        if (d < 0)
-            d = -d;
-        if (d < bestd) {
-            bestd = d;
+        double d = py - z->center;        /* +: below the center */
+        double out = z->bottom ? d : -d;  /* +: beyond the flat line */
+        if (out > zf->overshoot || -out > zf->under)
+            continue;
+        /* an overshoot of half a pixel or more is kept, a row of its own */
+        int target = z->target + (out >= 0.5 ? (z->bottom ? 1 : -1) : 0);
+        if (fabs(d) < bestd) {
+            bestd = fabs(d);
             best = target;
         }
     }
@@ -802,25 +807,278 @@ static bool is_flat(double dy, double dx)
     return dy <= 0.05 + 0.05 * dx;
 }
 
-typedef struct {
-    double y;  /* the stroke's position */
-    int target;
-    int ci, a, b; /* contour and its two endpoints */
-    bool keep;     /* a hairline: leave it where it is */
-} hstroke;
+/* the narrowest width treated as a stroke (px); under it a line is a
+ * hairline and is never widened */
+#define STEM_MIN 0.45
 
-static int cmp_stroke(const void *pa, const void *pb)
+/*
+ * The points between two moved neighbours follow by interpolation along
+ * the contour (TrueType's IUP rule): with the same shift when both moved
+ * alike, else a blend of their shifts — by distance when they share a
+ * position, by position in between. A point beyond both takes the shift
+ * of the nearer one, so nothing is left behind.
+ */
+static void iup_contour(int n, const double *org, const double *cur,
+                        double *shift, int *moved)
 {
-    const hstroke *a = pa, *b = pb;
-    return a->y < b->y ? -1 : a->y > b->y;
+    int nmv = 0;
+    for (int i = 0; i < n; i++)
+        nmv += moved[i] != 0;
+    if (nmv == 0 || nmv == n)
+        return;
+    bool again = true;
+    while (again) {
+        again = false;
+        for (int k = 0; k < n; k++) {
+            if (!moved[k])
+                continue;
+            int m = 0;
+            while (!moved[(k + m + 1) % n])
+                m++;
+            int j = (k + m + 1) % n;
+            if (!m)
+                continue;
+            double ok = org[k], oj = org[j];
+            double dk = cur[k] - ok, dj = cur[j] - oj;
+            for (int t = 1; t <= m; t++) {
+                int p = (k + t) % n;
+                double op = org[p], nx;
+                if (dk == dj) /* both moved alike: the stretch follows */
+                    nx = op + dk;
+                else if (ok == oj) /* same position: blend by distance */
+                    nx = op + dk + (dj - dk) * t / (m + 1);
+                else {
+                    double r = (op - ok) / (oj - ok);
+                    if (r < 0)
+                        nx = op + dk;
+                    else if (r > 1)
+                        nx = op + dj;
+                    else
+                        nx = op + dk + (dj - dk) * r;
+                }
+                shift[p] = nx - op;
+                moved[p] = 1;
+                again = true;
+            }
+        }
+    }
+}
+
+/* the side the inside of a contour is on relative to its directed edges
+ * (y-down coordinates): +1 when it is to the right of the direction of
+ * travel */
+static int contour_side(const fdk_contour *ct)
+{
+    double a = 0;
+    for (int i = 0; i < ct->n; i++) {
+        const fdk_gpoint *p = &ct->pts[i], *q = &ct->pts[(i + 1) % ct->n];
+        a += p->x * q->y - q->x * p->y;
+    }
+    return a >= 0 ? 1 : -1;
+}
+
+/* winding number bookkeeping of one line segment for the point (x, y) */
+static int wind_seg(int wn, double x0, double y0, double x1, double y1,
+                    double x, double y)
+{
+    if (y0 <= y ? y1 <= y : y1 > y)
+        return wn; /* does not cross the scanline through y */
+    if (x0 + (y - y0) * (x1 - x0) / (y1 - y0) <= x)
+        return wn; /* crosses it to the left of the point */
+    return y0 <= y ? wn + 1 : wn - 1;
+}
+
+static int wind_quad(int wn, double x0, double y0, double x1, double y1,
+                     double x2, double y2, double x, double y)
+{
+    double px = x0, py = y0;
+    for (int i = 1; i <= 8; i++) {
+        double t = i / 8.0, u = 1.0 - t;
+        double qx = u * u * x0 + 2 * u * t * x1 + t * t * x2;
+        double qy = u * u * y0 + 2 * u * t * y1 + t * t * y2;
+        wn = wind_seg(wn, px, py, qx, qy, x, y);
+        px = qx;
+        py = qy;
+    }
+    return wn;
+}
+
+static int wind_cubic(int wn, double x0, double y0, double x1, double y1,
+                      double x2, double y2, double x3, double y3,
+                      double x, double y)
+{
+    double px = x0, py = y0;
+    for (int i = 1; i <= 12; i++) {
+        double t = i / 12.0, u = 1.0 - t;
+        double qx = u * u * u * x0 + 3 * u * u * t * x1 +
+                    3 * u * t * t * x2 + t * t * t * x3;
+        double qy = u * u * u * y0 + 3 * u * u * t * y1 +
+                    3 * u * t * t * y2 + t * t * t * y3;
+        wn = wind_seg(wn, px, py, qx, qy, x, y);
+        px = qx;
+        py = qy;
+    }
+    return wn;
 }
 
 /*
- * Vertical grid fitting of a scaled outline (y-down, baseline at 0).
- * Points inside a zone band move to the zone's snapped position, flat
- * strokes snap to whole pixels (a stroke thinner than one pixel keeps
- * one), and every other point of the contour is shifted in proportion to
- * its position between the two nearest moved points around the loop.
+ * Is (x, y) inside the outline (non-zero winding)? The same contour walk
+ * as the rasterizer, with the curves flattened coarsely — enough to tell
+ * ink from paper in the middle of a stroke.
+ */
+static bool outline_inside(const fdk_outline *o, double x, double y)
+{
+    int wn = 0;
+    for (int c = 0; c < o->n; c++) {
+        const fdk_contour *ct = &o->c[c];
+        int n = ct->n;
+        if (n < 3)
+            continue;
+        const fdk_gpoint *P = ct->pts;
+        int first = -1;
+        for (int i = 0; i < n; i++) {
+            if (P[i].on) {
+                first = i;
+                break;
+            }
+        }
+        double sx, sy;
+        int k;
+        if (first >= 0) {
+            sx = P[first].x;
+            sy = P[first].y;
+            k = 1;
+        } else {
+            first = 0;
+            sx = (P[n - 1].x + P[0].x) / 2;
+            sy = (P[n - 1].y + P[0].y) / 2;
+            k = 0;
+        }
+        double cx = sx, cy = sy;
+        while (k < n) {
+            int i = (first + k) % n;
+            if (P[i].on) {
+                wn = wind_seg(wn, cx, cy, P[i].x, P[i].y, x, y);
+                cx = P[i].x;
+                cy = P[i].y;
+                k++;
+                continue;
+            }
+            int run = k;
+            while (k < n && !P[(first + k) % n].on)
+                k++;
+            int cnt = k - run;
+            int endi = k < n ? (first + k) % n : -1;
+            int s = 0;
+            while (s < cnt) {
+                int i1 = (first + run + s) % n;
+                double ex = endi >= 0 ? P[endi].x : sx;
+                double ey = endi >= 0 ? P[endi].y : sy;
+                if (o->cubic && s + 1 < cnt) {
+                    int i2 = (first + run + s + 1) % n;
+                    if (s + 2 < cnt) { /* implied midpoint between cubics */
+                        int i3 = (first + run + s + 2) % n;
+                        ex = (P[i2].x + P[i3].x) / 2;
+                        ey = (P[i2].y + P[i3].y) / 2;
+                    }
+                    wn = wind_cubic(wn, cx, cy, P[i1].x, P[i1].y, P[i2].x,
+                                    P[i2].y, ex, ey, x, y);
+                    s += 2;
+                } else {
+                    if (s + 1 < cnt) { /* implied on-curve midpoint */
+                        int i2 = (first + run + s + 1) % n;
+                        ex = (P[i1].x + P[i2].x) / 2;
+                        ey = (P[i1].y + P[i2].y) / 2;
+                    }
+                    wn = wind_quad(wn, cx, cy, P[i1].x, P[i1].y, ex, ey, x, y);
+                    s += 1;
+                }
+                cx = ex;
+                cy = ey;
+            }
+        }
+        if (cx != sx || cy != sy)
+            wn = wind_seg(wn, cx, cy, sx, sy, x, y);
+    }
+    return wn != 0;
+}
+
+/* A horizontal feature: a flat on-curve segment, a stretch of points at
+ * one height, or an on-curve point at a local top or bottom of a curve (a
+ * round letter's extremum). */
+typedef struct {
+    double y;        /* the edge's position (a flat segment's mean) */
+    double x0, x1;   /* its x range */
+    int side;        /* +1: ink below (a stroke's top edge), -1: above */
+    int c;           /* the contour it is on */
+    int a, len;      /* its points: `len` from `a` on, wrapping the contour */
+    double target;   /* where it goes */
+    bool zoned;      /* its target is a zone's */
+    int partner;     /* the edge of its stroke it follows, or that follows
+                      * it; -1 while the edge is in no stroke */
+    double width;    /* a follower's: the stroke's width */
+    bool follows;    /* its target is its partner's, minus or plus width */
+} hedge;
+
+/* how far apart (px) the points of a plateau may lie in y: designers put
+ * them at the same height, this only allows for rounding */
+#define PLATEAU 0.04
+
+static bool edge_before(const hedge *a, const hedge *b, int ia, int ib)
+{
+    if (a->y != b->y)
+        return a->y < b->y;
+    if (a->side != b->side)
+        return a->side < b->side;
+    return ia < ib;
+}
+
+/* The edge a follower's chain is placed against in the end. Only edges
+ * without a stroke ever become followers, so chains cannot close into a
+ * ring; the bound is a guard (a loop here would hang a GUI). */
+static hedge *anchor_of(hedge *e, hedge *x, int ne)
+{
+    for (int i = 0; x->follows && i < ne; i++)
+        x = &e[x->partner];
+    return x;
+}
+
+/* Every follower goes a stroke width from the edge it follows; a chain
+ * settles in as many passes as it is long */
+static void place_all(hedge *e, int ne)
+{
+    for (int pass = 0; pass < ne; pass++) {
+        bool changed = false;
+        for (int i = 0; i < ne; i++) {
+            hedge *x = &e[i];
+            if (!x->follows)
+                continue;
+            double t = e[x->partner].target +
+                       (x->side > 0 ? -x->width : x->width);
+            if (t != x->target) {
+                x->target = t;
+                changed = true;
+            }
+        }
+        if (!changed)
+            return;
+    }
+#ifdef FDK_GLYPH_DEBUG
+    fprintf(stderr, "stroke chain did not settle\n");
+#endif
+}
+
+/*
+ * Vertical grid fitting of a scaled outline (y-down, baseline at 0). The
+ * horizontal features of a glyph — flat strokes, the extrema of round
+ * ones, the flat stretches a curve is drawn with — are its edges: those
+ * at a zone (baseline, x-height, ...) go to
+ * the zone's row, the others to the nearest pixel row. Two edges with
+ * ink between them are a stroke; one is the anchor and keeps its row,
+ * the other is placed a stroke width away (the width is kept, but a
+ * stroke of 0.75 px or more is at least one pixel wide). Neighbouring
+ * edges that end up closer than a pixel are pushed apart again, and
+ * every other point is interpolated between the edges around it.
  */
 static void grid_fit(fdk_outline *o, const fdk_zones *zf)
 {
@@ -829,184 +1087,509 @@ static void grid_fit(fdk_outline *o, const fdk_zones *zf)
         npts += o->c[c].n;
     if (npts == 0)
         return;
-    double *tgt = malloc((size_t)npts * sizeof(double));
-    bool *touched = calloc((size_t)npts, 1);
-    if (!tgt || !touched) {
-        free(tgt);
-        free(touched);
-        return;
-    }
-    int *start = malloc((size_t)o->n * sizeof(int));
-    if (!start) {
-        free(tgt);
-        free(touched);
-        return;
-    }
+    hedge *e = malloc((size_t)npts * sizeof(*e));
+    double *org = malloc((size_t)npts * sizeof(*org));
+    double *cur = malloc((size_t)npts * sizeof(*cur));
+    double *shift = calloc((size_t)npts, sizeof(*shift));
+    int *moved = calloc((size_t)npts, sizeof(*moved));
+    int *start = malloc((size_t)o->n * sizeof(*start));
+    int *ord = malloc((size_t)npts * sizeof(*ord));
+    int *pk = malloc((size_t)npts * 2 * sizeof(*pk)); /* stroke pairs */
+    double *pw = malloc((size_t)npts * sizeof(*pw));
+    if (!e || !org || !cur || !shift || !moved || !start || !ord || !pk || !pw)
+        goto done;
 
-    /* pass 1: zones */
-    int base = 0;
+    /* the edges */
+    int ne = 0, base = 0;
     for (int c = 0; c < o->n; c++) {
+        fdk_contour *ct = &o->c[c];
+        int n = ct->n;
         start[c] = base;
-        fdk_contour *ct = &o->c[c];
-        for (int i = 0; i < ct->n; i++, base++) {
-            tgt[base] = ct->pts[i].y;
-            if (!ct->pts[i].on)
+        int ori = n >= 3 ? contour_side(ct) : 0;
+        for (int i = 0; i < n; i++, base++) {
+            org[base] = ct->pts[i].y;
+            if (n < 3 || !ct->pts[i].on)
                 continue;
-            int t = zone_target(zf, ct->pts[i].y);
-            if (t != INT_MIN) {
-                tgt[base] = t;
-                touched[base] = true;
+            const fdk_gpoint *p = &ct->pts[i];
+            const fdk_gpoint *q = &ct->pts[(i + 1) % n];
+            const fdk_gpoint *r = &ct->pts[(i + n - 1) % n];
+            e[ne].partner = -1;
+            e[ne].follows = false;
+            e[ne].width = 0;
+            if (q->on && is_flat(q->y - p->y, q->x - p->x)) {
+                e[ne].y = (p->y + q->y) / 2.0;
+                e[ne].x0 = p->x < q->x ? p->x : q->x;
+                e[ne].x1 = p->x < q->x ? q->x : p->x;
+                e[ne].side = q->x > p->x ? ori : -ori;
+                e[ne].c = c;
+                e[ne].a = base;
+                e[ne].len = 2;
+                ne++;
+                continue;
             }
+            /* a plateau: a stretch of points at one height, off-curve ones
+             * included — the flat top of a bowl that is drawn as a curve.
+             * It is an edge as a whole and moves as one piece to stay flat;
+             * its first on-curve point stands for it */
+            if (fabs(r->y - p->y) <= PLATEAU && fabs(q->y - p->y) <= PLATEAU) {
+                int ia = i, len = 1;
+                for (int k = (i + n - 1) % n;
+                     len < n && fabs(ct->pts[k].y - p->y) <= PLATEAU;
+                     k = (k + n - 1) % n) {
+                    ia = k;
+                    len++;
+                }
+                for (int k = (i + 1) % n;
+                     len < n && k != ia && fabs(ct->pts[k].y - p->y) <= PLATEAU;
+                     k = (k + 1) % n)
+                    len++;
+                bool first = true;
+                for (int k = ia; k != i && first; k = (k + 1) % n)
+                    first = !ct->pts[k].on;
+                if (!first)
+                    continue;
+                double x0 = p->x, x1 = p->x;
+                for (int k = ia, t = 0; t < len; k = (k + 1) % n, t++) {
+                    x0 = fmin(x0, ct->pts[k].x);
+                    x1 = fmax(x1, ct->pts[k].x);
+                }
+                int side = 0;
+                if (outline_inside(o, (x0 + x1) / 2.0, p->y + 0.225))
+                    side = 1;
+                else if (outline_inside(o, (x0 + x1) / 2.0, p->y - 0.225))
+                    side = -1;
+                if (!side)
+                    continue;
+                e[ne].y = p->y;
+                e[ne].x0 = x0;
+                e[ne].x1 = x1;
+                e[ne].side = side;
+                e[ne].c = c;
+                e[ne].a = start[c] + ia;
+                e[ne].len = len;
+                ne++;
+                continue;
+            }
+            /* an extremum: the neighbours are both below or both above */
+            bool ext = (r->y > p->y && q->y > p->y) ||
+                       (r->y < p->y && q->y < p->y);
+            if (!ext)
+                continue;
+            int side = 0;
+            if (outline_inside(o, p->x, p->y + 0.225))
+                side = 1; /* ink below: a stroke's top edge */
+            else if (outline_inside(o, p->x, p->y - 0.225))
+                side = -1;
+            if (!side)
+                continue;
+            e[ne].y = p->y;
+            e[ne].x0 = fmin(r->x, fmin(p->x, q->x));
+            e[ne].x1 = fmax(r->x, fmax(p->x, q->x));
+            e[ne].side = side;
+            e[ne].c = c;
+            e[ne].a = base;
+            e[ne].len = 1;
+            ne++;
         }
     }
 
-    /* pass 2: flat strokes outside the zones */
-    hstroke *st = NULL;
-    int nst = 0, capst = 0;
-    for (int c = 0; c < o->n; c++) {
-        fdk_contour *ct = &o->c[c];
-        for (int i = 0; i < ct->n; i++) {
-            int j = (i + 1) % ct->n;
-            const fdk_gpoint *a = &ct->pts[i], *b = &ct->pts[j];
-            if (!a->on || !b->on || ct->n < 3)
-                continue;
-            if (!is_flat(b->y - a->y, b->x - a->x))
-                continue;
-            if (nst == capst) {
-                capst = capst ? capst * 2 : 16;
-                hstroke *ns = realloc(st, (size_t)capst * sizeof(*st));
-                if (!ns)
-                    goto done;
-                st = ns;
-            }
-            st[nst].y = (a->y + b->y) / 2.0;
-            st[nst].ci = c;
-            st[nst].a = start[c] + i;
-            st[nst].b = start[c] + j;
-            st[nst].keep = false;
-            nst++;
-        }
-    }
-    if (nst) {
-        qsort(st, (size_t)nst, sizeof(*st), cmp_stroke);
-        /* collinear segments at the same height are one stroke */
-        int *grp = malloc((size_t)nst * sizeof(int));
-        int ngrp = 0;
-        if (!grp)
-            goto done;
-        for (int k = 0; k < nst; k++) {
-            if (k == 0 || st[k].y - st[k - 1].y >= 0.1)
-                ngrp++;
-            grp[k] = ngrp - 1;
-        }
-        double *gy = malloc((size_t)ngrp * sizeof(double));
-        int *gt = malloc((size_t)ngrp * sizeof(int));
-        int *members = calloc((size_t)ngrp, sizeof(int));
-        bool *gkeep = calloc((size_t)ngrp, 1);
-        if (!gy || !gt || !members || !gkeep) {
-            free(grp);
-            free(gy);
-            free(gt);
-            free(members);
-            free(gkeep);
-            goto done;
-        }
-        for (int k = 0; k < nst; k++) {
-            int g = grp[k];
-            members[g]++;
-            gy[g] += st[k].y;
-        }
-        for (int k = 0; k < ngrp; k++) {
-            gy[k] /= members[k];
-            int t = zone_target(zf, gy[k]);
-            gt[k] = t != INT_MIN ? t : iround(gy[k]);
-        }
-        /* strokes thinner than 0.35 px are hairlines: snapping them to
-         * one pixel would double their weight, so they stay unsnapped */
-        for (int k = 0; k + 1 < ngrp; k++) {
-            if (gy[k + 1] - gy[k] < 0.35)
-                gkeep[k] = gkeep[k + 1] = true;
-        }
-        for (int k = 0; k < ngrp; k++) {
-            if (gkeep[k])
-                continue;
-            /* the stroke below another one: keep at least one pixel
-             * between them when they are less than 1.5 px apart */
-            if (k > 0 && !gkeep[k - 1] && gy[k] - gy[k - 1] < 1.5 &&
-                gt[k] <= gt[k - 1])
-                gt[k] = gt[k - 1] + 1;
-        }
-        for (int k = 0; k < nst; k++) {
-            int g = grp[k];
-            if (gkeep[g])
-                continue;
-            if (!touched[st[k].a]) {
-                tgt[st[k].a] = gt[g];
-                touched[st[k].a] = true;
-            }
-            if (!touched[st[k].b]) {
-                tgt[st[k].b] = gt[g];
-                touched[st[k].b] = true;
-            }
-        }
-        free(grp);
-        free(gy);
-        free(gt);
-        free(members);
-        free(gkeep);
+    for (int i = 0; i < ne; i++) {
+        int t = zone_target(zf, e[i].y);
+        e[i].zoned = t != INT_MIN;
+        e[i].target = e[i].zoned ? t : iround(e[i].y);
     }
 
-    /* pass 3: move every other point with its neighbours around the
-     * contour loop */
-    for (int c = 0; c < o->n; c++) {
-        fdk_contour *ct = &o->c[c];
-        int n = ct->n, s = start[c];
-        if (n < 2)
-            continue;
-        int first = -1, last = -1;
-        for (int i = 0; i < n; i++) {
-            if (touched[s + i]) {
-                if (first < 0)
-                    first = i;
-                last = i;
+    /* strokes: a top edge and the nearest bottom edge below it that
+     * shares some x and has only ink in between — looked up from both
+     * sides, so an edge split in pieces is found from every piece */
+    double maxw = 2.0 + 0.12 * zf->ppem;
+    int np = 0;
+    for (int i = 0; i < ne; i++) {
+        int best = -1;
+        double bestd = maxw;
+        for (int j = 0; j < ne; j++) {
+            if (e[j].side == e[i].side)
+                continue;
+            double d = e[i].side > 0 ? e[j].y - e[i].y : e[i].y - e[j].y;
+            if (d < STEM_MIN || d >= bestd)
+                continue;
+            double x0 = fmax(e[i].x0, e[j].x0), x1 = fmin(e[i].x1, e[j].x1);
+            if (x1 - x0 < 0.4)
+                continue;
+            if (!outline_inside(o, (x0 + x1) / 2.0, (e[i].y + e[j].y) / 2.0))
+                continue;
+            /* another horizontal feature inside, over the shared stretch
+             * — a dot sitting on a bar — makes two strokes, not one */
+            double y0 = fmin(e[i].y, e[j].y), y1 = fmax(e[i].y, e[j].y);
+            bool inner = false;
+            for (int m = 0; m < ne && !inner; m++) {
+                if (e[m].y <= y0 || e[m].y >= y1)
+                    continue;
+                double mx0 = fmax(e[m].x0, x0), mx1 = fmin(e[m].x1, x1);
+                inner = mx1 - mx0 >= 0.4;
             }
+            if (inner)
+                continue;
+            bestd = d;
+            best = j;
         }
-        if (first < 0)
+        if (best < 0)
             continue;
-        for (int i = 0; i < n; i++) {
-            if (touched[s + i]) {
-                ct->pts[i].y = tgt[s + i];
+        int t = e[i].side > 0 ? i : best, b = e[i].side > 0 ? best : i;
+        bool dup = false;
+        for (int k = 0; k < np && !dup; k++)
+            dup = pk[2 * k] == t && pk[2 * k + 1] == b;
+        if (dup)
+            continue;
+        pk[2 * np] = t;
+        pk[2 * np + 1] = b;
+        pw[np] = e[b].y - e[t].y;
+        np++;
+    }
+    /* thinnest first: a crossbar is the stroke that owns its edges, the
+     * bowl it sits in is not */
+    for (int k = 1; k < np; k++) {
+        double w = pw[k];
+        int t = pk[2 * k], b = pk[2 * k + 1], j = k;
+        while (j > 0 && pw[j - 1] > w) {
+            pw[j] = pw[j - 1];
+            pk[2 * j] = pk[2 * j - 2];
+            pk[2 * j + 1] = pk[2 * j - 1];
+            j--;
+        }
+        pw[j] = w;
+        pk[2 * j] = t;
+        pk[2 * j + 1] = b;
+    }
+    /* One edge of a stroke is the anchor and keeps its row, the other
+     * follows it a stroke width away; an edge already in a stroke is
+     * placed against, never made to follow, so the chains stay open. A
+     * zone is the strongest feature: a zoned bottom edge anchors its
+     * stroke (the baseline holds a bowl's bottom, its top goes a stroke
+     * above it), and a zoned edge that could only follow stays free. */
+    for (int k = 0; k < np; k++) {
+        hedge *t = &e[pk[2 * k]], *b = &e[pk[2 * k + 1]];
+        bool tfree = t->partner < 0, bfree = b->partner < 0;
+        if (!tfree && !bfree)
+            continue;
+        hedge *f;
+        if (tfree && bfree) {
+            if (t->zoned && b->zoned)
+                continue;
+            f = b->zoned ? t : b;
+        } else {
+            f = tfree ? t : b;
+            if (f->zoned)
+                continue;
+        }
+        hedge *a = f == t ? b : t;
+        double w = pw[k];
+        if (w >= 0.75 && w < 1.0)
+            w = 1.0;
+        f->width = w;
+        f->partner = a - e;
+        f->follows = true;
+        f->target = a->target + (f->side > 0 ? -w : w);
+        if (!a->follows) /* a follower's partner is the edge it follows */
+            a->partner = f - e;
+    }
+    place_all(e, ne);
+
+    /* neighbours keep a pixel between them: an edge that rounds onto the
+     * one above is pushed down with the stroke it anchors, unless a zone
+     * holds it — then the one above moves up instead */
+    for (int i = 0; i < ne; i++)
+        ord[i] = i;
+    for (int i = 1; i < ne; i++) {
+        int v = ord[i], j = i;
+        while (j > 0 && edge_before(&e[v], &e[ord[j - 1]], v, ord[j - 1])) {
+            ord[j] = ord[j - 1];
+            j--;
+        }
+        ord[j] = v;
+    }
+    for (int pass = 0; pass < ne; pass++) {
+        bool changed = false;
+        for (int k = 1; k < ne; k++) {
+            hedge *a = &e[ord[k - 1]], *b = &e[ord[k]];
+            if (b->y - a->y < STEM_MIN)
+                continue;
+            hedge *aa = anchor_of(e, a, ne), *ab = anchor_of(e, b, ne);
+            if (aa == ab) /* two edges of one stroke */
+                continue;
+            if (b->target - a->target >= 1.0)
+                continue;
+            hedge *an;
+            if (!ab->zoned) {
+                an = ab;
+                an->target += a->target + 1.0 - b->target;
+            } else if (!aa->zoned) {
+                an = aa;
+                an->target += b->target - 1.0 - a->target;
+            } else {
                 continue;
             }
-            /* the previous and next moved points, cyclically */
-            int pi = -1, qi = -1;
-            for (int k = i - 1; k >= 0; k--) {
-                if (touched[s + k]) {
-                    pi = k;
-                    break;
-                }
-            }
-            if (pi < 0)
-                pi = last;
-            for (int k = i + 1; k < n; k++) {
-                if (touched[s + k]) {
-                    qi = k;
-                    break;
-                }
-            }
-            if (qi < 0)
-                qi = first;
-            double yp = ct->pts[pi].y, yq = ct->pts[qi].y;
-            double sp = tgt[s + pi] - yp, sq = tgt[s + qi] - yq;
-            double t = yq != yp ? (ct->pts[i].y - yp) / (yq - yp) : 0.0;
-            ct->pts[i].y += sp + (sq - sp) * t;
+            place_all(e, ne);
+            changed = true;
         }
+        if (!changed)
+            break;
+    }
+#ifdef FDK_GLYPH_DEBUG
+    for (int k = 0; k < ne; k++) {
+        const hedge *h = &e[ord[k]];
+        fprintf(stderr, "edge %c y %.3f x %.1f..%.1f -> %.3f%s%s%s\n",
+                h->side > 0 ? 'T' : 'B', h->y, h->x0, h->x1, h->target,
+                h->zoned ? " zone" : "", h->partner >= 0 ? " stroke" : "",
+                h->follows ? " follows" : "");
+    }
+#endif
+
+    /* the edges' points move; the rest follows by interpolation */
+    for (int p = 0; p < base; p++)
+        cur[p] = org[p];
+    for (int i = 0; i < ne; i++) {
+        int s = start[e[i].c], n = o->c[e[i].c].n;
+        for (int p = e[i].a - s, t = 0; t < e[i].len; p = (p + 1) % n, t++) {
+            cur[s + p] = e[i].target;
+            moved[s + p] = 1;
+        }
+    }
+    for (int c = 0; c < o->n; c++) {
+        int s = start[c], n = o->c[c].n;
+        iup_contour(n, org + s, cur + s, shift + s, moved + s);
+        for (int i = 0; i < n; i++)
+            o->c[c].pts[i].y = cur[s + i] + shift[s + i];
     }
 done:
+    free(e);
+    free(org);
+    free(cur);
+    free(shift);
+    free(moved);
+    free(start);
+    free(ord);
+    free(pk);
+    free(pw);
+}
+
+/* ------------------------------------------------------- vertical stems --- */
+
+typedef struct {
+    double x, y0, y1; /* mean x and y range of a straight vertical edge */
+    int side;         /* +1: the stroke is at larger x (a stem's left
+                       * edge), -1: at smaller x */
+    int a, b;         /* the edge's endpoints (global point indices) */
+} vedge;
+
+typedef struct {
+    double left, right; /* x of the two edges (means over the pieces) */
+    double shift, widen;
+    int n;
+} vstem;
+
+/*
+ * Vertical stems to pixel columns: the x half of grid fitting, and what
+ * makes text sharp at text sizes. A glyph's straight vertical edges are
+ * paired across the stroke they bound — a left edge looking right, a
+ * right edge looking left, a stem's width apart, sharing a stretch of
+ * height with only ink in between — and every pair is moved as a whole
+ * so that its left edge lies on a pixel boundary. The width is kept (but
+ * a stem of 0.75 px or more is at least one pixel wide); stems under
+ * STEM_MIN are hairlines and stay. The points between two stems follow
+ * by interpolation, so curves and diagonals bend instead of tearing; a
+ * contour without a stem (the dot of an i) keeps its place relative to
+ * the stems it sits over.
+ */
+static void stem_fit(fdk_outline *o, double ppem)
+{
+    int npts = 0;
+    for (int c = 0; c < o->n; c++)
+        npts += o->c[c].n;
+    if (npts == 0)
+        return;
+    vedge *e = malloc((size_t)npts * sizeof(*e));
+    vstem *st = malloc((size_t)npts * sizeof(*st));
+    int *start = malloc((size_t)o->n * sizeof(*start));
+    int *pl = malloc((size_t)npts * sizeof(*pl)); /* pair k: left edge */
+    int *pr = malloc((size_t)npts * sizeof(*pr)); /* pair k: right edge */
+    int *ps = malloc((size_t)npts * sizeof(*ps)); /* pair k: its stem */
+    double *orgx = malloc((size_t)npts * sizeof(*orgx));
+    double *cur = malloc((size_t)npts * sizeof(*cur));
+    double *shift = calloc((size_t)npts, sizeof(*shift));
+    int *cnt = calloc((size_t)npts, sizeof(*cnt));
+    if (!e || !st || !start || !pl || !pr || !ps || !orgx || !cur || !shift ||
+        !cnt)
+        goto out;
+
+    /* the straight vertical edges, and which side their stroke is on */
+    int ne = 0, base = 0;
+    for (int c = 0; c < o->n; c++) {
+        fdk_contour *ct = &o->c[c];
+        start[c] = base;
+        int ori = ct->n >= 3 ? contour_side(ct) : 0;
+        for (int i = 0; i < ct->n; i++, base++) {
+            orgx[base] = ct->pts[i].x;
+            int j = (i + 1) % ct->n;
+            const fdk_gpoint *p = &ct->pts[i], *q = &ct->pts[j];
+            if (ori == 0 || !p->on || !q->on)
+                continue;
+            double dx = q->x - p->x, dy = q->y - p->y;
+            if (fabs(dy) < 0.6 || fabs(dx) > 0.08 + 0.06 * fabs(dy))
+                continue;
+            e[ne].x = (p->x + q->x) / 2.0;
+            e[ne].y0 = p->y < q->y ? p->y : q->y;
+            e[ne].y1 = p->y < q->y ? q->y : p->y;
+            e[ne].side = dy > 0 ? -ori : ori;
+            e[ne].a = base;
+            e[ne].b = start[c] + j;
+            ne++;
+        }
+    }
+
+    /* every edge with the nearest opposite edge across its stroke */
+    double maxw = 2.0 + 0.12 * ppem;
+    int np = 0;
+    for (int i = 0; i < ne; i++) {
+        int best = -1;
+        double bestd = maxw;
+        for (int j = 0; j < ne; j++) {
+            if (e[j].side == e[i].side)
+                continue;
+            double d = e[i].side > 0 ? e[j].x - e[i].x : e[i].x - e[j].x;
+            if (d < STEM_MIN || d >= bestd)
+                continue;
+            /* the two must share a stretch of height */
+            double y0 = e[i].y0 > e[j].y0 ? e[i].y0 : e[j].y0;
+            double y1 = e[i].y1 < e[j].y1 ? e[i].y1 : e[j].y1;
+            double need = e[i].y1 - e[i].y0;
+            if (e[j].y1 - e[j].y0 < need)
+                need = e[j].y1 - e[j].y0;
+            if (need > 2.5)
+                need = 2.5;
+            if (y1 - y0 < 1.0 || y1 - y0 < 0.4 * need)
+                continue;
+            /* and only ink between them: the middle of the shared
+             * stretch lies inside the glyph. This rejects, say, a bowl's
+             * outer wall paired with the far side of its counter. */
+            if (!outline_inside(o, (e[i].x + e[j].x) / 2.0, (y0 + y1) / 2.0))
+                continue;
+            bestd = d;
+            best = j;
+        }
+        if (best < 0)
+            continue;
+        /* found from both ends: one pair */
+        bool dup = false;
+        for (int k = 0; k < np && !dup; k++)
+            dup = (pl[k] == i && pr[k] == best) ||
+                  (pl[k] == best && pr[k] == i);
+        if (dup)
+            continue;
+        pl[np] = e[i].side > 0 ? i : best;
+        pr[np] = e[i].side > 0 ? best : i;
+        np++;
+    }
+
+    /* collinear pairs (a stem's edge split in pieces) form one stem */
+    int ns = 0;
+    for (int k = 0; k < np; k++) {
+        int s = -1;
+        for (int t = 0; t < ns; t++) {
+            if (fabs(st[t].left / st[t].n - e[pl[k]].x) <= 0.25 &&
+                fabs(st[t].right / st[t].n - e[pr[k]].x) <= 0.25) {
+                s = t;
+                break;
+            }
+        }
+        if (s < 0) {
+            s = ns++;
+            st[s].left = st[s].right = 0;
+            st[s].n = 0;
+        }
+        st[s].left += e[pl[k]].x;
+        st[s].right += e[pr[k]].x;
+        st[s].n++;
+        ps[k] = s;
+    }
+    for (int s = 0; s < ns; s++) {
+        st[s].left /= st[s].n;
+        st[s].right /= st[s].n;
+        st[s].shift = floor(st[s].left + 0.5) - st[s].left;
+        double w = st[s].right - st[s].left;
+        st[s].widen = w >= 0.75 && w < 1.0 ? 1.0 - w : 0.0;
+    }
+#ifdef FDK_GLYPH_DEBUG
+    for (int s = 0; s < ns; s++)
+        fprintf(stderr, "stem %g..%g shift %+.3f\n", st[s].left, st[s].right,
+                st[s].shift);
+#endif
+
+    /* the stems' endpoints; a point shared by stems takes the mean */
+    for (int k = 0; k < np; k++) {
+        int la = e[pl[k]].a, lb = e[pl[k]].b, ra = e[pr[k]].a, rb = e[pr[k]].b;
+        double s = st[ps[k]].shift, r = s + st[ps[k]].widen;
+        shift[la] += s;
+        shift[lb] += s;
+        shift[ra] += r;
+        shift[rb] += r;
+        cnt[la]++;
+        cnt[lb]++;
+        cnt[ra]++;
+        cnt[rb]++;
+    }
+    for (int p = 0; p < npts; p++) {
+        if (cnt[p])
+            shift[p] /= cnt[p];
+        cur[p] = orgx[p] + shift[p];
+    }
+
+    /* the points in between follow (IUP) */
+    for (int c = 0; c < o->n; c++)
+        iup_contour(o->c[c].n, orgx + start[c], cur + start[c],
+                    shift + start[c], cnt + start[c]);
+
+    /* a contour without a stem keeps its place relative to the stems it
+     * sits over: it takes their mean shift */
+    for (int c = 0; c < o->n; c++) {
+        int s = start[c], n = o->c[c].n, nmv = 0;
+        for (int i = 0; i < n; i++)
+            nmv += cnt[s + i] != 0;
+        if (nmv || n == 0)
+            continue;
+        double x0 = o->c[c].pts[0].x, x1 = x0, sum = 0;
+        int hits = 0;
+        for (int i = 1; i < n; i++) {
+            if (o->c[c].pts[i].x < x0)
+                x0 = o->c[c].pts[i].x;
+            if (o->c[c].pts[i].x > x1)
+                x1 = o->c[c].pts[i].x;
+        }
+        for (int t = 0; t < ns; t++) {
+            if (st[t].right < x0 - 0.75 || st[t].left > x1 + 0.75)
+                continue;
+            sum += st[t].shift;
+            hits++;
+        }
+        if (hits)
+            for (int i = 0; i < n; i++)
+                shift[s + i] = sum / hits;
+    }
+
+    for (int c = 0; c < o->n; c++)
+        for (int i = 0; i < o->c[c].n; i++)
+            o->c[c].pts[i].x = orgx[start[c] + i] + shift[start[c] + i];
+out:
+    free(e);
     free(st);
     free(start);
-    free(tgt);
-    free(touched);
+    free(pl);
+    free(pr);
+    free(ps);
+    free(orgx);
+    free(cur);
+    free(shift);
+    free(cnt);
 }
 
 /* ------------------------------------------------------------- rendering --- */
@@ -1059,6 +1642,7 @@ void fdk__glyph_render(const fdk_outline *o, const fdk_zones *zf,
     if (zf) {
         /* grid fitting works on an fdk_outline; wrap the scaled points */
         fdk_outline tmp = { NULL, 0, 0, false };
+        tmp.cubic = o->cubic;
         tmp.c = malloc((size_t)ncont * sizeof(fdk_contour));
         if (!tmp.c)
             goto out;
@@ -1077,17 +1661,29 @@ void fdk__glyph_render(const fdk_outline *o, const fdk_zones *zf,
                 tmp.c[c].pts[i] = (fdk_gpoint){ px[k], py[k], on[k] };
             }
         }
+        stem_fit(&tmp, zf->ppem);
         grid_fit(&tmp, zf);
         for (int c = 0; c < ncont; c++)
-            for (int i = 0; i < ccount[c]; i++)
-                py[cstart[c] + i] = tmp.c[c].pts[i].y;
+            for (int i = 0; i < ccount[c]; i++) {
+                int k = cstart[c] + i;
+                px[k] = tmp.c[c].pts[i].x;
+                py[k] = tmp.c[c].pts[i].y;
+            }
         fdk__outline_free(&tmp);
+        minx = maxx = px[0];
         miny = maxy = py[0];
         for (int k = 0; k < base; k++) {
+            if (px[k] < minx) minx = px[k];
+            if (px[k] > maxx) maxx = px[k];
             if (py[k] < miny) miny = py[k];
             if (py[k] > maxy) maxy = py[k];
         }
     }
+#ifdef FDK_GLYPH_DEBUG
+    for (int k = 0; k < base; k++)
+        fprintf(stderr, "pt %d: %.3f %.3f %s\n", k, px[k], py[k],
+                on[k] ? "on" : "off");
+#endif
 
     {
         int x0 = ifloor(minx), x1 = ifloor(maxx) + 1;

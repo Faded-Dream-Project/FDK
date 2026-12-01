@@ -821,19 +821,33 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     }
     case FDK_W_CHECKBOX:
     case FDK_W_RADIO: {
-        int box = (w->h - t->pad * 2) - 2; /* square with the text */
+        /* square with the text, centred in the widget's height */
+        int box = (w->h - t->pad * 2) - 2;
         if (box < 6)
             box = 6;
+        int bx = w->x + t->pad;
         int by = w->y + (w->h - box) / 2;
-        fdk_canvas_draw_rect(cv, w->x + t->pad, by, box, box, t->border);
-        if (w->checked) {
-            if (w->type == FDK_W_CHECKBOX)
-                fdk_canvas_fill_rect(cv, w->x + t->pad + 2, by + 2,
-                                     box - 3, box - 3, t->accent);
-            else
-                fdk_canvas_fill_circle(cv, w->x + t->pad + box / 2,
-                                        by + box / 2, box / 2 - 2,
-                                        t->accent);
+        double half = box / 2.0, cx = bx + half, cy = by + half;
+        if (w->type == FDK_W_RADIO) {
+            /* a round ring through the pixel centres at the box's edge,
+             * and a dot inside it when checked */
+            fdk_canvas_draw_ring(cv, cx, cy, half - 0.5, 1.0, t->border);
+            if (w->checked)
+                fdk_canvas_fill_disc(cv, cx, cy, half - 2.0, t->accent);
+        } else {
+            /* a rounded square with a tick */
+            fdk_canvas_draw_round_rect(cv, bx, by, box, box, 3.0, 1.0,
+                                       t->border);
+            if (w->checked) {
+                double k = box / 13.0;
+                double wdt = 1.9 * k > 1.4 ? 1.9 * k : 1.4;
+                fdk_canvas_stroke_line(cv, bx + 3.5 * k, by + 7.0 * k,
+                                       bx + 5.5 * k, by + 9.0 * k, wdt,
+                                       t->accent);
+                fdk_canvas_stroke_line(cv, bx + 5.5 * k, by + 9.0 * k,
+                                       bx + 9.5 * k, by + 4.2 * k, wdt,
+                                       t->accent);
+            }
         }
         fdk_canvas_draw_text(cv, font, w->x + t->pad + box + 8,
                              w->y + t->pad + fdk_font_ascent(font),

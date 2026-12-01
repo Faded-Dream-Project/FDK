@@ -69,10 +69,14 @@ def blend(dst, src_rgb, a):
 
 
 def check_pixels(name, path, checks):
+    """Each check is (label, x, y, want_rgb) or (label, x, y, want_rgb, tol):
+    an anti-aliased edge is exact in area, not in a single channel."""
     w, h, px = load_ppm(path)
-    for label, x, y, want in checks:
+    for check in checks:
+        label, x, y, want = check[:4]
+        tol = check[4] if len(check) > 4 else 0
         got = pix(px, w, x, y)
-        if got != want:
+        if any(abs(g - v) > tol for g, v in zip(got, want)):
             return report(name, False,
                           f"{label} at ({x},{y}): want {want}, got {got}")
     return report(name, True)
@@ -210,7 +214,9 @@ def suite_x11():
         checks = [
             ("checkA", 4, 4, CHA), ("checkB", 12, 4, CHB),
             ("fan-h", 420, 240, FAN), ("fan-v", 320, 100, FAN),
-            ("circle-rim", 160, 168, CIRC), ("circle-center", 160, 120, CHB),
+            # the anti-aliased 1 px ring through the pixel's centre leaves
+            # its outer corners uncovered: 254/255 of the circle colour
+            ("circle-rim", 160, 168, CIRC, 2), ("circle-center", 160, 120, CHB),
             ("filled", 480, 120, FIL), ("filled-out", 480, 175, CHB),
             ("blend-stack", 300, 370, blend_pt),
             ("outline", 220, 300, OUTL),
@@ -640,7 +646,7 @@ def suite_x11():
             ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
              "-DFDK_HAVE_X11=1", os.path.join(ROOT, "tests",
                                               "x11_cursor_bitmap_test.c"),
-             os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o",
+             os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",
              bmp_test], capture_output=True, text=True)
         if bcc.returncode != 0:
             return report("x11 cursor bitmap test (compile)", False,

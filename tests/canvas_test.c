@@ -44,8 +44,12 @@ int main(void)
     fdk_canvas_fill_circle(cv, 100, 50, 30, FDK_RGB(0, 255, 0));
     CHECK(fdk_canvas_pixels(cv)[50 * 200 + 100] == FDK_RGB(0, 255, 0));
     CHECK(fdk_canvas_pixels(cv)[0] == FDK_RGB(0, 0, 0));
+    /* the anti-aliased ring runs through this pixel's centre: it is covered
+     * but for its two outer corners (a hair over one pixel from the centre) */
     fdk_canvas_draw_circle(cv, 100, 50, 45, FDK_RGB(0, 0, 255));
-    CHECK(fdk_canvas_pixels(cv)[50 * 200 + 145] == FDK_RGB(0, 0, 255));
+    CHECK(fdk_color_b(fdk_canvas_pixels(cv)[50 * 200 + 145]) >= 250);
+    CHECK(fdk_color_g(fdk_canvas_pixels(cv)[50 * 200 + 145]) <= 5);
+    CHECK(fdk_color_r(fdk_canvas_pixels(cv)[50 * 200 + 145]) == 0);
     CHECK(fdk_canvas_pixels(cv)[50 * 200 + 120] == FDK_RGB(0, 255, 0));
 
     /* clip rect confines drawing */

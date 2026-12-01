@@ -269,6 +269,25 @@ void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
 void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
                             fdk_color color);
 
+/* Vector shapes with fractional coordinates, anti-aliased by the same
+ * exact-coverage rasterizer as text, so every edge in a window gets the
+ * same shading. A ring is `stroke` wide around the circle of radius r; a
+ * rounded rectangle's radius is capped at half its smaller side; a line
+ * has round ends. */
+void fdk_canvas_fill_disc(fdk_canvas *cv, double cx, double cy, double r,
+                          fdk_color color);
+void fdk_canvas_draw_ring(fdk_canvas *cv, double cx, double cy, double r,
+                          double stroke, fdk_color color);
+void fdk_canvas_fill_round_rect(fdk_canvas *cv, double x, double y,
+                                double w, double h, double radius,
+                                fdk_color color);
+void fdk_canvas_draw_round_rect(fdk_canvas *cv, double x, double y,
+                                double w, double h, double radius,
+                                double stroke, fdk_color color);
+void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0,
+                            double x1, double y1, double width,
+                            fdk_color color);
+
 /* Intersect the clip rect with the given rectangle (canvas bounds when
  * w/h <= 0). Every canvas starts fully clipped-in. */
 void fdk_canvas_set_clip(fdk_canvas *cv, int x, int y, int w, int h);
@@ -288,9 +307,10 @@ int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path);
  * searched first). Parsing and rasterization are built into FDK as raw C
  * (TrueType 'glyf', OpenType/CFF Type 2 and .ttc collections; no
  * FreeType). Every glyph is rasterized with exact area coverage at its
- * quarter-pixel position, grid-fitted vertically at text sizes and
- * blended through a gamma/contrast table, so text is placed exactly and
- * keeps its weight on light and dark backgrounds.
+ * quarter-pixel position, grid-fitted at text sizes (vertical stems to
+ * pixel columns, baselines and flat strokes to pixel rows) and blended
+ * through a gamma/contrast table (plain coverage by default), so text
+ * is placed exactly and its edges are sharp.
  *
  * Layout runs in 26.6 fixed point (1/64 px): advances accumulate without
  * rounding, so a string's width, a caret's position and the pen after
@@ -350,9 +370,10 @@ int fdk_font_set_size(fdk_font *font, int pixel_height);
 int fdk_font_set_size_px(fdk_font *font, double px);
 double fdk_font_pixel_height(const fdk_font *font);
 
-/* Vertical grid fitting (light autohinting): on by default. It snaps
- * baselines, x-height and flat strokes to whole pixels below 36 px and
- * is bypassed above that (display sizes keep their exact outlines). */
+/* Grid fitting (light autohinting): on by default. It snaps vertical
+ * stems to whole pixel columns and baselines, x-height and flat strokes
+ * to whole pixel rows below 36 px, and is bypassed above that (display
+ * sizes keep their exact outlines). */
 void fdk_font_set_grid_fit(fdk_font *font, bool on);
 bool fdk_font_grid_fit(const fdk_font *font);
 
@@ -421,9 +442,12 @@ int fdk_text_width_266(const fdk_font *font, const char *utf8, int len);
  * so raw coverage blends make dark text look smeared and light text on
  * a dark background look thin. FDK builds a per-text-color coverage
  * table (the model Skia uses): gamma is the display's transfer exponent
- * (2.2 ≈ sRGB), contrast in 0..1 boosts the mid tones of dark text
- * (0.5 is Skia's default). The defaults can be overridden per process
- * with FDK_TEXT_GAMMA and FDK_TEXT_CONTRAST and changed at run time.
+ * (2.2 ≈ sRGB), contrast in 0..1 boosts the mid tones of dark text.
+ * The default is the identity table (gamma 1, contrast 0): plain
+ * coverage, as FreeType, GTK and Qt blend it — the darker, sharper
+ * look on a 1x display. Both values can be overridden per process with
+ * FDK_TEXT_GAMMA and FDK_TEXT_CONTRAST and changed at run time
+ * (Skia's look is gamma 2.2, contrast 0.5).
  */
 void fdk_text_set_gamma(double gamma);
 void fdk_text_set_contrast(double contrast);

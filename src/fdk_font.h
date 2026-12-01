@@ -1,6 +1,6 @@
 /*
  * FDK — font engine internals shared by font.c (sfnt, cmap, discovery,
- * public API), glyph.c (scaling, vertical grid fitting, rasterization)
+ * public API), glyph.c (scaling, grid fitting, rasterization)
  * and cff.c (Type 2 charstrings). Not installed, not public API.
  */
 #ifndef FDK_FONT_H
@@ -77,15 +77,19 @@ void fdk__cff_done(fdk_sfnt *t); /* releases cff_ctx */
 /* ------------------------------------------------------------ glyph engine --- */
 
 /*
- * Vertical grid fitting ("light" autohinting). The horizontal features of
- * a script — baseline, x-height, cap height, ascender, descender — are
- * computed once per face and size from reference glyphs, then snapped to
- * whole pixels; every glyph's points inside a zone move to the snapped
- * position and the points between are shifted proportionally. Horizontal
- * strokes that are not a zone (crossbars) are snapped on their own, with
- * their width kept at least one pixel. Vertical stems are never touched:
- * they keep their exact scaled width and position, which is what lets
- * glyphs sit at fractional x positions (subpixel positioning).
+ * Grid fitting ("light" autohinting plus stem snapping). The horizontal
+ * features of a script — baseline, x-height, cap height, ascender,
+ * descender — are computed once per face and size from reference glyphs,
+ * then snapped to whole pixels. In a glyph, every horizontal feature (a
+ * flat stroke, the extremum of a round one) is an edge: at a zone it goes
+ * to the zone's row, elsewhere to the nearest pixel row; two edges with
+ * ink between them are a stroke and are placed a stroke width apart (a
+ * stroke of 0.75 px or more is at least one pixel wide). Vertical stems
+ * snap to the pixel columns the same way: the whole stem moves so its
+ * left edge lies on a pixel boundary and the width (the weight) is kept.
+ * Every other point is interpolated between the features around it
+ * (TrueType's IUP), and keeps its fractional x position (subpixel
+ * positioning).
  */
 enum { FDK_ZONES_MAX = 8 };
 
@@ -100,6 +104,9 @@ typedef struct {
     int n;
     double overshoot; /* how far a round letter may overshoot the flat
                        * position (px) and still snap to it */
+    double under;     /* how far inside the flat line a feature of the same
+                       * height may sit (px) and still snap to it */
+    double ppem;      /* the size in pixels, for size-dependent limits */
 } fdk_zones;
 
 void fdk__zones_init(fdk_zones *zf, const fdk_sfnt *sf, double scale);

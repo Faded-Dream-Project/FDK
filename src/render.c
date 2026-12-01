@@ -3,7 +3,9 @@
  * graphics calls, no SIMD yet (Phase 5), correct alpha blending first.
  */
 #include "fdk_internal.h"
+#include "fdk_font.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -233,30 +235,237 @@ void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
     }
 }
 
+/* ---------------------------------------------------------- vector shapes */
+
+/*
+ * Circles, rounded rectangles and thick lines are not drawn pixel by
+ * pixel: their outlines go through the glyph rasterizer (exact area
+ * coverage — the anti-aliasing text gets, so every edge in a window is
+ * shaded the same way) and blend like a glyph. Outlines are built in
+ * canvas coordinates turned upside down (the engine's y axis points up)
+ * with the engine's baseline on canvas row 0, so a bitmap's top row is
+ * -yoff.
+ */
+#define FDK_PI 3.14159265358979323846
+#define HALF_PI (FDK_PI / 2)
+
+static const uint8_t *coverage_table(void)
+{
+    static uint8_t t[256];
+    static bool ready;
+    if (!ready) {
+        for (int i = 0; i < 256; i++)
+            t[i] = (uint8_t)i;
+        ready = true;
+    }
+    return t;
+}
+
+/* the points of one closed outline in canvas coordinates, before they
+ * are added to an fdk_outline in one direction or the other */
+typedef struct {
+    fdk_gpoint p[96];
+    int n;
+} shape_pts;
+
+static void shape_put(shape_pts *s, double x, double y, bool on)
+{
+    if (s->n < (int)(sizeof(s->p) / sizeof(s->p[0])))
+        s->p[s->n++] = (fdk_gpoint){ x, y, on };
+}
+
+/* one cubic arc of a circle from angle a0 to a1 (radians; in y-down
+ * coordinates the angle turns clockwise on screen as it grows). The two
+ * differ by less than a quarter turn. The arc's end point is added; its
+ * start point is the previous one, or added when `first` is set. */
+static void shape_arc(shape_pts *s, double cx, double cy, double r,
+                      double a0, double a1, bool first)
+{
+    double k = 4.0 / 3.0 * tan((a1 - a0) / 4.0) * r;
+    double x0 = cx + r * cos(a0), y0 = cy + r * sin(a0);
+    double x1 = cx + r * cos(a1), y1 = cy + r * sin(a1);
+    if (first)
+        shape_put(s, x0, y0, true);
+    shape_put(s, x0 - k * sin(a0), y0 + k * cos(a0), false);
+    shape_put(s, x1 + k * sin(a1), y1 - k * cos(a1), false);
+    shape_put(s, x1, y1, true);
+}
+
+/* add the points to an outline as a new cubic contour, forwards or
+ * backwards (reversing keeps every control point between its on-curve
+ * points, so the curves survive) */
+static bool shape_contour(fdk_outline *o, const shape_pts *s, int dir)
+{
+    o->cubic = true;
+    bool ok = true;
+    for (int k = 0; k < s->n && ok; k++) {
+        const fdk_gpoint *p = &s->p[dir > 0 ? k : s->n - 1 - k];
+        ok = k == 0 ? fdk__outline_push(o, p->x, -p->y, p->on)
+                    : fdk__outline_pt(o, p->x, -p->y, p->on);
+    }
+    return ok;
+}
+
+static void shape_circle(shape_pts *s, double cx, double cy, double r)
+{
+    s->n = 0;
+    for (int k = 0; k < 4; k++)
+        shape_arc(s, cx, cy, r, k * HALF_PI, (k + 1) * HALF_PI, k == 0);
+}
+
+static void shape_round_rect(shape_pts *s, double x, double y, double w,
+                             double h, double r)
+{
+    s->n = 0;
+    if (r > w / 2)
+        r = w / 2;
+    if (r > h / 2)
+        r = h / 2;
+    double x1 = x + w, y1 = y + h;
+    if (r <= 0) {
+        shape_put(s, x, y, true);
+        shape_put(s, x1, y, true);
+        shape_put(s, x1, y1, true);
+        shape_put(s, x, y1, true);
+        return;
+    }
+    /* top edge, then clockwise; every corner's centre is r inside */
+    shape_put(s, x + r, y, true);
+    shape_put(s, x1 - r, y, true);
+    shape_arc(s, x1 - r, y + r, r, -HALF_PI, 0, false);
+    shape_put(s, x1, y1 - r, true);
+    shape_arc(s, x1 - r, y1 - r, r, 0, HALF_PI, false);
+    shape_put(s, x + r, y1, true);
+    shape_arc(s, x + r, y1 - r, r, HALF_PI, FDK_PI, false);
+    shape_put(s, x, y + r, true);
+    shape_arc(s, x + r, y + r, r, FDK_PI, FDK_PI + HALF_PI, false);
+}
+
+/* a segment of width w with round ends: the back half-circle around the
+ * start, the two long sides, the front half-circle around the end */
+static void shape_capsule(shape_pts *s, double x0, double y0, double x1,
+                          double y1, double w)
+{
+    s->n = 0;
+    double r = w / 2, a = atan2(y1 - y0, x1 - x0);
+    shape_arc(s, x0, y0, r, a + HALF_PI, a + FDK_PI, true);
+    shape_arc(s, x0, y0, r, a + FDK_PI, a + FDK_PI + HALF_PI, false);
+    shape_put(s, x1 + r * cos(a - HALF_PI), y1 + r * sin(a - HALF_PI), true);
+    shape_arc(s, x1, y1, r, a - HALF_PI, a, false);
+    shape_arc(s, x1, y1, r, a, a + HALF_PI, false);
+}
+
+/* rasterize an outline built in canvas coordinates and blend it */
+static void blend_shape(fdk_canvas *cv, fdk_outline *o, fdk_color color)
+{
+    fdk_glyph_bit gb;
+    fdk__glyph_render(o, NULL, 1.0, 0.0, &gb);
+    fdk__outline_free(o);
+    if (!gb.bitmap)
+        return;
+    fdk__canvas_draw_glyph(cv, gb.xoff, -gb.yoff, gb.bitmap, gb.w, gb.h,
+                           color, coverage_table());
+    free(gb.bitmap);
+}
+
+static void fill_shape(fdk_canvas *cv, const shape_pts *s, fdk_color color)
+{
+    fdk_outline o = { NULL, 0, 0, false };
+    if (shape_contour(&o, s, 1))
+        blend_shape(cv, &o, color);
+    else
+        fdk__outline_free(&o);
+}
+
+/* a ring between two outlines: the hole runs the other way round */
+static void ring_shape(fdk_canvas *cv, const shape_pts *outer,
+                       const shape_pts *inner, fdk_color color)
+{
+    fdk_outline o = { NULL, 0, 0, false };
+    bool ok = shape_contour(&o, outer, 1) && shape_contour(&o, inner, -1);
+    if (ok)
+        blend_shape(cv, &o, color);
+    else
+        fdk__outline_free(&o);
+}
+
+void fdk_canvas_fill_disc(fdk_canvas *cv, double cx, double cy, double r,
+                          fdk_color color)
+{
+    if (!cv || r <= 0)
+        return;
+    shape_pts s;
+    shape_circle(&s, cx, cy, r);
+    fill_shape(cv, &s, color);
+}
+
+void fdk_canvas_draw_ring(fdk_canvas *cv, double cx, double cy, double r,
+                          double stroke, fdk_color color)
+{
+    if (!cv || r <= 0 || stroke <= 0)
+        return;
+    if (stroke >= 2 * r) {
+        fdk_canvas_fill_disc(cv, cx, cy, r + stroke / 2, color);
+        return;
+    }
+    shape_pts outer, inner;
+    shape_circle(&outer, cx, cy, r + stroke / 2);
+    shape_circle(&inner, cx, cy, r - stroke / 2);
+    ring_shape(cv, &outer, &inner, color);
+}
+
+void fdk_canvas_fill_round_rect(fdk_canvas *cv, double x, double y,
+                                double w, double h, double radius,
+                                fdk_color color)
+{
+    if (!cv || w <= 0 || h <= 0)
+        return;
+    shape_pts s;
+    shape_round_rect(&s, x, y, w, h, radius < 0 ? 0 : radius);
+    fill_shape(cv, &s, color);
+}
+
+void fdk_canvas_draw_round_rect(fdk_canvas *cv, double x, double y,
+                                double w, double h, double radius,
+                                double stroke, fdk_color color)
+{
+    if (!cv || w <= 0 || h <= 0 || stroke <= 0)
+        return;
+    if (2 * stroke >= w || 2 * stroke >= h) {
+        fdk_canvas_fill_round_rect(cv, x, y, w, h, radius, color);
+        return;
+    }
+    shape_pts outer, inner;
+    shape_round_rect(&outer, x, y, w, h, radius < 0 ? 0 : radius);
+    shape_round_rect(&inner, x + stroke, y + stroke, w - 2 * stroke,
+                     h - 2 * stroke, radius - stroke);
+    ring_shape(cv, &outer, &inner, color);
+}
+
+void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0,
+                            double x1, double y1, double width,
+                            fdk_color color)
+{
+    if (!cv || width <= 0)
+        return;
+    shape_pts s;
+    shape_capsule(&s, x0, y0, x1, y1, width);
+    fill_shape(cv, &s, color);
+}
+
+/* The integer API keeps its meaning: the ring runs through the pixel
+ * centres r away from (cx, cy); the disc covers every pixel whose centre
+ * is at most r away. */
 void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
                             fdk_color color)
 {
     if (!cv || r < 0)
         return;
-    /* midpoint circle, 8 octants */
-    int x = r, y = 0, err = 1 - r;
-    while (x >= y) {
-        plot(cv, cx + x, cy + y, color);
-        plot(cv, cx - x, cy + y, color);
-        plot(cv, cx + x, cy - y, color);
-        plot(cv, cx - x, cy - y, color);
-        plot(cv, cx + y, cy + x, color);
-        plot(cv, cx - y, cy + x, color);
-        plot(cv, cx + y, cy - x, color);
-        plot(cv, cx - y, cy - x, color);
-        y++;
-        if (err < 0) {
-            err += 2 * y + 1;
-        } else {
-            x--;
-            err += 2 * (y - x) + 1;
-        }
+    if (r == 0) {
+        plot(cv, cx, cy, color);
+        return;
     }
+    fdk_canvas_draw_ring(cv, cx + 0.5, cy + 0.5, r, 1.0, color);
 }
 
 void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
@@ -264,14 +473,11 @@ void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
 {
     if (!cv || r < 0)
         return;
-    int r2 = r * r;
-    for (int dy = -r; dy <= r; dy++) {
-        /* widest span: largest |dx| with dx*dx + dy*dy <= r*r */
-        int dx = r;
-        while (dx > 0 && dx * dx + dy * dy > r2)
-            dx--;
-        fdk_canvas_fill_rect(cv, cx - dx, cy + dy, dx * 2 + 1, 1, color);
+    if (r == 0) {
+        plot(cv, cx, cy, color);
+        return;
     }
+    fdk_canvas_fill_disc(cv, cx + 0.5, cy + 0.5, r + 0.5, color);
 }
 
 /* -------------------------------------------------------------------- clip */
