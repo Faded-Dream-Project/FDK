@@ -461,6 +461,35 @@ void fdk_text_set_contrast(double contrast);
 double fdk_text_gamma(void);
 double fdk_text_contrast(void);
 
+/*
+ * Subpixel (LCD) antialiasing. A grayscale render takes one coverage
+ * sample per pixel, so the edge of a steep diagonal steps a whole pixel
+ * at a time and its fringes swap sides every other row — the "waves" a
+ * bold V shows at text sizes. An LCD render samples three times per
+ * pixel in x, once per sub-pixel, and low-pass filters the rows
+ * (FreeType's default filter, what GTK and Qt use with fontconfig's
+ * lcdfilter), which makes an edge step at a third of the resolution.
+ * The colour fringes this trades in fuse on a panel whose sub-pixels
+ * run red, green, blue from the left (FDK_SUBPIXEL_RGB) or the other
+ * way (FDK_SUBPIXEL_BGR); on a panel with another order, or when the
+ * canvas is scaled after rendering, they show, and grayscale is the
+ * safe choice.
+ *
+ * The default follows the platform: the sub-pixel order the Wayland
+ * compositor reports for the output, else the Xft.rgba X resource on
+ * X11, else grayscale. FDK_TEXT_RGBA=rgb|bgr|none overrides that per
+ * process and fdk_text_set_subpixel() at run time; glyphs drawn stay
+ * as they are, the next draw re-renders them.
+ */
+typedef enum {
+    FDK_SUBPIXEL_NONE = 0, /* grayscale antialiasing */
+    FDK_SUBPIXEL_RGB,      /* LCD, red sub-pixel leftmost */
+    FDK_SUBPIXEL_BGR,      /* LCD, blue sub-pixel leftmost */
+} fdk_subpixel;
+
+void fdk_text_set_subpixel(fdk_subpixel mode);
+fdk_subpixel fdk_text_subpixel(void);
+
 /* -------------------------------------------------------------- clipboard */
 
 /*

@@ -108,6 +108,16 @@ wire encoder is byte-compared against reference libwayland
 - [x] Text API: draw text, measure text, font enumeration, kerning
       (kern format 0), per-size glyph cache; font fallback arrives with
       shaping
+- [x] Subpixel (LCD) text rendering: the glyph engine samples a pixel
+      three times horizontally and applies FreeType's default filter;
+      per-channel blending; the mode comes from the platform
+      (`wl_output.geometry` subpixel layout, the `Xft.rgba` X resource —
+      what GTK and Qt read), else grayscale, overridable per program
+      (`--rgba rgb|bgr|none` on every example), per environment
+      (`FDK_TEXT_RGBA`) and in code (`fdk_text_set_subpixel`). Bold
+      strokes stay one width along their length: steep parallel diagonals
+      (`V`, `W`, `w`, `7`) take the stems' width across the stroke and
+      a vertex shared by two strokes keeps its place
 - [x] Built-in keymap compiler: parses the compositor-delivered XKB
       keymap (keycodes, symbols, modifier_map), Shift/Caps Lock/Level3
       levels, Uxxxx keysyms — no libxkbcommon
@@ -128,6 +138,20 @@ cursor demo render check, and a mock-compositor cursor scenario that
 drives the pointer through all 12 zones and verifies every
 `wl_pointer.set_cursor` (serial, hotspot, premultiplied ARGB image
 bytes, hidden cursor with a NULL surface).
+
+**Verified (2026-12-01):** `make check` green 77/77 — `glyph_test`
+(LCD render against exact numbers for RGB and BGR, the blit over opaque
+and transparent pixels, the diagonal stroke rule on a synthetic V: one
+row width down both strokes, the exact width for a face without a stem
+width), the LCD render against FreeType's own (same filter, mean
+difference under 4 of 255 levels over 13 glyphs of DejaVu Sans Bold at
+16 px), `--rgba rgb/bgr/none` through `text_hello` (8354 colour-fringe
+pixels in rgb, 0 in grayscale), `FDK_TEXT_RGBA` and its precedence, the
+`Xft.rgba` resource on X11 (rgb, bgr, none), and a mock-compositor
+scenario whose `wl_output.geometry` announces rgb subpixels: the text
+switches to LCD with no flag at all. Regular faces render 0 of 62
+glyphs differently under the diagonal rule; bold faces change the 7
+glyphs with steep parallel diagonals.
 
 ## Phase 3 — Widget system ✅ (shipped)
 

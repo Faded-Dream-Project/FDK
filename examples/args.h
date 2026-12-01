@@ -10,6 +10,9 @@
  *   --wait-close            ignore --frames and run until close is requested
  *   --font PATH             load this font instead of the system default
  *   --size N                font pixel height (default 32)
+ *   --rgba rgb|bgr|none     text antialiasing for an LCD panel of that
+ *                           sub-pixel order, or grayscale (default: what
+ *                           the platform reports, else grayscale)
  */
 #ifndef FDK_EXAMPLE_ARGS_H
 #define FDK_EXAMPLE_ARGS_H
@@ -19,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 typedef struct {
     fdk_platform platform;
@@ -33,7 +37,8 @@ static void fdk_example_usage(const char *prog)
 {
     fprintf(stderr,
             "usage: %s [--backend x11|wayland] [--frames N] [--dump FILE.ppm] "
-            "[--wait-close] [--font FILE.ttf] [--size N]\n",
+            "[--wait-close] [--font FILE.ttf] [--size N] "
+            "[--rgba rgb|bgr|none]\n",
             prog);
 }
 
@@ -67,6 +72,17 @@ static bool fdk_example_parse(fdk_example_args *a, int argc, char **argv)
             a->font = argv[++i];
         } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
             a->font_size = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--rgba") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            int m = strcasecmp(v, "rgb") == 0    ? FDK_SUBPIXEL_RGB
+                    : strcasecmp(v, "bgr") == 0  ? FDK_SUBPIXEL_BGR
+                    : strcasecmp(v, "none") == 0 ? FDK_SUBPIXEL_NONE
+                                                : -1;
+            if (m < 0) {
+                fprintf(stderr, "unknown rgba \"%s\"\n", v);
+                return false;
+            }
+            fdk_text_set_subpixel((fdk_subpixel)m);
         } else if (strcmp(argv[i], "--wait-close") == 0) {
             a->wait_close = true;
         } else {

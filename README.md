@@ -134,6 +134,26 @@ returned, so clear your pointer inside the callback.
 Run any of them with `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`
 or `--wait-close` (used by the self-tests).
 
+### Text antialiasing
+
+Text is drawn in grayscale antialiasing by default. On an LCD panel
+subpixel (LCD) rendering — the same as GTK and Qt use — makes the
+diagonal strokes of bold text (`V`, `W`, `w`) read as smooth lines
+instead of a staircase of gray steps. FDK takes the mode from the
+platform: the `wl_output.geometry` subpixel layout on Wayland, the
+`Xft.rgba` X resource on X11 (what the desktop session sets). Where the
+platform does not tell, set it per program with the flag, for every FDK
+program with the environment variable, or in code:
+
+```sh
+./build/examples/text_hello --rgba rgb      # rgb | bgr | none
+FDK_TEXT_RGBA=rgb ./build/examples/font_browser
+```
+
+```c
+fdk_text_set_subpixel(FDK_SUBPIXEL_RGB);   /* fdk_text_subpixel() reads it */
+```
+
 ## Repository layout
 
 ```

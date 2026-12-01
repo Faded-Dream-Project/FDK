@@ -23,6 +23,10 @@ struct fdk_canvas {
 int fdk__canvas_alloc(fdk_canvas *cv, int w, int h);
 void fdk__canvas_free(fdk_canvas *cv);
 
+/* "rgb", "bgr", "none"/"unknown" (any case; the vertical orders are
+ * grayscale here): FDK_SUBPIXEL_RGB / _BGR / _NONE, -1 unrecognized */
+int fdk__parse_rgba(const char *s);
+
 /* non-premultiplied "source over" blend (render.c; shared by font.c) */
 fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src);
 
@@ -36,6 +40,11 @@ fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src);
 void fdk__canvas_draw_glyph(fdk_canvas *cv, int gx, int gy, const uint8_t *a8,
                             int w, int h, fdk_color color,
                             const uint8_t *lut);
+/* the same for an LCD glyph: rgb holds three coverages per pixel (r, g, b
+ * of a pixel in turn) and every channel blends with its own */
+void fdk__canvas_draw_glyph_lcd(fdk_canvas *cv, int gx, int gy,
+                               const uint8_t *rgb, int w, int h,
+                               fdk_color color, const uint8_t *lut);
 
 /* ------------------------------------------------------------------ window */
 
@@ -119,6 +128,13 @@ typedef struct fdk_backend {
     /* clipboard (optional; NULL when the backend cannot do it) */
     int (*clipboard_set)(const char *utf8, size_t len);
     int (*clipboard_get)(char *buf, size_t cap, int timeout_ms);
+    /*
+     * Optional: the sub-pixel order of the output as the platform knows
+     * it (the compositor's wl_output geometry, the Xft.rgba resource) —
+     * the text antialiasing default when neither the app nor
+     * FDK_TEXT_RGBA chose one. NULL or FDK_SUBPIXEL_NONE when unknown.
+     */
+    fdk_subpixel (*subpixel)(void);
 } fdk_backend;
 
 extern const fdk_backend *fdk__backend;

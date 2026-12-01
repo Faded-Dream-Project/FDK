@@ -646,6 +646,7 @@ static struct {
     uint32_t last_serial; /* most recent input serial */
     struct wl_output *output;   /* first output: the scale source */
     int output_scale;          /* max wl_output.scale seen (>= 1) */
+    int output_subpixel;       /* wl_output.geometry subpixel (0 unknown) */
     struct wl_data_device_manager *ddm;
     struct zwp_text_input_manager_v3 *ti_manager; /* input methods */
     struct zwp_text_input_v3 *text_input;
@@ -1353,7 +1354,8 @@ static void output_scale(void *data, struct wl_output *proxy,
         wl.output_scale = scale;
 }
 
-/* geometry/mode/done carry no state FDK uses, but every event must
+/* geometry carries the output's sub-pixel order (the text antialiasing
+ * follows it); mode/done carry no state FDK uses, but every event must
  * have a listener: libwayland aborts on a NULL one */
 static void output_geometry(void *data, struct wl_output *proxy,
                             int32_t x, int32_t y, int32_t pw, int32_t ph,
@@ -1361,7 +1363,8 @@ static void output_geometry(void *data, struct wl_output *proxy,
                             const char *model, int32_t transform)
 {
     (void)data; (void)proxy; (void)x; (void)y; (void)pw; (void)ph;
-    (void)subpixel; (void)make; (void)model; (void)transform;
+    (void)make; (void)model; (void)transform;
+    wl.output_subpixel = subpixel;
 }
 
 static void output_mode(void *data, struct wl_output *proxy,
@@ -2198,6 +2201,18 @@ err:
     }
 }
 
+/* wl_output subpixel orders: 2 = rgb (red leftmost), 3 = bgr; the rest
+ * (unknown, none, the vertical orders) are grayscale to FDK. Known once
+ * the bound output's geometry arrived — the init roundtrip collects it */
+static fdk_subpixel wl_subpixel(void)
+{
+    if (wl.output_subpixel == 2)
+        return FDK_SUBPIXEL_RGB;
+    if (wl.output_subpixel == 3)
+        return FDK_SUBPIXEL_BGR;
+    return FDK_SUBPIXEL_NONE;
+}
+
 static const fdk_backend wayland_backend = {
     .name = "wayland",
     .init = wl_backend_init,
@@ -2211,6 +2226,7 @@ static const fdk_backend wayland_backend = {
     .set_wake_fd = wl_set_wake_fd,
     .clipboard_set = wl_clipboard_set,
     .clipboard_get = wl_clipboard_get,
+    .subpixel = wl_subpixel,
 };
 
 const fdk_backend *fdk__wayland_backend(void)
