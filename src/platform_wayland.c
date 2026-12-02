@@ -16,6 +16,7 @@
  * with focus tracking, graceful close on compositor errors.
  */
 #include "fdk_internal.h"
+#include "gl_backend.h"
 
 #ifdef FDK_HAVE_WAYLAND
 
@@ -2138,6 +2139,11 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     if (!st->surface)
         goto fail;
     wl_proxy_set_user_data((struct wl_proxy *)st->surface, win);
+    /* Phase 6: when the GPU is requested, EGL takes the surface now —
+     * the CPU path stays as the fallback whenever no context comes up
+     * (the mock compositor, headless machines, missing libEGL) */
+    if (fdk__gpu_requested())
+        fdk_gl_init_wayland(win, wl.display, st->surface);
 
     st->xdg_surface = (struct xdg_surface *)wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.wm_base, XDG_WM_BASE_GET_XDG_SURFACE,
@@ -2249,6 +2255,8 @@ static void wl_window_destroy(fdk_window *win)
         wl_proxy_destroy((struct wl_proxy *)st->xdg_surface);
         if (st->frame_cb)
             wl_proxy_destroy((struct wl_proxy *)st->frame_cb);
+        if (win->gl_ctx)
+            fdk_gl_teardown(win); /* EGL surfaces outlive nothing */
         wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_DESTROY);
         wl_proxy_destroy((struct wl_proxy *)st->surface);
         wl_display_flush(wl.display);
@@ -2379,8 +2387,14 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
                               int n)
 {
     wl_window *st = wl_state(win);
-    if (!st->configured || !st->pool || wl.fatal || n <= 0)
+    if (!st->configured || wl.fatal || n <= 0)
         return;
+    if (win->gl_ctx) {
+        /* EGL owns the buffers and the swap is the commit; the frame
+         * callback keeps pacing us either way */
+        fdk_gl_present(win, rects, n);
+        return;
+    }
     bool pipelined = fdk__render_threads() > 0;
     if (pipelined)
         copy_retire(); /* the previous frame's copy: commit it now */

@@ -414,7 +414,8 @@ scenarios run on a time-driven cadence now (commit `de80131`), so the
 dump always lands after the client's last scripted present. The AT-SPI
 bridge (Phase 4) and AVX-512 dispatch stay scoped as before.
 
-## Phase 6 — GPU acceleration
+## Phase 6 — GPU acceleration (shipped: GLX/EGL present path with
+## automatic CPU fallback)
 
 **Goal:** same API, GPU speed, on the widest possible hardware.
 
@@ -422,16 +423,36 @@ OpenGL first, deliberately: many perfectly capable machines — including
 long-supported GPUs and whole markets of desktops — have OpenGL drivers but
 no Vulkan ones. FDK's GPU path must run where its users are.
 
-- [ ] OpenGL render backend — GLX on X11, EGL on Wayland (the platform's
-      own GL entry points, not another toolkit layer); desktop GL 2.1 /
-      GL ES 2.0 class feature set as the baseline
-- [ ] Zero-copy buffer presentation on X11 and Wayland where available,
-      blit fallback where not
-- [ ] GPU-resident canvas abstraction: apps keep the same 2D API
-- [ ] Automatic GPU→CPU fallback if a usable GL context cannot be created
+- [x] OpenGL present backend — GLX on X11 (an RGBA8 double-buffered
+      FBConfig visual chosen before the window exists, compatibility
+      context, vsync through the swap interval), EGL on Wayland
+      (EGL_PLATFORM_WAYLAND, wl_egl_window over the xdg surface,
+      eglSwapBuffers is the commit). The frame-callback pacing, the
+      damage lists and the CSD chrome work unchanged on both paths.
+      Everything GL/GLX/EGL loads at runtime (dlopen +
+      glXGetProcAddress + eglGetProcAddress): libfdk gains zero new
+      link-time dependencies.
+- [x] Presentation model: the canvas is uploaded damage-aware into a
+      texture and composited each frame (X11: only the damaged
+      rectangles cross the bus; Wayland: EGL owns the buffers, the
+      swap is the commit). BGRA zero-copy uploads turned out to be
+      rejected by current Mesa builds (GL_INVALID_OPERATION on every
+      combination we tested — see gl_backend.c), so the upload
+      swizzles into RGBA scratch; dmabuf zero-copy stays scoped.
+- [x] GPU-resident canvas abstraction: apps keep the same 2D API —
+      gpu_hello's draw code is byte-identical to hello_window's; the
+      canvas remains the pixel source of truth (dumps, damage checks
+      and the widget layer need no GL awareness).
+- [x] Automatic GPU→CPU fallback: fdk_set_gpu(1) / FDK_GPU=1 asks for
+      the GL path per new window; when no context can be created the
+      window silently keeps the CPU present path (fdk_gpu_active()
+      reports). The whole mock-compositor suite passes with FDK_GPU=1 —
+      every scenario exercises the fallback.
 - [ ] Vulkan backend later, as an *optional* accelerator for machines that
       have it — never a requirement (see explicit non-goals)
 - Examples: `gpu_hello`, `gpu_anim` (same code as CPU, flipped backend)
+- Suite: gpu_hello's 14-point pixel check through the GL window, 60
+  animated gpu_anim frames, and the mock-compositor FDK_GPU=1 run.
 
 ## Phase 7 — Application APIs (complex app building)
 

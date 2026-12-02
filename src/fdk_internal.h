@@ -38,6 +38,11 @@ void fdk__canvas_free(fdk_canvas *cv);
 /* Mark a rectangle damaged (clipped to the canvas; w or h <= 0 marks
  * everything). Overlapping rectangles merge. render.c. */
 void fdk__canvas_damage(fdk_canvas *cv, int x, int y, int w, int h);
+/* the process-wide GPU preference (fdk_set_gpu / FDK_GPU env): when
+ * true, new windows try the OpenGL present path and fall back to the
+ * CPU one silently if no context can be created */
+bool fdk__gpu_requested(void);
+
 /* Take the queued damage for present: out gets the rectangles (a single
  * full-canvas rectangle when everything is damaged), the canvas resets to
  * clean. Returns the count (0 = nothing changed). */
@@ -99,6 +104,9 @@ struct fdk_window {
     uint32_t deco_sig;       /* the chrome look signature last painted */
     unsigned long last_present_pixels; /* what the last present sent */
     void *backend;           /* backend-private state */
+    void *gl_ctx;            /* gl_backend.c state when the GPU path is
+                              * active (Phase 6); NULL = CPU present */
+    bool gpu;                /* the GL context actually came up */
     void *widgets;           /* widget.c: per-window tree state */
 };
 
