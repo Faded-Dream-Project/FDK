@@ -52,6 +52,25 @@ typedef enum {
 } fdk_platform;
 
 /*
+ * Client-side decorations (CSD). FDK draws its own window chrome — a
+ * title bar with the title text and minimize/maximize/close buttons,
+ * drag-to-move, and edge/corner resize zones with the right cursors —
+ * instead of taking whatever the window manager paints around the
+ * window. X11 asks the WM not to decorate (the Motif hints Openbox
+ * honors) and moves/resizes through the EWMH _NET_WM_MOVERESIZE
+ * protocol, with a direct move/resize drag when no WM answers; Wayland
+ * requests client-side mode through zxdg_decoration_manager_v1 and
+ * drives interactive move/resize through xdg_toplevel, as the protocol
+ * requires. DEFAULT follows the FDK_CSD environment variable (CSD is
+ * on unless it is "0").
+ */
+typedef enum {
+    FDK_CSD_DEFAULT = 0, /* follow FDK_CSD (on unless it is "0") */
+    FDK_CSD_OFF,         /* no chrome: the canvas is the whole window  */
+    FDK_CSD_ON,          /* FDK draws the title bar and resize edges    */
+} fdk_csd_mode;
+
+/*
  * Initialize FDK. Returns 0 on success, -1 on failure (see fdk_last_error()).
  * `preferred` selects a backend; FDK_PLATFORM_AUTO probes Wayland first and
  * falls back to X11. The FDK_BACKEND=x11|wayland environment variable
@@ -94,13 +113,14 @@ typedef struct fdk_window fdk_window;
 typedef struct fdk_canvas fdk_canvas;
 
 typedef struct {
-    int width;             /* initial client size, >= 1 (default 640)       */
+    int width;             /* initial content size, >= 1 (default 640)      */
     int height;            /* >= 1 (default 480)                            */
     const char *title;     /* UTF-8; NULL -> "FDK"                           */
     const char *app_id;    /* Wayland app-id / X11 WM_CLASS; NULL -> none   */
-    int min_width;         /* 0 = no constraint                              */
-    int min_height;        /* 0 = no constraint                              */
+    int min_width;         /* 0 = no constraint (content pixels)            */
+    int min_height;        /* 0 = no constraint                             */
     bool resizable;        /* default true                                   */
+    fdk_csd_mode csd;      /* FDK-drawn title bar; default follows FDK_CSD  */
 } fdk_window_desc;
 
 /*
@@ -116,11 +136,42 @@ void fdk_window_destroy(fdk_window *win);
 void fdk_window_set_title(fdk_window *win, const char *title);
 void fdk_window_get_size(fdk_window *win, int *width, int *height);
 
+/*
+ * Turn FDK's client-side decorations on or off for an existing window.
+ * The content keeps its size; the canvas (and the window on screen)
+ * grows or shrinks by the chrome around it, and the app gets
+ * FDK_EVENT_WINDOW_RESIZE. Also documents the desc.csd choice made at
+ * creation. The default (FDK_CSD_DEFAULT) follows FDK_CSD: CSD is on
+ * unless the variable is "0".
+ */
+void fdk_window_set_csd(fdk_window *win, bool csd);
+bool fdk_window_csd(const fdk_window *win);
+
+/*
+ * The rectangle of the window's content (everything that is not FDK's
+ * own chrome — the title bar and the resize edges), in canvas
+ * coordinates. With CSD off this is the whole canvas. Apps that draw
+ * the canvas directly should stay inside it; the widget tree fills it
+ * automatically.
+ */
+void fdk_window_content_rect(const fdk_window *win, int *x, int *y, int *w,
+                             int *h);
+
 /* True once the user (or the window manager) asked the window to close. */
 bool fdk_window_should_close(fdk_window *win);
 
 /* Ask the window to close, as if the user clicked the close button. */
 void fdk_window_request_close(fdk_window *win);
+
+/*
+ * Minimize (iconify) the window, and maximize / un-maximize it — the
+ * same requests the CSD title bar's buttons make (X11: XIconifyWindow
+ * and the EWMH _NET_WM_STATE message; Wayland: xdg_toplevel).
+ * fdk_window_maximized() reports the platform-confirmed state.
+ */
+void fdk_window_minimize(fdk_window *win);
+void fdk_window_set_maximized(fdk_window *win, bool maximize);
+bool fdk_window_maximized(const fdk_window *win);
 
 /*
  * Mouse cursor shapes, loaded from the system cursor themes (no bundled

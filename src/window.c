@@ -16,6 +16,17 @@ static char *fdk_strdup(const char *s)
     return copy;
 }
 
+static bool csd_from_desc(fdk_csd_mode mode)
+{
+    if (mode == FDK_CSD_ON)
+        return true;
+    if (mode == FDK_CSD_OFF)
+        return false;
+    /* FDK_CSD_DEFAULT: CSD is on unless FDK_CSD is "0" */
+    const char *e = getenv("FDK_CSD");
+    return !(e && strcmp(e, "0") == 0);
+}
+
 fdk_window *fdk_window_create(const fdk_window_desc *desc)
 {
     if (!fdk__backend) {
@@ -49,8 +60,16 @@ fdk_window *fdk_window_create(const fdk_window_desc *desc)
     win->resizable = d.resizable;
     win->min_w = d.min_width;
     win->min_h = d.min_height;
+    win->csd = csd_from_desc(d.csd);
+    win->buffer_scale = 1;
 
-    if (fdk__canvas_alloc(&win->canvas, d.width, d.height) != 0) {
+    /* the canvas holds the whole window: the app's content plus FDK's
+     * chrome around it (desc width/height are content pixels; the
+     * Wayland backend re-fits the canvas when its scale is known) */
+    int title_h, edge_w;
+    fdk__deco_metrics(win, &title_h, &edge_w);
+    if (fdk__canvas_alloc(&win->canvas, d.width + 2 * edge_w,
+                          d.height + title_h + edge_w) != 0) {
         free(win->title);
         free(win);
         return NULL; /* fdk__set_error already set */
@@ -122,6 +141,54 @@ void fdk_window_get_size(fdk_window *win, int *width, int *height)
         *height = win ? win->canvas.h : 0;
 }
 
+void fdk_window_set_csd(fdk_window *win, bool csd)
+{
+    if (!win || win->csd == csd)
+        return;
+    /* keep the content size; the canvas grows or shrinks by the chrome */
+    int old_th, old_ew;
+    fdk__deco_metrics(win, &old_th, &old_ew);
+    int cw = win->canvas.w - 2 * old_ew;
+    int ch = win->canvas.h - old_th - old_ew;
+    if (cw < 1)
+        cw = 1;
+    if (ch < 1)
+        ch = 1;
+    win->csd = csd;
+    int th, ew;
+    fdk__deco_metrics(win, &th, &ew);
+    if (fdk__window_resized(win, cw + 2 * ew, ch + th + ew) != 0)
+        return;
+    /* the server's idea of the window size follows (X11: a real resize
+     * request; Wayland: the compositor's next configure) */
+    if (fdk__backend->window_resize)
+        fdk__backend->window_resize(win, win->canvas.w, win->canvas.h);
+    if (win->widgets)
+        fdk__widgets_relayout(win);
+}
+
+bool fdk_window_csd(const fdk_window *win)
+{
+    return win ? win->csd : false;
+}
+
+void fdk_window_content_rect(const fdk_window *win, int *x, int *y, int *w,
+                             int *h)
+{
+    if (!win) {
+        if (x)
+            *x = 0;
+        if (y)
+            *y = 0;
+        if (w)
+            *w = 0;
+        if (h)
+            *h = 0;
+        return;
+    }
+    fdk__deco_content_rect(win, x, y, w, h);
+}
+
 bool fdk_window_should_close(fdk_window *win)
 {
     return win ? win->should_close : true;
@@ -136,6 +203,25 @@ void fdk_window_request_close(fdk_window *win)
     fdk__push_event(&ev);
 }
 
+void fdk_window_minimize(fdk_window *win)
+{
+    if (!win || !fdk__backend || !fdk__backend->window_minimize)
+        return;
+    fdk__backend->window_minimize(win);
+}
+
+void fdk_window_set_maximized(fdk_window *win, bool maximize)
+{
+    if (!win || !fdk__backend || !fdk__backend->window_maximize)
+        return;
+    fdk__backend->window_maximize(win, maximize);
+}
+
+bool fdk_window_maximized(const fdk_window *win)
+{
+    return win ? win->maximized : false;
+}
+
 fdk_canvas *fdk_window_canvas(fdk_window *win)
 {
     return win ? &win->canvas : NULL;
@@ -143,7 +229,11 @@ fdk_canvas *fdk_window_canvas(fdk_window *win)
 
 void fdk_window_present(fdk_window *win)
 {
-    if (win && fdk__backend->present)
+    if (!win || !fdk__backend)
+        return;
+    if (win->csd)
+        fdk__deco_paint(win); /* the chrome overwrites its strips */
+    if (fdk__backend->present)
         fdk__backend->present(win);
 }
 

@@ -58,10 +58,23 @@ struct fdk_window {
     bool should_close;
     bool resizable;
     int min_w, min_h;
-    void *backend;           /* backend-private state */
-    void *widgets;
+    bool csd;                /* FDK draws the window chrome (deco.c) */
+    bool maximized;          /* platform-confirmed maximized state */
     int buffer_scale;       /* Wayland wl_output scale (1 = none): the
-                             * widget tree's metric scale starts at it */           /* widget.c: per-window tree state */
+                             * widget tree's metric scale starts at it */
+    /* deco.c interaction state (chrome hover, press, drag, double click) */
+    int deco_hover;          /* fdk__deco_zone under the pointer, 0 = none */
+    int deco_pressed_btn;    /* pressed button zone while held, 0 = none */
+    bool deco_press;         /* left button held inside the chrome */
+    bool deco_dragging;      /* an interactive move/resize is running */
+    uint64_t deco_last_click;/* fdk_time_ms of the last title press */
+    int deco_last_x, deco_last_y;
+    int deco_press_x, deco_press_y;
+    int deco_press_zone;
+    int deco_press_root_x, deco_press_root_y; /* X11: the press's root
+                             * position — a manual drag's reference */
+    void *backend;           /* backend-private state */
+    void *widgets;           /* widget.c: per-window tree state */
 };
 
 extern fdk_window *fdk__window_list;
@@ -71,6 +84,84 @@ extern fdk_window *fdk__window_list;
  * and queues FDK_EVENT_WINDOW_RESIZE. Returns 0 on success.
  */
 int fdk__window_resized(fdk_window *win, int new_w, int new_h);
+
+/* widget.c: force the root widget to relayout to the window's current
+ * content rectangle (called when the chrome toggles) */
+void fdk__widgets_relayout(fdk_window *win);
+
+/*
+ * The window chrome (src/deco.c): FDK's own title bar and resize edges
+ * drawn into the top strip of the canvas when win->csd is set. The
+ * chrome is painted over the app's canvas on every present, so both
+ * backends share one composition path; the widget root fills the
+ * content rectangle below it.
+ */
+
+/* logical-px chrome metrics shared by both backends */
+#define FDK_DECO_TITLE_PX 34 /* title bar height */
+#define FDK_DECO_EDGE_PX 5   /* left/right/bottom edge strip (resizable)  */
+#define FDK_DECO_EDGE_FIXED_PX 2 /* edge strip of a non-resizable window */
+#define FDK_DECO_BTN_W_PX 42 /* width of each title-bar button            */
+
+/* chrome geometry in device px: title bar height and edge thickness,
+ * both 0 when the window has no CSD */
+void fdk__deco_metrics(const fdk_window *win, int *title_h, int *edge_w);
+/* the content rectangle in canvas coordinates (0,0,w,h without CSD) */
+void fdk__deco_content_rect(const fdk_window *win, int *x, int *y, int *w,
+                            int *h);
+/* the chrome zone at a canvas position (fdk__deco_zone codes) */
+int fdk__deco_zone_at(const fdk_window *win, int x, int y);
+
+/* hit zones of the chrome */
+enum {
+    FDK__DECO_NONE = 0,
+    FDK__DECO_TITLE,     /* the bar itself: drag moves the window       */
+    FDK__DECO_BTN_CLOSE, /* right-most button                            */
+    FDK__DECO_BTN_MAX,
+    FDK__DECO_BTN_MIN,
+    FDK__DECO_EDGE_NW, FDK__DECO_EDGE_N, FDK__DECO_EDGE_NE,
+    FDK__DECO_EDGE_E, FDK__DECO_EDGE_SE, FDK__DECO_EDGE_S,
+    FDK__DECO_EDGE_SW, FDK__DECO_EDGE_W,
+};
+
+/* what a pointer interaction asks the backend to do; MOVE/RESIZE_* are
+ * the start of an interactive drag (the backend answers with its own
+ * protocol move/resize and calls fdk__deco_drag_done() when it ends) */
+typedef enum {
+    FDK__DECO_ACT_NONE = 0,
+    FDK__DECO_ACT_MOVE,
+    FDK__DECO_ACT_RESIZE_NW,
+    FDK__DECO_ACT_RESIZE_N,
+    FDK__DECO_ACT_RESIZE_NE,
+    FDK__DECO_ACT_RESIZE_E,
+    FDK__DECO_ACT_RESIZE_SE,
+    FDK__DECO_ACT_RESIZE_S,
+    FDK__DECO_ACT_RESIZE_SW,
+    FDK__DECO_ACT_RESIZE_W,
+} fdk__deco_action;
+
+/*
+ * Feed one pointer event into the chrome. (x, y) are canvas
+ * coordinates, `button` is an FDK_BUTTON_*, down says press/release.
+ * Returns true when the chrome consumed the event (the backend must
+ * not push it to the application); *act is set when the backend must
+ * start an interactive move/resize right away.
+ */
+bool fdk__deco_pointer(fdk_window *win, int x, int y, bool down, int button,
+                       fdk__deco_action *act);
+/* Pointer motion over the chrome: hover states, zone cursors, the
+ * title-bar drag threshold. Returns true when the motion is consumed;
+ * *act is set when an interactive move must start now. */
+bool fdk__deco_motion(fdk_window *win, int x, int y, fdk__deco_action *act);
+/* The pointer left the window: hover states reset. */
+void fdk__deco_leave(fdk_window *win);
+/* The backend's move/resize grab ended (release, or the WM returned):
+ * chrome state resets and the cursor follows the zone again. */
+void fdk__deco_drag_done(fdk_window *win);
+/* Paint the chrome over the window's canvas (called by present). */
+void fdk__deco_paint(fdk_window *win);
+/* Free the chrome's font (called by fdk_shutdown). */
+void fdk__deco_shutdown(void);
 
 /* ------------------------------------------------------------------ events */
 
@@ -114,6 +205,21 @@ typedef struct fdk_backend {
     void (*window_set_title)(fdk_window *win, const char *title);
     void (*window_set_cursor)(fdk_window *win, fdk_cursor cursor);
     void (*present)(fdk_window *win);
+    /*
+     * Optional CSD helpers (deco.c buttons; no-ops when NULL):
+     * minimize (X11 XIconifyWindow, Wayland set_minimized) and the
+     * maximize toggle (EWMH client message, set/unset_maximized). The
+     * platform confirms the new state back; win->maximized follows.
+     */
+    void (*window_minimize)(fdk_window *win);
+    void (*window_maximize)(fdk_window *win, bool maximize);
+    /*
+     * Optional: resize the server-side window to (w, h) canvas pixels
+     * (X11 XResizeWindow; Wayland has no client-side resize — NULL and
+     * the compositor's next configure decides). Used by
+     * fdk_window_set_csd() when the chrome toggles at run time.
+     */
+    void (*window_resize)(fdk_window *win, int w, int h);
     /*
      * Read pending platform input and queue FDK events. Blocks up to
      * timeout_ms (-1 forever, 0 non-blocking) when no data is ready.

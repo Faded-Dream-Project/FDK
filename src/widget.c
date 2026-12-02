@@ -602,11 +602,16 @@ static void layout_root(fdk_window *win)
     widget_win *ws = wstate(win);
     if (!ws || !ws->root)
         return;
-    int w, h;
-    fdk_window_get_size(win, &w, &h);
+    int x, y, w, h;
+    fdk__deco_content_rect(win, &x, &y, &w, &h);
     snapshot_rects(ws->root);
-    layout_assign(ws->root, 0, 0, w, h);
+    layout_assign(ws->root, x, y, w, h);
     damage_changed(ws->root);
+}
+
+void fdk__widgets_relayout(fdk_window *win)
+{
+    layout_root(win);
 }
 
 /* ---------------------------------------------------------------- paint --- */
@@ -1741,10 +1746,10 @@ void fdk_widget_frame(fdk_window *win)
     if (!ws || !ws->root)
         return;
     fdk_canvas *cv = fdk_window_canvas(win);
-    int w, h;
-    fdk_window_get_size(win, &w, &h);
+    int cx, cy, cw, ch;
+    fdk__deco_content_rect(win, &cx, &cy, &cw, &ch);
 
-    if (ws->root->dirty || ws->root->w != w || ws->root->h != h) {
+    if (ws->root->dirty || ws->root->w != cw || ws->root->h != ch) {
         /* window resize or a full-tree dirty: relayout + repaint all */
         fdk_theme t = theme_of(ws);
         layout_root(win);

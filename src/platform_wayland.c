@@ -46,6 +46,8 @@ struct xdg_wm_base;
 struct xdg_positioner;
 struct xdg_surface;
 struct xdg_toplevel;
+struct zxdg_decoration_manager_v1;
+struct zxdg_toplevel_decoration_v1;
 
 /* ------------------------------------------------------------- opcodes --- */
 
@@ -88,8 +90,21 @@ enum {
     XDG_TOPLEVEL_DESTROY = 0,
     XDG_TOPLEVEL_SET_TITLE = 2,
     XDG_TOPLEVEL_SET_APP_ID = 3,
+    XDG_TOPLEVEL_MOVE = 5,
+    XDG_TOPLEVEL_RESIZE = 6,
     XDG_TOPLEVEL_SET_MIN_SIZE = 8,
+    XDG_TOPLEVEL_SET_MAXIMIZED = 9,
+    XDG_TOPLEVEL_UNSET_MAXIMIZED = 10,
+    XDG_TOPLEVEL_SET_MINIMIZED = 13,
 };
+/* xdg_toplevel.resize edges (bitmask) */
+#define XDG_TOPLEVEL_EDGE_TOP 1u
+#define XDG_TOPLEVEL_EDGE_BOTTOM 2u
+#define XDG_TOPLEVEL_EDGE_LEFT 4u
+#define XDG_TOPLEVEL_EDGE_RIGHT 8u
+/* xdg_toplevel.state values in the configure array */
+#define XDG_TOPLEVEL_STATE_MAXIMIZED 3u
+enum { ZXDG_TOPLEVEL_DECORATION_SET_MODE = 1 };
 enum {
     DDM_CREATE_DATA_SOURCE = 0,
     DDM_GET_DATA_DEVICE = 1,
@@ -198,7 +213,8 @@ static const struct wl_interface wl_registry_interface,
     wl_keyboard_interface, wl_touch_interface, wl_output_interface,
     xdg_wm_base_interface, xdg_positioner_interface, xdg_surface_interface,
     xdg_toplevel_interface, zwp_text_input_manager_v3_interface,
-    zwp_text_input_v3_interface;
+    zwp_text_input_v3_interface, zxdg_decoration_manager_v1_interface,
+    zxdg_toplevel_decoration_v1_interface;
 
 /* Note: wl_display needs no interface definition here — the display proxy
  * is created inside wl_display_connect and carries libwayland's own one;
@@ -508,9 +524,12 @@ static const struct wl_message xdg_toplevel_requests[] = {
     { "set_parent", "o?", t_toplevel_parent },
     { "set_title", "s", NULL },
     { "set_app_id", "s", NULL },
-    { "show_window_menu", "uouii", NULL },
-    { "move", "uou", NULL },
-    { "resize", "uou", NULL },
+    /* seat object first, then the serial — the xdg-shell.xml order (a
+     * wrong "uou..." here crashed the first move/resize marshal:
+     * libwayland reads the varargs by these signatures) */
+    { "show_window_menu", "ouii", NULL },
+    { "move", "ou", NULL },
+    { "resize", "ouu", NULL },
     { "set_max_size", "ii", NULL },
     { "set_min_size", "ii", NULL },
     { "set_maximized", "", NULL },
@@ -528,6 +547,37 @@ static const struct wl_message xdg_toplevel_events[] = {
 static const struct wl_interface xdg_toplevel_interface = {
     "xdg_toplevel", 1, 14, xdg_toplevel_requests, 4, xdg_toplevel_events,
 };
+
+/* zxdg_decoration_manager_v1 / zxdg_toplevel_decoration_v1 (CSD):
+ * wire layout exactly as xdg-decoration-unstable-v1.xml — manager
+ * requests destroy(0) get_toplevel_decoration(1); decoration requests
+ * destroy(0) set_mode(1) unset_mode(2); event configure(0) */
+static const struct wl_interface *t_deco_mgr_get[] = {
+    &zxdg_toplevel_decoration_v1_interface, &xdg_toplevel_interface
+};
+static const struct wl_message deco_mgr_requests[] = {
+    { "destroy", "", NULL },
+    { "get_toplevel_decoration", "no", t_deco_mgr_get },
+};
+static const struct wl_interface zxdg_decoration_manager_v1_interface = {
+    "zxdg_decoration_manager_v1", 1, 2, deco_mgr_requests, 0, NULL,
+};
+static const struct wl_message decoration_requests[] = {
+    { "destroy", "", NULL },
+    { "set_mode", "u", NULL },
+    { "unset_mode", "", NULL },
+};
+static const struct wl_message decoration_events[] = {
+    { "configure", "u", NULL },
+};
+static const struct wl_interface zxdg_toplevel_decoration_v1_interface = {
+    "zxdg_toplevel_decoration_v1", 1, 3, decoration_requests, 1,
+    decoration_events,
+};
+
+/* decoration modes (xdg-decoration) */
+#define ZXDG_DECORATION_MODE_SERVER 1u
+#define ZXDG_DECORATION_MODE_CLIENT 2u
 
 /* wl_data_device_manager / wl_data_source / wl_data_device / wl_data_offer
  * (clipboard). '?' marks nullable arguments. */
@@ -621,6 +671,8 @@ typedef struct wl_window {
     struct wl_surface *surface;
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *toplevel;
+    struct zxdg_toplevel_decoration_v1 *decoration; /* CSD mode request */
+    bool deco_forced_server; /* the compositor ignored CLIENT mode */
     struct wl_callback *frame_cb; /* pending frame callback or NULL */
     fdk_wl_pool *pool;
     fdk_wl_buffer *bufs[2];
@@ -649,6 +701,7 @@ static struct {
     int output_subpixel;       /* wl_output.geometry subpixel (0 unknown) */
     struct wl_data_device_manager *ddm;
     struct zwp_text_input_manager_v3 *ti_manager; /* input methods */
+    struct zxdg_decoration_manager_v1 *deco_mgr;  /* CSD mode requests */
     struct zwp_text_input_v3 *text_input;
     bool ime_enabled;
     fdk_window *ime_win; /* the window that enabled text input */
@@ -895,12 +948,40 @@ static void toplevel_configure(void *data, struct xdg_toplevel *proxy,
                                struct wl_array *states)
 {
     (void)proxy;
-    (void)states;
     wl_window *st = wl_state(data);
     if (width > 0)
         st->pending_w = width;
     if (height > 0)
         st->pending_h = height;
+    /* the state array (uint32 values) carries the maximized bit the
+     * chrome's button paints from */
+    bool maximized = false;
+    if (states && states->data) {
+        const uint32_t *p = (const uint32_t *)states->data;
+        size_t n = states->size / sizeof(uint32_t);
+        for (size_t i = 0; i < n; i++)
+            if (p[i] == XDG_TOPLEVEL_STATE_MAXIMIZED)
+                maximized = true;
+    }
+    ((fdk_window *)data)->maximized = maximized;
+}
+
+/* the decoration configure event: the compositor's answer to the
+ * CLIENT-mode request. A compositor that insists on server-side
+ * decorations anyway (rare; labwc honors the request) is logged once —
+ * FDK paints its chrome regardless. */
+static void decoration_configure(void *data,
+                                 struct zxdg_toplevel_decoration_v1 *proxy,
+                                 uint32_t mode)
+{
+    (void)proxy;
+    wl_window *st = wl_state(data);
+    if (mode == ZXDG_DECORATION_MODE_SERVER && !st->deco_forced_server) {
+        st->deco_forced_server = true;
+        fprintf(stderr,
+                "fdk wayland: the compositor insists on server-side "
+                "decorations; FDK draws its own chrome anyway\n");
+    }
 }
 
 static void toplevel_close(void *data, struct xdg_toplevel *proxy)
@@ -925,6 +1006,11 @@ static const struct xdg_toplevel_listener {
                             struct wl_array *caps);
 } xdg_toplevel_listener_impl = { toplevel_configure, toplevel_close, NULL,
                                 NULL };
+
+static const struct zxdg_toplevel_decoration_v1_listener {
+    void (*configure)(void *data, struct zxdg_toplevel_decoration_v1 *proxy,
+                      uint32_t mode);
+} decoration_listener_impl = { decoration_configure };
 
 static void wm_base_ping(void *data, struct xdg_wm_base *proxy,
                          uint32_t serial)
@@ -985,6 +1071,7 @@ static void pointer_motion(void *data, struct wl_pointer *proxy,
 static void pointer_button(void *data, struct wl_pointer *proxy,
                            uint32_t serial, uint32_t time, uint32_t button,
                            uint32_t state);
+static void wl_deco_start(fdk_window *win, fdk__deco_action act);
 
 static void pointer_axis(void *data, struct wl_pointer *proxy,
                         uint32_t time, uint32_t axis, int32_t value)
@@ -1059,6 +1146,8 @@ static void pointer_leave(void *data, struct wl_pointer *proxy,
     (void)proxy;
     (void)serial;
     (void)surface;
+    if (wl.ptr_focus)
+        fdk__deco_leave(wl.ptr_focus); /* chrome hover states reset */
     wl.ptr_focus = NULL;
 }
 
@@ -1072,6 +1161,14 @@ static void pointer_motion(void *data, struct wl_pointer *proxy,
         int s = wl_state(wl.ptr_focus) ? wl_state(wl.ptr_focus)->scale : 1;
         wl.ptr_x = fixed_to_int(sx) * s; /* logical -> device px */
         wl.ptr_y = fixed_to_int(sy) * s;
+        /* the chrome takes its motions first (hover states, cursors,
+         * the title-bar drag threshold) */
+        fdk__deco_action act = FDK__DECO_ACT_NONE;
+        if (fdk__deco_motion(wl.ptr_focus, wl.ptr_x, wl.ptr_y, &act)) {
+            if (act != FDK__DECO_ACT_NONE)
+                wl_deco_start(wl.ptr_focus, act);
+            return;
+        }
         fdk_event ev = { .type = FDK_EVENT_POINTER_MOTION,
                          .window = wl.ptr_focus };
         ev.as.motion.x = wl.ptr_x;
@@ -1089,6 +1186,14 @@ static void pointer_button(void *data, struct wl_pointer *proxy,
     (void)time;
     wl.last_serial = serial;
     if (wl.ptr_focus) {
+        /* the chrome takes its buttons first */
+        fdk__deco_action act = FDK__DECO_ACT_NONE;
+        if (fdk__deco_pointer(wl.ptr_focus, wl.ptr_x, wl.ptr_y,
+                              state == 1, normalize_button(button), &act)) {
+            if (act != FDK__DECO_ACT_NONE)
+                wl_deco_start(wl.ptr_focus, act);
+            return;
+        }
         fdk_event ev = { .type = FDK_EVENT_POINTER_BUTTON,
                          .window = wl.ptr_focus };
         ev.as.button.button = normalize_button(button);
@@ -1432,6 +1537,14 @@ static void registry_global(void *data, struct wl_registry *proxy,
             wl_proxy_add_listener((struct wl_proxy *)wl.output,
                                   (void (**)(void))&wl_output_listener_impl,
                                   NULL);
+    } else if (strcmp(interface, "zxdg_decoration_manager_v1") == 0
+               && !wl.deco_mgr) {
+        wl.deco_mgr = (struct zxdg_decoration_manager_v1 *)
+            wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
+                                        WL_REGISTRY_BIND,
+                                        &zxdg_decoration_manager_v1_interface,
+                                        name, "zxdg_decoration_manager_v1",
+                                        1u, NULL);
     } else if (strcmp(interface, "zwp_text_input_manager_v3") == 0
                && !wl.ti_manager) {
         wl.ti_manager = (struct zwp_text_input_manager_v3 *)
@@ -2016,6 +2129,24 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     wl_proxy_add_listener((struct wl_proxy *)st->toplevel,
                           (void (**)(void))&xdg_toplevel_listener_impl, win);
 
+    /* CSD: request client-side decorations so the compositor leaves
+     * the chrome to FDK (the compositor's answer arrives through
+     * decoration.configure; FDK paints its chrome regardless) */
+    if (win->csd && wl.deco_mgr) {
+        st->decoration = (struct zxdg_toplevel_decoration_v1 *)
+            wl_proxy_marshal_constructor(
+                (struct wl_proxy *)wl.deco_mgr, 1 /* get_toplevel_decoration */,
+                &zxdg_toplevel_decoration_v1_interface, NULL, st->toplevel);
+        if (st->decoration) {
+            wl_proxy_add_listener((struct wl_proxy *)st->decoration,
+                                  (void (**)(void))&decoration_listener_impl,
+                                  win);
+            wl_proxy_marshal((struct wl_proxy *)st->decoration,
+                             ZXDG_TOPLEVEL_DECORATION_SET_MODE,
+                             ZXDG_DECORATION_MODE_CLIENT);
+        }
+    }
+
     /* per-monitor scale: the canvas allocates at scale x logical and
      * the widget tree grows with it (fonts, pads, fixed sizes), so a
      * scale-2 surface renders sharp 2x pixels; input arrives logical
@@ -2038,9 +2169,15 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     if (desc->app_id && *desc->app_id)
         wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                          XDG_TOPLEVEL_SET_APP_ID, desc->app_id);
-    if (win->min_w > 0 && win->min_h > 0)
+    if (win->min_w > 0 && win->min_h > 0) {
+        /* the app's minimum is content pixels; the chrome adds to it
+         * (set_min_size is in logical surface pixels, unscaled) */
+        int edge = win->resizable ? FDK_DECO_EDGE_PX : FDK_DECO_EDGE_FIXED_PX;
         wl_proxy_marshal((struct wl_proxy *)st->toplevel,
-                         XDG_TOPLEVEL_SET_MIN_SIZE, win->min_w, win->min_h);
+                         XDG_TOPLEVEL_SET_MIN_SIZE,
+                         win->min_w + 2 * edge,
+                         win->min_h + FDK_DECO_TITLE_PX + edge);
+    }
 
     /* initial commit with no buffer; the surface maps after configure +
      * ack + the first present() */
@@ -2071,6 +2208,11 @@ static void wl_window_destroy(fdk_window *win)
         /* reap releases quickly so retirement can complete */
         wl_display_dispatch_pending(wl.display);
         retire_buffers(st);
+        if (st->decoration) {
+            wl_proxy_marshal((struct wl_proxy *)st->decoration,
+                             0 /* destroy */);
+            wl_proxy_destroy((struct wl_proxy *)st->decoration);
+        }
         wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                          XDG_TOPLEVEL_DESTROY);
         wl_proxy_destroy((struct wl_proxy *)st->toplevel);
@@ -2092,6 +2234,80 @@ static void wl_window_set_title(fdk_window *win, const char *title)
     wl_window *st = wl_state(win);
     wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
                      title);
+    wl_display_flush(wl.display);
+}
+
+/* ------------------------------------------------------------ csd drags ---
+ * Interactive move/resize goes through xdg_toplevel (the protocol has
+ * no client-side window move: the compositor drives the drag). The
+ * chrome's other buttons map to set_minimized and the maximize toggle.
+ */
+
+static void wl_deco_start(fdk_window *win, fdk__deco_action act)
+{
+    wl_window *st = wl_state(win);
+    if (!wl.seat || !st->toplevel)
+        return;
+    uint32_t serial = wl.last_serial;
+    uint32_t edges = 0;
+    switch (act) {
+    case FDK__DECO_ACT_MOVE:
+        wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_MOVE,
+                         wl.seat, serial);
+        break;
+    case FDK__DECO_ACT_RESIZE_NW:
+        edges = XDG_TOPLEVEL_EDGE_TOP | XDG_TOPLEVEL_EDGE_LEFT;
+        break;
+    case FDK__DECO_ACT_RESIZE_N:
+        edges = XDG_TOPLEVEL_EDGE_TOP;
+        break;
+    case FDK__DECO_ACT_RESIZE_NE:
+        edges = XDG_TOPLEVEL_EDGE_TOP | XDG_TOPLEVEL_EDGE_RIGHT;
+        break;
+    case FDK__DECO_ACT_RESIZE_E:
+        edges = XDG_TOPLEVEL_EDGE_RIGHT;
+        break;
+    case FDK__DECO_ACT_RESIZE_SE:
+        edges = XDG_TOPLEVEL_EDGE_BOTTOM | XDG_TOPLEVEL_EDGE_RIGHT;
+        break;
+    case FDK__DECO_ACT_RESIZE_S:
+        edges = XDG_TOPLEVEL_EDGE_BOTTOM;
+        break;
+    case FDK__DECO_ACT_RESIZE_SW:
+        edges = XDG_TOPLEVEL_EDGE_BOTTOM | XDG_TOPLEVEL_EDGE_LEFT;
+        break;
+    case FDK__DECO_ACT_RESIZE_W:
+        edges = XDG_TOPLEVEL_EDGE_LEFT;
+        break;
+    default:
+        return;
+    }
+    if (edges)
+        wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_RESIZE,
+                         wl.seat, serial, edges);
+    fdk__deco_drag_done(win); /* the compositor owns the pointer now */
+    wl_display_flush(wl.display);
+}
+
+static void wl_minimize(fdk_window *win)
+{
+    wl_window *st = wl_state(win);
+    if (!st->toplevel)
+        return;
+    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+                     XDG_TOPLEVEL_SET_MINIMIZED);
+    wl_display_flush(wl.display);
+}
+
+static void wl_maximize(fdk_window *win, bool maximize)
+{
+    wl_window *st = wl_state(win);
+    if (!st->toplevel || win->maximized == maximize)
+        return;
+    win->maximized = maximize; /* the next configure confirms it */
+    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+                     maximize ? XDG_TOPLEVEL_SET_MAXIMIZED
+                              : XDG_TOPLEVEL_UNSET_MAXIMIZED);
     wl_display_flush(wl.display);
 }
 
@@ -2224,6 +2440,8 @@ static const fdk_backend wayland_backend = {
     .present = wl_present,
     .pump = wl_pump,
     .set_wake_fd = wl_set_wake_fd,
+    .window_minimize = wl_minimize,
+    .window_maximize = wl_maximize,
     .clipboard_set = wl_clipboard_set,
     .clipboard_get = wl_clipboard_get,
     .subpixel = wl_subpixel,
