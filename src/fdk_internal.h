@@ -27,6 +27,9 @@ void fdk__canvas_free(fdk_canvas *cv);
  * grayscale here): FDK_SUBPIXEL_RGB / _BGR / _NONE, -1 unrecognized */
 int fdk__parse_rgba(const char *s);
 
+/* the Bidi_Class of a code point (UAX #9; ucd tables) */
+int fdk__bidi_class(uint32_t cp);
+
 /* non-premultiplied "source over" blend (render.c; shared by font.c) */
 fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src);
 

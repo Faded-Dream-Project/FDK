@@ -1,5 +1,6 @@
 /*
- * FDK test — Unicode tables and the base-LTR reorder (test-only tool).
+ * FDK test — Unicode tables and the base-LTR line reorder (test-only
+ * tool; the full UAX #9 suite is tests/bidi_test.c).
  * Known values only: no Python, no libc locale tables, no ICU.
  *
  * Usage: ucd_test
@@ -105,16 +106,16 @@ int main(void)
     n = fdk_bidi_reorder("hello", out, sizeof(out));
     check("reorder: LTR unchanged", n == 5 && strcmp(out, "hello") == 0);
 
-    /* paired brackets mirror inside an RTL run, untouched in LTR */
-    /* logical: x ש ( ב ) y — the interior paren is between RTL
-     * clusters: it joins the run and mirrors; the trailing paren
-     * (after the last RTL cluster, before L) stays LTR */
+    /* paired brackets around RTL text (UAX #9 N0): the pair takes the
+     * direction of the strong type before it when the inside is
+     * opposite, so the brackets enclose the RTL run the right way
+     * round: logical x ש ( ב ) y reads x ( ב ) ש y */
     const char *paren =
         "x" "\xD7\xA9" "(" "\xD7\x91" ")" "y";
     const char *want_paren =
-        "x" "\xD7\x91" ")" "\xD7\xA9" ")" "y";
+        "x(" "\xD7\x91" ")" "\xD7\xA9" "y";
     n = fdk_bidi_reorder(paren, out, sizeof(out));
-    check("reorder: brackets mirror in RTL run",
+    check("reorder: bracket pair takes the RTL context (N0)",
           n == strlen(paren) && strcmp(out, want_paren) == 0);
     n = fdk_bidi_reorder("(a)", out, sizeof(out));
     check("reorder: brackets untouched in LTR",

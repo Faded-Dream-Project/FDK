@@ -10,11 +10,13 @@
  *   fdk_utf8_is_rtl      — bidi class R or AL (RTL run segmentation)
  *   fdk_utf8_width       — East Asian width (1 or 2 columns)
  *   fdk_utf8_grapheme_next — advance one grapheme (base + combining)
- *   fdk_bidi_reorder     — logical -> visual order for a base-LTR line
+ *   fdk_bidi_paragraph   — the paragraph embedding level (P2/P3)
+ *   fdk_bidi_reorder     — logical -> visual order (full UAX #9)
  *
- * Phase 4 continues with full UAX #9 (numbers, embeddings, mirroring)
- * and complex-script shaping; the current reorder handles embedded
- * RTL runs in an LTR paragraph (e.g. Latin text with Hebrew words).
+ * The bidi layer implements the full UAX #9: paragraph direction,
+ * embeddings, overrides, isolates, numbers, bracket pairs and the
+ * mirroring of paired brackets, with every class, bracket and mirror
+ * glyph from the generated Unicode 15.0.0 tables.
  */
 #ifndef FDK_UNICODE_H
 #define FDK_UNICODE_H
@@ -93,12 +95,23 @@ size_t fdk_shape_indic(const char *utf8, char *out, size_t cap);
 #define FDK_NFC 2
 size_t fdk_utf8_normalize(const char *utf8, char *out, size_t cap, int form);
 
-/* Reorder a base-LTR line into visual order: maximal RTL runs (bidi
- * R/AL code points) are reversed in place. Grapheme clusters stay
- * intact. out receives NUL-terminated UTF-8 (cap bytes incl. the NUL);
- * returns the byte length written, or 0 when out is too small.
- * The full UAX #9 (numbers, embeddings, mirroring) arrives with the
- * rest of Phase 4. */
+/* The paragraph embedding level of a line (UAX #9 P2/P3): 1 when the
+ * first strong character (L, R, AL — isolate contents skipped) is
+ * right-to-left, else 0. */
+int fdk_bidi_paragraph(const char *utf8);
+
+/* Reorder a line into visual order: the full UAX #9 (X1-X10 embeddings,
+ * overrides and isolates, W1-W7, N0 bracket pairs, N1-N2, I1-I2, L1-L2,
+ * and L4 mirroring of paired brackets on odd levels). base is the
+ * paragraph embedding level, or -1 to take the paragraph's own (P2/P3,
+ * fdk_bidi_paragraph). Grapheme clusters stay intact. out receives
+ * NUL-terminated UTF-8 (cap bytes incl. the NUL); returns the byte
+ * length written, or 0 when out is too small or the base is invalid. */
+size_t fdk_bidi_reorder_ex(const char *utf8, char *out, size_t cap, int base);
+
+/* The reorder of a base-LTR paragraph: fdk_bidi_reorder_ex with base 0
+ * (an RTL paragraph's own order comes with base -1 or
+ * fdk_bidi_paragraph). */
 size_t fdk_bidi_reorder(const char *utf8, char *out, size_t cap);
 
 /* The embedded Unicode version, 0x1500 = 15.0.0. */

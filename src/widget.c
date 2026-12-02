@@ -643,7 +643,10 @@ static const char *display_text(const char *text, char *buf, size_t cap)
         size_t n = fdk_shape_indic(work, indic_buf, sizeof indic_buf);
         work = n ? indic_buf : work;
     }
-    size_t n = fdk_bidi_reorder(work, buf, cap);
+    /* the line's own paragraph base (P2/P3): a line that starts with
+     * right-to-left text reorders as one, not as an embedded run in a
+     * base-LTR line */
+    size_t n = fdk_bidi_reorder_ex(work, buf, cap, fdk_bidi_paragraph(work));
     /* 0 = overflow: fall back to the logical text (never the local
      * shaped buffers — they die with the call) */
     return n ? buf : text;
