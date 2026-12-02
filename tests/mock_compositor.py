@@ -75,6 +75,14 @@ XDG_SURFACE_ACK_CONFIGURE = 4
 XDG_TOPLEVEL_DESTROY = 0
 XDG_TOPLEVEL_SET_TITLE = 2
 XDG_TOPLEVEL_SET_APP_ID = 3
+XDG_TOPLEVEL_MOVE = 5
+XDG_TOPLEVEL_RESIZE = 6
+XDG_TOPLEVEL_SET_MAXIMIZED = 9
+XDG_TOPLEVEL_UNSET_MAXIMIZED = 10
+XDG_TOPLEVEL_SET_MINIMIZED = 13
+ZXDG_TOPLEVEL_DECORATION_SET_MODE = 1
+ZXDG_DECORATION_MODE_SERVER = 1
+ZXDG_DECORATION_MODE_CLIENT = 2
 
 Iface = str  # role marker
 
@@ -127,6 +135,16 @@ class Server:
         self.data_device = None
         self.clip_source = None
         self.clip_offered = False
+        # client-side decorations (xdg-decoration + toplevel actions)
+        self.deco_mgr = None
+        self.decoration = None
+        self.deco_mode = None       # the client's set_mode request
+        self.deco_confirmed = None  # the mode the mock answered with
+        self.tl_moves = []          # (seat, serial) of xdg_toplevel.move
+        self.tl_resizes = []        # (seat, serial, edges) of resize
+        self.tl_maximized = []      # set_maximized / unset_maximized log
+        self.tl_minimized = False
+        self.tl_close_sent = False  # the mock never closes in the csd run
 
     # ---- wire helpers --------------------------------------------------
 
@@ -167,6 +185,7 @@ class Server:
         self.send(buffer, 0)
 
     def event_toplevel_close(self, toplevel):
+        self.tl_close_sent = True
         self.send(toplevel, 1)
 
     def event_seat_caps(self, seat, caps):
@@ -221,6 +240,8 @@ class Server:
                                   "wl_data_device_manager", 1)
                 self.event_global(self.registry, 7,
                                   "zwp_text_input_manager_v3", 1)
+                self.event_global(self.registry, 8,
+                                  "zxdg_decoration_manager_v1", 1)
                 if self.scenario in ("scale", "text_lcd"):
                     # per-monitor scale: the client must bind v2 and
                     # grow its buffers before the first configure; the
@@ -265,6 +286,8 @@ class Server:
                     self.log("-> output geometry: rgb subpixels")
             elif iface == "zwp_text_input_manager_v3":
                 self.ti_manager = new_id
+            elif iface == "zxdg_decoration_manager_v1":
+                self.deco_mgr = new_id
             elif iface == "wl_seat":
                 self.seat = new_id
                 self.event_seat_caps(new_id, 3)  # pointer + keyboard
@@ -277,6 +300,29 @@ class Server:
             self.text_input = tid
             self.roles[tid] = "zwp_text_input_v3"
             self.log(f"get_text_input seat {seat} -> id {tid}")
+        elif role == "zxdg_decoration_manager_v1":
+            # get_toplevel_decoration (1): new_id, toplevel
+            if opcode != 1:
+                raise ProtocolError("deco manager opcode")
+            did, tl = struct.unpack_from("<II", payload, 0)
+            if tl != self.toplevel:
+                raise ProtocolError("decoration for unknown toplevel")
+            self.decoration = did
+            self.roles[did] = "zxdg_toplevel_decoration_v1"
+            self.log(f"get_toplevel_decoration toplevel {tl} -> id {did}")
+        elif role == "zxdg_toplevel_decoration_v1":
+            if opcode == ZXDG_TOPLEVEL_DECORATION_SET_MODE:
+                self.deco_mode = u32(payload, 0)
+                self.log(f"decoration set_mode {self.deco_mode} "
+                         f"({'client' if self.deco_mode == ZXDG_DECORATION_MODE_CLIENT else 'server'})")
+                # the compositor confirms the mode back (configure, op 0)
+                self.deco_confirmed = ZXDG_DECORATION_MODE_CLIENT
+                self.send(self.decoration, 0,
+                          struct.pack("<I", ZXDG_DECORATION_MODE_CLIENT))
+            elif opcode == 0:  # destroy
+                self.log("decoration destroy")
+            else:
+                raise ProtocolError("decoration opcode")
         elif role == "zwp_text_input_v3":
             if opcode == 1:  # enable
                 self.ime_enabled = True
@@ -412,6 +458,24 @@ class Server:
                 slen = u32(payload, 0)
                 self.app_id = payload[4:4 + slen - 1].decode()
                 self.log(f"set_app_id {self.app_id!r}")
+            elif opcode == XDG_TOPLEVEL_MOVE:
+                seat, serial = struct.unpack_from("<II", payload, 0)
+                self.tl_moves.append((seat, serial))
+                self.log(f"toplevel move (seat {seat}, serial {serial})")
+            elif opcode == XDG_TOPLEVEL_RESIZE:
+                seat, serial, edges = struct.unpack_from("<III", payload, 0)
+                self.tl_resizes.append((seat, serial, edges))
+                self.log(f"toplevel resize (seat {seat}, serial {serial}, "
+                         f"edges {edges:#x})")
+            elif opcode == XDG_TOPLEVEL_SET_MAXIMIZED:
+                self.tl_maximized.append(True)
+                self.log("toplevel set_maximized")
+            elif opcode == XDG_TOPLEVEL_UNSET_MAXIMIZED:
+                self.tl_maximized.append(False)
+                self.log("toplevel unset_maximized")
+            elif opcode == XDG_TOPLEVEL_SET_MINIMIZED:
+                self.tl_minimized = True
+                self.log("toplevel set_minimized")
             elif opcode == XDG_TOPLEVEL_DESTROY:
                 self.log("toplevel destroy")
         elif role == "wl_seat":
@@ -522,6 +586,8 @@ class Server:
                       self.send_string_arg("H\u00e9llo"))
             self.send(self.text_input, 5, struct.pack("<I", 2))
             self.log("-> commit_string H\u00e9llo, done")
+        elif self.scenario == "csd":
+            self.run_csd_step(self.buf_frames)
         elif self.scenario == "ime" and self.buf_frames == 2:
             self.dump_buffer_ppm("/tmp/fdk-mock-ime.ppm")
             self.log("-> ime window dumped")
@@ -691,6 +757,51 @@ xkb_keymap {
             key(116)  # Down arrow
         key(117)     # PageDown
         # Escape is sent later, after the scrolled page was dumped
+
+    def run_csd_step(self, f):
+        """Drives the client-side decorations of the 650x519 csd_demo
+        window (scale 1: logical == device). One scripted action per
+        presented frame: drag the title bar (move), drag the right
+        edge (resize), click min / max / max / close."""
+        # chrome geometry: title bar 34 px, edges 5 px, buttons 42 px
+        B_MIN, B_MAX, B_CLOSE = (650 - 126 + 21), (650 - 84 + 21), (650 - 21)
+        if f == 1:
+            self.event_pointer_enter(320, 17)  # the title bar
+            self.event_pointer_button(True)
+        elif f == 2:
+            self.event_pointer_motion(420, 37)  # past the threshold: move
+        elif f == 3:
+            self.event_pointer_button(False)
+        elif f == 4:
+            self.event_pointer_motion(648, 300)  # the right resize edge
+            self.event_pointer_button(True)
+        elif f == 5:
+            self.event_pointer_motion(700, 300)  # pull: resize
+        elif f == 6:
+            self.event_pointer_button(False)
+        elif f == 7:
+            self.event_pointer_motion(B_MIN, 17)  # the minimize button
+            self.event_pointer_button(True)
+        elif f == 8:
+            self.event_pointer_button(False)  # -> set_minimized
+        elif f == 9:
+            self.event_pointer_motion(B_MAX, 17)  # the maximize button
+            self.event_pointer_button(True)
+        elif f == 10:
+            self.event_pointer_button(False)  # -> set_maximized
+        elif f == 11:
+            self.event_pointer_button(True)  # again
+        elif f == 12:
+            self.event_pointer_button(False)  # -> unset_maximized
+        elif f == 13:
+            self.dump_buffer_ppm("/tmp/fdk-mock-csd.ppm")
+            self.log("-> csd buffer dumped (chrome + content)")
+        elif f == 14:
+            self.event_pointer_motion(B_CLOSE, 17)  # the close button
+            self.event_pointer_button(True)
+        elif f == 15:
+            self.event_pointer_button(False)  # the app closes itself
+            self.log("-> close button clicked: the app decides")
 
     def run_calc_step(self, frame):
         """Clicks for 1 and 2, then the real keyboard for 3 - 1 = (the
@@ -1059,6 +1170,8 @@ def main():
         example = os.path.join(root, "build", "examples", "theme_preview")
     elif scenario == "async":
         example = os.path.join(root, "build", "examples", "async_demo")
+    elif scenario == "csd":
+        example = os.path.join(root, "build", "examples", "csd_demo")
 
     log_lines = []
 
@@ -1081,6 +1194,10 @@ def main():
     env["XDG_RUNTIME_DIR"] = runtime
     env["WAYLAND_DISPLAY"] = "fdk-mock"
     env.pop("DISPLAY", None)
+    # the pixel scenarios assert example layouts in content coordinates:
+    # chrome off everywhere except the CSD scenario, which is about the
+    # chrome
+    env["FDK_CSD"] = "1" if scenario == "csd" else "0"
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
@@ -1166,6 +1283,54 @@ def main():
         log(f"assert {name}: {'OK' if cond else 'FAIL'}")
         if not cond:
             raise ProtocolError(f"assertion failed: {name}")
+
+    def load_ppm(path):
+        data = open(path, "rb").read()
+        idx = data.index(b"255\n") + 4
+        w, h = map(int, data[3:idx].split(b"\n")[0].split())
+        return w, h, data[idx:]
+
+    if scenario == "csd":
+        check("decoration manager bound", server.deco_mgr is not None)
+        check("toplevel decoration created", server.decoration is not None)
+        check("client requested CLIENT decorations",
+              server.deco_mode == ZXDG_DECORATION_MODE_CLIENT)
+        check("compositor confirmed CLIENT mode",
+              server.deco_confirmed == ZXDG_DECORATION_MODE_CLIENT)
+        check("buffers include the chrome (650x519)",
+              server.buffers[server.attaches[-1][0]][2:4] == (650, 519))
+        check("title bar drag -> one xdg_toplevel.move",
+              len(server.tl_moves) == 1
+              and server.tl_moves[0][0] == server.seat)
+        check("edge drag -> xdg_toplevel.resize with the right edge",
+              len(server.tl_resizes) == 1
+              and server.tl_resizes[0] == (server.seat,
+                                           server.tl_resizes[0][1], 8))
+        check("minimize button -> set_minimized", server.tl_minimized)
+        check("maximize button -> set_maximized then unset",
+              server.tl_maximized == [True, False])
+        check("no compositor close: the app closed itself on the button",
+              not server.tl_close_sent)
+        check("client exited cleanly", rc == 0)
+        w, h, px = load_ppm("/tmp/fdk-mock-csd.ppm")
+        def gp(x, y):
+            o = (y * w + x) * 3
+            return (px[o], px[o + 1], px[o + 2])
+        TITLE_BG = (36, 38, 46)
+        EDGE_BG = (44, 47, 55)
+        FG = (214, 217, 223)
+        check("csd pixels: title bar bg", gp(10, 10) == TITLE_BG)
+        check("csd pixels: bar right of the buttons", gp(560, 4) == TITLE_BG)
+        check("csd pixels: separator under the bar",
+              gp(320, 33) == (21, 22, 27))
+        check("csd pixels: left edge strip", gp(2, 300) == EDGE_BG)
+        check("csd pixels: right edge strip", gp(647, 300) == EDGE_BG)
+        check("csd pixels: bottom edge strip", gp(300, 516) == EDGE_BG)
+        check("csd pixels: minimize glyph", gp(545, 17) == FG)
+        check("csd pixels: the app's content below the chrome",
+              gp(100, 200) == gp(150, 250))
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
 
     if scenario == "clipboard":
         check("backend: wayland", "backend: wayland" in client_out)

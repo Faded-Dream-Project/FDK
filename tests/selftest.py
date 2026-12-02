@@ -313,6 +313,9 @@ def suite_x11():
         ["Xvfb", display, "-screen", "0", "1280x1024x24"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     env = dict(os.environ, DISPLAY=display)
+    # the pixel scenarios assert example layouts in content
+    # coordinates: the chrome is tested by suite_x11_csd
+    env["FDK_CSD"] = "0"
     env.pop("WAYLAND_DISPLAY", None)
     ok = wait_for_display(env)
     if not ok:
@@ -1452,6 +1455,166 @@ def suite_font_speed(tmp):
         rc.returncode == 0 and dt < 2.0, rc.stdout + rc.stderr)
 
 
+# --------------------------------------------------------------- x11 + csd
+
+def suite_x11_csd():
+    """The client-side decorations, driven end to end on Xvfb: chrome
+    geometry, title-bar drag to move (no EWMH WM on Xvfb: FDK's own
+    drag path), the bottom-right edge drag to resize, double-click
+    maximize/restore, the close button. All coordinates are window
+    (canvas) pixels: the canvas is 650x519 = 640x480 content + 34 px
+    bar + 5 px edges."""
+    if not shutil.which("Xvfb"):
+        print("[skip] X11 CSD suite: Xvfb not installed")
+        return True
+
+    tmp = tempfile.mkdtemp(prefix="fdk-selftest-")
+    display = f":{os.getpid() % 400 + 200}"
+    xvfb = subprocess.Popen(
+        ["Xvfb", display, "-screen", "0", "1280x1024x24"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env = dict(os.environ, DISPLAY=display, FDK_CSD="1")
+    env.pop("WAYLAND_DISPLAY", None)
+    if not wait_for_display(env):
+        xvfb.terminate()
+        return report("CSD Xvfb startup", False)
+
+    try:
+        helper = os.path.join(BUILD, "x11_helper")
+        hcc = subprocess.run(
+            ["cc", "-O2", os.path.join(ROOT, "tests", "x11_helper.c"),
+             "-lX11", "-o", helper], capture_output=True, text=True)
+        if hcc.returncode != 0:
+            return report("x11 helper (compile)", False, hcc.stderr)
+
+        demo = os.path.join(BUILD, "examples", "csd_demo")
+        dump = os.path.join(tmp, "csd.ppm")
+
+        def geom():
+            r = subprocess.run([helper, "--geom", "CSD Demo"], env=env,
+                               capture_output=True, text=True)
+            for line in r.stdout.splitlines():
+                if line.startswith("geom "):
+                    _, x, y, w, h = line.split()
+                    return (int(x), int(y), int(w), int(h))
+            return None
+
+        proc = subprocess.Popen([demo, "--backend", "x11", "--wait-close",
+                                 "--dump", dump], env=env,
+                                stdout=subprocess.DEVNULL)
+        time.sleep(1.5)
+        try:
+            g0 = geom()
+            if not report("x11 csd: window is content + chrome (650x519)",
+                          g0 is not None and g0[2:] == (650, 519),
+                          str(g0)):
+                proc.kill()
+                return False
+            x0, y0 = g0[0], g0[1]
+
+            # title bar drag: the window moves, the size does not
+            subprocess.run([helper, "--csd-drag", "CSD Demo", "30", "17",
+                            "130", "67"], env=env, capture_output=True)
+            time.sleep(0.5)
+            g1 = geom()
+            ok = (g1 is not None and g1[2:] == (650, 519)
+                  and g1[0] == x0 + 100 and g1[1] == y0 + 50)
+            if not report("x11 csd: title bar drag moves the window "
+                          "(+100,+50)", ok, f"{g0} -> {g1}"):
+                proc.kill()
+                return False
+
+            # bottom-right edge drag: the window grows, position kept
+            subprocess.run([helper, "--csd-drag", "CSD Demo", "648", "516",
+                            "748", "596"], env=env, capture_output=True)
+            time.sleep(0.5)
+            g2 = geom()
+            ok = (g2 is not None and g2[2:] == (750, 599)
+                  and g2[0] == g1[0] and g2[1] == g1[1])
+            if not report("x11 csd: SE edge drag resizes (+100,+80)", ok,
+                          f"{g1} -> {g2}"):
+                proc.kill()
+                return False
+
+            # double-click on the bar: FDK's own maximize (no WM on
+            # Xvfb) resizes to the root (1280x1024), twice restores
+            subprocess.run([helper, "--csd-dclick", "CSD Demo", "30", "17"],
+                           env=env, capture_output=True)
+            time.sleep(0.6)
+            g3 = geom()
+            ok = g3 is not None and g3[2:] == (1280, 1024)
+            if not report("x11 csd: double-click maximizes to the root",
+                          ok, f"{g2} -> {g3}"):
+                proc.kill()
+                return False
+            subprocess.run([helper, "--csd-dclick", "CSD Demo", "30", "17"],
+                           env=env, capture_output=True)
+            time.sleep(0.6)
+            g4 = geom()
+            ok = (g4 is not None and g4[2:] == (750, 599)
+                  and (g4[0], g4[1]) == (g2[0], g2[1]))
+            if not report("x11 csd: double-click restores the geometry",
+                          ok, f"{g3} -> {g4}"):
+                proc.kill()
+                return False
+
+            # the close button: the app decides, exits cleanly
+            subprocess.run([helper, "--csd-click", "CSD Demo", "729", "17"],
+                           env=env, capture_output=True)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return report("x11 csd: close button closes", False,
+                              "still running")
+            if not report("x11 csd: close button closes cleanly",
+                          proc.returncode == 0, f"rc={proc.returncode}"):
+                return False
+
+            # the dump from the restored window: chrome pixels + content
+            ok = True
+            detail = ""
+            try:
+                with open(dump, "rb") as f:
+                    assert f.readline().strip() == b"P6"
+                    line = f.readline()
+                    while line.startswith(b"#"):
+                        line = f.readline()
+                    ww, hh = map(int, line.split())
+                    assert f.readline().strip() == b"255"
+                    data = f.read(ww * hh * 3)
+
+                def cpx(x, y):
+                    o = (y * ww + x) * 3
+                    return (data[o], data[o + 1], data[o + 2])
+
+                checks = [
+                    ("bar", 10, 10, (36, 38, 46)),
+                    ("left edge", 2, 300, (44, 47, 55)),
+                    ("bottom edge", 300, 595, (44, 47, 55)),
+                    ("min glyph", 645, 17, (214, 217, 223)),
+                    ("content", 100, 300, (0x12, 0x12, 0x1A)),
+                ]
+                for label, cx, cy, want in checks:
+                    got = cpx(cx, cy)
+                    if any(abs(a - b) > 2 for a, b in zip(got, want)):
+                        ok = False
+                        detail = f"{label} at ({cx},{cy}): {got} != {want}"
+                        break
+                if ww != 750 or hh != 599:
+                    ok = False
+                    detail = f"dump is {ww}x{hh}, want 750x599"
+            except Exception as e:  # noqa: BLE001
+                ok, detail = False, str(e)
+            return report("x11 csd: chrome pixels + content in the dump",
+                          ok, detail)
+        except Exception as e:  # noqa: BLE001
+            proc.kill()
+            return report("x11 csd scenario", False, str(e))
+    finally:
+        xvfb.terminate()
+
+
 # ------------------------------------------------------------ wayland suite
 
 def suite_wayland():
@@ -1500,6 +1663,11 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland IME (zwp_text_input_v3 preedit + commit)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "csd"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland CSD (xdg-decoration CLIENT, move/resize, "
+                 "min/max/close buttons, chrome pixels)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     ok &= suite_async_wayland()
     rc = subprocess.run([sys.executable, mock, "--scenario", "async"],
                          capture_output=True, text=True, timeout=120)
@@ -1518,6 +1686,7 @@ def main():
     ok &= suite_glyph()
     ok &= suite_bidi()
     ok &= suite_x11()
+    ok &= suite_x11_csd()
     ok &= suite_unicode()
     ok &= suite_i18n()
     tmp = os.path.join(ROOT, "build", "selftest-tmp")
