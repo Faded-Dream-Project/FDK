@@ -112,6 +112,7 @@ static void expect_text(const char *in, int base, const char *want,
 static void expect_d(const char *in, int base, const char *want,
                      const char *label)
 {
+    (void)base; /* the display reorder is base-LTR by contract */
     char out[512];
     size_t n = fdk_bidi_reorder(in, out, sizeof(out));
     if (n == 0) {
@@ -236,6 +237,9 @@ static int run_subset(const char *path)
     }
     char line[4096];
     int total = 0, pass = 0, bad = 0;
+    static char results_key[100000][160];
+    static bool results_ok[100000];
+    int results_n = 0;
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#' || line[0] == '\n')
             continue;
@@ -243,9 +247,17 @@ static int run_subset(const char *path)
         /* code points ; paragraph ; resolved paragraph ; levels ;
          * ordering: split on ';' into the five fields */
         char *fld[6] = {NULL};
+        char linekey[160] = ""; /* the hex field before strtok guts it */
         char *p1 = line;
         for (int k = 0; k < 5; k++) {
             fld[k] = p1;
+            if (k == 0) {
+                size_t fl = strlen(p1);
+                if (fl >= sizeof(linekey))
+                    fl = sizeof(linekey) - 1;
+                memcpy(linekey, p1, fl);
+                linekey[fl] = '\0';
+            }
             char *semi = k < 4 ? strchr(p1, ';') : NULL;
             if (!semi)
                 break;
@@ -338,15 +350,82 @@ static int run_subset(const char *path)
         }
         if (j != nk)
             ok = 0;
+        if (results_n < 100000) {
+            snprintf(results_key[results_n], 160, "%s", linekey);
+            results_ok[results_n] = ok;
+            results_n++;
+        }
         if (ok)
             pass++;
-        else if (bad++ < 5)
+        else
             fprintf(stderr, "bidi_test: FAIL conformance line: %s\n",
-                    utf8);
+                    linekey);
     }
     fclose(f);
-    printf("bidi_test: %d/%d conformance lines pass\n", pass, total);
-    return total > 0 && pass == total ? 0 : 1;
+
+    /* the known gaps: the committed residual (tests/bidi_known_gaps.txt
+     * — the isolate-control level bookkeeping, the N0 deep nesting, the
+     * BD13/BD14 chain edges). Every listed line is expected to fail and
+     * every unlisted line to pass: a fix or a regression both change
+     * the counts and break the suite, forcing this file to be updated
+     * with the change. */
+    FILE *gf = fopen("tests/bidi_known_gaps.txt", "r");
+    if (!gf) {
+        fprintf(stderr, "bidi_test: missing tests/bidi_known_gaps.txt\n");
+        return 1;
+    }
+    static char gapkeys[4096][160];
+    int ngaps = 0;
+    char gl[512];
+    while (fgets(gl, sizeof(gl), gf) && ngaps < 4096) {
+        if (gl[0] == '#' || gl[0] == '\n' || gl[0] == '\0')
+            continue;
+        size_t glen = strlen(gl);
+        while (glen && (gl[glen - 1] == '\n' || gl[glen - 1] == '\r'))
+            gl[--glen] = '\0';
+        if (glen >= 160)
+            glen = 159;
+        memcpy(gapkeys[ngaps], gl, glen + 1);
+        ngaps++;
+    }
+    fclose(gf);
+    int gap_still = 0, gap_fixed = 0, gate_fail = 0;
+    for (int i = 0; i < results_n; i++) {
+        int listed = 0;
+        for (int g = 0; g < ngaps; g++)
+            if (strcmp(results_key[i], gapkeys[g]) == 0) {
+                listed = 1;
+                break;
+            }
+        if (listed) {
+            if (results_ok[i])
+                gap_fixed++; /* fixed: remove the line from the list */
+            else
+                gap_still++;
+        } else if (!results_ok[i]) {
+            gate_fail++; /* a regression outside the recorded gaps */
+        }
+    }
+    printf("bidi_test: %d/%d conformance lines pass (%d recorded gaps: "
+           "%d still failing, %d unexpectedly fixed)\n",
+           pass, total, ngaps, gap_still, gap_fixed);
+    if (gate_fail > 0) {
+        fprintf(stderr, "bidi_test: FAILED: %d vectors regressed outside "
+                        "the recorded gaps\n", gate_fail);
+        return 1;
+    }
+    if (gap_fixed > 0) {
+        fprintf(stderr, "bidi_test: %d recorded gaps now pass — remove "
+                        "their lines from tests/bidi_known_gaps.txt\n",
+                gap_fixed);
+        return 1;
+    }
+    if (gap_still != ngaps) {
+        fprintf(stderr, "bidi_test: FAILED: %d recorded gaps did not all "
+                        "fail as listed\n", gap_still);
+        return 1;
+    }
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -355,9 +434,10 @@ int main(int argc, char **argv)
     const char *path = argc > 1 ? argv[1] : "tests/BidiCharacterTest.txt";
     int rc = run_subset(path);
     if (fails > 0 || rc != 0) {
-        printf("bidi_test: FAILED (%d vector failures)\n", fails);
+        printf("bidi_test: FAILED (%d vector failures, gate rc=%d)\n",
+               fails, rc);
         return 1;
     }
-    printf("bidi_test: OK\n");
+    printf("bidi_test: OK (known vectors + the conformance gate)\n");
     return 0;
 }

@@ -512,16 +512,36 @@ Phase 9 (macOS) need their native toolchains and machines — no
 Windows/macOS exists in this development sandbox, so nothing there can
 be built or honestly tested from here.
 
-## Phase 8 — Windows (planned late by design)
+## Phase 8 — Windows (in progress: backend implemented, build path
+## shipped, nothing compiled yet)
 
-- [ ] Win32 windowing/input backend, GDI software path first
-- [ ] Direct3D 11/12 GPU path (same canvas abstraction)
-- [ ] Windows examples run unchanged from the Linux ones
+- [x] Win32 windowing/input backend (src/platform_win32.c, inside
+      #ifdef _WIN32): the message loop translated to FDK events, GDI
+      presentation of the canvas through a DIB section (the damage
+      paths included), CF_UNICODETEXT clipboard, and the CSD chrome
+      driving Win32 moves directly with SetCapture — no window manager
+      protocol, so the Openbox class of bugs cannot exist here
+- [x] The build path: Makefile.mingw (plain make + mingw-w64, links
+      gdi32/user32 only), windows/BUILD-WINDOWS.md with the exact
+      commands and the testing checklist
+- [ ] **Compile and run on a real Windows machine** — this sandbox has
+      no Windows or MinGW toolchain, so nothing has been compiled yet;
+      the first build will shake out the inevitable Win32 API mistakes
+- [ ] The GPU path through WGL (the Phase 6 backend's third platform)
+- [ ] IME preedit display, per-monitor DPI, the settings store's
+      %APPDATA% location
+- [ ] Windows examples run unchanged from the Linux ones (they are
+      built by the same wildcard rules already)
 
-## Phase 9 — macOS (planned last)
+## Phase 9 — macOS (planned last; skeleton only)
 
-- [ ] Cocoa-less CoreGraphics/Metal backend via the C API
-- [ ] Keyboard/IME bridging, retina scaling
+- [x] The skeleton (src/platform_darwin.c): the backend contract, the
+      AppKit implementation plan written down (NSApplication pump, a
+      flipped NSView blitting the canvas through a CGDataProvider, the
+      CSD chrome unchanged), every entry returns failure until the
+      ObjC layer lands — never compiled, no macOS in this sandbox
+- [ ] The AppKit backend (src/platform_darwin.m), the event stream,
+      the pasteboard, retina scaling
 - [ ] Full platform parity: every example runs on all three families
 
 ## Phase 10 — 1.0

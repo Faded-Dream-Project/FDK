@@ -188,21 +188,31 @@ int fdk_init(fdk_platform preferred)
     if (env != FDK_PLATFORM_AUTO)
         want = env; /* environment override wins */
 
-    fdk_platform order[2];
+    fdk_platform order[3];
+    int order_n = 2;
     if (want == FDK_PLATFORM_AUTO) {
+#ifdef _WIN32
+        order[0] = FDK_PLATFORM_WIN32;
+        order[1] = FDK_PLATFORM_AUTO;
+        order_n = 1;
+#else
         /* Wayland when the compositor socket is there, X11 otherwise. */
         const char *wl = getenv("WAYLAND_DISPLAY");
         order[0] = (wl && *wl) ? FDK_PLATFORM_WAYLAND : FDK_PLATFORM_X11;
         order[1] = (order[0] == FDK_PLATFORM_WAYLAND) ? FDK_PLATFORM_X11
                                                        : FDK_PLATFORM_WAYLAND;
+#endif
     } else {
         order[0] = want;
         order[1] = FDK_PLATFORM_AUTO;
     }
 
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < order_n; i++) {
         if (i == 1 && order[1] == FDK_PLATFORM_AUTO)
             break;
+        if (order[i] == FDK_PLATFORM_WIN32
+            && try_backend(fdk__win32_backend()) == 0)
+            goto ok;
         if (order[i] == FDK_PLATFORM_X11 && try_backend(fdk__x11_backend()) == 0)
             goto ok;
         if (order[i] == FDK_PLATFORM_WAYLAND &&
@@ -255,4 +265,10 @@ const fdk_backend *fdk__x11_backend(void) { return NULL; }
 #endif
 #if !defined(FDK_HAVE_WAYLAND)
 const fdk_backend *fdk__wayland_backend(void) { return NULL; }
+#endif
+#ifndef _WIN32
+const fdk_backend *fdk__win32_backend(void) { return NULL; }
+#endif
+#if !defined(__APPLE__)
+const fdk_backend *fdk__darwin_backend(void) { return NULL; }
 #endif
