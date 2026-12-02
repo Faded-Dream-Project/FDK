@@ -121,8 +121,8 @@ returned, so clear your pointer inside the callback.
 | `draw_primitives` | every renderer primitive, blending, clipping, checkerboards |
 | `anim_bounce` | smooth animation, double buffering, frame timing |
 | `events_probe` | prints every event FDK delivers — input, resize, close — live |
-| `text_hello` | real text from the system fonts: metrics, kerning, UTF-8 |
-| `bidi_sample` | mixed-direction text: the full UAX #9 reorder + Arabic shaping |
+| `text_hello` | real text from the system fonts: metrics, kerning, UTF-8; keys 1-5 switch subpixel mode and gamma live |
+| `bidi_sample` | mixed-direction text: the full UAX #9 reorder + Arabic shaping; without test flags an interactive lab (edit the entry, flip the base direction) |
 | `font_browser` | font discovery: sorted, grouped, scrollable, clipped columns |
 | `keymap_probe` | the compositor-delivered XKB keymap compiled live |
 | `clipboard_demo` | UTF-8 clipboard copy/paste on both backends |
@@ -131,9 +131,31 @@ returned, so clear your pointer inside the callback.
 | `calculator` | grid keypad layout + entry display + working arithmetic |
 | `theme_preview` | menu popups, list + scrollbar, text view, metric scale, .fdktheme |
 | `async_demo` | a timer's ticks drive the redraws; a job on a worker thread reports back |
+| `csd_demo` | FDK's own title bar: drag to move, edge/corner resize, min/max/close, run-time chrome toggle |
+| `ime_test` | input-method layers end to end: preedit at the caret, commits, an on-screen log |
+| `i18n_sample` | message catalogs + plural rules; keys r/e switch language, +/- shift the counts through the rule's boundaries |
+| `a11y_outline` | the accessibility tree + TAB cycling, with the focused widget echoed in the window |
 
-Run any of them with `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`
-or `--wait-close` (used by the self-tests).
+Run any of them with `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`,
+`--wait-close` or `--csd 0|1` (used by the self-tests).
+
+### Client-side decorations
+
+FDK draws its own window chrome — a title bar with the title text and
+minimize/maximize/close buttons, drag-to-move, and the edge/corner
+strips that resize (with the matching cursor on each). It is on by
+default and it asks the platform to keep its decorations to itself:
+X11 sets the Motif no-decoration hints (what Openbox, mutter and kwin
+honor) and drives interactive move/resize through the EWMH
+`_NET_WM_MOVERESIZE` message — with a direct grab-and-drag when no
+window manager answers; Wayland requests client mode through
+`zxdg_decoration_manager_v1` and moves/resizes through `xdg_toplevel`,
+as the protocol requires. The window's canvas holds the chrome plus
+the app's content; `fdk_window_content_rect()` reports where the
+content begins, and the widget tree fills exactly that rectangle.
+Disable per program with `--csd 0`, for every FDK program with
+`FDK_CSD=0`, or in code with `desc.csd = FDK_CSD_OFF` /
+`fdk_window_set_csd(win, false)`.
 
 ### Text antialiasing
 
