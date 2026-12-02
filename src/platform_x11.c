@@ -38,14 +38,21 @@ typedef struct {
 } x11_window;
 
 /* the Motif hints property that asks the window manager not to
- * decorate (MWM_HINTS_DECORATIONS with decorations = 0): Openbox,
- * labwc's X11 mode, mutter, kwin and every classic WM honor it — with
- * CSD the chrome is FDK's own */
+ * decorate: MWM_HINTS_DECORATIONS with decorations = 0 removes the
+ * chrome — but a decorations-only request makes Openbox derive the
+ * window *functions* from the decorations too: no titlebar means no
+ * MWM_FUNC_MOVE, no border means no MWM_FUNC_RESIZE, and the WM then
+ * silently ignores our _NET_WM_MOVERESIZE client messages (the drag
+ * and the resize do nothing at all). So the request also declares
+ * MWM_HINTS_FUNCTIONS with MWM_FUNC_ALL — the same combination GTK
+ * sends for its CSD windows: all functions kept, zero chrome */
 typedef struct {
     unsigned long flags, functions, decorations;
     long input_mode;
     unsigned long status;
 } x11_motif_hints;
+#define X11_MWM_HINTS_FUNCTIONS   1u
+#define X11_MWM_FUNC_ALL          1u
 #define X11_MWM_HINTS_DECORATIONS 2u
 
 static Display *dpy;
@@ -313,7 +320,8 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
     if (win->csd) {
         x11_motif_hints mwh;
         memset(&mwh, 0, sizeof(mwh));
-        mwh.flags = X11_MWM_HINTS_DECORATIONS;
+        mwh.flags = X11_MWM_HINTS_FUNCTIONS | X11_MWM_HINTS_DECORATIONS;
+        mwh.functions = X11_MWM_FUNC_ALL; /* movable, resizable, closable */
         mwh.decorations = 0; /* nothing: not even a border */
         XChangeProperty(dpy, st->xid, atom_motif_hints, atom_motif_hints, 32,
                         PropModeReplace, (unsigned char *)&mwh,

@@ -409,10 +409,9 @@ window manager's decorations.
       nothing when nothing changed, so per-commit stepping would
       starve).
 
-Known remainder (scoped, next slice): the mock widgets scenario's
-ghost-pixel check reads the final committed buffer, which under the
-frame-gated pipeline can be one frame behind the scripted input — the
-check needs the dump to sync on the client's last present. The AT-SPI
+The widgets ghost-pixel remainder above is closed: the mock
+scenarios run on a time-driven cadence now (commit `de80131`), so the
+dump always lands after the client's last scripted present. The AT-SPI
 bridge (Phase 4) and AVX-512 dispatch stay scoped as before.
 
 ## Phase 6 — GPU acceleration

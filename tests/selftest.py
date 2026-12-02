@@ -1597,6 +1597,19 @@ def suite_x11_csd():
                 proc.kill()
                 return False
 
+            # the hints must grant all functions: a decorations-only
+            # request makes Openbox drop MOVE/RESIZE and ignore the
+            # moveresize client messages entirely
+            mh = subprocess.run([helper, "--motif-hints", "CSD Demo"],
+                                env=env, capture_output=True, text=True)
+            ok = mh.returncode == 0 and "functions=1" in mh.stdout \
+                and "flags=3" in mh.stdout
+            if not report("x11 csd: hints keep all WM functions "
+                          "(Openbox quirk)", ok,
+                          mh.stdout.strip() or mh.stderr.strip()):
+                proc.kill()
+                return False
+
             # --- the EWMH path (what Openbox/mutter/kwin take): a
             # fake window manager advertises _NET_WM_MOVERESIZE and
             # answers the client message by moving/resizing the window
