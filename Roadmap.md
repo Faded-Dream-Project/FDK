@@ -315,7 +315,60 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       itself (D-Bus provider: needs glib/atk-bridge object glue, not a
       raw libatspi dlopen) stays a scoped remainder with the tree API
       as its surface)
-- Examples: `bidi_sample`, `ime_test` ✅, `a11y_outline` ✅
+- Examples: `bidi_sample` (interactive lab when run without test
+      flags: edit the entry, the visual reorder / Arabic shaping /
+      grapheme walk / case map re-render live, and a base-direction
+      button forces LTR/RTL over the paragraph's own P2/P3 level),
+      `ime_test` (preedit/commit history in an on-screen log),
+      `a11y_outline` (the focused widget echoed in the window),
+      `i18n_sample` (keys r/e switch the language, +/- shift the four
+      plural counts through the rule's boundaries), `text_hello`
+      (keys 1-5 switch subpixel mode and glyph gamma live) ✅
+
+## Window chrome — client-side decorations ✅ (shipped)
+
+**Goal:** FDK windows look like FDK everywhere, with or without a
+window manager's decorations.
+
+- [x] The chrome (src/deco.c, shared by both backends): a title bar
+      with the title text (ellipsized when it does not fit) and
+      minimize/maximize/close buttons drawn from primitives, hover and
+      pressed states, double-click-to-maximize on the bar, drag-to-move
+      past a small threshold, and the edge/corner strips that resize
+      (NW/N/NE/E/SE/S/SW/W) with the matching cursor on each. The
+      chrome paints over the canvas on every present — one composition
+      path for both backends — and the widget root fills exactly the
+      content rectangle below it (`fdk_window_content_rect()`).
+- [x] X11: the Motif no-decoration hints ask the WM to keep its chrome
+      (Openbox, mutter, kwin, labwc's X11 mode honor them); interactive
+      move/resize goes through the EWMH `_NET_WM_MOVERESIZE` client
+      message, with FDK's own grab-and-drag when no EWMH WM answers
+      (bare Xvfb, plain X servers); minimize is XIconifyWindow,
+      maximize the `_NET_WM_STATE` message tracked back through
+      PropertyNotify, and min sizes translate to window minima
+      including the chrome.
+- [x] Wayland: `zxdg_decoration_manager_v1` binds and requests
+      CLIENT mode (the compositor's answer is recorded; FDK paints its
+      chrome regardless); move/resize are `xdg_toplevel.move/resize`
+      with the press serial, minimize/maximize the toplevel requests,
+      the maximized state read back from the configure states; min
+      sizes translate to logical surface minima including the chrome.
+- [x] API: `fdk_csd_mode` in `fdk_window_desc` (DEFAULT follows
+      `FDK_CSD`, on unless it is "0"), `fdk_window_set_csd()` toggles
+      at run time keeping the content size, `fdk_window_csd()`,
+      `fdk_window_content_rect()`, `fdk_window_minimize()`,
+      `fdk_window_set_maximized()`, `fdk_window_maximized()`; every
+      example takes `--csd 0|1`.
+- [x] Tested end to end: the mock compositor drives a CSD window
+      (decoration bind + CLIENT mode, title drag → move with the press
+      serial, edge drag → resize with the right edge bitmask, the three
+      buttons → set_minimized / set_maximized+unset_maximized / a
+      self-close with no compositor close, chrome pixels in the
+      compositor-side buffer); the X11 suite drives csd_demo on Xvfb
+      (geometry = content + chrome, title drag moves +100/+50, SE edge
+      drag resizes +100/+80, double-click maximizes to the root and
+      restores, the close button closes cleanly, chrome pixels in the
+      dump). `examples/csd_demo` is the human run-through.
 
 ## Phase 5 — CPU acceleration
 
