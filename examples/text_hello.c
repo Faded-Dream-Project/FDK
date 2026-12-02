@@ -8,6 +8,11 @@
  * self-tests sample. Metric guide lines (ascent / baseline / descent)
  * are off by default; FDK_DEBUG_METRICS=1 draws them as 1px ticks in
  * the left margin, never over the glyphs.
+ *
+ * A text-quality lab on top: keys 1/2/3 switch the subpixel mode live
+ * (grayscale / rgb / bgr), 4/5 step the glyph gamma — the footer shows
+ * the mode in force, so an LCD panel's fringes can be compared against
+ * grayscale in one run.
  */
 #include "args.h"
 
@@ -15,6 +20,17 @@
 #define FG      FDK_RGB(0xE8, 0xE8, 0xF0)
 #define ACCENT  FDK_RGB(0x53, 0xE0, 0xD3)
 #define DIM     FDK_RGB(0x50, 0x50, 0x64)
+#define FOOT    FDK_RGB(0x64, 0x64, 0x78) /* footer: never the guide-tick color */
+
+static fdk_subpixel g_sp = FDK_SUBPIXEL_NONE;
+static int g_gamma_step = 3; /* 0..6: gamma 0.5..2.0 around the default */
+
+static const char *sp_name(fdk_subpixel sp)
+{
+    return sp == FDK_SUBPIXEL_RGB ? "subpixel rgb"
+           : sp == FDK_SUBPIXEL_BGR ? "subpixel bgr"
+                                    : "grayscale";
+}
 
 static void draw(fdk_canvas *cv, fdk_font *font, fdk_font *big)
 {
@@ -73,6 +89,13 @@ static void draw(fdk_canvas *cv, fdk_font *font, fdk_font *big)
                  fdk_text_width(big, "ABC", -1), fdk_text_width(big, "AC", -1));
         fdk_canvas_draw_text(cv, font, 300, m1 - 40, line, -1, DIM);
     }
+
+    /* the lab footer: the mode in force + the keys (drawn last, below
+     * every pixel the tests sample) */
+    snprintf(line, sizeof(line),
+             "[%s] keys: 1 grayscale · 2 rgb · 3 bgr · 4/5 gamma %.2f",
+             sp_name(g_sp), 0.5 + 0.25 * g_gamma_step);
+    fdk_canvas_draw_text(cv, font, 24, 468, line, -1, FOOT);
 }
 
 int main(int argc, char **argv)
@@ -114,6 +137,7 @@ int main(int argc, char **argv)
         .title = "FDK text",
         .app_id = "org.fadeddream.fdk.text",
         .resizable = true,
+        .csd = fdk_example_csd(&args),
     };
     fdk_window *win = fdk_window_create(&desc);
     if (!win) {
@@ -123,6 +147,8 @@ int main(int argc, char **argv)
         fdk_shutdown();
         return 1;
     }
+    g_sp = fdk_text_subpixel();
+    g_gamma_step = (int)((fdk_text_gamma() - 0.5) / 0.25 + 0.5);
 
     int presented = 0;
     fdk_event ev;
@@ -137,9 +163,37 @@ int main(int argc, char **argv)
         int timeout = (args.frames > 0 && !args.wait_close) ? 16 : -1;
         if (!fdk_wait_event(&ev, timeout))
             continue;
-        if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
-            ev.as.key.sym == FDK_KEY_ESCAPE)
-            break;
+        if (ev.type == FDK_EVENT_KEY && ev.as.key.down) {
+            if (ev.as.key.sym == FDK_KEY_ESCAPE)
+                break;
+            /* the text-quality lab: live subpixel + gamma switches
+             * (digits arrive as their codepoint, like the calculator) */
+            uint32_t cp = ev.as.key.codepoint;
+            if (cp == '1') {
+                g_sp = FDK_SUBPIXEL_NONE;
+                fdk_text_set_subpixel(g_sp);
+            } else if (cp == '2') {
+                g_sp = FDK_SUBPIXEL_RGB;
+                fdk_text_set_subpixel(g_sp);
+            } else if (cp == '3') {
+                g_sp = FDK_SUBPIXEL_BGR;
+                fdk_text_set_subpixel(g_sp);
+            } else if (cp == '4') {
+                if (g_gamma_step > 0)
+                    g_gamma_step--;
+                fdk_text_set_gamma(0.5 + 0.25 * g_gamma_step);
+            } else if (cp == '5') {
+                if (g_gamma_step < 6)
+                    g_gamma_step++;
+                fdk_text_set_gamma(0.5 + 0.25 * g_gamma_step);
+            } else {
+                goto no_report;
+            }
+            printf("text: %s gamma %.2f\n", sp_name(g_sp),
+                   fdk_text_gamma());
+            fflush(stdout);
+        no_report:;
+        }
     }
 
     if (args.dump && fdk_canvas_write_ppm(fdk_window_canvas(win), args.dump) != 0) {

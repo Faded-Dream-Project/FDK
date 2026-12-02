@@ -68,6 +68,17 @@ static bool focused_node(fdk_window *win, char out[288])
     return false;
 }
 
+static fdk_widget *g_status;
+
+/* the focused widget, echoed in a label at the top: what a screen
+ * reader announces, visible in the demo itself */
+static void show_focus(const char *desc)
+{
+    char buf[320];
+    snprintf(buf, sizeof buf, "Focus: %s", desc);
+    fdk_widget_set_text(g_status, buf);
+}
+
 static void on_click(fdk_widget *w, void *user)
 {
     (void)user;
@@ -99,8 +110,8 @@ int main(int argc, char **argv)
         return 1;
     }
     fdk_window_desc desc = {
-        .width = 340,
-        .height = 320,
+        .width = 380,
+        .height = 380,
         .title = "FDK a11y outline",
         .app_id = "fdk.a11y_outline",
         .resizable = true,
@@ -111,8 +122,11 @@ int main(int argc, char **argv)
         return 1;
     }
     fdk_widget *root = fdk_widget_create(win);
+    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_START, 8, 6);
     fdk_widget_handlers h = { .on_click = on_click, .on_change = on_change };
 
+    g_status = fdk_widget_add(root, FDK_W_LABEL);
+    fdk_widget_set_text(g_status, "Focus: (nothing yet)");
     fdk_widget *label = fdk_widget_add(root, FDK_W_LABEL);
     fdk_widget_set_text(label, "Keyboard: TAB cycles, ENTER/SPACE activate");
     fdk_widget *entry = fdk_widget_add(root, FDK_W_ENTRY);
@@ -164,6 +178,7 @@ int main(int argc, char **argv)
             printf("focus: %s\n", now);
             fflush(stdout);
             snprintf(last_focus, sizeof last_focus, "%s", now);
+            show_focus(now);
         }
     }
 
