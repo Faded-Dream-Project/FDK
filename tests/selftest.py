@@ -1090,7 +1090,7 @@ def suite_x11_text(env, tmp):
     subprocess.run([sys.executable, gen, os.path.join(good, "z-good.ttf"),
                     "DejaVu Sans", "Regular"], check=True,
                    capture_output=True)
-    penv = dict(env, FDK_FONT_PATH=fontdir)
+    penv = dict(env, FDK_FONT_PATH=fontdir, FDK_NO_SYSTEM_FONTS="1")
     proc = subprocess.run([text, "--backend", "x11", "--frames", "2"],
                           env=penv, capture_output=True, text=True)
     picked = next((l for l in proc.stdout.splitlines()
@@ -1597,8 +1597,45 @@ def suite_x11_csd():
                 proc.kill()
                 return False
 
-            # the close button: the app decides, exits cleanly
-            subprocess.run([helper, "--csd-click", "CSD Demo", "729", "17"],
+            # --- the EWMH path (what Openbox/mutter/kwin take): a
+            # fake window manager advertises _NET_WM_MOVERESIZE and
+            # answers the client message by moving/resizing the window
+            # itself. With it up, the same drag gestures must land as
+            # well-formed client messages.
+            fake = subprocess.Popen([helper, "--fake-wm", "12"], env=env,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+            time.sleep(0.8)
+            subprocess.run([helper, "--csd-drag", "CSD Demo", "30", "17",
+                            "130", "67"], env=env, capture_output=True)
+            time.sleep(0.5)
+            ge = geom()
+            ok = (ge is not None
+                  and ge[0] == g4[0] + 100 and ge[1] == g4[1] + 50)
+            if not report("x11 csd: EWMH _NET_WM_MOVERESIZE move "
+                          "(fake WM)", ok, f"{g4} -> {ge}"):
+                fake.kill()
+                proc.kill()
+                return False
+            subprocess.run([helper, "--csd-drag", "CSD Demo", "746", "594",
+                            "846", "674"], env=env, capture_output=True)
+            time.sleep(0.5)
+            ge = geom()
+            ok = (ge is not None and ge[2] == g4[2] + 100
+                  and ge[3] == g4[3] + 80)
+            if not report("x11 csd: EWMH moveresize resize (fake WM)",
+                          ok, f"{g4} -> {ge}"):
+                fake.kill()
+                proc.kill()
+                return False
+            fake.kill()
+            time.sleep(0.3)
+
+            # the close button: the app decides, exits cleanly (its
+            # center follows the window's current width)
+            gc_ = geom()
+            subprocess.run([helper, "--csd-click", "CSD Demo",
+                            str(gc_[2] - 21), "17"],
                            env=env, capture_output=True)
             try:
                 proc.wait(timeout=15)
@@ -1627,11 +1664,13 @@ def suite_x11_csd():
                     o = (y * ww + x) * 3
                     return (data[o], data[o + 1], data[o + 2])
 
+                # the window grew by the EWMH resize (+100,+80): the
+                # chrome pixels follow its current geometry
                 checks = [
                     ("bar", 10, 10, (36, 38, 46)),
                     ("left edge", 2, 300, (44, 47, 55)),
-                    ("bottom edge", 300, 595, (44, 47, 55)),
-                    ("min glyph", 645, 17, (214, 217, 223)),
+                    ("bottom edge", 300, hh - 4, (44, 47, 55)),
+                    ("min glyph", ww - 105, 21, (214, 217, 223)),
                     ("content", 100, 300, (0x12, 0x12, 0x1A)),
                 ]
                 for label, cx, cy, want in checks:
@@ -1640,9 +1679,9 @@ def suite_x11_csd():
                         ok = False
                         detail = f"{label} at ({cx},{cy}): {got} != {want}"
                         break
-                if ww != 750 or hh != 599:
+                if ww != 850 or hh != 679:
                     ok = False
-                    detail = f"dump is {ww}x{hh}, want 750x599"
+                    detail = f"dump is {ww}x{hh}, want 850x679"
             except Exception as e:  # noqa: BLE001
                 ok, detail = False, str(e)
             return report("x11 csd: chrome pixels + content in the dump",

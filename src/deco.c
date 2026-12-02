@@ -20,6 +20,7 @@
 #include "fdk_internal.h"
 
 #include <stdio.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,6 +29,7 @@
 #define DECO_EDGE_BG     FDK_RGB(0x2C, 0x2F, 0x37) /* resize strips     */
 #define DECO_LINE        FDK_RGB(0x15, 0x16, 0x1B) /* separator         */
 #define DECO_FG          FDK_RGB(0xD6, 0xD9, 0xDF) /* title, glyphs     */
+#define DECO_FG_DIM      FDK_RGB(0xA8, 0xAC, 0xB6) /* glyph back sheet  */
 #define DECO_HOVER       FDK_RGB(0x35, 0x39, 0x44) /* button hover      */
 #define DECO_ACTIVE      FDK_RGB(0x47, 0x4C, 0x5A) /* button pressed    */
 #define DECO_CLOSE_HOVER FDK_RGB(0xC0, 0x45, 0x40) /* close button hover*/
@@ -135,6 +137,14 @@ static fdk_cursor zone_cursor(int zone)
 
 /* ------------------------------------------------------------- pointer --- */
 
+static bool deco_debug(void)
+{
+    static int dbg = -1;
+    if (dbg < 0)
+        dbg = getenv("FDK_CSD_DEBUG") != NULL;
+    return dbg;
+}
+
 bool fdk__deco_motion(fdk_window *win, int x, int y, fdk__deco_action *act)
 {
     if (act)
@@ -142,6 +152,9 @@ bool fdk__deco_motion(fdk_window *win, int x, int y, fdk__deco_action *act)
     if (!win->csd)
         return false;
     int zone = fdk__deco_zone_at(win, x, y);
+    if (deco_debug() && (zone != win->deco_hover || act))
+        fprintf(stderr, "csd: motion (%d,%d) zone=%d press=%d drag=%d\n",
+                x, y, zone, win->deco_press, win->deco_dragging);
 
     if (win->deco_dragging)
         return true; /* a protocol move/resize owns the pointer */
@@ -393,72 +406,80 @@ void fdk__deco_paint(fdk_window *win)
     fdk_canvas_fill_rect(cv, 0, 0, W, th, DECO_BG);
     fdk_canvas_fill_rect(cv, 0, th - s, W, s, DECO_LINE);
 
-    /* buttons (min, max, close, right to left), glyph + hover state */
+    /* the buttons (min, max, close, left to right): a circular hover
+     * pill in each slot, glyphs stroked with the vector engine so they
+     * anti-alias like everything else on screen */
     int btn_w = FDK_DECO_BTN_W_PX * s;
+    double pill_r = 13.0 * s;
     for (int i = 0; i < 3; i++) {
         int zone = i == 0 ? FDK__DECO_BTN_MIN
                    : i == 1 ? FDK__DECO_BTN_MAX
                             : FDK__DECO_BTN_CLOSE;
-        int bx = W - (3 - i) * btn_w;
+        double cx = (double)(W - (3 - i) * btn_w) + btn_w / 2.0;
+        double cy = th / 2.0;
         bool hover = win->deco_hover == zone;
         bool pressed = win->deco_pressed_btn == zone;
-        if (pressed)
-            fdk_canvas_fill_rect(cv, bx, 0, btn_w, th,
-                                 zone == FDK__DECO_BTN_CLOSE
-                                     ? DECO_CLOSE_ACTIVE
-                                     : DECO_ACTIVE);
-        else if (hover)
-            fdk_canvas_fill_rect(cv, bx, 0, btn_w, th,
-                                 zone == FDK__DECO_BTN_CLOSE
-                                     ? DECO_CLOSE_HOVER
-                                     : DECO_HOVER);
+        if (hover || pressed) {
+            /* the pill: red on the close button, gray on the others */
+            fdk_color pill =
+                zone == FDK__DECO_BTN_CLOSE
+                    ? (pressed ? DECO_CLOSE_ACTIVE : DECO_CLOSE_HOVER)
+                    : (pressed ? DECO_ACTIVE : DECO_HOVER);
+            fdk_canvas_fill_disc(cv, cx, cy, pill_r, pill);
+        }
         fdk_color fg = zone == FDK__DECO_BTN_CLOSE && (hover || pressed)
-                           ? FDK_RGB(0xFF, 0xE8, 0xE6)
+                           ? FDK_RGB(0xFF, 0xF2, 0xF0)
                            : DECO_FG;
+        fdk_color fg_dim =
+            zone == FDK__DECO_BTN_CLOSE && (hover || pressed)
+                ? FDK_RGB(0xFF, 0xD9, 0xD6)
+                : DECO_FG_DIM;
 
-        /* glyphs, drawn from primitives so no icons are needed */
-        int cx = bx + btn_w / 2, cy = th / 2;
-        if (zone == FDK__DECO_BTN_MIN) { /* — */
-            fdk_canvas_fill_rect(cv, cx - 5 * s, cy, 10 * s, s, fg);
+        if (zone == FDK__DECO_BTN_MIN) {
+            /* —  a bar in the lower third, like every toolkit's */
+            fdk_canvas_stroke_line(cv, cx - 4.5 * s, cy + 4 * s,
+                                   cx + 4.5 * s, cy + 4 * s, 2.0 * s, fg);
         } else if (zone == FDK__DECO_BTN_MAX) {
-            if (!win->maximized) { /* □ */
-                fdk_canvas_draw_rect(cv, cx - 5 * s, cy - 5 * s, 10 * s,
-                                     9 * s, fg);
-            } else { /* ❐ restore: a front sheet over a back one */
-                fdk_canvas_draw_rect(cv, cx - 3 * s, cy - 3 * s, 8 * s,
-                                     7 * s, fg);
-                fdk_canvas_fill_rect(cv, cx - 5 * s, cy - 5 * s, 8 * s, s,
-                                     fg);
-                fdk_canvas_fill_rect(cv, cx - 5 * s, cy - 5 * s, s, 5 * s,
-                                     fg);
+            if (!win->maximized) {
+                /* □  a rounded sheet */
+                fdk_canvas_draw_round_rect(cv, cx - 4.5 * s, cy - 4.5 * s,
+                                           9.0 * s, 9.0 * s, 2.0 * s,
+                                           1.8 * s, fg);
+            } else {
+                /* ❐  restore: a front sheet over a back one */
+                fdk_canvas_draw_round_rect(cv, cx - 2.0 * s, cy - 4.0 * s,
+                                           7.5 * s, 7.5 * s, 1.5 * s,
+                                           1.6 * s, fg_dim);
+                fdk_canvas_fill_round_rect(cv, cx - 4.5 * s, cy - 1.5 * s,
+                                           7.5 * s, 7.5 * s, 1.5 * s,
+                                           DECO_BG);
+                fdk_canvas_draw_round_rect(cv, cx - 4.5 * s, cy - 1.5 * s,
+                                           7.5 * s, 7.5 * s, 1.5 * s,
+                                           1.8 * s, fg);
             }
-        } else { /* ✕ */
-            fdk_canvas_draw_line(cv, cx - 4 * s, cy - 4 * s, cx + 4 * s,
-                                 cy + 4 * s, fg);
-            fdk_canvas_draw_line(cv, cx - 4 * s, cy + 4 * s - 1, cx + 4 * s,
-                                 cy - 4 * s + 1, fg);
+        } else {
+            /* ✕  two round-capped strokes, the diagonal of a square */
+            double a = 3.2 * s;
+            fdk_canvas_stroke_line(cv, cx - a, cy - a, cx + a, cy + a,
+                                   2.0 * s, fg);
+            fdk_canvas_stroke_line(cv, cx - a, cy + a, cx + a, cy - a,
+                                   2.0 * s, fg);
         }
     }
 
-    /* the title text, vertically centered, left of the buttons */
+    /* the title text: centered in the bar, left of the buttons */
     deco_ensure_font(s);
     if (!deco_font)
         return;
     int asc = fdk_font_ascent(deco_font);
     int desc = fdk_font_descent(deco_font);
     int baseline = (th - (asc + desc)) / 2 + asc;
-    int tx = 10 * s;
-    int avail = W - 3 * btn_w - tx - 10 * s;
-    if (avail > 20 * s)
+    int btns = 3 * btn_w;
+    int left = ew + 10 * s;
+    int avail = W - btns - left - 10 * s;
+    if (avail > 20 * s) {
+        int tw = fdk_text_width(deco_font, win->title, -1);
+        int tx = left + (avail - tw > 0 ? (avail - tw) / 2 : 0);
         draw_title(cv, deco_font, tx, baseline, avail, win->title, DECO_FG);
-    if (getenv("PERF_DEBUG")) {
-        fprintf(stderr, "dbg deco: all=%d n=%d rects:", cv->dmg_all,
-                cv->dmg_n);
-        for (int i = 0; i < (cv->dmg_all ? 1 : cv->dmg_n); i++) {
-            fdk_rect r = cv->dmg_all ? (fdk_rect){ 0, 0, cv->w, cv->h }
-                                     : cv->dmg[i];
-            fprintf(stderr, " (%d,%d %dx%d)", r.x, r.y, r.w, r.h);
-        }
-        fprintf(stderr, "\n");
     }
 }

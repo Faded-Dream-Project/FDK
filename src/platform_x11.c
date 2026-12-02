@@ -13,6 +13,7 @@
 
 #ifdef FDK_HAVE_X11
 
+#include <stdio.h>
 #include <X11/Xatom.h>
 #include <X11/cursorfont.h>
 #include <X11/Xlib.h>
@@ -676,6 +677,9 @@ static void x11_manual_drag(fdk_window *win, fdk__deco_action act)
 static void x11_deco_start(fdk_window *win, fdk__deco_action act, int x_root,
                            int y_root)
 {
+    if (getenv("FDK_CSD_DEBUG"))
+        fprintf(stderr, "csd: start act=%d at (%d,%d)\n", (int)act, x_root,
+                y_root);
     if (x11_ewmh_has(atom_netwm_moveresize)) {
         /* _NET_WM_MOVERESIZE directions: NW N NE E SE S SW W MOVE */
         static const long dirs[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
@@ -696,9 +700,14 @@ static void x11_deco_start(fdk_window *win, fdk__deco_action act, int x_root,
         XSendEvent(dpy, RootWindow(dpy, scr), False,
                    SubstructureRedirectMask | SubstructureNotifyMask, &ev);
         XFlush(dpy);
+        if (getenv("FDK_CSD_DEBUG"))
+            fprintf(stderr, "csd: EWMH _NET_WM_MOVERESIZE dir=%ld sent\n",
+                    dir);
         fdk__deco_drag_done(win); /* the WM owns the pointer now */
         return;
     }
+    if (getenv("FDK_CSD_DEBUG"))
+        fprintf(stderr, "csd: no EWMH moveresize: manual drag\n");
     x11_manual_drag(win, act);
 }
 
