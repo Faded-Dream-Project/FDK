@@ -199,6 +199,12 @@ bool fdk_window_should_close(fdk_window *win)
     return win ? win->should_close : true;
 }
 
+void fdk_window_set_should_close(fdk_window *win)
+{
+    if (win)
+        win->should_close = true;
+}
+
 void fdk_window_request_close(fdk_window *win)
 {
     if (!win)

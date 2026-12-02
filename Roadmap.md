@@ -454,18 +454,63 @@ no Vulkan ones. FDK's GPU path must run where its users are.
 - Suite: gpu_hello's 14-point pixel check through the GL window, 60
   animated gpu_anim frames, and the mock-compositor FDK_GPU=1 run.
 
-## Phase 7 — Application APIs (complex app building)
+## Phase 7 — Application APIs (shipped: foundation, settings, dialogs,
+## notifications, text editor, tabs; menubar/images/tray/portal scoped)
 
 **Goal:** building a complex FDK app needs no second library.
 
-- [ ] Foundation: dynamic strings, vectors, hashmaps, arenas, UTF-8 helpers
-- [x] Async: jobs, timers, a main-loop-integrated event system (`examples/async_demo`)
-- [ ] System integration: native file dialogs, notifications, app menus,
-      system tray, URI opening — implemented per platform inside FDK
-- [ ] Persistence: a tiny key-value store for app settings
-- [ ] Packaging: flatpak/appimage-friendly metadata, install prefix rules
-- Examples: `text_editor` (first real app: multi-tab, settings, file dialog),
-      `image_viewer`, `file_manager`
+- [x] Foundation (fdk.h "foundation (7)" section, exactly as declared):
+      the UTF-8 string (NULL-until-use, erase/insert/codepoint append),
+      the chunked arena (create/destroy, 64-aligned usable starts, reset
+      keeps the first chunk), the generic vector (reserve/insert/remove/
+      range/sort) and the open-addressing string map (FNV-1a, load
+      factor under 0.75, cluster-rehashing removes, foreach). Every
+      failing call returns 0/-1 and leaves the container unchanged.
+      Key events now carry `mods` (FDK_MOD_SHIFT/CTRL/ALT/LOGO), filled
+      by both platforms — the modifier-aware editing below needs it.
+- [x] Async: jobs, timers, a main-loop-integrated event system
+      (`examples/async_demo`) — shipped in an earlier slice
+- [x] System integration, FDK-drawn:
+      - `fdk_dialog_open_file` / `fdk_dialog_save_file` (declared
+        signatures: filters parsed from the "Name\t*.a;*.b" format,
+        suggested name, out+cap) — a modal chooser window built on the
+        widget layer with the FDK chrome, identical on X11 and Wayland
+      - `fdk_notify` — a raw-C D-Bus session client (connect, EXTERNAL
+        auth, one marshalled org.freedesktop.Notifications.Notify call,
+        no libdbus) with a self-drawn toast window as the fallback when
+        no session bus exists
+      - `fdk_open_uri` — xdg-open, detached, with a 300 ms probe that
+        catches a missing opener
+      - `fdk_window_set_should_close` — the programmatic close menus
+        and notifications need
+- [x] Persistence: `fdk_settings_*` (declared opaque-handle API) at
+      $XDG_CONFIG_HOME/<app_id>/settings.conf — hand-editable "key =
+      value" lines, atomic saves (tmp + rename), int/double/bool/str,
+      set(key, NULL/"") removes; close() saves per the contract
+- [x] The FDK_W_TEXTEDIT widget: heap-resident UTF-8 document (the
+      256-byte w->text stays for labels and entries; fdk_widget_text
+      reads the document), soft wrap, caret, selection (Shift+arrows,
+      Ctrl+A), clipboard cut/copy/paste, undo/redo (snapshot stacks),
+      Home/End, word-wise Ctrl+arrows, IME commit, wheel scrolling and
+      the declared textedit_caret/set_modified/modified/select/wrap API
+- [x] Tabs (fdk_widget_tabs_add/select/remove/selected/set_page): the
+      strip paints labels with close boxes (on_close), pages are
+      sibling widgets whose visibility follows the selection
+- Examples: `text_editor` (tabs + editor + dialogs + settings +
+      notifications + toolbar), `textedit_probe`, `dialog_probe`,
+      `notify_probe`; the suite drives all of them with synthetic
+      events and chrome gestures
+
+Scoped remainder (declared but not yet implemented, next slice): the
+FDK_W_MENUBAR widget with its menu_add/menu_item API (the editor uses a
+toolbar until it lands); `fdk_image_load` (PNG/BMP/TGA/PPM decoders in
+raw C, no libpng); the tray icons (X11 XEmbed, Wayland
+StatusNotifierItem); the freedesktop file-chooser portal path of the
+dialogs (the FDK chooser answers for now, on every desktop); the
+`image_viewer` and `file_manager` examples. Phase 8 (Windows) and
+Phase 9 (macOS) need their native toolchains and machines — no
+Windows/macOS exists in this development sandbox, so nothing there can
+be built or honestly tested from here.
 
 ## Phase 8 — Windows (planned late by design)
 

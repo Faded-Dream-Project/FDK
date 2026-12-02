@@ -159,6 +159,9 @@ void fdk_window_content_rect(const fdk_window *win, int *x, int *y, int *w,
 
 /* True once the user (or the window manager) asked the window to close. */
 bool fdk_window_should_close(fdk_window *win);
+/* the programmatic close (a menu's Quit, an app-initiated shutdown):
+ * sets the same flag the window manager's close request sets. */
+void fdk_window_set_should_close(fdk_window *win);
 
 /* Ask the window to close, as if the user clicked the close button. */
 void fdk_window_request_close(fdk_window *win);
@@ -264,6 +267,12 @@ typedef enum {
     FDK_KEY_F12,
 } fdk_key;
 
+/* modifier flags delivered with key events (as.key.mods) */
+#define FDK_MOD_SHIFT (1u << 0)
+#define FDK_MOD_CTRL  (1u << 1)
+#define FDK_MOD_ALT   (1u << 2)
+#define FDK_MOD_LOGO  (1u << 3)
+
 /* IME event kinds: the preedit text updates (empty string = the
  * preedit ended) and the final commit that replaces it. */
 #define FDK_IME_PREEDIT 1
@@ -278,7 +287,8 @@ typedef struct {
         struct { int x, y; int button; bool down; } button;
         struct { uint32_t codepoint; /* Unicode, 0 when non-printable */
                  uint32_t sym;       /* fdk_key value, FDK_KEY_NONE when printable */
-                 bool down; } key;
+                 bool down;
+                 uint32_t mods;      /* FDK_MOD_* flags held at the key */ } key;
         struct { int dx, dy; } wheel; /* notches; dy > 0 = wheel up */
         struct { uint8_t kind; /* FDK_IME_PREEDIT / FDK_IME_COMMIT */
                  char utf8[64]; } ime; /* NUL-terminated */

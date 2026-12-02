@@ -992,6 +992,11 @@ static void handle_event(XEvent *ev)
             e.as.key.sym = keysym_to_fdk(sym);
             e.as.key.codepoint = have_cp ? e.as.key.codepoint : 0;
             e.as.key.down = (ev->type == KeyPress);
+            e.as.key.mods =
+                (unsigned)((ev->xkey.state & ShiftMask ? FDK_MOD_SHIFT : 0) |
+                           (ev->xkey.state & ControlMask ? FDK_MOD_CTRL : 0) |
+                           (ev->xkey.state & Mod1Mask ? FDK_MOD_ALT : 0) |
+                           (ev->xkey.state & Mod4Mask ? FDK_MOD_LOGO : 0));
             if (!have_cp && n > 0) { /* Latin-1: byte value == Unicode code point */
                 buf[n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1] = '\0';
                 e.as.key.codepoint = (unsigned char)buf[0];

@@ -103,6 +103,23 @@ def suite_canvas():
     rc = subprocess.run([exe]).returncode
     if not report("canvas unit test", rc == 0, f"exit {rc}"):
         return False
+    return True
+
+
+def suite_foundation():
+    src = os.path.join(ROOT, "tests", "foundation_test.c")
+    exe = os.path.join(BUILD, "foundation_test")
+    libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
+    libs = libs + ["-lm"]
+    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                         "-I" + os.path.join(ROOT, "include"), src,
+                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                        capture_output=True, text=True)
+    if cc.returncode != 0:
+        return report("foundation unit test (compile)", False, cc.stderr)
+    rc = subprocess.run([exe], capture_output=True, text=True)
+    return report("foundation unit test (str, arena, vec, map, settings)",
+                  rc.returncode == 0, rc.stdout + rc.stderr)
 
     src = os.path.join(ROOT, "tests", "keymap_test.c")
     exe = os.path.join(BUILD, "keymap_test")
@@ -372,6 +389,73 @@ def suite_x11():
                    and "perf: anim frames=60" in ar.stdout)
         if not report("x11 gpu_anim: 60 animated frames through GLX",
                       ok_anim, ar.stdout + ar.stderr):
+            return False
+
+        # --- Phase 7: the textedit widget, driven by synthetic events
+        probe = os.path.join(BUILD, "examples", "textedit_probe")
+        pr = subprocess.run([probe, "--backend", "x11",
+                             "--do", "set:hello world",
+                             "--do", "caret_mark",
+                             "--do", "type:!",
+                             "--do", "bs",
+                             "--do", "left",
+                             "--do", "type:X",
+                             "--do", "select:0:5",
+                             "--do", "type:HOWDY"],
+                            env=env, capture_output=True, text=True)
+        ok = (pr.returncode == 0 and "text=HOWDYo world" in pr.stdout
+              and "caret=5 line=0 column=5" in pr.stdout
+              and "modified=1" in pr.stdout)
+        if not report("x11 textedit: typing, selection replace, caret",
+                      ok, pr.stdout + pr.stderr):
+            return False
+        pr = subprocess.run([probe, "--backend", "x11",
+                             "--do", "set:abc",
+                             "--do", "caret_mark",
+                             "--do", "type:d",
+                             "--do", "ctrl:z",
+                             "--do", "ctrl:y"],
+                            env=env, capture_output=True, text=True)
+        ok = pr.returncode == 0 and "text=dabc" in pr.stdout
+        if not report("x11 textedit: undo then redo", ok,
+                      pr.stdout + pr.stderr):
+            return False
+        pr = subprocess.run([probe, "--backend", "x11",
+                             "--do", "set:one two three",
+                             "--do", "caret_mark",
+                             "--do", "select:4:7",
+                             "--do", "ctrl:x",
+                             "--do", "type:END",
+                             "--do", "enter",
+                             "--do", "type:next"],
+                            env=env, capture_output=True, text=True)
+        # the newline splits the document: line 1 holds "next three"
+        ok = (pr.returncode == 0 and "text=one END" in pr.stdout
+              and "next three" in pr.stdout
+              and "line=1 column=4" in pr.stdout)
+        if not report("x11 textedit: cut, newline, line/column caret",
+                      ok, pr.stdout + pr.stderr):
+            return False
+
+        # --- Phase 7: the notification toast (no session bus here) and
+        # the file dialog opening + cancelling deterministically
+        notify = os.path.join(BUILD, "examples", "notify_probe")
+        nr = subprocess.run([notify], env=env, capture_output=True,
+                            text=True, timeout=60)
+        if not report("x11 notify: the toast fallback shows and closes",
+                      nr.returncode == 0 and "toast: shown" in nr.stdout,
+                      nr.stdout + nr.stderr):
+            return False
+        dialog = os.path.join(BUILD, "examples", "dialog_probe")
+        dr = subprocess.run([dialog, "--dir", str(ROOT), "--cancel"],
+                            env=env, capture_output=True, text=True,
+                            timeout=60)
+        ok = (dr.returncode == 0 and "dialog: opened" in dr.stdout
+              and "dialog: cancelled" in dr.stdout
+              and f"dialog: saw {os.path.basename(str(ROOT))}"
+                  not in dr.stdout)
+        if not report("x11 dialog: the chooser opens and cancels", ok,
+                      dr.stdout + dr.stderr):
             return False
 
         # --- draw_primitives
@@ -1806,6 +1890,7 @@ def main():
 
     ok = True
     ok &= suite_canvas()
+    ok &= suite_foundation()
     ok &= suite_glyph()
     ok &= suite_bidi()
     ok &= suite_x11()
