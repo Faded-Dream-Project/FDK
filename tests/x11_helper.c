@@ -82,13 +82,15 @@ int main(int argc, char **argv)
     }
     bool keys_mode = argc > 1 && strcmp(argv[1], "--keys") == 0;
     bool motif_mode = argc == 3 && strcmp(argv[1], "--motif-hints") == 0;
-    bool fake_wm_mode = argc == 3 && strcmp(argv[1], "--fake-wm") == 0;
+    bool fake_wm_mode = (argc == 3 || argc == 4)
+                        && strcmp(argv[1], "--fake-wm") == 0;
     bool geom_mode = argc == 3 && strcmp(argv[1], "--geom") == 0;
     bool click_mode = argc == 5 && strcmp(argv[1], "--csd-click") == 0;
     bool dclick_mode = argc == 5 && strcmp(argv[1], "--csd-dclick") == 0;
     bool drag_mode = argc == 7 && strcmp(argv[1], "--csd-drag") == 0;
     if (!keys_mode && !motif_mode && !fake_wm_mode && !geom_mode &&
-        !click_mode && !dclick_mode && !drag_mode && argc != 4) {
+        !click_mode && !dclick_mode && !drag_mode && argc != 4 &&
+        argc != 5) {
         fprintf(stderr,
                 "usage: %s <title> <new-width> <new-height>\n"
                 "       %s --keys <title> <keysym>...\n"
@@ -167,6 +169,10 @@ int main(int argc, char **argv)
          * moving/resizing the target window itself — the same contract
          * Openbox, mutter and kwin implement for CSD drags */
         int hold = atoi(argv[2]);
+        /* mode "ignore": advertise _NET_WM_MOVERESIZE but drop the
+         * client messages — exactly what Openbox did on the user's
+         * desktop, exercising the toolkit's fallback */
+        bool ignore_mr = argc == 4 && strcmp(argv[3], "ignore") == 0;
         Display *wd = dpy;
         Window root = DefaultRootWindow(wd);
         Atom check = XInternAtom(wd, "_NET_SUPPORTING_WM_CHECK", False);
@@ -194,6 +200,12 @@ int main(int argc, char **argv)
                     continue;
                 if (ev.xclient.message_type != moveresize)
                     continue;
+                if (ignore_mr) {
+                    if (getenv("FDK_CSD_DEBUG"))
+                        fprintf(stderr,
+                                "fake-wm: ignoring moveresize\n");
+                    continue;
+                }
                 long dir = ev.xclient.data.l[2];
                 Window target = ev.xclient.window;
                 if (getenv("FDK_CSD_DEBUG"))
