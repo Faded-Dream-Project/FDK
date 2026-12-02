@@ -109,6 +109,23 @@ static void expect_text(const char *in, int base, const char *want,
 }
 
 /* reorder with a base and compare against an expected UTF-8 string */
+static void expect_d(const char *in, int base, const char *want,
+                     const char *label)
+{
+    char out[512];
+    size_t n = fdk_bidi_reorder(in, out, sizeof(out));
+    if (n == 0) {
+        fails++;
+        fprintf(stderr, "bidi_test: FAIL %s: reorder returned 0\n", label);
+        return;
+    }
+    if (strcmp(out, want) != 0) {
+        fails++;
+        fprintf(stderr, "bidi_test: FAIL %s: want \"%s\", got \"%s\"\n",
+                label, want, out);
+    }
+}
+
 static void expect(const char *in, int base, const char *want,
                    const char *label)
 {
@@ -193,9 +210,12 @@ static void vectors(void)
     /* clusters never split: a combining mark rides its base through
      * every reversal; a mark after a removed control (BN) joins the
      * run on its own (W1 gives it the class in front) */
-    expect("a\xCC\xB1" "b", 0, "a\xCC\xB1" "b", "cluster stays whole");
-    expect("\xD7\x90\xCC\xB1\xD7\x91", 0,
-           "\xD7\x91\xD7\x90\xCC\xB1", "cluster reverses as one");
+    /* the display reorder (fdk_bidi_reorder) keeps marks on their
+     * bases (L3); the spec reorder (reorder_ex) leaves the pure L2
+     * order, which the conformance vectors count per code point */
+    expect_d("a\xCC\xB1" "b", 0, "a\xCC\xB1" "b", "cluster stays whole");
+    expect_d("\xD7\x90\xCC\xB1\xD7\x91", 0,
+             "\xD7\x91\xD7\x90\xCC\xB1", "cluster reverses as one");
 
     /* the argument checks: a bad base, a cap that cannot hold it */
     char out[512];
