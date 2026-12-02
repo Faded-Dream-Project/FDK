@@ -1355,6 +1355,11 @@ static void keyboard_key(void *data, struct wl_keyboard *proxy,
     ev.as.key.sym = FDK_KEY_NONE;
     ev.as.key.codepoint = 0;
     ev.as.key.down = (state == 1);
+    ev.as.key.mods =
+        (unsigned)((wl_kbd.depressed & (1 << 0) ? FDK_MOD_SHIFT : 0) |
+                   (wl_kbd.depressed & (1 << 2) ? FDK_MOD_CTRL : 0) |
+                   (wl_kbd.depressed & (1 << 1) ? FDK_MOD_ALT : 0) |
+                   (wl_kbd.depressed & (1 << 3) ? FDK_MOD_LOGO : 0));
 
     if (keysym) {
         ev.as.key.sym = keysym_to_fdk(keysym);
