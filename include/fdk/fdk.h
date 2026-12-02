@@ -743,6 +743,16 @@ void fdk_canvas_damage_rect(const fdk_canvas *cv, int index, int *x, int *y,
  * nothing had changed): a 1x1 change in a 1080p window reads 1. */
 unsigned long fdk_window_last_present_pixels(fdk_window *win);
 
+/* Phase 6, the OpenGL present path. fdk_set_gpu(1) before window
+ * creation asks every new window to present through GLX (X11) or EGL
+ * (Wayland): the canvas is uploaded (damage-aware) into a texture and
+ * composited by the GPU. Everything loads at runtime; when no usable
+ * context can be created the window silently keeps the CPU present
+ * path — fdk_gpu_active() reports what actually happened. The
+ * environment variable FDK_GPU=1 is the process-wide equivalent. */
+void fdk_set_gpu(int enable);
+bool fdk_gpu_active(const fdk_window *win);
+
 /*
  * Frame pacing. A Wayland compositor reports every frame it shows; while
  * one is still on its way (fdk_window_frame_pending()) a present() is

@@ -350,6 +350,30 @@ def suite_x11():
         if not check_pixels("x11 hello_window pixels", dump, checks):
             return False
 
+        # --- Phase 6: the same 14 points through the GL present path
+        gpu_hello = os.path.join(BUILD, "examples", "gpu_hello")
+        genv = dict(env, FDK_GPU="1")
+        dump = os.path.join(tmp, "gpu_hello.ppm")
+        gr = subprocess.run([gpu_hello, "--backend", "x11", "--frames",
+                             "5", "--dump", dump], env=genv,
+                            capture_output=True, text=True)
+        if not report("x11 gpu_hello: GLX present path active",
+                      gr.returncode == 0 and "gpu: active" in gr.stdout,
+                      gr.stdout + gr.stderr):
+            return False
+        if not check_pixels("x11 gpu_hello pixels (GL window)", dump,
+                            checks):
+            return False
+        gpu_anim = os.path.join(BUILD, "examples", "gpu_anim")
+        ar = subprocess.run([gpu_anim, "--backend", "x11", "--frames",
+                             "60"], env=genv, capture_output=True,
+                            text=True)
+        ok_anim = (ar.returncode == 0 and "gpu: active" in ar.stdout
+                   and "perf: anim frames=60" in ar.stdout)
+        if not report("x11 gpu_anim: 60 animated frames through GLX",
+                      ok_anim, ar.stdout + ar.stderr):
+            return False
+
         # --- draw_primitives
         dump = os.path.join(tmp, "primitives.ppm")
         rc = subprocess.run([prim, "--backend", "x11", "--frames", "3",
@@ -1714,6 +1738,14 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok = report("wayland conformance (mock compositor)", rc.returncode == 0,
                 rc.stdout + rc.stderr)
+    # Phase 6: with the GPU requested, EGL init fails against the mock
+    # compositor (no dmabuf, no real EGL display) and every window must
+    # silently fall back to the CPU path — all scenarios still pass
+    rc = subprocess.run([sys.executable, mock], env=dict(os.environ,
+                        FDK_GPU="1"), capture_output=True, text=True,
+                        timeout=120)
+    ok &= report("wayland GPU->CPU fallback (mock compositor, FDK_GPU=1)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     rc = subprocess.run([sys.executable, mock, "--scenario", "keys"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland keyboard conformance (keymap, shift/caps/level3)",

@@ -12,7 +12,7 @@ PREFIX   ?= /usr/local
 WARN     := -Wall -Wextra -Werror
 CSTD     := -std=c11
 OPT      ?= -O2
-CFLAGS   += $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -fPIC -Iinclude -D_GNU_SOURCE -MMD -MP
+CFLAGS   += $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -fPIC -Iinclude -Ivendor -D_GNU_SOURCE -MMD -MP
 
 BUILD    := build
 LIB_A    := $(BUILD)/libfdk.a

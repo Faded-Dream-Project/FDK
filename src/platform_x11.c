@@ -8,6 +8,7 @@
  * from XLookupString (Latin-1), keysyms are mapped to FDK symbols.
  */
 #include "fdk_internal.h"
+#include "gl_backend.h"
 #include "fdk/fdk_compose.h"
 #include "fdk/fdk_unicode.h"
 
@@ -283,7 +284,23 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
                        PointerMotionMask | PropertyChangeMask;
     attrs.bit_gravity = NorthWestGravity; /* keep top-left on resize */
 
-    if (vis_default) {
+    void *gl_state = NULL;
+    Visual *gl_vis = NULL;
+    int gl_depth = 0;
+    Colormap gl_cmap = 0;
+    bool gpu_win = fdk__gpu_requested() &&
+                   fdk_gl_choose_visual_x11(dpy, &gl_vis, &gl_depth,
+                                            &gl_cmap, &gl_state);
+    if (gpu_win) {
+        /* Phase 6: the window lives on the GL visual so the context is
+         * direct; the CPU path stays available as the fallback */
+        attrs.colormap = gl_cmap;
+        st->xid = XCreateWindow(dpy, root, 0, 0, (unsigned)win->canvas.w,
+                                (unsigned)win->canvas.h, 0, gl_depth,
+                                InputOutput, gl_vis,
+                                CWEventMask | CWBitGravity | CWColormap,
+                                &attrs);
+    } else if (vis_default) {
         st->xid = XCreateWindow(dpy, root, 0, 0, (unsigned)win->canvas.w,
                                 (unsigned)win->canvas.h, 0, CopyFromParent,
                                 InputOutput, CopyFromParent,
@@ -301,6 +318,8 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
         return -1;
     }
 
+    if (gpu_win)
+        fdk_gl_init_x11(win, dpy, st->xid, gl_state);
     st->gc = XCreateGC(dpy, st->xid, 0, NULL);
 
     /* the input context: rootless preedit — the composed text arrives
@@ -356,6 +375,8 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
 
 static void x11_window_destroy(fdk_window *win)
 {
+    if (win->gl_ctx)
+        fdk_gl_teardown(win);
     x11_window *st = win->backend;
     if (!st)
         return;
@@ -480,6 +501,10 @@ static void x11_present(fdk_window *win)
     x11_window *st = win->backend;
     if (!dpy || !st || !st->xid)
         return;
+    if (win->gl_ctx) {
+        fdk_gl_present(win, NULL, 0); /* stale texture: full upload */
+        return;
+    }
     if (ensure_image(win) != 0)
         return;
     if (st->convert)
@@ -500,6 +525,10 @@ static void x11_present_damage(fdk_window *win, const fdk_rect *rects,
     x11_window *st = win->backend;
     if (!dpy || !st || !st->xid || n <= 0)
         return;
+    if (win->gl_ctx) {
+        fdk_gl_present(win, rects, n); /* upload the damage only */
+        return;
+    }
     if (ensure_image(win) != 0)
         return;
     if (st->convert)

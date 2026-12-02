@@ -3,6 +3,7 @@
  * owns the platform half via fdk_backend (see fdk_internal.h).
  */
 #include "fdk_internal.h"
+#include "gl_backend.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,10 @@ static bool csd_from_desc(fdk_csd_mode mode)
     const char *e = getenv("FDK_CSD");
     return !(e && strcmp(e, "0") == 0);
 }
+
+static bool fdk__gpu_default_value; /* fdk_set_gpu / FDK_GPU */
+static bool fdk__gpu_env_checked;
+static bool fdk__gpu_env_override;
 
 fdk_window *fdk_window_create(const fdk_window_desc *desc)
 {
@@ -289,6 +294,30 @@ int fdk__render_threads(void)
     return g_render_threads;
 }
 
+void fdk_set_gpu(int enable)
+{
+    fdk__gpu_env_override = false;
+    fdk__gpu_default_value = enable != 0;
+}
+
+bool fdk_gpu_active(const fdk_window *win)
+{
+    return win ? win->gpu : false;
+}
+
+bool fdk__gpu_requested(void)
+{
+    if (!fdk__gpu_env_checked) {
+        fdk__gpu_env_checked = true;
+        const char *e = getenv("FDK_GPU");
+        if (e && *e && strcmp(e, "0") != 0) {
+            fdk__gpu_default_value = true;
+            fdk__gpu_env_override = true;
+        }
+    }
+    return fdk__gpu_default_value;
+}
+
 int fdk__window_resized(fdk_window *win, int new_w, int new_h)
 {
     if (!win || new_w < 1 || new_h < 1)
@@ -297,6 +326,8 @@ int fdk__window_resized(fdk_window *win, int new_w, int new_h)
         return 0;
     if (fdk__canvas_alloc(&win->canvas, new_w, new_h) != 0)
         return -1;
+    if (win->gl_ctx)
+        fdk_gl_resized(win); /* the texture follows the canvas */
     fdk_event ev = { .type = FDK_EVENT_WINDOW_RESIZE, .window = win };
     ev.as.resize.width = new_w;
     ev.as.resize.height = new_h;
