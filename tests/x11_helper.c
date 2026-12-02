@@ -7,6 +7,14 @@
  *     resize, then send WM_DELETE_WINDOW
  *   x11_helper --keys <window-title> <keysym-name>...
  *     send KeyPress+KeyRelease for each keysym (by name, XStringToKeysym)
+ *   x11_helper --geom <window-title>
+ *     print the window's root-relative geometry as "geom x y w h"
+ *   x11_helper --csd-click <window-title> <x> <y>
+ *     one press+release inside the client window at window coordinates
+ *     (drives the client-side decorations: title bar, buttons, edges)
+ *   x11_helper --csd-drag <window-title> <x0> <y0> <x1> <y1>
+ *     press at (x0,y0), one motion to (x1,y1), release — the CSD
+ *     interactive move/resize gesture
  *   x11_helper --resource "<resource line>" | "" [hold-seconds]
  *     set the root window's RESOURCE_MANAGER property (what xrdb does;
  *     an empty value removes it) — the platform's Xft.rgba hint — and
@@ -72,10 +80,19 @@ int main(int argc, char **argv)
         return 0;
     }
     bool keys_mode = argc > 1 && strcmp(argv[1], "--keys") == 0;
-    if (!keys_mode && argc != 4) {
-        fprintf(stderr, "usage: %s <title> <new-width> <new-height>\n"
-                        "       %s --keys <title> <keysym>...\n",
-                argv[0], argv[0]);
+    bool geom_mode = argc == 3 && strcmp(argv[1], "--geom") == 0;
+    bool click_mode = argc == 5 && strcmp(argv[1], "--csd-click") == 0;
+    bool dclick_mode = argc == 5 && strcmp(argv[1], "--csd-dclick") == 0;
+    bool drag_mode = argc == 7 && strcmp(argv[1], "--csd-drag") == 0;
+    if (!keys_mode && !geom_mode && !click_mode && !dclick_mode &&
+        !drag_mode && argc != 4) {
+        fprintf(stderr,
+                "usage: %s <title> <new-width> <new-height>\n"
+                "       %s --keys <title> <keysym>...\n"
+                "       %s --geom <title>\n"
+                "       %s --csd-click <title> <x> <y>\n"
+                "       %s --csd-drag <title> <x0> <y0> <x1> <y1>\n",
+                argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     if (keys_mode && argc < 4) {
@@ -87,9 +104,16 @@ int main(int argc, char **argv)
         fprintf(stderr, "x11_helper: cannot open display\n");
         return 1;
     }
-    const char *title = argv[1];
-    int nw = atoi(argv[2]);
-    int nh = atoi(argv[3]);
+    /* the classic mode is "<title> <new-width> <new-height>" (the title
+     * first); every --flag mode takes the title as argv[2] */
+    bool classic = argc == 4 && !keys_mode && !geom_mode && !click_mode &&
+                   !dclick_mode && !drag_mode;
+    const char *title = classic ? argv[1] : argv[2];
+    int nw = 0, nh = 0;
+    if (classic) {
+        nw = atoi(argv[2]);
+        nh = atoi(argv[3]);
+    }
 
     Window win = None;
     for (int tries = 0; tries < 50 && win == None; tries++) {
@@ -101,10 +125,151 @@ int main(int argc, char **argv)
         }
     }
     if (win == None) {
-        fprintf(stderr, "x11_helper: window \"%s\" not found\n",
-                keys_mode ? argv[2] : title);
+        fprintf(stderr, "x11_helper: window \"%s\" not found\n", title);
         XCloseDisplay(dpy);
         return 1;
+    }
+
+    if (geom_mode) {
+        XWindowAttributes a;
+        int rx, ry;
+        Window child;
+        XGetWindowAttributes(dpy, win, &a);
+        XTranslateCoordinates(dpy, win, DefaultRootWindow(dpy), 0, 0, &rx,
+                              &ry, &child);
+        printf("geom %d %d %d %d\n", rx, ry, a.width, a.height);
+        XCloseDisplay(dpy);
+        return 0;
+    }
+    if (click_mode || dclick_mode) {
+        /* one press+release inside the client window (--csd-click x y)
+         * or two in quick succession (--csd-dclick x y: the CSD title
+         * bar's maximize toggle). x/y are window coordinates. */
+        int x = atoi(argv[3]), y = atoi(argv[4]);
+        int rx, ry;
+        Window child;
+        XTranslateCoordinates(dpy, win, DefaultRootWindow(dpy), x, y, &rx,
+                              &ry, &child);
+        XEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.xbutton.window = win;
+        ev.xbutton.root = DefaultRootWindow(dpy);
+        ev.xbutton.time = CurrentTime;
+        ev.xbutton.x = x;
+        ev.xbutton.y = y;
+        ev.xbutton.x_root = rx;
+        ev.xbutton.y_root = ry;
+        ev.xbutton.button = Button1;
+        ev.xbutton.same_screen = True;
+        int pairs = dclick_mode ? 2 : 1;
+        for (int i = 0; i < pairs; i++) {
+            ev.xbutton.type = ButtonPress;
+            ev.xbutton.state = 0;
+            XSendEvent(dpy, win, False, ButtonPressMask, &ev);
+            XFlush(dpy);
+            usleep(120 * 1000);
+            ev.xbutton.type = ButtonRelease;
+            ev.xbutton.state = Button1Mask;
+            XSendEvent(dpy, win, False, ButtonReleaseMask, &ev);
+            XFlush(dpy);
+            usleep(120 * 1000);
+        }
+        XCloseDisplay(dpy);
+        return 0;
+    }
+    if (drag_mode) {
+            int x0 = atoi(argv[3]), y0 = atoi(argv[4]);
+            int x1 = atoi(argv[5]), y1 = atoi(argv[6]);
+            int rx, ry;
+            Window child;
+            /* the gesture's root geometry is captured once, before the
+             * press: every root coordinate below is the fixed origin
+             * plus the window-relative point. Recomputing from the
+             * window mid-gesture would double-count the pixels the
+             * client moved it already (the client's drag math works in
+             * root-space displacement). */
+            int ox, oy;
+            XTranslateCoordinates(dpy, win, DefaultRootWindow(dpy), 0, 0,
+                                  &ox, &oy, &child);
+            /* warp the real pointer to the press point first: the
+             * client's drag path reads the pointer position itself, so
+             * the synthetic events must agree with it */
+            XWarpPointer(dpy, None, DefaultRootWindow(dpy), 0, 0, 0, 0,
+                         ox + x0, oy + y0);
+            XSync(dpy, False);
+            usleep(120 * 1000);
+            rx = ox + x0;
+            ry = oy + y0;
+            XEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.xbutton.type = ButtonPress;
+            ev.xbutton.window = win;
+            ev.xbutton.root = DefaultRootWindow(dpy);
+            ev.xbutton.time = CurrentTime;
+            ev.xbutton.x = x0;
+            ev.xbutton.y = y0;
+            ev.xbutton.x_root = rx;
+            ev.xbutton.y_root = ry;
+            ev.xbutton.button = Button1;
+            ev.xbutton.same_screen = True;
+            XSendEvent(dpy, win, False, ButtonPressMask, &ev);
+            XFlush(dpy);
+            usleep(200 * 1000);
+            /* an intermediate motion (the first motion past the
+             * threshold only starts the drag), then the end point */
+            XWarpPointer(dpy, None, DefaultRootWindow(dpy), 0, 0, 0, 0,
+                         ox + (x0 + x1) / 2, oy + (y0 + y1) / 2);
+            XSync(dpy, False);
+            usleep(150 * 1000);
+            memset(&ev, 0, sizeof(ev));
+            ev.xmotion.type = MotionNotify;
+            ev.xmotion.window = win;
+            ev.xmotion.root = DefaultRootWindow(dpy);
+            ev.xmotion.time = CurrentTime;
+            ev.xmotion.x = (x0 + x1) / 2;
+            ev.xmotion.y = (y0 + y1) / 2;
+            ev.xmotion.x_root = ox + (x0 + x1) / 2;
+            ev.xmotion.y_root = oy + (y0 + y1) / 2;
+            ev.xmotion.state = Button1Mask;
+            ev.xmotion.same_screen = True;
+            XSendEvent(dpy, win, False, PointerMotionMask, &ev);
+            XFlush(dpy);
+            usleep(150 * 1000);
+            XWarpPointer(dpy, None, DefaultRootWindow(dpy), 0, 0, 0, 0,
+                         ox + x1, oy + y1);
+            XSync(dpy, False);
+            usleep(150 * 1000);
+            memset(&ev, 0, sizeof(ev));
+            ev.xmotion.type = MotionNotify;
+            ev.xmotion.window = win;
+            ev.xmotion.root = DefaultRootWindow(dpy);
+            ev.xmotion.time = CurrentTime;
+            ev.xmotion.x = x1;
+            ev.xmotion.y = y1;
+            ev.xmotion.x_root = ox + x1;
+            ev.xmotion.y_root = oy + y1;
+            ev.xmotion.state = Button1Mask;
+            ev.xmotion.same_screen = True;
+            XSendEvent(dpy, win, False, PointerMotionMask, &ev);
+            XFlush(dpy);
+            usleep(250 * 1000);
+            memset(&ev, 0, sizeof(ev));
+            ev.xbutton.type = ButtonRelease;
+            ev.xbutton.window = win;
+            ev.xbutton.root = DefaultRootWindow(dpy);
+            ev.xbutton.time = CurrentTime;
+            ev.xbutton.x = x1;
+            ev.xbutton.y = y1;
+            ev.xbutton.x_root = ox + x1;
+            ev.xbutton.y_root = oy + y1;
+            ev.xbutton.button = Button1;
+            ev.xbutton.state = Button1Mask;
+            ev.xbutton.same_screen = True;
+            XSendEvent(dpy, win, False, ButtonReleaseMask, &ev);
+            XFlush(dpy);
+            usleep(200 * 1000);
+            XCloseDisplay(dpy);
+            return 0;
     }
 
     if (argc > 2 && strcmp(argv[1], "--keys") == 0) {
