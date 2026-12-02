@@ -3,18 +3,43 @@
  *   otherwise — type a dead key (e.g. dead_acute) then 'e' for é
  * - Wayland: zwp_text_input_v3 — preedit renders at the caret,
  *   commits insert their text
- * prints every edit and IME event (preedit/commit) for the tests. */
+ * prints every edit and IME event (preedit/commit) for the tests, and
+ * keeps the same history in an on-screen log so the layers are visible
+ * while typing. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include "fdk/fdk.h"
 
+static fdk_widget *g_log;
+static int g_log_n;
+
+static void log_line(const char *kind, const char *text)
+{
+    printf("%s: %s\n", kind, text);
+    fflush(stdout);
+    if (!g_log)
+        return;
+    char row[300];
+    snprintf(row, sizeof row, "%d  %s  %s", ++g_log_n, kind, text);
+    char *old = NULL;
+    (void)old;
+    /* the text view holds the history: newest at the bottom */
+    static char hist[4096];
+    size_t len = strlen(hist);
+    if (len + strlen(row) + 2 >= sizeof hist) {
+        hist[0] = '\0';
+        len = 0;
+    }
+    snprintf(hist + len, sizeof hist - len, "%s\n", row);
+    fdk_widget_set_text(g_log, hist);
+}
+
 static void on_edit(fdk_widget *w, void *user)
 {
     (void)user;
-    printf("edit: %s\n", fdk_widget_text(w));
-    fflush(stdout);
+    log_line("edit", fdk_widget_text(w));
 }
 
 int main(int argc, char **argv)
@@ -33,8 +58,8 @@ int main(int argc, char **argv)
         return 1;
     }
     fdk_window_desc desc = {
-        .width = 360,
-        .height = 140,
+        .width = 380,
+        .height = 260,
         .title = "FDK ime test",
         .app_id = "fdk.ime_test",
         .resizable = true,
@@ -45,10 +70,13 @@ int main(int argc, char **argv)
         return 1;
     }
     fdk_widget *root = fdk_widget_create(win);
+    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_START, 8, 6);
     fdk_widget *entry = fdk_widget_add(root, FDK_W_ENTRY);
     fdk_widget_set_text(entry, "");
     fdk_widget_handlers h = { .on_edit = on_edit };
     fdk_widget_set_handlers(entry, &h, NULL);
+    g_log = fdk_widget_add(root, FDK_W_TEXTVIEW);
+    fdk_widget_set_text(g_log, "type - dead keys / IME preedit show here");
 
     printf("harfbuzz: %d\n", fdk_harfbuzz_available() ? 1 : 0);
     fflush(stdout);
@@ -64,12 +92,11 @@ int main(int argc, char **argv)
         if (!fdk_wait_event(&ev, frames > 0 ? 16 : -1))
             continue;
         fdk_widget_dispatch(win, &ev);
-        if (ev.type == FDK_EVENT_IME) {
-            printf("%s: %s\n",
-                   ev.as.ime.kind == FDK_IME_COMMIT ? "commit" : "preedit",
-                   ev.as.ime.utf8);
-            fflush(stdout);
-        } else if (ev.type == FDK_EVENT_KEY && ev.as.key.down) {
+        if (ev.type == FDK_EVENT_IME)
+            log_line(ev.as.ime.kind == FDK_IME_COMMIT ? "commit"
+                                                      : "preedit",
+                     ev.as.ime.utf8);
+        else if (ev.type == FDK_EVENT_KEY && ev.as.key.down) {
             if (ev.as.key.sym == FDK_KEY_ESCAPE)
                 break;
         }

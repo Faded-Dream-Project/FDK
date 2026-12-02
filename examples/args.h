@@ -13,6 +13,8 @@
  *   --rgba rgb|bgr|none     text antialiasing for an LCD panel of that
  *                           sub-pixel order, or grayscale (default: what
  *                           the platform reports, else grayscale)
+ *   --csd 0|1               FDK's own title bar off/on (default: FDK_CSD,
+ *                           on unless it is "0")
  */
 #ifndef FDK_EXAMPLE_ARGS_H
 #define FDK_EXAMPLE_ARGS_H
@@ -31,6 +33,7 @@ typedef struct {
     bool wait_close;
     const char *font;  /* font path or NULL (system default) */
     int font_size;     /* px per em */
+    int csd;           /* -1 = follow FDK_CSD, 0 = off, 1 = on */
 } fdk_example_args;
 
 static void fdk_example_usage(const char *prog)
@@ -38,7 +41,7 @@ static void fdk_example_usage(const char *prog)
     fprintf(stderr,
             "usage: %s [--backend x11|wayland] [--frames N] [--dump FILE.ppm] "
             "[--wait-close] [--font FILE.ttf] [--size N] "
-            "[--rgba rgb|bgr|none]\n",
+            "[--rgba rgb|bgr|none] [--csd 0|1]\n",
             prog);
 }
 
@@ -50,6 +53,7 @@ static bool fdk_example_parse(fdk_example_args *a, int argc, char **argv)
     a->wait_close = false;
     a->font = NULL;
     a->font_size = 0; /* 0 = not given: the example picks its default */
+    a->csd = -1;      /* follow FDK_CSD */
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -85,12 +89,24 @@ static bool fdk_example_parse(fdk_example_args *a, int argc, char **argv)
             fdk_text_set_subpixel((fdk_subpixel)m);
         } else if (strcmp(argv[i], "--wait-close") == 0) {
             a->wait_close = true;
+        } else if (strcmp(argv[i], "--csd") == 0 && i + 1 < argc) {
+            a->csd = strcmp(argv[++i], "0") == 0 ? 0 : 1;
         } else {
             fdk_example_usage(argv[0]);
             return false;
         }
     }
     return true;
+}
+
+/* the desc.csd value for the parsed flags */
+static inline fdk_csd_mode fdk_example_csd(const fdk_example_args *a)
+{
+    if (a->csd == 1)
+        return FDK_CSD_ON;
+    if (a->csd == 0)
+        return FDK_CSD_OFF;
+    return FDK_CSD_DEFAULT;
 }
 
 #endif /* FDK_EXAMPLE_ARGS_H */
