@@ -59,6 +59,8 @@ int fdk__canvas_alloc(fdk_canvas *cv, int w, int h)
     cv->clip_y = 0;
     cv->clip_w = w;
     cv->clip_h = h;
+    cv->dmg_all = true; /* a fresh or resized buffer: everything goes */
+    cv->dmg_n = 0;
     return 0;
 }
 
@@ -152,6 +154,8 @@ void fdk__canvas_draw_glyph(fdk_canvas *cv, int gx, int gy, const uint8_t *a8,
                            : fdk__blend_pixel(*d, FDK_RGBA(r, g, b, a2));
         }
     }
+    fdk__canvas_damage(cv, (int)x0, (int)y0, (int)(x1 - x0),
+                       (int)(y1 - y0));
 }
 
 /* source-over with a coverage of its own per channel. Over an opaque
@@ -221,6 +225,8 @@ void fdk__canvas_draw_glyph_lcd(fdk_canvas *cv, int gx, int gy,
                 *d = blend_lcd(*d, r, g, b, ar, ag, ab);
         }
     }
+    fdk__canvas_damage(cv, (int)x0, (int)y0, (int)(x1 - x0),
+                       (int)(y1 - y0));
 }
 
 static inline void plot(fdk_canvas *cv, int x, int y, fdk_color c)
@@ -234,6 +240,136 @@ static inline void plot(fdk_canvas *cv, int x, int y, fdk_color c)
         (c >> 24) == 255 ? c : fdk__blend_pixel(cv->pixels[(size_t)y * row + (size_t)x], c);
 }
 
+/* -------------------------------------------------------------- damage --- */
+
+/* Mark a rectangle damaged (clipped to the canvas; w or h <= 0 marks
+ * everything). Overlapping rectangles merge; the list caps at 64 and
+ * then collapses into its bounding box (the common worst case — text
+ * glyph boxes — merges heavily anyway). */
+void fdk__canvas_damage(fdk_canvas *cv, int x, int y, int w, int h)
+{
+    if (!cv)
+        return;
+    if (w <= 0 || h <= 0 || cv->dmg_all) {
+        cv->dmg_all = true;
+        cv->dmg_n = 0;
+        return;
+    }
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > cv->w ? cv->w : x + w;
+    int y1 = y + h > cv->h ? cv->h : y + h;
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    if (x0 <= 0 && y0 <= 0 && x1 >= cv->w && y1 >= cv->h) {
+        cv->dmg_all = true;
+        cv->dmg_n = 0;
+        return;
+    }
+
+    /* merge into any rectangle that OVERLAPS this one (strict: the CSD
+     * border ring is four touching-but-not-overlapping strips — merging
+     * by adjacency would collapse their union's bounding box into the
+     * whole canvas every frame) */
+    bool merged = true;
+    while (merged) {
+        merged = false;
+        for (int i = 0; i < cv->dmg_n; i++) {
+            fdk_rect *r = &cv->dmg[i];
+            if (x0 < r->x + r->w && r->x < x1 &&
+                y0 < r->y + r->h && r->y < y1) {
+                int nx0 = r->x < x0 ? r->x : x0;
+                int ny0 = r->y < y0 ? r->y : y0;
+                int nx1 = r->x + r->w > x1 ? r->x + r->w : x1;
+                int ny1 = r->y + r->h > y1 ? r->y + r->h : y1;
+                x0 = nx0;
+                y0 = ny0;
+                x1 = nx1;
+                y1 = ny1;
+                /* remove i and re-scan (the grown rect may hit more) */
+                cv->dmg[i] = cv->dmg[--cv->dmg_n];
+                merged = true;
+                break;
+            }
+        }
+    }
+    if (cv->dmg_n >= (int)(sizeof(cv->dmg) / sizeof(cv->dmg[0]))) {
+        /* the cap: everything collapses into one bounding box */
+        int bx0 = x0, by0 = y0, bx1 = x1, by1 = y1;
+        for (int i = 0; i < cv->dmg_n; i++) {
+            fdk_rect *r = &cv->dmg[i];
+            if (r->x < bx0)
+                bx0 = r->x;
+            if (r->y < by0)
+                by0 = r->y;
+            if (r->x + r->w > bx1)
+                bx1 = r->x + r->w;
+            if (r->y + r->h > by1)
+                by1 = r->y + r->h;
+        }
+        cv->dmg[0] = (fdk_rect){ bx0, by0, bx1 - bx0, by1 - by0 };
+        cv->dmg_n = 1;
+        return;
+    }
+    cv->dmg[cv->dmg_n++] = (fdk_rect){ x0, y0, x1 - x0, y1 - y0 };
+}
+
+int fdk__canvas_take_damage(fdk_canvas *cv, fdk_rect *out, int cap)
+{
+    if (!cv)
+        return 0;
+    int n;
+    if (cv->dmg_all) {
+        if (cap > 0)
+            out[0] = (fdk_rect){ 0, 0, cv->w, cv->h };
+        n = cap > 0 ? 1 : 0;
+    } else {
+        n = cv->dmg_n < cap ? cv->dmg_n : cap;
+        for (int i = 0; i < n; i++)
+            out[i] = cv->dmg[i];
+    }
+    cv->dmg_n = 0;
+    cv->dmg_all = false;
+    return n;
+}
+
+void fdk_canvas_invalidate(fdk_canvas *cv, int x, int y, int w, int h)
+{
+    fdk__canvas_damage(cv, x, y, w, h);
+}
+
+int fdk_canvas_damage_count(const fdk_canvas *cv)
+{
+    if (!cv)
+        return 0;
+    return cv->dmg_all ? 1 : cv->dmg_n;
+}
+
+void fdk_canvas_damage_rect(const fdk_canvas *cv, int index, int *x, int *y,
+                            int *w, int *h)
+{
+    if (!cv || index < 0 || index >= (cv->dmg_all ? 1 : cv->dmg_n)) {
+        if (x)
+            *x = 0;
+        if (y)
+            *y = 0;
+        if (w)
+            *w = 0;
+        if (h)
+            *h = 0;
+        return;
+    }
+    fdk_rect r = cv->dmg_all ? (fdk_rect){ 0, 0, cv->w, cv->h }
+                             : cv->dmg[index];
+    if (x)
+        *x = r.x;
+    if (y)
+        *y = r.y;
+    if (w)
+        *w = r.w;
+    if (h)
+        *h = r.h;
+}
+
 /* -------------------------------------------------------------- primitives */
 
 void fdk_canvas_clear(fdk_canvas *cv, fdk_color color)
@@ -242,12 +378,13 @@ void fdk_canvas_clear(fdk_canvas *cv, fdk_color color)
         return;
     size_t n = cv->stride / 4 * (size_t)cv->h;
     if (fdk_color_a(color) == 255) {
-        for (size_t i = 0; i < n; i++)
-            cv->pixels[i] = color;
+        fdk__fill_span(cv->pixels, color, (int)n);
     } else {
         for (size_t i = 0; i < n; i++)
             cv->pixels[i] = fdk__blend_pixel(cv->pixels[i], color);
     }
+    cv->dmg_all = true;
+    cv->dmg_n = 0;
 }
 
 void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
@@ -271,13 +408,13 @@ void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
         fdk_color *line = cv->pixels + (size_t)yy * row + (size_t)x0;
         size_t n = (size_t)(x1 - x0);
         if (opaque) {
-            while (n--)
-                *line++ = color;
+            fdk__fill_span(line, color, (int)n);
         } else {
             for (size_t i = 0; i < n; i++)
                 line[i] = fdk__blend_pixel(line[i], color);
         }
     }
+    fdk__canvas_damage(cv, x0, y0, x1 - x0, y1 - y0);
 }
 
 void fdk_canvas_draw_rect(fdk_canvas *cv, int x, int y, int w, int h,
@@ -296,7 +433,8 @@ void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
 {
     if (!cv)
         return;
-    /* Bresenham, all octants */
+    /* Bresenham, all octants (the endpoints are the box to damage) */
+    int ox0 = x0, oy0 = y0, ox1 = x1, oy1 = y1;
     int dx = x1 > x0 ? x1 - x0 : x0 - x1;
     int dy = y1 > y0 ? y1 - y0 : y0 - y1;
     int sx = x0 < x1 ? 1 : -1;
@@ -310,6 +448,9 @@ void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
         if (e2 > -dy) { err -= dy; x0 += sx; }
         if (e2 < dx)  { err += dx; y0 += sy; }
     }
+    int bx0 = ox0 < ox1 ? ox0 : ox1, bx1 = ox0 < ox1 ? ox1 : ox0;
+    int by0 = oy0 < oy1 ? oy0 : oy1, by1 = oy0 < oy1 ? oy1 : oy0;
+    fdk__canvas_damage(cv, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
 }
 
 /* ---------------------------------------------------------- vector shapes */

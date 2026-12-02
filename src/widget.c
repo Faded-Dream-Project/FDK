@@ -1032,6 +1032,8 @@ void fdk_widget_set_text(fdk_widget *w, const char *utf8)
 {
     if (!w || !utf8)
         return;
+    if (strcmp(w->text, utf8) == 0)
+        return; /* unchanged: no relayout, no damage */
     snprintf(w->text, sizeof(w->text), "%s", utf8);
     w->caret = (int)strlen(utf8); /* caret trails the new text */
     mark_dirty(w);
@@ -1727,16 +1729,18 @@ static void repaint_dirty(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
 {
     if (!w->visible)
         return;
-    if (!w->dirty)
-        /* a dirty child hides under clean parents: descend anyway
-         * (mark_dirty stops at the first covering ancestor, so a
-         * button inside a clean row once never repainted — hover and
-         * press states silently never rendered) */
-        for (int i = 0; i < w->n_children; i++)
-            repaint_dirty(cv, w->children[i], t, font);
-    fdk_canvas_set_clip(cv, w->x, w->y, w->w, w->h);
-    paint_widget(cv, w, t, font);
-    fdk_canvas_set_clip(cv, 0, 0, 0, 0); /* clip-in-all */
+    /* paint only what is dirty (damage-driven frames: a clean widget
+     * costs nothing); the descend never stops — a dirty child hides
+     * under clean parents (mark_dirty stops at the first covering
+     * ancestor, so the hover of a button inside a clean row still
+     * reaches the button) */
+    if (w->dirty) {
+        fdk_canvas_set_clip(cv, w->x, w->y, w->w, w->h);
+        paint_widget(cv, w, t, font);
+        fdk_canvas_set_clip(cv, 0, 0, 0, 0); /* clip-in-all */
+    }
+    for (int i = 0; i < w->n_children; i++)
+        repaint_dirty(cv, w->children[i], t, font);
     clear_subtree(w);
 }
 

@@ -674,6 +674,12 @@ typedef struct wl_window {
     struct zxdg_toplevel_decoration_v1 *decoration; /* CSD mode request */
     bool deco_forced_server; /* the compositor ignored CLIENT mode */
     struct wl_callback *frame_cb; /* pending frame callback or NULL */
+    bool frame_queued;   /* a present waiting for the pending frame */
+    fdk_rect queued_rects[64]; /* the queued present's damage */
+    int queued_n;
+    unsigned frames_committed; /* 0 until the first attach: the surface
+                             * content is undefined then, so the first
+                             * commit damages the whole canvas */
     fdk_wl_pool *pool;
     fdk_wl_buffer *bufs[2];
     bool configured;
@@ -1027,6 +1033,16 @@ static const struct xdg_wm_base_listener {
 
 static void frame_done(void *data, struct wl_callback *proxy, uint32_t time);
 
+static void wl_present(fdk_window *win); /* forward: frame_done defers to it */
+static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
+                              int n);
+static void copy_retire(void);
+static bool copy_enqueue(fdk_window *win, const fdk_rect *rects, int n,
+                         int buf_idx);
+static void copy_retire_if_done(void);
+static void commit_staged(fdk_window *win, int idx, const fdk_rect *rects,
+                          int n);
+
 static const struct wl_callback_listener {
     void (*done)(void *data, struct wl_callback *proxy, uint32_t time);
 } callback_listener_impl = { frame_done };
@@ -1039,6 +1055,16 @@ static void frame_done(void *data, struct wl_callback *proxy, uint32_t time)
     if (st->frame_cb == proxy) {
         st->frame_cb = NULL;
         wl_proxy_destroy((struct wl_proxy *)proxy);
+    }
+    /* a present made while this frame was still on its way runs now:
+     * the queued frame goes out once (presents in between collapsed) */
+    if (st->frame_queued && !st->frame_cb && !wl.fatal) {
+        st->frame_queued = false;
+        int qn = st->queued_n;
+        fdk_rect qr[64];
+        for (int i = 0; i < qn; i++)
+            qr[i] = st->queued_rects[i];
+        wl_present_damage(win, qr, qn);
     }
 }
 
@@ -2205,8 +2231,10 @@ static void wl_window_destroy(fdk_window *win)
     if (wl.kbd_focus == win)
         wl.kbd_focus = NULL;
     if (wl.display) {
-        /* reap releases quickly so retirement can complete */
+        /* reap releases quickly so retirement can complete; a staged
+         * copy for this window commits before its pool goes away */
         wl_display_dispatch_pending(wl.display);
+        copy_retire();
         retire_buffers(st);
         if (st->decoration) {
             wl_proxy_marshal((struct wl_proxy *)st->decoration,
@@ -2311,11 +2339,112 @@ static void wl_maximize(fdk_window *win, bool maximize)
     wl_display_flush(wl.display);
 }
 
-static void wl_present(fdk_window *win)
+/* copy the damaged rectangles of the canvas into the pool buffer
+ * `idx` (the rows of each rect; the rest of the buffer keeps the frame
+ * it already holds) */
+static void copy_damage(wl_window *st, fdk_canvas *cv, int idx,
+                        const fdk_rect *rects, int n)
+{
+    size_t bufbytes = cv->stride * (size_t)cv->h;
+    uint8_t *dst = (uint8_t *)st->pool->mem + (size_t)idx * bufbytes;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    for (int i = 0; i < n; i++) {
+        const uint8_t *src =
+            (const uint8_t *)cv->pixels + (size_t)rects[i].y * cv->stride +
+            (size_t)rects[i].x * 4;
+        uint8_t *d = dst + (size_t)rects[i].y * cv->stride +
+                     (size_t)rects[i].x * 4;
+        size_t w4 = (size_t)rects[i].w * 4;
+        for (int y = 0; y < rects[i].h; y++, src += cv->stride, d += cv->stride)
+            memcpy(d, src, w4);
+    }
+#else
+    (void)rects;
+    (void)n;
+    for (size_t i = 0; i < bufbytes / 4; i++)
+        ((uint32_t *)dst)[i] = __builtin_bswap32(cv->pixels[i]);
+#endif
+}
+
+/* the damage-driven present. Frame pacing: while the compositor still
+ * owes a frame this present is only remembered and runs when that
+ * frame is shown — a loop that draws every iteration never renders
+ * ahead of the display. Worker pipeline (fdk_set_render_threads > 0):
+ * the canvas copy runs on the worker; the commit lands when the copy
+ * retires (the next present or the next pump), one frame deep. */
+static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
+                              int n)
 {
     wl_window *st = wl_state(win);
-    if (!st->configured || !st->pool || wl.fatal)
+    if (!st->configured || !st->pool || wl.fatal || n <= 0)
         return;
+    bool pipelined = fdk__render_threads() > 0;
+    if (pipelined)
+        copy_retire(); /* the previous frame's copy: commit it now */
+    if (st->frame_cb) {
+        /* sent when the frame is shown: keep the queued damage and add
+         * the new rectangles to it (presents in between collapse, but
+         * every changed area still goes out) */
+        for (int i = 0; i < n; i++) {
+            fdk_rect r = rects[i];
+            /* merge into every overlapping queued rect: each one is
+             * removed before the re-scan so a rect never unions with
+             * itself (that would spin forever) */
+            bool merged = true;
+            while (merged) {
+                merged = false;
+                for (int k = 0; k < st->queued_n; k++) {
+                    fdk_rect *q = &st->queued_rects[k];
+                    if (r.x < q->x + q->w && q->x < r.x + r.w &&
+                        r.y < q->y + q->h && q->y < r.y + r.h) {
+                        int x0 = q->x < r.x ? q->x : r.x;
+                        int y0 = q->y < r.y ? q->y : r.y;
+                        int x1 = q->x + q->w > r.x + r.w ? q->x + q->w
+                                                         : r.x + r.w;
+                        int y1 = q->y + q->h > r.y + r.h ? q->y + q->h
+                                                         : r.y + r.h;
+                        r.x = x0;
+                        r.y = y0;
+                        r.w = x1 - x0;
+                        r.h = y1 - y0;
+                        st->queued_rects[k] = st->queued_rects[--st->queued_n];
+                        merged = true;
+                        break;
+                    }
+                }
+            }
+            if (st->queued_n < 64) {
+                st->queued_rects[st->queued_n++] = r;
+            } else {
+                /* the cap: everything collapses into one bounding box */
+                int bx0 = r.x, by0 = r.y, bx1 = r.x + r.w, by1 = r.y + r.h;
+                for (int k = 0; k < st->queued_n; k++) {
+                    fdk_rect *q = &st->queued_rects[k];
+                    if (q->x < bx0)
+                        bx0 = q->x;
+                    if (q->y < by0)
+                        by0 = q->y;
+                    if (q->x + q->w > bx1)
+                        bx1 = q->x + q->w;
+                    if (q->y + q->h > by1)
+                        by1 = q->y + q->h;
+                }
+                st->queued_rects[0] =
+                    (fdk_rect){ bx0, by0, bx1 - bx0, by1 - by0 };
+                st->queued_n = 1;
+            }
+        }
+        st->frame_queued = true;
+        return;
+    }
+
+    /* the surface's content is undefined until the first attach: the
+     * first commit carries the whole canvas */
+    fdk_rect all = { 0, 0, win->canvas.w, win->canvas.h };
+    if (st->frames_committed == 0) {
+        rects = &all;
+        n = 1;
+    }
 
     int idx = st->bufs[0]->busy ? 1 : 0;
     if (st->bufs[idx]->busy) {
@@ -2324,21 +2453,168 @@ static void wl_present(fdk_window *win)
         idx = !st->bufs[0]->busy ? 0 : (!st->bufs[1]->busy ? 1 : 0);
     }
 
-    fdk_canvas *cv = &win->canvas;
-    size_t bufbytes = cv->stride * (size_t)cv->h;
-    uint8_t *dst = (uint8_t *)st->pool->mem + (size_t)idx * bufbytes;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    memcpy(dst, cv->pixels, bufbytes);
-#else
-    for (size_t i = 0; i < bufbytes / 4; i++)
-        ((uint32_t *)dst)[i] = __builtin_bswap32(cv->pixels[i]);
+    if (pipelined && copy_enqueue(win, rects, n, idx)) {
+        st->bufs[idx]->busy = true; /* the worker fills it */
+        return;                     /* commit lands on retire */
+    }
+
+    copy_damage(st, &win->canvas, idx, rects, n);
+    commit_staged(win, idx, rects, n);
+}
+
+static void wl_present(fdk_window *win)
+{
+    fdk_rect full = { 0, 0, win->canvas.w, win->canvas.h };
+    wl_present_damage(win, &full, 1);
+}
+
+static bool wl_frame_pending(fdk_window *win)
+{
+    wl_window *st = wl_state(win);
+    return st->frame_cb != NULL || st->frame_queued;
+}
+
+/* ------------------------------------------------- worker copy pipeline ---
+ * fdk_set_render_threads(>0): the canvas→upload-buffer copy of one
+ * present runs on a worker while the application draws the next frame;
+ * the next present (or the next idle pump) waits for that copy at most
+ * once and commits the finished buffer. One job slot: the pipeline is
+ * exactly one frame deep. The canvas is only read by the worker. */
+
+#if FDK_HAVE_THREADS
+#include <threads.h>
+
+struct copy_job {
+    fdk_window *win;
+    fdk_rect rects[64];
+    int n;
+    int buf_idx;
+    bool active;
+    bool done;
+};
+
+static mtx_t job_mtx;
+static cnd_t job_cv;   /* the worker: a job arrived */
+static cnd_t done_cv;  /* the main thread: the job finished */
+static struct copy_job g_job;
+static bool job_sync_ready; /* mutexes + worker up */
+static thrd_t copy_thread;
+static bool copy_thread_up;
+
+static int copy_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        mtx_lock(&job_mtx);
+        while (!g_job.active)
+            cnd_wait(&job_cv, &job_mtx);
+        wl_window *st = wl_state(g_job.win);
+        if (st && st->pool) {
+            copy_damage(st, &g_job.win->canvas, g_job.buf_idx, g_job.rects,
+                        g_job.n);
+        }
+        g_job.done = true;
+        cnd_signal(&done_cv);
+        mtx_unlock(&job_mtx);
+        /* g_job.active stays set until the main thread retires it */
+    }
+    return 0;
+}
+
+static void copy_sync_init(void)
+{
+    if (job_sync_ready)
+        return;
+    mtx_init(&job_mtx, mtx_plain);
+    cnd_init(&job_cv);
+    cnd_init(&done_cv);
+    if (thrd_create(&copy_thread, copy_worker, NULL) == thrd_success)
+        copy_thread_up = true;
+    job_sync_ready = true;
+}
+
+/* retire a finished job: the buffer it filled is committed now */
+static void copy_retire(void)
+{
+    if (!job_sync_ready)
+        return;
+    mtx_lock(&job_mtx);
+    while (g_job.active && !g_job.done)
+        cnd_wait(&done_cv, &job_mtx);
+    bool had = g_job.active && g_job.done;
+    fdk_window *win = g_job.win;
+    int idx = g_job.buf_idx;
+    fdk_rect rects[64];
+    int n = 0;
+    if (had) {
+        n = g_job.n;
+        for (int i = 0; i < n; i++)
+            rects[i] = g_job.rects[i];
+        g_job.active = false;
+        g_job.done = false;
+    }
+    mtx_unlock(&job_mtx);
+    if (had)
+        commit_staged(win, idx, rects, n);
+}
+
+/* enqueue the damaged rects of this present: the worker copies them
+ * into buf idx while the application draws on; the commit happens when
+ * the copy retires */
+static bool copy_enqueue(fdk_window *win, const fdk_rect *rects, int n,
+                         int buf_idx)
+{
+    copy_sync_init();
+    if (!copy_thread_up)
+        return false; /* no worker: copy inline instead (caller handles) */
+    mtx_lock(&job_mtx);
+    g_job.win = win;
+    int cn = n < 64 ? n : 64;
+    for (int i = 0; i < cn; i++)
+        g_job.rects[i] = rects[i];
+    g_job.n = cn;
+    g_job.buf_idx = buf_idx;
+    g_job.done = false;
+    g_job.active = true;
+    cnd_signal(&job_cv);
+    mtx_unlock(&job_mtx);
+    return true;
+}
+
+/* retire only when the copy already finished (never blocks) */
+static void copy_retire_if_done(void)
+{
+    if (!job_sync_ready)
+        return;
+    mtx_lock(&job_mtx);
+    bool done = g_job.active && g_job.done;
+    mtx_unlock(&job_mtx);
+    if (done)
+        copy_retire();
+}
+
+#else /* no threads.h: everything stays inline */
+
+static void copy_retire(void) {}
+static void copy_retire_if_done(void) {}
+
 #endif
 
+/* attach + damage + commit of a buffer whose copy is complete (the
+ * shared tail of the inline and the pipelined present) */
+static void commit_staged(fdk_window *win, int idx, const fdk_rect *rects,
+                          int n)
+{
+    wl_window *st = wl_state(win);
+    if (!st->configured || !st->pool || wl.fatal)
+        return;
     wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_ATTACH,
                      st->bufs[idx]->proxy, 0, 0);
-    wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_DAMAGE_BUFFER,
-                     0, 0,
-                     cv->w, cv->h);
+    for (int i = 0; i < n; i++) {
+        wl_proxy_marshal((struct wl_proxy *)st->surface,
+                         WL_SURFACE_DAMAGE_BUFFER, rects[i].x, rects[i].y,
+                         rects[i].w, rects[i].h);
+    }
     if (!st->frame_cb) {
         st->frame_cb = (struct wl_callback *)wl_proxy_marshal_constructor(
             (struct wl_proxy *)st->surface, WL_SURFACE_FRAME,
@@ -2349,8 +2625,8 @@ static void wl_present(fdk_window *win)
                                   win);
     }
     wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_COMMIT);
-
     st->bufs[idx]->busy = true;
+    st->frames_committed++;
     wl_display_flush(wl.display);
 }
 
@@ -2358,6 +2634,10 @@ static void wl_pump(int timeout_ms)
 {
     if (wl.fatal)
         return;
+
+    /* a staged copy that already finished commits now: the frame goes
+     * out without waiting for the next present */
+    copy_retire_if_done();
 
     /* dispatch events libwayland already read; if listeners fired, return
      * so the application can drain the FDK queue before blocking */
@@ -2442,6 +2722,8 @@ static const fdk_backend wayland_backend = {
     .set_wake_fd = wl_set_wake_fd,
     .window_minimize = wl_minimize,
     .window_maximize = wl_maximize,
+    .present_damage = wl_present_damage,
+    .frame_pending = wl_frame_pending,
     .clipboard_set = wl_clipboard_set,
     .clipboard_get = wl_clipboard_get,
     .subpixel = wl_subpixel,

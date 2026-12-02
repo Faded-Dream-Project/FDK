@@ -15,6 +15,8 @@
  *                           the platform reports, else grayscale)
  *   --csd 0|1               FDK's own title bar off/on (default: FDK_CSD,
  *                           on unless it is "0")
+ *   --threads N             worker threads for the present pipeline
+ *                           (fdk_set_render_threads; 0 = inline, the default)
  */
 #ifndef FDK_EXAMPLE_ARGS_H
 #define FDK_EXAMPLE_ARGS_H
@@ -34,6 +36,7 @@ typedef struct {
     const char *font;  /* font path or NULL (system default) */
     int font_size;     /* px per em */
     int csd;           /* -1 = follow FDK_CSD, 0 = off, 1 = on */
+    int threads;       /* worker threads for the present pipeline */
 } fdk_example_args;
 
 static void fdk_example_usage(const char *prog)
@@ -54,6 +57,7 @@ static bool fdk_example_parse(fdk_example_args *a, int argc, char **argv)
     a->font = NULL;
     a->font_size = 0; /* 0 = not given: the example picks its default */
     a->csd = -1;      /* follow FDK_CSD */
+    a->threads = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -91,6 +95,8 @@ static bool fdk_example_parse(fdk_example_args *a, int argc, char **argv)
             a->wait_close = true;
         } else if (strcmp(argv[i], "--csd") == 0 && i + 1 < argc) {
             a->csd = strcmp(argv[++i], "0") == 0 ? 0 : 1;
+        } else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
+            a->threads = atoi(argv[++i]);
         } else {
             fdk_example_usage(argv[0]);
             return false;

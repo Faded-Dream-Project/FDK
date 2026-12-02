@@ -3,7 +3,9 @@
  * Compiled and run by tests/selftest.py against libfdk.a.
  */
 #include <fdk/fdk.h>
+#include "../src/fdk_internal.h"
 #include <stdio.h>
+#include <string.h>
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -60,6 +62,59 @@ int main(void)
     fdk_canvas_set_clip(cv, 0, 0, 0, 0);
     fdk_canvas_fill_rect(cv, 0, 0, 200, 100, FDK_RGB(1, 2, 3));
     CHECK(fdk_canvas_pixels(cv)[0] == FDK_RGB(1, 2, 3));
+
+    /* ---- damage tracking (Phase 5): the primitives mark their rects,
+     * overlapping marks merge, a fresh/invalidated canvas is all-damaged */
+    int x, y, w, h;
+    fdk_canvas_clear(cv, FDK_RGB(0, 0, 0));
+    CHECK(fdk_canvas_damage_count(cv) == 1); /* clear = everything */
+    fdk_canvas_damage_rect(cv, 0, &x, &y, &w, &h);
+    CHECK(x == 0 && y == 0 && w == 200 && h == 100);
+
+    /* what present() does: take the list (everything), reset to clean */
+    fdk_rect taken[8];
+    CHECK(fdk__canvas_take_damage(cv, taken, 8) == 1);
+    CHECK(fdk_canvas_damage_count(cv) == 0);
+
+    fdk_canvas_fill_rect(cv, 10, 10, 20, 10, FDK_RGB(9, 9, 9));
+    CHECK(fdk_canvas_damage_count(cv) == 1);
+    fdk_canvas_damage_rect(cv, 0, &x, &y, &w, &h);
+    CHECK(x == 10 && y == 10 && w == 20 && h == 10);
+
+    fdk_canvas_fill_rect(cv, 25, 15, 20, 10, FDK_RGB(8, 8, 8)); /* overlaps */
+    CHECK(fdk_canvas_damage_count(cv) == 1);
+    fdk_canvas_damage_rect(cv, 0, &x, &y, &w, &h);
+    CHECK(x == 10 && y == 10 && w == 35 && h == 15);
+
+    fdk_canvas_fill_rect(cv, 150, 80, 10, 5, FDK_RGB(7, 7, 7)); /* distant */
+    CHECK(fdk_canvas_damage_count(cv) == 2);
+    fdk_canvas_damage_rect(cv, 1, &x, &y, &w, &h);
+    CHECK(x == 150 && y == 80 && w == 10 && h == 5);
+
+    fdk_canvas_draw_line(cv, 60, 60, 70, 70, FDK_RGB(6, 6, 6));
+    CHECK(fdk_canvas_damage_count(cv) == 3);
+
+    fdk_canvas_invalidate(cv, 5, 5, 0, 0); /* w/h <= 0: everything */
+    CHECK(fdk_canvas_damage_count(cv) == 1);
+    fdk_canvas_damage_rect(cv, 0, &x, &y, &w, &h);
+    CHECK(w == 200 && h == 100);
+
+    /* drawing nothing marks nothing: the damage state is clean after a
+     * full-mark (fill over the whole canvas) followed by nothing */
+    fdk_canvas_fill_rect(cv, 0, 0, 200, 100, FDK_RGB(1, 1, 1));
+    CHECK(fdk_canvas_damage_count(cv) == 1);
+
+    /* the SIMD dispatch: a name in the known set, and the fill path
+     * (whatever kernel it picked) fills exactly */
+    const char *cpu = fdk_cpu_features();
+    CHECK(strcmp(cpu, "scalar") == 0 || strcmp(cpu, "sse2") == 0 ||
+          strcmp(cpu, "avx2") == 0 || strcmp(cpu, "neon") == 0);
+    fdk_canvas_clear(cv, FDK_RGB(255, 254, 253));
+    fdk_canvas_fill_rect(cv, 3, 3, 101, 50, FDK_RGB(70, 80, 90));
+    CHECK(fdk_canvas_pixels(cv)[4 * 200 + 4] == FDK_RGB(70, 80, 90));
+    CHECK(fdk_canvas_pixels(cv)[52 * 200 + 103] == FDK_RGB(70, 80, 90));
+    CHECK(fdk_canvas_pixels(cv)[3 * 200 + 103] == FDK_RGB(70, 80, 90));
+    CHECK(fdk_canvas_pixels(cv)[2 * 200 + 10] == FDK_RGB(255, 254, 253));
 
     /* text in pure black draws on an offscreen canvas with nothing set up
      * first (no fdk_init, no gamma call): the text tables are keyed by the

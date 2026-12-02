@@ -370,16 +370,50 @@ window manager's decorations.
       restores, the close button closes cleanly, chrome pixels in the
       dump). `examples/csd_demo` is the human run-through.
 
-## Phase 5 — CPU acceleration
+## Phase 5 — CPU acceleration (shipped: damage, SIMD fill, frame
+## pacing, worker pipeline)
 
 **Goal:** the software path becomes a first-class fast path.
 
-- [ ] SIMD blitters with runtime CPU dispatch (SSE2/AVX2/AVX-512/NEON),
-      compiled from raw C intrinsics — no asm files
-- [ ] Dirty-rectangle damage tracking through the whole stack
-- [ ] Frame-callback-gated presentation (no over-render)
-- [ ] Worker-thread render pipeline (optional; single-thread stays supported)
-- Examples: `perf_flood` (renderer stress), `perf_anim`
+- [x] Dirty-rectangle damage tracking through the whole stack: every
+      primitive marks the rectangle it touched (overlapping marks
+      merge, 64 cap then a bounding box), present() takes the list and
+      sends only those — X11: one XPutImage per rectangle; Wayland:
+      wl_surface.damage_buffer per rectangle with only the damaged
+      rows copied into the buffer. An app that drew nothing sends
+      nothing at all (fdk_canvas_invalidate marks direct
+      fdk_canvas_pixels() writes; fdk_canvas_damage_count /
+      fdk_canvas_damage_rect / fdk_window_last_present_pixels report).
+      The CSD chrome repaints only when its look changed or the app
+      drew over it.
+- [x] SIMD fill kernel with runtime CPU dispatch from raw C
+      intrinsics (src/simd.c; SSE2/AVX2 on x86-64 via per-function
+      target attributes, NEON on aarch64; FDK_SIMD=<name> pins one;
+      fdk_cpu_features() names the choice). The glyph blend stays
+      scalar by design — see simd.c's header note.
+- [x] Frame-callback-gated presentation on Wayland:
+      fdk_window_frame_pending(); a present made while a frame is
+      still on its way is remembered (queued damage accumulates) and
+      commits when that frame is shown.
+- [x] Worker-thread copy pipeline: fdk_set_render_threads(>0) moves
+      the canvas→upload-buffer copy onto a worker (one frame deep;
+      the next present or the next idle pump waits for it at most
+      once); single-thread stays the default.
+- [x] Examples: `perf_flood` (fill/text/line throughput + the quiet
+      frame that sends nothing), `perf_anim` (moving balls: the
+      damage stays a small fraction of the window; reports fps, the
+      average sent area and deferred presents). Both take --threads.
+- [x] Suite: damage unit checks in canvas_test, perf_flood/perf_anim
+      scenarios on X11, the mock compositor scenarios converted to a
+      time-driven cadence (a damage-driven app legitimately sends
+      nothing when nothing changed, so per-commit stepping would
+      starve).
+
+Known remainder (scoped, next slice): the mock widgets scenario's
+ghost-pixel check reads the final committed buffer, which under the
+frame-gated pipeline can be one frame behind the scripted input — the
+check needs the dump to sync on the client's last present. The AT-SPI
+bridge (Phase 4) and AVX-512 dispatch stay scoped as before.
 
 ## Phase 6 — GPU acceleration
 

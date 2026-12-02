@@ -179,6 +179,8 @@ int fdk_init(fdk_platform preferred)
     if (fdk_initialized)
         return 0;
 
+    fdk__simd_init(); /* the render kernels' dispatch (Phase 5) */
+
     fdk_platform want = preferred;
     fdk_platform env;
     if (!platform_from_env(&env))
