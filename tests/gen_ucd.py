@@ -10,13 +10,36 @@ Tables:
   - simple case mapping (1:1 pairs, upper and lower)
   - RTL bidi classes (R and AL ranges) — the run segmentation input
   - East Asian Wide/Fullwidth ranges (char width 2)
+  - the full Bidi_Class property (UAX #9 resolution) — tests/ucd/
+    BidiBrackets.txt and BidiMirroring.txt supply the bracket pairs and
+    mirroring glyphs those rules need
 
 Usage: python3 tests/gen_ucd.py  (writes src/ucd_tables.h)
 """
+import os
 import sys
 import unicodedata
 
 HDR = "src/ucd_tables.h"
+
+# Bidi_Class property values (UAX #9) in FDK's byte encoding
+CLS = {"L": 0, "R": 1, "AL": 2, "EN": 3, "AN": 4, "ET": 5, "ES": 6,
+       "CS": 7, "ON": 8, "NSM": 9, "BN": 10, "S": 11, "B": 12, "WS": 13,
+       "RLE": 14, "LRE": 15, "RLO": 16, "LRO": 17, "PDF": 18, "LRI": 19,
+       "RLI": 20, "FSI": 21, "PDI": 22}
+
+
+def read_ucd(name):
+    """data lines of a UCD file in tests/ucd/: '#' comments stripped,
+    fields split by ';' and stripped"""
+    out = []
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "ucd", name)) as f:
+        for line in f:
+            line = line.split("#")[0].strip()
+            if line:
+                out.append([fld.strip() for fld in line.split(";")])
+    return out
 
 
 def fold(ranges):
@@ -34,6 +57,9 @@ def main():
     upper_pairs, lower_pairs = [], []
     rtl = []
     wide = []
+    bidis = {}
+    for k in CLS:
+        bidis[k] = []
     for cp in range(0x110000):
         ch = chr(cp)
         u, l = ch.upper(), ch.lower()
@@ -41,8 +67,11 @@ def main():
             upper_pairs.append((cp, ord(u)))
         if len(l) == 1 and ord(l) != cp:
             lower_pairs.append((cp, ord(l)))
-        if unicodedata.bidirectional(ch) in ("R", "AL"):
+        b = unicodedata.bidirectional(ch)
+        if b in ("R", "AL"):
             rtl.append(cp)
+        if b:
+            bidis[b].append(cp)
         if unicodedata.east_asian_width(ch) in ("W", "F"):
             wide.append(cp)
 
@@ -98,6 +127,76 @@ def main():
 
     emit_ranges("bidi_rtl", "bidi classes R and AL (right-to-left runs)",
                 fold(rtl))
+
+    # UAX #9 needs every class, not just R/AL: the resolution rules
+    # (W1-W7, N1-N2, I1-I2) are class-driven. Ranges of equal class,
+    # unassigned code points left out (default L, or the Arabic/Hebrew
+    # block defaults the lookup layer applies).
+    def emit_classes(name, doc, cls_map):
+        lines.append(f"/* {doc}: {sum(len(v) for v in cls_map.values())} "
+                     f"code points in ranges of equal class */")
+        for k, v in CLS.items():
+            lines.append(f"#define FDK_BC_{k} {v}")
+        lines.append(f"static const struct {{ uint32_t first, last; "
+                     f"uint8_t cls; }} {name}[] = {{")
+        items = []
+        for k in sorted(cls_map, key=lambda k: CLS[k]):
+            for a, b in fold(cls_map[k]):
+                items.append((a, b, k))
+        row = []
+        for a, b, k in sorted(items):
+            row.append(f"{{0x{a:04X}, 0x{b:04X}, FDK_BC_{k}}}")
+            if len(row) == 6:
+                lines.append("    " + ", ".join(row) + ",")
+                row = []
+        if row:
+            lines.append("    " + ", ".join(row) + ",")
+        lines.append("};")
+        lines.append(f"#define FDK_UCD_{name.upper()}_N "
+                     f"(int)(sizeof({name}) / sizeof(({name})[0]))")
+        lines.append("")
+
+    emit_classes("bidi_classes",
+                 "the full Bidi_Class property (UAX #9 classes)", bidis)
+
+    # BD16 pairs (Bidi_Paired_Bracket) for the N0 bracket rule, and the
+    # Bidi_Mirroring_Glyph pairs for L4 — both from the UCD text files
+    # shipped in tests/ucd/ (regeneration needs no network)
+    brackets = sorted({(int(a, 16), int(b, 16), t[0])
+                       for a, b, t in read_ucd("BidiBrackets.txt")})
+    lines.append(f"/* Bidi_Paired_Bracket pairs (N0): {len(brackets)}; "
+                 "type o = both mirror, c = close only, n = neutral */")
+    lines.append("static const struct { uint32_t open, close; uint8_t type; } "
+                 "bidi_brackets[] = {")
+    row = []
+    for o, c, t in brackets:
+        row.append(f"{{0x{o:04X}, 0x{c:04X}, '{t}'}}")
+        if len(row) == 5:
+            lines.append("    " + ", ".join(row) + ",")
+            row = []
+    if row:
+        lines.append("    " + ", ".join(row) + ",")
+    lines.append("};")
+    lines.append("#define FDK_UCD_BIDI_BRACKETS_N "
+                 "(int)(sizeof(bidi_brackets) / sizeof((bidi_brackets)[0]))")
+    lines.append("")
+    mirror = sorted({(int(a, 16), int(b, 16))
+                     for a, b in read_ucd("BidiMirroring.txt")})
+    lines.append(f"/* Bidi_Mirroring_Glyph (L4): {len(mirror)} pairs */")
+    lines.append("static const struct { uint32_t from, to; } "
+                 "bidi_mirror[] = {")
+    row = []
+    for a, b in mirror:
+        row.append(f"{{0x{a:04X}, 0x{b:04X}}}")
+        if len(row) == 6:
+            lines.append("    " + ", ".join(row) + ",")
+            row = []
+    if row:
+        lines.append("    " + ", ".join(row) + ",")
+    lines.append("};")
+    lines.append("#define FDK_UCD_BIDI_MIRROR_N "
+                 "(int)(sizeof(bidi_mirror) / sizeof((bidi_mirror)[0]))")
+    lines.append("")
     emit_ranges("wide", "East Asian Wide and Fullwidth (width 2)",
                 fold(wide))
 
@@ -325,7 +424,9 @@ def main():
         f.write("\n".join(lines) + "\n")
     print(f"gen_ucd: wrote {HDR}: {len(upper_pairs)} upper, "
           f"{len(lower_pairs)} lower, {len(fold(rtl))} RTL ranges, "
-          f"{len(fold(wide))} wide ranges "
+          f"{len(fold(wide))} wide ranges, {len(brackets)} bracket pairs, "
+          f"{len(mirror)} mirror pairs, "
+          f"{sum(len(fold(v)) for v in bidis.values())} bidi class ranges "
           f"(Unicode {unicodedata.unidata_version})")
     return 0
 

@@ -3,7 +3,8 @@
 
 Layers, from inside out:
   1. canvas_test.c    — renderer unit test (no display needed);
-                        glyph_test.c — glyph engine: LCD render, strokes
+                        glyph_test.c — glyph engine: LCD render, strokes;
+                        bidi_test.c — full UAX #9 + conformance subset
   2. X11 suite        — every example runs under Xvfb; rendered pixels are
                         verified against the deterministic example layouts;
                         events_probe is driven by tests/x11_helper.c
@@ -140,6 +141,32 @@ def suite_canvas():
     return report("cursor unit test (Xcursor parse, sizes, hotspots, "
                   "inheritance)", rc.returncode == 0,
                   rc.stdout.decode(errors="replace"))
+
+
+# ------------------------------------------------------------- bidi test
+
+def suite_bidi():
+    """tests/bidi_test.c: the full UAX #9 — known vectors (paragraph
+    base, embeddings, overrides, isolates, numbers, bracket pairs,
+    mirroring, cluster safety) and the committed conformance subset of
+    Unicode's BidiCharacterTest.txt."""
+    src = os.path.join(ROOT, "tests", "bidi_test.c")
+    exe = os.path.join(BUILD, "bidi_test")
+    libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
+    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                         "-I" + os.path.join(ROOT, "include"),
+                         "-I" + os.path.join(ROOT, "src"), src,
+                         os.path.join(BUILD, "libfdk.a"), *libs, "-ldl",
+                         "-lm", "-pthread", "-o", exe],
+                        capture_output=True, text=True)
+    if cc.returncode != 0:
+        return report("bidi unit test (compile)", False, cc.stderr)
+    rc = subprocess.run([exe, os.path.join(ROOT, "tests",
+                                           "BidiCharacterTest.txt")],
+                        capture_output=True, text=True, timeout=300)
+    return report("bidi unit test (full UAX #9 + conformance subset)",
+                  rc.returncode == 0 and "bidi_test: OK" in rc.stdout,
+                  rc.stdout + rc.stderr)
 
 
 # ------------------------------------------------------------- glyph test
@@ -1489,6 +1516,7 @@ def main():
     ok = True
     ok &= suite_canvas()
     ok &= suite_glyph()
+    ok &= suite_bidi()
     ok &= suite_x11()
     ok &= suite_unicode()
     ok &= suite_i18n()

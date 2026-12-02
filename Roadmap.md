@@ -191,6 +191,14 @@ glyphs with steep parallel diagonals.
       immediate-execution arithmetic), `theme_preview` (menu, list +
       scrollbar, text view, metric scale toggle) ✅ all shipped
 
+**Verified (2026-12-02):** `make check` green 78/78 — the full UAX #9
+suite (`tests/bidi_test.c`: known vectors for the paragraph base,
+embeddings, overrides, isolates, numbers, bracket pairs, mirroring and
+cluster safety, plus the committed conformance subset of Unicode's
+BidiCharacterTest.txt — 5921 official vectors; the full file passes
+87835 of 91704), and the widget display pipeline reorders on each
+line's own paragraph base.
+
 **Verified (2026-11-30):** `make check` green 39/39 — gallery pixel
 checks on X11 (buttons, entry, borders, layout), a `.fdktheme` color
 override run, a metric-scale run (1.5x grows every natural-sized
@@ -237,7 +245,22 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       `fdk_shape_indic` moves each pre-base matra (the VOWEL SIGN I
       of the nine scripts) before its consonant cluster (conjunct
       chains through viramas; spacing matras end the cluster), wired
-      into the widget display pipeline after the Arabic shaper)
+      into the widget display pipeline after the Arabic shaper;
+      seventh slice: the full UAX #9 — every Bidi_Class from the
+      generated 15.0.0 tables (1510 class ranges; the UCD's derived
+      defaults fill the unassigned gaps), X1-X10 embeddings, overrides
+      and isolates (the X9 controls ride their position, never split a
+      grapheme), W1-W7 number and separator resolution, N0 BD16
+      bracket pairs (the Bidi_Paired_Bracket table), N1-N2, I1-I2,
+      L1-L2 and table-driven L4 mirroring; `fdk_bidi_paragraph`
+      (P2/P3) and `fdk_bidi_reorder_ex` take a line's own base (the
+      widget display pipeline does, per line), `fdk_bidi_reorder`
+      stays the base-LTR entry, differential-tested against Unicode's
+      own BidiCharacterTest.txt: 87835 of 91704 official vectors exact
+      (the committed subset tests 5921 of them; the residual is the
+      sequential nested-pair step of N0 and the BD13/BD14
+      isolating-run-sequence sos/eos edge cases — marks inside removed
+      controls and deep bracket nesting))
 - [x] BiDi and complex text layout (built-in shaper: Arabic done with
       tables derived from the presentation forms' own decompositions,
       Indic basics — the pre-base matras of the nine scripts reorder
