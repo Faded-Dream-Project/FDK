@@ -81,13 +81,14 @@ int main(int argc, char **argv)
         return 0;
     }
     bool keys_mode = argc > 1 && strcmp(argv[1], "--keys") == 0;
+    bool motif_mode = argc == 3 && strcmp(argv[1], "--motif-hints") == 0;
     bool fake_wm_mode = argc == 3 && strcmp(argv[1], "--fake-wm") == 0;
     bool geom_mode = argc == 3 && strcmp(argv[1], "--geom") == 0;
     bool click_mode = argc == 5 && strcmp(argv[1], "--csd-click") == 0;
     bool dclick_mode = argc == 5 && strcmp(argv[1], "--csd-dclick") == 0;
     bool drag_mode = argc == 7 && strcmp(argv[1], "--csd-drag") == 0;
-    if (!keys_mode && !fake_wm_mode && !geom_mode && !click_mode &&
-        !dclick_mode && !drag_mode && argc != 4) {
+    if (!keys_mode && !motif_mode && !fake_wm_mode && !geom_mode &&
+        !click_mode && !dclick_mode && !drag_mode && argc != 4) {
         fprintf(stderr,
                 "usage: %s <title> <new-width> <new-height>\n"
                 "       %s --keys <title> <keysym>...\n"
@@ -132,6 +133,33 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (motif_mode) {
+        /* read back the window's _MOTIF_WM_HINTS: the suite asserts
+         * the CSD request keeps all functions granted (Openbox drops
+         * MOVE/RESIZE from a decorations-only request) */
+        Display *md = dpy;
+        Window w = find_by_name(md, DefaultRootWindow(md), argv[2]);
+        if (!w) {
+            fprintf(stderr, "motif-hints: window '%s' not found\n", argv[2]);
+            return 2;
+        }
+        Atom a = XInternAtom(md, "_MOTIF_WM_HINTS", True);
+        unsigned long n = 0, extra = 0, *v = NULL;
+        int fmt = 0;
+        Atom type = None;
+        if (!a || XGetWindowProperty(md, w, a, 0, 5, False, a, &type, &fmt,
+                                     &n, &extra, (unsigned char **)&v)
+                != Success || !v || n < 3) {
+            fprintf(stderr, "motif-hints: no _MOTIF_WM_HINTS on %lu\n",
+                    (unsigned long)w);
+            return 3;
+        }
+        /* flags, functions, decorations in longs */
+        printf("motif flags=%lu functions=%lu decorations=%lu\n", v[0],
+               v[1], v[2]);
+        XFree(v);
+        return 0;
+    }
     if (fake_wm_mode) {
         /* a minimal EWMH window manager for the self-test: advertises
          * _NET_SUPPORTING_WM_CHECK + _NET_SUPPORTED (so the toolkit's
