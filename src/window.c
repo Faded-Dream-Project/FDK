@@ -231,10 +231,62 @@ void fdk_window_present(fdk_window *win)
 {
     if (!win || !fdk__backend)
         return;
-    if (win->csd)
-        fdk__deco_paint(win); /* the chrome overwrites its strips */
-    if (fdk__backend->present)
+    /* damage-driven present: only the rectangles the primitives marked
+     * go to the server; an app that drew nothing sends nothing. The
+     * chrome (CSD) is repainted only when its look changed or the app
+     * drew over it — an idle title bar costs nothing. */
+    fdk_rect dmg[128];
+    int n = fdk__canvas_take_damage(&win->canvas, dmg, 64);
+    if (win->csd) {
+        bool chrome_stale = fdk__deco_signature(win) != win->deco_sig;
+        if (chrome_stale || fdk__deco_hits_chrome(win, dmg, n)) {
+            fdk__deco_paint(win); /* marks the chrome rectangles */
+            n += fdk__canvas_take_damage(&win->canvas, dmg + n, 64);
+        }
+    }
+    if (n == 0)
+        return;
+    unsigned long px = 0;
+    for (int i = 0; i < n; i++)
+        px += (unsigned long)dmg[i].w * (unsigned long)dmg[i].h;
+    win->last_present_pixels = px;
+    if (fdk__backend->present_damage)
+        fdk__backend->present_damage(win, dmg, n);
+    else if (fdk__backend->present)
         fdk__backend->present(win);
+}
+
+unsigned long fdk_window_last_present_pixels(fdk_window *win)
+{
+    return win ? win->last_present_pixels : 0;
+}
+
+bool fdk_window_frame_pending(fdk_window *win)
+{
+    if (!win || !fdk__backend)
+        return false;
+    return fdk__backend->frame_pending ? fdk__backend->frame_pending(win)
+                                       : false;
+}
+
+/* ---------------------------------------------------------------- threads */
+
+static int g_render_threads;
+
+int fdk_set_render_threads(int threads)
+{
+    int prev = g_render_threads;
+    if (threads < 0)
+        threads = 0;
+    if (threads > 16)
+        threads = 16;
+    g_render_threads = threads;
+    return prev;
+}
+
+int fdk__render_threads(void)
+{
+    return g_render_threads;
 }
 
 int fdk__window_resized(fdk_window *win, int new_w, int new_h)

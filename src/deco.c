@@ -324,6 +324,49 @@ static void draw_title(fdk_canvas *cv, const fdk_font *font, int x, int y,
     fdk_canvas_draw_text(cv, font, x, y, "…", -1, color);
 }
 
+/* the chrome's look signature: everything the paint depends on. A
+ * present repaints the chrome only when this changes or the app drew
+ * over the chrome area — an idle title bar costs nothing. */
+static uint32_t deco_signature(const fdk_window *win)
+{
+    uint32_t sig = 2166136261u;
+    const char *t = win->title ? win->title : "";
+    for (const unsigned char *p = (const unsigned char *)t; *p; p++)
+        sig = (sig ^ *p) * 16777619u;
+    sig ^= (uint32_t)(win->deco_hover * 131 + win->deco_pressed_btn * 31 +
+                      win->maximized * 7 + win->canvas.w * 3 +
+                      win->canvas.h * 5);
+    return sig ? sig : 1; /* never 0: 0 means "never painted" */
+}
+
+uint32_t fdk__deco_signature(const fdk_window *win)
+{
+    return win->csd ? deco_signature(win) : 0;
+}
+
+/* whether any of the rectangles (the app's damage) reaches into the
+ * chrome: the title bar, the side strips or the bottom strip */
+bool fdk__deco_hits_chrome(const fdk_window *win, const fdk_rect *rects,
+                           int n)
+{
+    if (!win->csd)
+        return false;
+    int th, ew;
+    fdk__deco_metrics(win, &th, &ew);
+    int W = win->canvas.w, H = win->canvas.h;
+    for (int i = 0; i < n; i++) {
+        int x0 = rects[i].x, y0 = rects[i].y;
+        int x1 = rects[i].x + rects[i].w, y1 = rects[i].y + rects[i].h;
+        if (y0 < th) /* the bar */
+            return true;
+        if (x0 < ew || x1 > W - ew) /* the side strips */
+            return true;
+        if (y1 > H - ew) /* the bottom strip */
+            return true;
+    }
+    return false;
+}
+
 void fdk__deco_paint(fdk_window *win)
 {
     if (!win->csd)
@@ -335,11 +378,14 @@ void fdk__deco_paint(fdk_window *win)
     int W = cv->w, H = cv->h;
     if (th <= 0 || W <= 0 || H <= 0)
         return;
+    win->deco_sig = deco_signature(win);
 
-    /* the resize strips: left, right, bottom */
+    /* the resize strips: left, right, bottom — tiled so they do not
+     * overlap (two overlapping marks merge into their bounding box,
+     * and left + bottom would box the whole canvas) */
     if (ew > 0) {
-        fdk_canvas_fill_rect(cv, 0, th, ew, H - th, DECO_EDGE_BG);
-        fdk_canvas_fill_rect(cv, W - ew, th, ew, H - th, DECO_EDGE_BG);
+        fdk_canvas_fill_rect(cv, 0, th, ew, H - th - ew, DECO_EDGE_BG);
+        fdk_canvas_fill_rect(cv, W - ew, th, ew, H - th - ew, DECO_EDGE_BG);
         fdk_canvas_fill_rect(cv, 0, H - ew, W, ew, DECO_EDGE_BG);
     }
 
@@ -405,4 +451,14 @@ void fdk__deco_paint(fdk_window *win)
     int avail = W - 3 * btn_w - tx - 10 * s;
     if (avail > 20 * s)
         draw_title(cv, deco_font, tx, baseline, avail, win->title, DECO_FG);
+    if (getenv("PERF_DEBUG")) {
+        fprintf(stderr, "dbg deco: all=%d n=%d rects:", cv->dmg_all,
+                cv->dmg_n);
+        for (int i = 0; i < (cv->dmg_all ? 1 : cv->dmg_n); i++) {
+            fdk_rect r = cv->dmg_all ? (fdk_rect){ 0, 0, cv->w, cv->h }
+                                     : cv->dmg[i];
+            fprintf(stderr, " (%d,%d %dx%d)", r.x, r.y, r.w, r.h);
+        }
+        fprintf(stderr, "\n");
+    }
 }

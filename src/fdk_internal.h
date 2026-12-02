@@ -9,6 +9,10 @@
 #include <stdarg.h>
 #include <stddef.h>
 
+typedef struct {
+    int x, y, w, h;
+} fdk_rect;
+
 /* ------------------------------------------------------------------ canvas */
 
 struct fdk_canvas {
@@ -16,12 +20,31 @@ struct fdk_canvas {
     size_t stride;        /* bytes; always w * 4 */
     fdk_color *pixels;    /* ARGB8888, owned */
     int clip_x, clip_y, clip_w, clip_h;
+    /* damage: what changed since the last present (Phase 5). The
+     * primitives mark their rectangles; present() takes the list and
+     * sends only those. At most 64 rectangles — more collapse into
+     * their bounding box. */
+    int dmg_n;
+    bool dmg_all;         /* everything is damaged (alloc, clear...) */
+    fdk_rect dmg[64];
 };
 
 /* Allocate/resize/free the pixel buffer of a canvas. Realloc returns -1 on
- * allocation failure and keeps the old buffer valid in that case. */
+ * allocation failure and keeps the old buffer valid in that case. A
+ * (re)allocation damages the whole canvas. */
 int fdk__canvas_alloc(fdk_canvas *cv, int w, int h);
 void fdk__canvas_free(fdk_canvas *cv);
+
+/* Mark a rectangle damaged (clipped to the canvas; w or h <= 0 marks
+ * everything). Overlapping rectangles merge. render.c. */
+void fdk__canvas_damage(fdk_canvas *cv, int x, int y, int w, int h);
+/* Take the queued damage for present: out gets the rectangles (a single
+ * full-canvas rectangle when everything is damaged), the canvas resets to
+ * clean. Returns the count (0 = nothing changed). */
+int fdk__canvas_take_damage(fdk_canvas *cv, fdk_rect *out, int cap);
+
+/* the worker-thread count behind fdk_set_render_threads (window.c) */
+int fdk__render_threads(void);
 
 /* "rgb", "bgr", "none"/"unknown" (any case; the vertical orders are
  * grayscale here): FDK_SUBPIXEL_RGB / _BGR / _NONE, -1 unrecognized */
@@ -73,6 +96,8 @@ struct fdk_window {
     int deco_press_zone;
     int deco_press_root_x, deco_press_root_y; /* X11: the press's root
                              * position — a manual drag's reference */
+    uint32_t deco_sig;       /* the chrome look signature last painted */
+    unsigned long last_present_pixels; /* what the last present sent */
     void *backend;           /* backend-private state */
     void *widgets;           /* widget.c: per-window tree state */
 };
@@ -160,8 +185,25 @@ void fdk__deco_leave(fdk_window *win);
 void fdk__deco_drag_done(fdk_window *win);
 /* Paint the chrome over the window's canvas (called by present). */
 void fdk__deco_paint(fdk_window *win);
+/* The chrome look's signature (0 without CSD): present() repaints the
+ * chrome only when it changes or the app drew over the chrome. */
+uint32_t fdk__deco_signature(const fdk_window *win);
+/* Whether any of the rectangles reaches into the chrome. */
+bool fdk__deco_hits_chrome(const fdk_window *win, const fdk_rect *rects,
+                           int n);
 /* Free the chrome's font (called by fdk_shutdown). */
 void fdk__deco_shutdown(void);
+
+/* ------------------------------------------------------------------ simd ---
+ * The render kernels (src/simd.c): runtime dispatch, chosen once at
+ * fdk_init from the CPU (FDK_SIMD=sse2|avx2|neon|scalar pins one, for
+ * tests). The fill is bit-exact; the glyph blend stays scalar (see
+ * simd.c's header comment). */
+void fdk__simd_init(void);
+/* the CPU's dispatch name ("sse2", "avx2", "neon", "scalar") */
+const char *fdk__simd_name(void);
+/* an opaque solid-color span */
+void fdk__fill_span(fdk_color *dst, fdk_color c, int n);
 
 /* ------------------------------------------------------------------ events */
 
@@ -220,6 +262,16 @@ typedef struct fdk_backend {
      * fdk_window_set_csd() when the chrome toggles at run time.
      */
     void (*window_resize)(fdk_window *win, int w, int h);
+    /*
+     * Optional: present only the damaged rectangles (Phase 5 damage
+     * tracking). The rects are canvas coordinates, already clipped;
+     * the list is never empty. When NULL, present() (the whole canvas)
+     * runs instead.
+     */
+    void (*present_damage)(fdk_window *win, const fdk_rect *rects, int n);
+    /* Optional: whether the platform still owes a frame (Wayland's
+     * frame callback is outstanding); NULL = never pending (X11). */
+    bool (*frame_pending)(fdk_window *win);
     /*
      * Read pending platform input and queue FDK events. Blocks up to
      * timeout_ms (-1 forever, 0 non-blocking) when no data is ready.

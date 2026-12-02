@@ -481,6 +481,28 @@ static void x11_present(fdk_window *win)
     XFlush(dpy);
 }
 
+/* damage-driven present: one XPutImage per damaged rectangle. The
+ * shared-memory XImage points at the canvas, so the source offsets are
+ * the rectangle itself; the conversion path converts the whole canvas
+ * into the scratch and puts the rectangles from there. */
+static void x11_present_damage(fdk_window *win, const fdk_rect *rects,
+                               int n)
+{
+    x11_window *st = win->backend;
+    if (!dpy || !st || !st->xid || n <= 0)
+        return;
+    if (ensure_image(win) != 0)
+        return;
+    if (st->convert)
+        convert_pixels(win);
+    for (int i = 0; i < n; i++) {
+        XPutImage(dpy, st->xid, st->gc, st->img, rects[i].x, rects[i].y,
+                  rects[i].x, rects[i].y, (unsigned)rects[i].w,
+                  (unsigned)rects[i].h);
+    }
+    XFlush(dpy);
+}
+
 /* -------------------------------------------------------------------- input */
 
 static fdk_window *find_by_xid(Window xid)
@@ -1243,6 +1265,8 @@ static const fdk_backend x11_backend = {
     .window_minimize = x11_minimize,
     .window_maximize = x11_maximize,
     .window_resize = x11_resize_window,
+    .present_damage = x11_present_damage,
+    /* frame_pending stays NULL: X11 reports no frame timing */
     .clipboard_set = x11_clipboard_set,
     .clipboard_get = x11_clipboard_get,
     .subpixel = x11_subpixel,

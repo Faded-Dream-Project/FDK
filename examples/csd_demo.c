@@ -118,6 +118,7 @@ int main(int argc, char **argv)
 
     fdk_event ev;
     bool esc = false;
+    int presented = 0;
     while (!esc && !fdk_window_should_close(win)) {
         while (fdk_next_event(&ev)) {
             if (ev.type == FDK_EVENT_WINDOW_RESIZE)
@@ -129,6 +130,10 @@ int main(int argc, char **argv)
         }
         set_info(); /* the maximized flag can change asynchronously */
         fdk_widget_frame(win);
+        presented++;
+        if (args.frames > 0 && !args.wait_close
+            && presented >= args.frames)
+            break;
         if (!fdk_wait_event(&ev, 16)) {
             /* false = the 16 ms timeout (repaint on the next pass) or
              * a backend failure (leave the loop) */

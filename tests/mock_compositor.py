@@ -145,6 +145,12 @@ class Server:
         self.tl_maximized = []      # set_maximized / unset_maximized log
         self.tl_minimized = False
         self.tl_close_sent = False  # the mock never closes in the csd run
+        # quiescence: damage-driven presentation means a scripted input
+        # step can change no pixels (the list is at the bottom, the
+        # pointer crossed no widget), so commit-count-based scripts end
+        # on a settle timeout instead (armed per step, 0.8 s of silence)
+        self.settle_armed = False
+        self.settle_scenario = None
 
     # ---- wire helpers --------------------------------------------------
 
@@ -548,6 +554,9 @@ class Server:
             self.event_toplevel_configure(self.toplevel, 0, 0)
             self.event_xdg_configure(self.xdg_surface, 1)
             self.log("-> configure (own size), serial 1")
+            if self.scenario in ("calc", "theme", "widgets", "csd"):
+                self.tstep = 1
+                self.conn.settimeout(0.12)  # the first gesture in 120 ms
             return
         if not self.acks:
             raise ProtocolError("commit before ack_configure")
@@ -587,7 +596,7 @@ class Server:
             self.send(self.text_input, 5, struct.pack("<I", 2))
             self.log("-> commit_string H\u00e9llo, done")
         elif self.scenario == "csd":
-            self.run_csd_step(self.buf_frames)
+            pass  # the gestures are time-driven (see _run_loop's settle)
         elif self.scenario == "ime" and self.buf_frames == 2:
             self.dump_buffer_ppm("/tmp/fdk-mock-ime.ppm")
             self.log("-> ime window dumped")
@@ -607,24 +616,10 @@ class Server:
             self.log("-> text buffer dumped, close")
         elif self.scenario == "scroll" and self.buf_frames == 1:
             self.run_scroll_script()
-        elif self.scenario == "calc" and self.buf_frames == 1:
-            self.event_pointer_enter(122, 30)  # the display
-        elif self.scenario == "calc" and 2 <= self.buf_frames <= 15:
-            self.run_calc_step(self.buf_frames)
-        elif self.scenario == "calc" and self.buf_frames >= 16:
-            self.dump_buffer_ppm("/tmp/fdk-mock-calc.ppm")
-            self.log("-> calc window dumped")
-            self.event_toplevel_close(self.toplevel)
-        elif self.scenario == "theme" and self.buf_frames == 1:
-            self.event_pointer_enter(142, 29)  # the Choose button
-        elif self.scenario == "theme" and 2 <= self.buf_frames <= 19:
-            self.run_theme_step(self.buf_frames)
-        elif self.scenario == "theme" and self.buf_frames >= 20:
-            self.dump_buffer_ppm("/tmp/fdk-mock-theme.ppm")
-            self.log("-> theme window dumped")
-            self.event_toplevel_close(self.toplevel)
-        elif self.scenario == "widgets" and self.buf_frames == 1:
-            self.run_widgets_script_start()
+        elif self.scenario in ("calc", "theme"):
+            pass  # the gestures are time-driven (see _run_loop's settle)
+        elif self.scenario in ("calc", "theme"):
+            pass  # the gestures are time-driven (see _run_loop's settle)
         elif self.scenario == "widgets" and self.buf_frames >= 19:
             self.dump_buffer_ppm("/tmp/fdk-mock-widgets.ppm")
             self.log("-> widgets window dumped")
@@ -639,20 +634,16 @@ class Server:
             z = self.buf_frames - 1
             cx, cy = ((z % 3) * 213 + 106, (z // 3) * 120 + 60)
             self.event_pointer_motion(cx, cy)
-        elif self.scenario == "cursor" and self.buf_frames == 13:
-            self.dump_buffer_ppm("/tmp/fdk-mock-cursor.ppm")
-            self.log("-> cursor window dumped")
-            self.event_toplevel_close(self.toplevel)
-            self.log("-> close")
-        elif (self.scenario == "scroll" and self.buf_frames >= 17):
-            self.dump_buffer_ppm("/tmp/fdk-mock-scroll1.ppm")
-            self.log("-> scrolled buffer dumped")
-            try:
-                self.event_toplevel_close(self.toplevel)
-            except BrokenPipeError:
-                self.log("-> close failed: client already gone")
-                return
-            self.log("-> close")
+        elif self.scenario == "cursor" and self.buf_frames >= 2:
+            self.settle_armed = True
+            self.settle_scenario = "cursor"
+            self.conn.settimeout(0.8)
+        elif self.scenario == "scroll" and self.buf_frames >= 2:
+            # the keys went out at frame 1; every pixel change lands a
+            # commit until the list stops moving — then the run settles
+            self.settle_armed = True
+            self.settle_scenario = "scroll"
+            self.conn.settimeout(0.8)
 
     def clipboard_takeover(self):
         """The client set a selection; the mock announces its own so the
@@ -758,11 +749,51 @@ xkb_keymap {
         key(117)     # PageDown
         # Escape is sent later, after the scrolled page was dumped
 
+    def run_tstep(self, f):
+        """One time-driven gesture per 120 ms tick: the damage-driven
+        client only commits when pixels changed, so the old
+        per-commit stepping would starve."""
+        if self.scenario == "csd":
+            self.run_csd_step(f)
+            if f > 16:
+                self.settle_armed = True
+                self.settle_scenario = "csd"
+        elif self.scenario == "calc":
+            if f == 1:
+                self.event_pointer_enter(122, 30)  # the display
+            elif f <= 15:
+                self.run_calc_step(f)
+            else:
+                self.dump_buffer_ppm("/tmp/fdk-mock-calc.ppm")
+                self.log("-> calc window dumped")
+                self.event_toplevel_close(self.toplevel)
+        elif self.scenario == "theme":
+            if f == 1:
+                self.event_pointer_enter(142, 29)  # the Choose button
+            elif f <= 19:
+                self.run_theme_step(f)
+            else:
+                self.dump_buffer_ppm("/tmp/fdk-mock-theme.ppm")
+                self.log("-> theme window dumped")
+                self.event_toplevel_close(self.toplevel)
+        elif self.scenario == "widgets":
+            if f == 1:
+                self.run_widgets_script_start()
+            elif f <= 18:
+                self.run_widgets_step(f)
+            elif f <= 21:
+                pass  # let the last edit's frames land before the dump
+            else:
+                self.dump_buffer_ppm("/tmp/fdk-mock-widgets.ppm")
+                self.log("-> widgets window dumped")
+                self.event_toplevel_close(self.toplevel)
+
     def run_csd_step(self, f):
         """Drives the client-side decorations of the 650x519 csd_demo
-        window (scale 1: logical == device). One scripted action per
-        presented frame: drag the title bar (move), drag the right
-        edge (resize), click min / max / max / close."""
+        window (scale 1: logical == device). One scripted gesture per
+        120 ms tick (time-driven, not per commit: with damage tracking
+        an idle app sends nothing). Drag the title bar (move), drag the
+        right edge (resize), click min / max / max / close."""
         # chrome geometry: title bar 34 px, edges 5 px, buttons 42 px
         B_MIN, B_MAX, B_CLOSE = (650 - 126 + 21), (650 - 84 + 21), (650 - 21)
         if f == 1:
@@ -1096,6 +1127,37 @@ xkb_keymap {
     def take_fd(self):
         return self.pending_fds.pop(0) if self.pending_fds else None
 
+    def settle_end(self):
+        """0.8 s with no commit: the client changed nothing more (the
+        scrolled list sits at its end, the pointer stopped over dead
+        space) — dump what landed and close."""
+        self.log("-> settled: no commits for 0.8 s")
+        if self.settle_scenario == "scroll":
+            self.dump_buffer_ppm("/tmp/fdk-mock-scroll1.ppm")
+            self.log("-> scrolled buffer dumped")
+        elif self.settle_scenario == "cursor":
+            self.dump_buffer_ppm("/tmp/fdk-mock-cursor.ppm")
+            self.log("-> cursor window dumped")
+        elif self.settle_scenario == "csd":
+            self.dump_buffer_ppm("/tmp/fdk-mock-csd.ppm")
+            self.log("-> csd buffer dumped (settle)")
+        try:
+            self.event_toplevel_close(self.toplevel)
+            self.log("-> close")
+            # the client still has to process the close: drain briefly
+            self.conn.settimeout(2.0)
+            deadline = time.time() + 3.0
+            while time.time() < deadline:
+                try:
+                    if not self.conn.recv(8192):
+                        break
+                except socket.timeout:
+                    continue
+                except (ConnectionResetError, BrokenPipeError):
+                    break
+        except BrokenPipeError:
+            self.log("-> close failed: client already gone")
+
     def run(self):
         try:
             self._run_loop()
@@ -1108,8 +1170,23 @@ xkb_keymap {
 
     def _run_loop(self):
         while True:
-            obj, opcode, payload = self.read_message()
+            try:
+                obj, opcode, payload = self.read_message()
+            except socket.timeout:
+                if self.settle_armed:
+                    self.settle_end()
+                    return
+                if self.scenario in ("calc", "theme", "widgets", "csd") \
+                        and getattr(self, "tstep", 0):
+                    self.run_tstep(self.tstep)
+                    self.tstep += 1
+                    self.conn.settimeout(0.12)
+                    continue
+                raise
             self.decode(obj, opcode, payload)
+            if self.scenario == "csd" and getattr(self, "csd_step", 0):
+                # a commit arrived: keep the 120 ms cadence running
+                self.conn.settimeout(0.12)
             if self.scenario == "hello" and self.buf_frames >= 2:
                 # hello only presents two frames; drain until it closes
                 self.conn.settimeout(0.5)
@@ -1201,7 +1278,7 @@ def main():
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
-                                          "text_lcd") else None
+                                          "text_lcd", "csd") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf

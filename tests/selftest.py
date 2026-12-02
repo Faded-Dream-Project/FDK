@@ -939,6 +939,45 @@ def suite_x11():
                                    ("job dot", 32, 200, (0x3F, 0xD0, 0x68))]):
             return False
 
+        # --- perf_flood: the Phase 5 kernels + damage numbers. The
+        # dispatch name is whatever the CPU has; the quiet frame sends
+        # the same as the frame before it (a present with no damage
+        # updates last_present_pixels with nothing — it keeps the
+        # previous frame's number, which is the point: nothing went out)
+        pflood = os.path.join(BUILD, "examples", "perf_flood")
+        rc = subprocess.run([pflood, "--backend", "x11", "--frames", "1"],
+                            env=env, capture_output=True, text=True,
+                            timeout=60)
+        out = rc.stdout + rc.stderr
+        m_cpu = re.search(r"perf: cpu=(\S+)", out)
+        m_fill = re.search(r"fill=(\d+) Mpix/s", out)
+        m_quiet = re.search(r"perf: last_present_pixels=(\d+) quiet=(\d+)", out)
+        ok = (rc.returncode == 0 and m_cpu and m_fill and m_quiet
+              and m_cpu.group(1) in ("scalar", "sse2", "avx2", "neon")
+              and int(m_fill.group(1)) > 100
+              and m_quiet.group(1) == m_quiet.group(2))
+        if not report(f"x11 perf_flood (cpu={m_cpu.group(1) if m_cpu else '?'}, "
+                      f"fill={m_fill.group(1) if m_fill else '?'} Mpix/s, "
+                      "quiet sends nothing)", ok, out[:300]):
+            return False
+
+        # --- perf_anim: moving balls repaint a fraction of the window
+        panim = os.path.join(BUILD, "examples", "perf_anim")
+        rc = subprocess.run([panim, "--backend", "x11", "--frames", "90"],
+                            env=env, capture_output=True, text=True,
+                            timeout=60)
+        out = rc.stdout + rc.stderr
+        m_avg = re.search(r"avg_sent=(\d+) px of (\d+) \((\S+)%\)", out)
+        m_frames = re.search(r"anim frames=(\d+) ", out)
+        ok = (rc.returncode == 0 and m_avg and m_frames
+              and int(m_frames.group(1)) == 90
+              and float(m_avg.group(3)) < 30.0)
+        detail = (f"avg {m_avg.group(3)}% of the window"
+                  if m_avg else out[:300])
+        if not report("x11 perf_anim (moving balls: damage stays small)",
+                      ok, detail):
+            return False
+
         # --- text: deterministic glyphs from the generated test font
         return suite_x11_text(env, tmp)
     finally:
