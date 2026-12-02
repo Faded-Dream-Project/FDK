@@ -46,9 +46,12 @@ uint32_t fdk_version_number(void);
 /* ---------------------------------------------------------------- platform */
 
 typedef enum {
-    FDK_PLATFORM_AUTO = 0, /* Wayland when WAYLAND_DISPLAY is set, else X11 */
+    FDK_PLATFORM_AUTO = 0, /* the platform's native path: Win32 on
+                            * Windows, Wayland when WAYLAND_DISPLAY is
+                            * set, else X11 */
     FDK_PLATFORM_X11,
     FDK_PLATFORM_WAYLAND,
+    FDK_PLATFORM_WIN32,
 } fdk_platform;
 
 /*

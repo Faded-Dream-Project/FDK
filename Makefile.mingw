@@ -1,0 +1,41 @@
+# FDK on Windows — plain Make with MinGW (no cmake, no configuration).
+#   cd into the repo root and run:  make -f Makefile.mingw
+#   the examples land in build/windows/examples/*.exe
+#
+# Requires: mingw-w64 (gcc + make), e.g. MSYS2's mingw64 shell or
+# https://winlibs.com. Nothing else — FDK links only user32/gdi32 and
+# the C runtime.
+
+CC       ?= gcc
+WARN     := -Wall -Wextra -Werror
+CSTD     := -std=c11
+OPT      ?= -O2
+CFLAGS   := $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -Iinclude -Ivendor -D_GNU_SOURCE
+LIBS     := -lgdi32 -luser32 -lm
+
+BUILD    := build/windows
+SRCS     := $(filter-out src/platform_x11.c src/platform_wayland.c,$(wildcard src/*.c))
+EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%.exe,$(wildcard examples/*.c))
+
+.PHONY: all examples clean
+
+all: $(BUILD)/libfdk.a examples
+
+$(BUILD):
+	mkdir -p $@ $(BUILD)/examples
+
+$(BUILD)/%.o: src/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/libfdk.a: $(SRCS:src/%.c=$(BUILD)/%.o)
+	ar rcs $@ $^
+
+$(BUILD)/examples/%.exe: examples/%.c $(BUILD)/libfdk.a | $(BUILD)
+	$(CC) $(CFLAGS) $< $(BUILD)/libfdk.a $(LIBS) -mconsole -o $@
+
+examples: $(EXAMPLES)
+
+clean:
+	rm -rf $(BUILD)
+
+-include $(SRCS:src/%.c=$(BUILD)/%.d)

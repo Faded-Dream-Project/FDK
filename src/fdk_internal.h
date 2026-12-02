@@ -357,5 +357,7 @@ void fdk__x11_pack_bitmap(uint8_t *dst, int dst_stride, int order,
  * the library links even when a backend is compiled out). */
 const fdk_backend *fdk__x11_backend(void);
 const fdk_backend *fdk__wayland_backend(void);
+const fdk_backend *fdk__win32_backend(void); /* Windows builds only */
+const fdk_backend *fdk__darwin_backend(void); /* macOS builds only */
 
 #endif /* FDK_INTERNAL_H */
