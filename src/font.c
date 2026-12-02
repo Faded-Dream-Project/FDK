@@ -1011,7 +1011,10 @@ static void scan_dir(const char *dir, found_paths *f, int depth)
 static void discover(found_paths *f)
 {
     memset(f, 0, sizeof(*f));
-    /* FDK_FONT_PATH overrides first, then the standard locations */
+    /* FDK_FONT_PATH overrides first, then the standard locations.
+     * FDK_NO_SYSTEM_FONTS=1 stops after the override: hermetic runs
+     * (self-tests, CI) see exactly the fonts they shipped. */
+    const char *only = getenv("FDK_NO_SYSTEM_FONTS");
     const char *env = getenv("FDK_FONT_PATH");
     if (env && *env) {
         char *copy = strdup(env);
@@ -1026,6 +1029,8 @@ static void discover(found_paths *f)
             free(copy);
         }
     }
+    if (only && strcmp(only, "0") != 0)
+        return; /* the override is the whole world */
     const char *home = getenv("HOME");
     char dir[512];
     if (home && *home) {

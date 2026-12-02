@@ -29,6 +29,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static Window find_by_name(Display *dpy, Window root, const char *title)
@@ -80,12 +81,13 @@ int main(int argc, char **argv)
         return 0;
     }
     bool keys_mode = argc > 1 && strcmp(argv[1], "--keys") == 0;
+    bool fake_wm_mode = argc == 3 && strcmp(argv[1], "--fake-wm") == 0;
     bool geom_mode = argc == 3 && strcmp(argv[1], "--geom") == 0;
     bool click_mode = argc == 5 && strcmp(argv[1], "--csd-click") == 0;
     bool dclick_mode = argc == 5 && strcmp(argv[1], "--csd-dclick") == 0;
     bool drag_mode = argc == 7 && strcmp(argv[1], "--csd-drag") == 0;
-    if (!keys_mode && !geom_mode && !click_mode && !dclick_mode &&
-        !drag_mode && argc != 4) {
+    if (!keys_mode && !fake_wm_mode && !geom_mode && !click_mode &&
+        !dclick_mode && !drag_mode && argc != 4) {
         fprintf(stderr,
                 "usage: %s <title> <new-width> <new-height>\n"
                 "       %s --keys <title> <keysym>...\n"
@@ -130,6 +132,67 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (fake_wm_mode) {
+        /* a minimal EWMH window manager for the self-test: advertises
+         * _NET_SUPPORTING_WM_CHECK + _NET_SUPPORTED (so the toolkit's
+         * capability probe succeeds) and answers _NET_WM_MOVERESIZE by
+         * moving/resizing the target window itself — the same contract
+         * Openbox, mutter and kwin implement for CSD drags */
+        int hold = atoi(argv[2]);
+        Display *wd = dpy;
+        Window root = DefaultRootWindow(wd);
+        Atom check = XInternAtom(wd, "_NET_SUPPORTING_WM_CHECK", False);
+        Atom supported = XInternAtom(wd, "_NET_SUPPORTED", False);
+        Atom moveresize = XInternAtom(wd, "_NET_WM_MOVERESIZE", False);
+        Atom state = XInternAtom(wd, "_NET_WM_STATE", False);
+        Window self = XCreateSimpleWindow(wd, root, -100, -100, 1, 1, 0, 0, 0);
+        XChangeProperty(wd, root, check, XA_WINDOW, 32, PropModeReplace,
+                        (unsigned char *)&self, 1);
+        XChangeProperty(wd, self, check, XA_WINDOW, 32, PropModeReplace,
+                        (unsigned char *)&self, 1);
+        Atom sup[2] = { moveresize, state };
+        XChangeProperty(wd, root, supported, XA_ATOM, 32, PropModeReplace,
+                        (unsigned char *)sup, 2);
+        XSelectInput(wd, root, SubstructureRedirectMask |
+                               SubstructureNotifyMask);
+        XSync(wd, False);
+        fprintf(stderr, "fake-wm: up for %d s\n", hold);
+        time_t end = time(NULL) + hold;
+        while (time(NULL) < end) {
+            while (XPending(wd)) {
+                XEvent ev;
+                XNextEvent(wd, &ev);
+                if (ev.type != ClientMessage)
+                    continue;
+                if (ev.xclient.message_type != moveresize)
+                    continue;
+                long dir = ev.xclient.data.l[2];
+                Window target = ev.xclient.window;
+                if (getenv("FDK_CSD_DEBUG"))
+                    fprintf(stderr, "fake-wm: moveresize dir=%ld on %lu\n",
+                            dir, (unsigned long)target);
+                if (dir == 8) { /* _NET_WM_MOVERESIZE_MOVE */
+                    /* the real WMs honor the grab offset; this one
+                     * just moves the window relatively so the check
+                     * is independent of where the window sits */
+                    int cx, cy;
+                    Window child;
+                    XTranslateCoordinates(wd, target, root, 0, 0, &cx, &cy,
+                                          &child);
+                    XMoveWindow(wd, target, cx + 100, cy + 50);
+                } else if (dir == 4) { /* _NET_WM_MOVERESIZE_SIZE_SE */
+                    XWindowAttributes a;
+                    XGetWindowAttributes(wd, target, &a);
+                    XMoveResizeWindow(wd, target, a.x, a.y, a.width + 100,
+                                      a.height + 80);
+                }
+                XSync(wd, False);
+            }
+            usleep(20 * 1000);
+        }
+        XCloseDisplay(wd);
+        return 0;
+    }
     if (geom_mode) {
         XWindowAttributes a;
         int rx, ry;

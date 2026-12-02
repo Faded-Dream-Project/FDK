@@ -2277,6 +2277,9 @@ static void wl_deco_start(fdk_window *win, fdk__deco_action act)
     if (!wl.seat || !st->toplevel)
         return;
     uint32_t serial = wl.last_serial;
+    if (getenv("FDK_CSD_DEBUG"))
+        fprintf(stderr, "csd: xdg act=%d serial=%u seat=%u\n", (int)act,
+                serial, (unsigned)(uintptr_t)wl.seat & 0xFFFF);
     uint32_t edges = 0;
     switch (act) {
     case FDK__DECO_ACT_MOVE:

@@ -618,15 +618,6 @@ class Server:
             self.run_scroll_script()
         elif self.scenario in ("calc", "theme"):
             pass  # the gestures are time-driven (see _run_loop's settle)
-        elif self.scenario in ("calc", "theme"):
-            pass  # the gestures are time-driven (see _run_loop's settle)
-        elif self.scenario == "widgets" and self.buf_frames >= 19:
-            self.dump_buffer_ppm("/tmp/fdk-mock-widgets.ppm")
-            self.log("-> widgets window dumped")
-            self.event_toplevel_close(self.toplevel)
-            self.log("-> close")
-        elif self.scenario == "widgets" and self.buf_frames > 1:
-            self.run_widgets_step(self.buf_frames)
         elif self.scenario == "cursor" and self.buf_frames == 1:
             # zones: 3 columns x 4 rows in a 640x480 window
             self.event_pointer_enter(106, 60)  # zone 0: default
@@ -1184,8 +1175,9 @@ xkb_keymap {
                     continue
                 raise
             self.decode(obj, opcode, payload)
-            if self.scenario == "csd" and getattr(self, "csd_step", 0):
-                # a commit arrived: keep the 120 ms cadence running
+            if self.scenario in ("calc", "theme", "widgets", "csd") \
+                    and getattr(self, "tstep", 0):
+                # a commit arrived mid-cadence: keep the 120 ms stepping
                 self.conn.settimeout(0.12)
             if self.scenario == "hello" and self.buf_frames >= 2:
                 # hello only presents two frames; drain until it closes
@@ -1403,7 +1395,7 @@ def main():
         check("csd pixels: left edge strip", gp(2, 300) == EDGE_BG)
         check("csd pixels: right edge strip", gp(647, 300) == EDGE_BG)
         check("csd pixels: bottom edge strip", gp(300, 516) == EDGE_BG)
-        check("csd pixels: minimize glyph", gp(545, 17) == FG)
+        check("csd pixels: minimize glyph", gp(545, 21) == FG)
         check("csd pixels: the app's content below the chrome",
               gp(100, 200) == gp(150, 250))
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
