@@ -1752,6 +1752,31 @@ def suite_x11_csd():
             fake.kill()
             time.sleep(0.3)
 
+            # the Openbox bug: a WM that advertises _NET_WM_MOVERESIZE
+            # but ignores the message — the toolkit must notice the
+            # dropped drag (motion still arriving with the button held)
+            # and finish it with its own pointer grab
+            fake = subprocess.Popen([helper, "--fake-wm", "12", "ignore"],
+                                    env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+            time.sleep(0.8)
+            g5 = geom()
+            subprocess.run([helper, "--csd-drag", "CSD Demo", "30", "17",
+                            "130", "67"], env=env, capture_output=True)
+            time.sleep(0.5)
+            ge = geom()
+            ok = (ge is not None and g5 is not None
+                  and ge[0] == g5[0] + 100 and ge[1] == g5[1] + 50
+                  and ge[2] == g5[2] and ge[3] == g5[3])
+            if not report("x11 csd: EWMH-ignored drag falls back to the "
+                          "manual grab (Openbox bug)", ok,
+                          f"{g5} -> {ge}"):
+                fake.kill()
+                proc.kill()
+                return False
+            fake.kill()
+            time.sleep(0.3)
+
             # the close button: the app decides, exits cleanly (its
             # center follows the window's current width)
             gc_ = geom()

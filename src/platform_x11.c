@@ -22,6 +22,7 @@
 #include <X11/keysym.h>
 #include <X11/Xlocale.h>
 #include <poll.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -740,6 +741,44 @@ static void x11_deco_start(fdk_window *win, fdk__deco_action act, int x_root,
         if (getenv("FDK_CSD_DEBUG"))
             fprintf(stderr, "csd: EWMH _NET_WM_MOVERESIZE dir=%ld sent\n",
                     dir);
+        /* Some window managers advertise _NET_WM_MOVERESIZE and then
+         * ignore the message (Openbox did exactly that on the user's
+         * desktop). When the WM takes the drag it grabs the pointer
+         * and our motion stops; motion still arriving with the button
+         * held means the message was dropped, and the manual drag
+         * takes over with the same press reference. */
+        int motion_seen = 0;
+        for (;;) {
+            XEvent pe;
+            if (!XPending(dpy)) {
+                usleep(120 * 1000);
+                if (!XPending(dpy))
+                    break; /* silence: the WM owns the pointer */
+            }
+            XNextEvent(dpy, &pe);
+            if (pe.type == MotionNotify
+                && (pe.xmotion.state & Button1Mask)) {
+                motion_seen++;
+                if (motion_seen >= 2) {
+                    if (getenv("FDK_CSD_DEBUG"))
+                        fprintf(stderr, "csd: EWMH ignored — manual "
+                                        "drag takes over\n");
+                    /* drop the deco's drag state first: the events the
+                     * manual grab replays would otherwise re-cross the
+                     * deco's threshold and start a second drag */
+                    fdk__deco_drag_done(win);
+                    x11_manual_drag(win, act);
+                    return;
+                }
+            } else if (pe.type == ButtonRelease) {
+                fdk__deco_drag_done(win);
+                return;
+            } else {
+                if (im && XFilterEvent(&pe, None))
+                    continue;
+                handle_event(&pe);
+            }
+        }
         fdk__deco_drag_done(win); /* the WM owns the pointer now */
         return;
     }
