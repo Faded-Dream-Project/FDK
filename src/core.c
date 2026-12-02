@@ -233,6 +233,7 @@ void fdk_shutdown(void)
     if (fdk__backend && fdk__backend->shutdown)
         fdk__backend->shutdown();
     fdk__cursor_shutdown();
+    fdk__deco_shutdown(); /* the chrome's font */
     fdk__backend = NULL;
     platform = NULL;
     fdk_initialized = false;

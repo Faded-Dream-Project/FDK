@@ -29,7 +29,23 @@ typedef struct {
     XImage *img;        /* points at canvas memory (shared path) */
     uint32_t *convert;  /* scratch for visuals that need conversion */
     XIC ic;             /* input context (IME via XIM; NULL = built-in) */
+    /* the geometry to restore to when a manual maximize un-maximizes
+     * (no EWMH window manager: Xvfb, plain twm, ...) */
+    bool have_restore;
+    int rx, ry;
+    unsigned rw, rh;
 } x11_window;
+
+/* the Motif hints property that asks the window manager not to
+ * decorate (MWM_HINTS_DECORATIONS with decorations = 0): Openbox,
+ * labwc's X11 mode, mutter, kwin and every classic WM honor it — with
+ * CSD the chrome is FDK's own */
+typedef struct {
+    unsigned long flags, functions, decorations;
+    long input_mode;
+    unsigned long status;
+} x11_motif_hints;
+#define X11_MWM_HINTS_DECORATIONS 2u
 
 static Display *dpy;
 static XIM im;                /* the input method, when one is reachable */
@@ -43,6 +59,10 @@ static bool layout_shared; /* canvas pixels can back the XImage directly */
 static Atom atom_wm_protocols, atom_wm_delete;
 static Atom atom_clipboard, atom_utf8, atom_targets, atom_string, atom_text,
     atom_sel_prop;
+/* EWMH + Motif: CSD window management */
+static Atom atom_motif_hints, atom_netwm_state, atom_netwm_maxvert,
+    atom_netwm_maxhorz, atom_netwm_moveresize, atom_net_supported,
+    atom_net_wm_check;
 
 /* clipboard state: owned text + a hidden window that owns the selection */
 static char *clip_text;
@@ -132,6 +152,13 @@ static int x11_init(void)
     atom_string = XInternAtom(dpy, "STRING", False);
     atom_text = XInternAtom(dpy, "TEXT", False);
     atom_sel_prop = XInternAtom(dpy, "FDK_SELECTION", False);
+    atom_motif_hints = XInternAtom(dpy, "_MOTIF_WM_HINTS", False);
+    atom_netwm_state = XInternAtom(dpy, "_NET_WM_STATE", False);
+    atom_netwm_maxvert = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+    atom_netwm_maxhorz = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+    atom_netwm_moveresize = XInternAtom(dpy, "_NET_WM_MOVERESIZE", False);
+    atom_net_supported = XInternAtom(dpy, "_NET_SUPPORTED", False);
+    atom_net_wm_check = XInternAtom(dpy, "_NET_SUPPORTING_WM_CHECK", False);
     return 0;
 }
 
@@ -159,6 +186,79 @@ static void x11_shutdown(void)
 
 /* ------------------------------------------------------------------ windows */
 
+/* Whether an EWMH window manager is alive: the root advertises
+ * _NET_SUPPORTING_WM_CHECK (pointing at a client window that points
+ * back) and _NET_SUPPORTED contains the atom. Evaluated per drag, not
+ * cached: a WM can start after FDK did (Xvfb runs with none). */
+static bool x11_ewmh_has(Atom atom)
+{
+    Window root = RootWindow(dpy, scr);
+    Atom type;
+    int fmt;
+    unsigned long n, left;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(dpy, root, atom_net_wm_check, 0, 1, False, XA_WINDOW,
+                           &type, &fmt, &n, &left, &data) != Success ||
+        !data || type != XA_WINDOW || n < 1) {
+        if (data)
+            XFree(data);
+        return false;
+    }
+    Window check = *(Window *)data;
+    XFree(data);
+    /* the advertised window must point back (a stale property from a
+     * dead WM would otherwise survive) */
+    if (XGetWindowProperty(dpy, check, atom_net_wm_check, 0, 1, False,
+                           XA_WINDOW, &type, &fmt, &n, &left,
+                           &data) != Success || !data || type != XA_WINDOW ||
+        n < 1 || *(Window *)data != check) {
+        if (data)
+            XFree(data);
+        return false;
+    }
+    XFree(data);
+    if (XGetWindowProperty(dpy, root, atom_net_supported, 0, 1024, False,
+                           XA_ATOM, &type, &fmt, &n, &left, &data) != Success)
+        return false;
+    bool found = false;
+    if (data && type == XA_ATOM) {
+        Atom *atoms = (Atom *)data;
+        for (unsigned long i = 0; i < n; i++)
+            if (atoms[i] == atom)
+                found = true;
+    }
+    if (data)
+        XFree(data);
+    return found;
+}
+
+/* _NET_WM_STATE of the window: the maximized flag follows the WM's
+ * word (PropertyNotify drives this) */
+static void x11_sync_maximized(fdk_window *win)
+{
+    x11_window *st = win->backend;
+    Atom type;
+    int fmt;
+    unsigned long n, left;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(dpy, st->xid, atom_netwm_state, 0, 64, False,
+                           XA_ATOM, &type, &fmt, &n, &left, &data) != Success)
+        return;
+    bool vert = false, horz = false;
+    if (data && type == XA_ATOM) {
+        Atom *atoms = (Atom *)data;
+        for (unsigned long i = 0; i < n; i++) {
+            if (atoms[i] == atom_netwm_maxvert)
+                vert = true;
+            if (atoms[i] == atom_netwm_maxhorz)
+                horz = true;
+        }
+    }
+    if (data)
+        XFree(data);
+    win->maximized = vert && horz;
+}
+
 static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
 {
     x11_window *st = calloc(1, sizeof(*st));
@@ -172,7 +272,7 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
     XSetWindowAttributes attrs;
     attrs.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask |
                        KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
-                       PointerMotionMask;
+                       PointerMotionMask | PropertyChangeMask;
     attrs.bit_gravity = NorthWestGravity; /* keep top-left on resize */
 
     if (vis_default) {
@@ -208,13 +308,27 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
     XSetClassHint(dpy, st->xid, &class);
     XSetWMProtocols(dpy, st->xid, &atom_wm_delete, 1);
 
+    /* CSD: no WM chrome, FDK draws its own */
+    if (win->csd) {
+        x11_motif_hints mwh;
+        memset(&mwh, 0, sizeof(mwh));
+        mwh.flags = X11_MWM_HINTS_DECORATIONS;
+        mwh.decorations = 0; /* nothing: not even a border */
+        XChangeProperty(dpy, st->xid, atom_motif_hints, atom_motif_hints, 32,
+                        PropModeReplace, (unsigned char *)&mwh,
+                        (int)(sizeof(mwh) / sizeof(long)));
+    }
+
     XSizeHints hints;
     memset(&hints, 0, sizeof(hints));
     if (!win->resizable || win->min_w > 0 || win->min_h > 0) {
         hints.flags |= PMinSize;
+        /* the app's minimum is in content pixels; the chrome adds to it */
+        int dth, dew;
+        fdk__deco_metrics(win, &dth, &dew);
         if (win->resizable) {
-            hints.min_width = win->min_w > 0 ? win->min_w : 1;
-            hints.min_height = win->min_h > 0 ? win->min_h : 1;
+            hints.min_width = win->min_w + 2 * dew;
+            hints.min_height = win->min_h + dth + dew;
         } else {
             hints.min_width = win->canvas.w;
             hints.min_height = win->canvas.h;
@@ -417,6 +531,214 @@ static void push_close(fdk_window *win)
     fdk__push_event(&ev);
 }
 
+/* ------------------------------------------------------------ csd drags ---
+ * The chrome's move/resize: an EWMH window manager (Openbox, mutter,
+ * kwin, labwc's X11 mode...) is told _NET_WM_MOVERESIZE and drives the
+ * drag itself — the same message GTK sends for its CSD. Without a WM
+ * (Xvfb, a bare X server) FDK grabs the pointer and moves/resizes
+ * directly, so CSD works everywhere.
+ */
+
+static void handle_event(XEvent *ev);
+
+static void x11_manual_drag(fdk_window *win, fdk__deco_action act)
+{
+    x11_window *st = win->backend;
+    Window root = RootWindow(dpy, scr);
+    int wx, wy;
+    Window child;
+    XTranslateCoordinates(dpy, st->xid, root, 0, 0, &wx, &wy, &child);
+    unsigned int rw = (unsigned)win->canvas.w, rh = (unsigned)win->canvas.h;
+    Window wret;
+    int gx, gy;
+    unsigned int bw, depth;
+    XGetGeometry(dpy, st->xid, &wret, &gx, &gy, &rw, &rh, &bw, &depth);
+    /* the drag reference is where the pointer was pressed (the press's
+     * root position), not where it is when the threshold passes */
+    int rx = win->deco_press_root_x, ry = win->deco_press_root_y;
+    if (rx == 0 && ry == 0) {
+        Window rr, cr;
+        int px, py;
+        unsigned int mask;
+        if (XQueryPointer(dpy, root, &rr, &cr, &rx, &ry, &px, &py, &mask) ==
+            False) {
+            fdk__deco_drag_done(win);
+            return;
+        }
+    }
+
+    int dth, dew;
+    fdk__deco_metrics(win, &dth, &dew);
+    int min_w = (win->min_w > 0 ? win->min_w : 1) + 2 * dew;
+    int min_h = (win->min_h > 0 ? win->min_h : 1) + dth + dew;
+    bool left_edge = act == FDK__DECO_ACT_RESIZE_NW ||
+                     act == FDK__DECO_ACT_RESIZE_W ||
+                     act == FDK__DECO_ACT_RESIZE_SW;
+    bool top_edge = act == FDK__DECO_ACT_RESIZE_NW ||
+                    act == FDK__DECO_ACT_RESIZE_N ||
+                    act == FDK__DECO_ACT_RESIZE_NE;
+
+    XGrabPointer(dpy, st->xid, True,
+                 PointerMotionMask | ButtonReleaseMask | ButtonPressMask,
+                 GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+    for (;;) {
+        XEvent ev;
+        XNextEvent(dpy, &ev);
+        if (ev.type == MotionNotify) {
+            int dx = ev.xmotion.x_root - rx, dy = ev.xmotion.y_root - ry;
+            int nx = wx, ny = wy, nw = (int)rw, nh = (int)rh;
+            switch (act) {
+            case FDK__DECO_ACT_MOVE:
+                nx = wx + dx;
+                ny = wy + dy;
+                break;
+            case FDK__DECO_ACT_RESIZE_NW:
+                nx = wx + dx; ny = wy + dy; nw = (int)rw - dx; nh = (int)rh - dy;
+                break;
+            case FDK__DECO_ACT_RESIZE_N:
+                ny = wy + dy; nh = (int)rh - dy;
+                break;
+            case FDK__DECO_ACT_RESIZE_NE:
+                ny = wy + dy; nh = (int)rh - dy; nw = (int)rw + dx;
+                break;
+            case FDK__DECO_ACT_RESIZE_E:
+                nw = (int)rw + dx;
+                break;
+            case FDK__DECO_ACT_RESIZE_SE:
+                nw = (int)rw + dx; nh = (int)rh + dy;
+                break;
+            case FDK__DECO_ACT_RESIZE_S:
+                nh = (int)rh + dy;
+                break;
+            case FDK__DECO_ACT_RESIZE_SW:
+                nx = wx + dx; nw = (int)rw - dx; nh = (int)rh + dy;
+                break;
+            case FDK__DECO_ACT_RESIZE_W:
+                nx = wx + dx; nw = (int)rw - dx;
+                break;
+            default:
+                break;
+            }
+            if (act != FDK__DECO_ACT_MOVE) {
+                if (nw < min_w)
+                    nw = min_w;
+                if (nh < min_h)
+                    nh = min_h;
+                /* an edge pinned to the window's opposite corner keeps
+                 * it there when the size clamps to the minimum */
+                if (left_edge)
+                    nx = wx + (int)rw - nw;
+                if (top_edge)
+                    ny = wy + (int)rh - nh;
+                XMoveResizeWindow(dpy, st->xid, nx, ny, (unsigned)nw,
+                                  (unsigned)nh);
+            } else {
+                XMoveWindow(dpy, st->xid, nx, ny);
+            }
+            XFlush(dpy);
+        } else if (ev.type == ButtonRelease) {
+            break;
+        } else {
+            /* everything else keeps flowing (exposes, configure,
+             * property notify) while the pointer is ours */
+            if (im && XFilterEvent(&ev, None))
+                continue;
+            handle_event(&ev);
+        }
+    }
+    XUngrabPointer(dpy, CurrentTime);
+    XFlush(dpy);
+    fdk__deco_drag_done(win);
+}
+
+static void x11_deco_start(fdk_window *win, fdk__deco_action act, int x_root,
+                           int y_root)
+{
+    if (x11_ewmh_has(atom_netwm_moveresize)) {
+        /* _NET_WM_MOVERESIZE directions: NW N NE E SE S SW W MOVE */
+        static const long dirs[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        long dir = act == FDK__DECO_ACT_MOVE
+                       ? 8
+                       : dirs[act - FDK__DECO_ACT_RESIZE_NW];
+        XEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.xclient.type = ClientMessage;
+        ev.xclient.window = ((x11_window *)win->backend)->xid;
+        ev.xclient.message_type = atom_netwm_moveresize;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = x_root;
+        ev.xclient.data.l[1] = y_root;
+        ev.xclient.data.l[2] = dir;
+        ev.xclient.data.l[3] = 1; /* the button the drag started with */
+        ev.xclient.data.l[4] = 1; /* source: application */
+        XSendEvent(dpy, RootWindow(dpy, scr), False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+        XFlush(dpy);
+        fdk__deco_drag_done(win); /* the WM owns the pointer now */
+        return;
+    }
+    x11_manual_drag(win, act);
+}
+
+static void x11_minimize(fdk_window *win)
+{
+    x11_window *st = win->backend;
+    XIconifyWindow(dpy, st->xid, scr);
+    XFlush(dpy);
+}
+
+static void x11_maximize(fdk_window *win, bool maximize)
+{
+    x11_window *st = win->backend;
+    if (win->maximized == maximize)
+        return;
+    if (x11_ewmh_has(atom_netwm_state)) {
+        XEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.xclient.type = ClientMessage;
+        ev.xclient.window = st->xid;
+        ev.xclient.message_type = atom_netwm_state;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = maximize ? 1 : 0; /* _NET_WM_STATE_ADD/REMOVE */
+        ev.xclient.data.l[1] = (long)atom_netwm_maxvert;
+        ev.xclient.data.l[2] = (long)atom_netwm_maxhorz;
+        ev.xclient.data.l[3] = 1; /* source: application */
+        XSendEvent(dpy, RootWindow(dpy, scr), False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+        XFlush(dpy);
+        return; /* PropertyNotify confirms the state */
+    }
+    /* no WM: resize to the root ourselves, restore on un-maximize */
+    if (maximize) {
+        Window wret;
+        int gx, gy;
+        unsigned int bw, depth;
+        XTranslateCoordinates(dpy, st->xid, RootWindow(dpy, scr), 0, 0, &gx,
+                              &gy, &wret);
+        XGetGeometry(dpy, st->xid, &wret, &gx, &gy, &st->rw, &st->rh, &bw,
+                     &depth);
+        st->rx = gx;
+        st->ry = gy;
+        st->have_restore = true;
+        XMoveResizeWindow(dpy, st->xid, 0, 0,
+                          (unsigned)XDisplayWidth(dpy, scr),
+                          (unsigned)XDisplayHeight(dpy, scr));
+        win->maximized = true;
+    } else {
+        if (st->have_restore)
+            XMoveResizeWindow(dpy, st->xid, st->rx, st->ry, st->rw, st->rh);
+        win->maximized = false;
+    }
+    XFlush(dpy);
+}
+
+static void x11_resize_window(fdk_window *win, int w, int h)
+{
+    XResizeWindow(dpy, ((x11_window *)win->backend)->xid, (unsigned)w,
+                  (unsigned)h);
+    XFlush(dpy);
+}
+
 static void handle_event(XEvent *ev)
 {
     fdk_window *win;
@@ -438,6 +760,11 @@ static void handle_event(XEvent *ev)
             fdk_event e = { .type = FDK_EVENT_WINDOW_EXPOSE, .window = win };
             fdk__push_event(&e);
         }
+        break;
+    case PropertyNotify:
+        win = find_by_xid(ev->xproperty.window);
+        if (win && ev->xproperty.atom == atom_netwm_state)
+            x11_sync_maximized(win); /* the WM's maximize word */
         break;
     case ClientMessage:
         win = find_by_xid(ev->xclient.window);
@@ -506,6 +833,23 @@ static void handle_event(XEvent *ev)
                 fdk__push_event(&e);
                 break;
             }
+            /* the chrome takes its events first: title bar drags,
+             * buttons, edge resizes (deco.c) */
+            if (ev->type == ButtonPress) {
+                /* the press's root position is a manual drag's
+                 * reference point (where the user grabbed, not where
+                 * the pointer is when the drag starts) */
+                win->deco_press_root_x = ev->xbutton.x_root;
+                win->deco_press_root_y = ev->xbutton.y_root;
+            }
+            fdk__deco_action act = FDK__DECO_ACT_NONE;
+            if (fdk__deco_pointer(win, ev->xbutton.x, ev->xbutton.y,
+                                  ev->type == ButtonPress, (int)btn, &act)) {
+                if (act != FDK__DECO_ACT_NONE)
+                    x11_deco_start(win, act, ev->xbutton.x_root,
+                                   ev->xbutton.y_root);
+                break;
+            }
             fdk_event e = { .type = FDK_EVENT_POINTER_BUTTON,
                             .window = win };
             e.as.button.x = ev->xbutton.x;
@@ -518,6 +862,13 @@ static void handle_event(XEvent *ev)
     case MotionNotify:
         win = find_by_xid(ev->xmotion.window);
         if (win) {
+            fdk__deco_action act = FDK__DECO_ACT_NONE;
+            if (fdk__deco_motion(win, ev->xmotion.x, ev->xmotion.y, &act)) {
+                if (act != FDK__DECO_ACT_NONE)
+                    x11_deco_start(win, act, ev->xmotion.x_root,
+                                   ev->xmotion.y_root);
+                break;
+            }
             fdk_event e = { .type = FDK_EVENT_POINTER_MOTION, .window = win };
             e.as.motion.x = ev->xmotion.x;
             e.as.motion.y = ev->xmotion.y;
@@ -889,6 +1240,9 @@ static const fdk_backend x11_backend = {
     .present = x11_present,
     .pump = x11_pump,
     .set_wake_fd = x11_set_wake_fd,
+    .window_minimize = x11_minimize,
+    .window_maximize = x11_maximize,
+    .window_resize = x11_resize_window,
     .clipboard_set = x11_clipboard_set,
     .clipboard_get = x11_clipboard_get,
     .subpixel = x11_subpixel,
