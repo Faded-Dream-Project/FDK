@@ -264,6 +264,7 @@ void fdk__deco_drag_done(fdk_window *win)
     win->deco_dragging = false;
     win->deco_press = false;
     win->deco_pressed_btn = 0;
+    win->deco_drag_seen_w = win->deco_drag_seen_h = 0; /* per-drag state */
     win->deco_hover = fdk__deco_zone_at(
         win, win->deco_press_x, win->deco_press_y);
     fdk_window_set_cursor(win, zone_cursor(win->deco_hover));

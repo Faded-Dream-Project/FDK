@@ -99,8 +99,11 @@ struct fdk_window {
     int deco_last_x, deco_last_y;
     int deco_press_x, deco_press_y;
     int deco_press_zone;
-    int deco_press_root_x, deco_press_root_y; /* X11: the press's root
-                             * position — a manual drag's reference */
+    int deco_press_root_x, deco_press_root_y; /* X11/Win32: the press's
+                             * root position — a manual drag's reference */
+    int deco_drag_seen_w, deco_drag_seen_h; /* canvas size already
+                             * presented during the running drag (0
+                             * when no drag resized it yet) */
     uint32_t deco_sig;       /* the chrome look signature last painted */
     unsigned long last_present_pixels; /* what the last present sent */
     void *backend;           /* backend-private state */
@@ -201,6 +204,33 @@ bool fdk__deco_hits_chrome(const fdk_window *win, const fdk_rect *rects,
                            int n);
 /* Free the chrome's font (called by fdk_shutdown). */
 void fdk__deco_shutdown(void);
+
+/* ------------------------------------------------------------- drag math ---
+ * The shared geometry of an interactive CSD move/resize (src/drag.c):
+ * both backends that drive frames themselves (X11 without a WM, Win32
+ * always) compute the new rect from the same press-relative arithmetic
+ * instead of a second hand-rolled switch each.
+ */
+typedef struct {
+    fdk__deco_action act;
+    int press_root_x, press_root_y; /* where the drag began, root space */
+    int base_x, base_y;             /* the window's origin at the press */
+    int base_w, base_h;             /* the window's size at the press */
+    int min_w, min_h;               /* clamps (already chrome + frame) */
+} fdk__drag;
+/* Pin the reference geometry and the clamps; call once per drag. */
+void fdk__drag_begin(fdk__drag *d, const fdk_window *win, fdk__deco_action act);
+/* The rect the window should have now, given the pointer's root
+ * position (motion or a poll); edges pinned to the opposite corner
+ * keep it there when a clamp bites. */
+void fdk__drag_rect(const fdk__drag *d, int ptr_root_x, int ptr_root_y,
+                    int *x, int *y, int *w, int *h);
+/* Repaint + present a window that resized while the backend owned the
+ * pointer: the RESIZE event the app would have handled in its own loop
+ * is delivered by the drag loop instead, so the content follows the
+ * frame live instead of catching up on release. Returns true when the
+ * window's canvas actually changed size. */
+bool fdk__drag_reconfigured(fdk_window *win);
 
 /* ------------------------------------------------------------------ simd ---
  * The render kernels (src/simd.c): runtime dispatch, chosen once at

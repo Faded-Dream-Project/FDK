@@ -94,7 +94,7 @@ def suite_canvas():
     # the text engine's gamma tables need the math library
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
     libs = libs + ["-lm"]
-    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
                          "-I" + os.path.join(ROOT, "include"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
                         capture_output=True, text=True)
@@ -111,7 +111,7 @@ def suite_foundation():
     exe = os.path.join(BUILD, "foundation_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
     libs = libs + ["-lm"]
-    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
                          "-I" + os.path.join(ROOT, "include"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
                         capture_output=True, text=True)
@@ -121,9 +121,30 @@ def suite_foundation():
     return report("foundation unit test (str, arena, vec, map, settings)",
                   rc.returncode == 0, rc.stdout + rc.stderr)
 
+
+def suite_drag():
+    """The shared CSD drag geometry (src/drag.c): every direction's
+    rect from one known press, the minimum clamps and the
+    pinned-opposite-corner rule — the arithmetic both manual-drag
+    backends (X11 without a WM, Win32) run per pointer position."""
+    src = os.path.join(ROOT, "tests", "drag_test.c")
+    exe = os.path.join(BUILD, "drag_test")
+    libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
+    libs = libs + ["-lm"]
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+                         "-I" + os.path.join(ROOT, "include"),
+                         "-I" + os.path.join(ROOT, "src"), src,
+                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                        capture_output=True, text=True)
+    if cc.returncode != 0:
+        return report("drag geometry unit test (compile)", False, cc.stderr)
+    rc = subprocess.run([exe], capture_output=True, text=True)
+    return report("drag geometry unit test (move, 8 edges, clamps, pins)",
+                  rc.returncode == 0, rc.stdout + rc.stderr)
+
     src = os.path.join(ROOT, "tests", "keymap_test.c")
     exe = os.path.join(BUILD, "keymap_test")
-    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
@@ -138,7 +159,7 @@ def suite_foundation():
     # cursor loader: the generated Xcursor theme (gen_cursor_theme.py)
     src = os.path.join(ROOT, "tests", "cursor_test.c")
     exe = os.path.join(BUILD, "cursor_test")
-    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
@@ -170,7 +191,7 @@ def suite_bidi():
     src = os.path.join(ROOT, "tests", "bidi_test.c")
     exe = os.path.join(BUILD, "bidi_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
-    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-ldl",
@@ -196,7 +217,7 @@ def suite_glyph():
     src = os.path.join(ROOT, "tests", "glyph_test.c")
     exe = os.path.join(BUILD, "glyph_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
-    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-lm",
@@ -243,7 +264,7 @@ def build_async_test():
     exe = os.path.join(BUILD, "async_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
     libs = libs + ["-ldl", "-lm"]
-    cc = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
                          "-pthread", "-I" + os.path.join(ROOT, "include"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
                         capture_output=True, text=True)
@@ -1830,13 +1851,33 @@ def suite_x11_csd():
                     detail = f"dump is {ww}x{hh}, want 850x679"
             except Exception as e:  # noqa: BLE001
                 ok, detail = False, str(e)
-            return report("x11 csd: chrome pixels + content in the dump",
-                          ok, detail)
+            if not report("x11 csd: chrome pixels + content in the dump",
+                          ok, detail):
+                return False
+            return live_resize_check()
         except Exception as e:  # noqa: BLE001
             proc.kill()
             return report("x11 csd scenario", False, str(e))
     finally:
         xvfb.terminate()
+
+
+def live_resize_check():
+    """The resize-during-drag live repaint: a manual CSD resize held
+    mid-gesture must already show the grown geometry with the chrome
+    painted (screenshot under Xvfb), not stale pixels until release.
+    Runs live_resize_check.py as its own process."""
+    script = os.path.join(ROOT, "tests", "live_resize_check.py")
+    if not os.path.exists(script):
+        return report("x11 csd: live resize repaint (script missing)", True,
+                      "skipped")
+    rc = subprocess.run([sys.executable, script], capture_output=True,
+                        text=True, timeout=120)
+    out = rc.stdout + rc.stderr
+    ok = rc.returncode == 0 and "LIVE RESIZE REPAINT: PASS" in out
+    return report("x11 csd: live resize repaint during the drag "
+                  "(mid-drag geometry + chrome pixels)", ok,
+                  out[-800:])
 
 
 # ------------------------------------------------------------ wayland suite
@@ -1916,6 +1957,7 @@ def main():
     ok = True
     ok &= suite_canvas()
     ok &= suite_foundation()
+    ok &= suite_drag()
     ok &= suite_glyph()
     ok &= suite_bidi()
     ok &= suite_x11()

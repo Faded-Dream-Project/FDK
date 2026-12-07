@@ -1,10 +1,18 @@
 # FDK on Windows (Phase 8)
 
-Status: **in progress — implemented, compiles on Linux's MinGW target
-only in theory** (this development sandbox has no Windows or MinGW
-toolchain, so nothing here has been compiled or run yet). Everything
-below is the exact build path; what works, what breaks, report back
-and it gets fixed.
+Status: **in progress — implemented; the MinGW build path is now clean
+under `-Werror`** (the async/gl no-threads warnings the first MinGW
+attempt hit are fixed at the source: `src/async.c` guards
+`enqueue`/`wake`/the wait deadline behind `FDK_HAVE_THREADS`,
+`src/gl_backend.c` guards its GL loader behind the GLX/EGL backends —
+and every core source was compiled in the exact `Makefile.mingw`
+configuration: `-std=c17 -Wall -Wextra -Werror -O2
+-fno-strict-aliasing -D_GNU_SOURCE`, no threads, no X11, no Wayland,
+25/25 objects clean). This development sandbox still has no Windows
+machine, so the runtime half is untested: everything below is the
+exact build path; what works, what breaks, report back and it gets
+fixed. The CSD drag on Win32 now shares the geometry with X11
+(`src/drag.c`) and repaints live during an interactive resize.
 
 ## What is implemented
 

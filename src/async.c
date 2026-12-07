@@ -117,6 +117,10 @@ static void unlock(void)
 
 /* ------------------------------------------------------------- job lists */
 
+/* enqueue is the pool's: without <threads.h> jobs run inline in
+ * fdk_job_run() and never sit in the queue, so the no-threads build
+ * (Makefile.mingw without threads.h) would warn it unused under -Werror */
+#ifdef FDK_HAVE_THREADS
 static void enqueue(struct fdk_job *job) /* lock held */
 {
     job->qnext = NULL;
@@ -126,6 +130,7 @@ static void enqueue(struct fdk_job *job) /* lock held */
         async.queue_head = job;
     async.queue_tail = job;
 }
+#endif
 
 static bool dequeue(struct fdk_job *job) /* lock held; false when absent */
 {
@@ -181,7 +186,10 @@ static void free_queue(struct fdk_job *list)
 }
 
 /* One byte tells the backend's poll that a completion is waiting; the
- * pipe is non-blocking, and EAGAIN only means a wake is pending already. */
+ * pipe is non-blocking, and EAGAIN only means a wake is pending already.
+ * Only the workers call it — the no-threads build (Makefile.mingw)
+ * would warn it unused under -Werror. */
+#ifdef FDK_HAVE_THREADS
 static void wake(void)
 {
     int fd = atomic_load(&async.wake_fd);
@@ -193,6 +201,7 @@ static void wake(void)
          * or will poll again on its own */
     }
 }
+#endif
 
 /* --------------------------------------------------------------- the pool */
 
@@ -554,9 +563,15 @@ int fdk_async_poll(void)
  */
 void fdk_async_wait_all(int timeout_ms)
 {
-    uint64_t deadline = timeout_ms < 0 ? UINT64_MAX
-                                       : fdk_time_ms() + (uint64_t)timeout_ms;
     async_enter();
+    /* the deadline is the pool's: without threads jobs run inline and
+     * nothing is ever pending here (the branch below returns), so the
+     * no-threads build would warn the variable unused under -Werror */
+#ifdef FDK_HAVE_THREADS
+    uint64_t deadline = timeout_ms < 0
+                            ? UINT64_MAX
+                            : fdk_time_ms() + (uint64_t)timeout_ms;
+#endif
     for (;;) {
         fdk_async_poll();
         lock();
@@ -595,7 +610,9 @@ void fdk_async_wait_all(int timeout_ms)
                        NULL);
         }
 #else
-        /* jobs run inside fdk_job_run(): nothing is ever pending here */
+        /* jobs run inside fdk_job_run(): nothing is ever pending here,
+         * and no worker will ever be waited on for timeout_ms */
+        (void)timeout_ms;
         unlock();
         return;
 #endif

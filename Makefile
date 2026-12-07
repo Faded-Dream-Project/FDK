@@ -10,7 +10,7 @@ AR       ?= ar
 PREFIX   ?= /usr/local
 
 WARN     := -Wall -Wextra -Werror
-CSTD     := -std=c11
+CSTD     := -std=c17
 OPT      ?= -O2
 CFLAGS   += $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -fPIC -Iinclude -Ivendor -D_GNU_SOURCE -MMD -MP
 

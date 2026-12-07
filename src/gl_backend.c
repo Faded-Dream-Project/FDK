@@ -85,6 +85,10 @@ static struct {
 } gl;
 
 
+/* the loaders below are GLX (X11) and EGL (Wayland); a build with
+ * neither backend (Makefile.mingw on Windows, before WGL exists)
+ * would warn this unused under -Werror */
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_WAYLAND)
 static bool load_gl_functions(void *(*getproc)(const char *))
 {
     if (!getproc)
@@ -118,6 +122,7 @@ static bool load_gl_functions(void *(*getproc)(const char *))
             return false;
     return true;
 }
+#endif /* FDK_HAVE_X11 || FDK_HAVE_WAYLAND */
 
 /* per-window GL state */
 typedef struct fdk_gl {

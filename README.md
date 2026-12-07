@@ -44,7 +44,7 @@ macOS last.
 
 ## Design rules
 
-1. **Raw C only — no C++.** The whole toolkit, including future backends, is C11.
+1. **Raw C only — no C++.** The whole toolkit, including future backends, is C17.
    No exceptions, no ABI pitfalls, bindings stay trivial for any language.
 2. **One library, minimal dependencies.** X11: `libX11`. Wayland:
    `libwayland-client`, loaded at runtime. No pthread requirement, no
@@ -61,7 +61,7 @@ macOS last.
 
 ## Quick start
 
-Requirements: a C11 compiler, `make`, and (only for the X11 backend) the X11
+Requirements: a C17 compiler, `make`, and (only for the X11 backend) the X11
 client headers. Plain `make` — no cmake, no meson, no configuration step.
 
 ```sh
@@ -180,7 +180,7 @@ fdk_text_set_subpixel(FDK_SUBPIXEL_RGB);   /* fdk_text_subpixel() reads it */
 ## Repository layout
 
 ```
-include/fdk/fdk.h      the entire public API — one header, C11
+include/fdk/fdk.h      the entire public API — one header, C17
 src/                   core, window, events, renderer, X11 backend, Wayland backend
 examples/              every app is an example
 tests/                 self-tests: mock Wayland compositor, X11 close/resize helper

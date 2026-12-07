@@ -602,42 +602,63 @@ static void push_close(fdk_window *win)
 
 static void handle_event(XEvent *ev);
 
-static void x11_manual_drag(fdk_window *win, fdk__deco_action act)
+static void x11_apply_drag_rect(x11_window *st, const fdk__drag *drag,
+                                int ptr_root_x, int ptr_root_y)
+{
+    int nx, ny, nw, nh;
+    fdk__drag_rect(drag, ptr_root_x, ptr_root_y, &nx, &ny, &nw, &nh);
+    if (drag->act == FDK__DECO_ACT_MOVE) {
+        XMoveWindow(dpy, st->xid, (int)nx, (int)ny);
+    } else {
+        XMoveResizeWindow(dpy, st->xid, (int)nx, (int)ny, (unsigned)nw,
+                          (unsigned)nh);
+        /* the configure the resize triggers is dispatched by the drag
+         * loop's own event pass (handle_event -> fdk__window_resized);
+         * the live repaint comes on that pass */
+    }
+    XFlush(dpy);
+}
+
+/* A drag that began on a motion (the threshold path): the motion that
+ * crossed the threshold is the first position to apply — without this,
+ * a drag with a single motion (a fast flick, or the WM replaying the
+ * pointer history at grab time) resizes nothing at all. */
+static void x11_manual_drag(fdk_window *win, fdk__deco_action act,
+                            int start_root_x, int start_root_y)
 {
     x11_window *st = win->backend;
     Window root = RootWindow(dpy, scr);
-    int wx, wy;
-    Window child;
-    XTranslateCoordinates(dpy, st->xid, root, 0, 0, &wx, &wy, &child);
-    unsigned int rw = (unsigned)win->canvas.w, rh = (unsigned)win->canvas.h;
+
+    /* the window's geometry at the moment the drag begins: the shared
+     * drag math (drag.c) computes every later rect from it and the
+     * press's root position, which the ButtonPress handler recorded */
     Window wret;
     int gx, gy;
     unsigned int bw, depth;
+    unsigned int rw, rh;
     XGetGeometry(dpy, st->xid, &wret, &gx, &gy, &rw, &rh, &bw, &depth);
-    /* the drag reference is where the pointer was pressed (the press's
-     * root position), not where it is when the threshold passes */
-    int rx = win->deco_press_root_x, ry = win->deco_press_root_y;
-    if (rx == 0 && ry == 0) {
+    fdk__drag drag;
+    fdk__drag_begin(&drag, win, act);
+    drag.base_x = gx;
+    drag.base_y = gy;
+    /* an X11 CSD window has no WM frame: the canvas clamps are the
+     * server-side clamps as they are */
+    if (drag.press_root_x == 0 && drag.press_root_y == 0) {
+        /* a drag that started without a recorded press (the threshold
+         * path can begin on motion): the pointer's current root
+         * position is the reference */
         Window rr, cr;
         int px, py;
         unsigned int mask;
-        if (XQueryPointer(dpy, root, &rr, &cr, &rx, &ry, &px, &py, &mask) ==
-            False) {
+        if (XQueryPointer(dpy, root, &rr, &cr, &drag.press_root_x,
+                          &drag.press_root_y, &px, &py, &mask) == False) {
             fdk__deco_drag_done(win);
             return;
         }
     }
-
-    int dth, dew;
-    fdk__deco_metrics(win, &dth, &dew);
-    int min_w = (win->min_w > 0 ? win->min_w : 1) + 2 * dew;
-    int min_h = (win->min_h > 0 ? win->min_h : 1) + dth + dew;
-    bool left_edge = act == FDK__DECO_ACT_RESIZE_NW ||
-                     act == FDK__DECO_ACT_RESIZE_W ||
-                     act == FDK__DECO_ACT_RESIZE_SW;
-    bool top_edge = act == FDK__DECO_ACT_RESIZE_NW ||
-                    act == FDK__DECO_ACT_RESIZE_N ||
-                    act == FDK__DECO_ACT_RESIZE_NE;
+    if (start_root_x || start_root_y) {
+        x11_apply_drag_rect(st, &drag, start_root_x, start_root_y);
+    }
 
     XGrabPointer(dpy, st->xid, True,
                  PointerMotionMask | ButtonReleaseMask | ButtonPressMask,
@@ -646,57 +667,8 @@ static void x11_manual_drag(fdk_window *win, fdk__deco_action act)
         XEvent ev;
         XNextEvent(dpy, &ev);
         if (ev.type == MotionNotify) {
-            int dx = ev.xmotion.x_root - rx, dy = ev.xmotion.y_root - ry;
-            int nx = wx, ny = wy, nw = (int)rw, nh = (int)rh;
-            switch (act) {
-            case FDK__DECO_ACT_MOVE:
-                nx = wx + dx;
-                ny = wy + dy;
-                break;
-            case FDK__DECO_ACT_RESIZE_NW:
-                nx = wx + dx; ny = wy + dy; nw = (int)rw - dx; nh = (int)rh - dy;
-                break;
-            case FDK__DECO_ACT_RESIZE_N:
-                ny = wy + dy; nh = (int)rh - dy;
-                break;
-            case FDK__DECO_ACT_RESIZE_NE:
-                ny = wy + dy; nh = (int)rh - dy; nw = (int)rw + dx;
-                break;
-            case FDK__DECO_ACT_RESIZE_E:
-                nw = (int)rw + dx;
-                break;
-            case FDK__DECO_ACT_RESIZE_SE:
-                nw = (int)rw + dx; nh = (int)rh + dy;
-                break;
-            case FDK__DECO_ACT_RESIZE_S:
-                nh = (int)rh + dy;
-                break;
-            case FDK__DECO_ACT_RESIZE_SW:
-                nx = wx + dx; nw = (int)rw - dx; nh = (int)rh + dy;
-                break;
-            case FDK__DECO_ACT_RESIZE_W:
-                nx = wx + dx; nw = (int)rw - dx;
-                break;
-            default:
-                break;
-            }
-            if (act != FDK__DECO_ACT_MOVE) {
-                if (nw < min_w)
-                    nw = min_w;
-                if (nh < min_h)
-                    nh = min_h;
-                /* an edge pinned to the window's opposite corner keeps
-                 * it there when the size clamps to the minimum */
-                if (left_edge)
-                    nx = wx + (int)rw - nw;
-                if (top_edge)
-                    ny = wy + (int)rh - nh;
-                XMoveResizeWindow(dpy, st->xid, nx, ny, (unsigned)nw,
-                                  (unsigned)nh);
-            } else {
-                XMoveWindow(dpy, st->xid, nx, ny);
-            }
-            XFlush(dpy);
+            x11_apply_drag_rect(st, &drag, ev.xmotion.x_root,
+                                ev.xmotion.y_root);
         } else if (ev.type == ButtonRelease) {
             break;
         } else {
@@ -705,6 +677,8 @@ static void x11_manual_drag(fdk_window *win, fdk__deco_action act)
             if (im && XFilterEvent(&ev, None))
                 continue;
             handle_event(&ev);
+            fdk__drag_reconfigured(win); /* the window follows the frame
+                                          * live while it is resized */
         }
     }
     XUngrabPointer(dpy, CurrentTime);
@@ -767,7 +741,8 @@ static void x11_deco_start(fdk_window *win, fdk__deco_action act, int x_root,
                      * manual grab replays would otherwise re-cross the
                      * deco's threshold and start a second drag */
                     fdk__deco_drag_done(win);
-                    x11_manual_drag(win, act);
+                    x11_manual_drag(win, act, pe.xmotion.x_root,
+                                    pe.xmotion.y_root);
                     return;
                 }
             } else if (pe.type == ButtonRelease) {
@@ -777,6 +752,9 @@ static void x11_deco_start(fdk_window *win, fdk__deco_action act, int x_root,
                 if (im && XFilterEvent(&pe, None))
                     continue;
                 handle_event(&pe);
+                /* the WM drives the resize; the canvas follows live the
+                 * same way the manual drag's does */
+                fdk__drag_reconfigured(win);
             }
         }
         fdk__deco_drag_done(win); /* the WM owns the pointer now */
@@ -784,7 +762,7 @@ static void x11_deco_start(fdk_window *win, fdk__deco_action act, int x_root,
     }
     if (getenv("FDK_CSD_DEBUG"))
         fprintf(stderr, "csd: no EWMH moveresize: manual drag\n");
-    x11_manual_drag(win, act);
+    x11_manual_drag(win, act, x_root, y_root);
 }
 
 static void x11_minimize(fdk_window *win)

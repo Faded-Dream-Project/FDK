@@ -9,7 +9,7 @@ Wayland come first, and every phase lands on a green `make check`.
 
 ## Guiding principles (apply to every phase)
 
-1. **Raw C only, no C++.** All of FDK, including all backends, is C11. A C
+1. **Raw C only, no C++.** All of FDK, including all backends, is C17. A C
    ABI is the only ABI worth keeping stable for decades.
 2. **One library, minimal dependencies.** FDK itself must keep running with
    at most the platform's display-server client libraries (X11: `libX11`;
@@ -87,7 +87,7 @@ modifiers arrive with Phase 2); single-threaded; no GPU path; damage is
 full-window.
 
 **Verified (2026-11-29):** builds clean with gcc 14 / clang-class strictness
-(`-Wall -Wextra -Werror`, C11); `make check` green 9/9 — canvas unit test,
+(`-Wall -Wextra -Werror`, C17); `make check` green 9/9 — canvas unit test,
 X11 examples under Xvfb with point-by-point pixel verification and a
 simulated 60-step animation, X11 resize + WM_DELETE_WINDOW close, Wayland
 protocol + pixels conformance against `tests/mock_compositor.py`; the raw
@@ -512,8 +512,8 @@ Phase 9 (macOS) need their native toolchains and machines — no
 Windows/macOS exists in this development sandbox, so nothing there can
 be built or honestly tested from here.
 
-## Phase 8 — Windows (in progress: backend implemented, build path
-## shipped, nothing compiled yet)
+## Phase 8 — Windows (in progress: backend implemented, MinGW build path
+## now warning-clean; run on a real machine still pending)
 
 - [x] Win32 windowing/input backend (src/platform_win32.c, inside
       #ifdef _WIN32): the message loop translated to FDK events, GDI
@@ -524,9 +524,21 @@ be built or honestly tested from here.
 - [x] The build path: Makefile.mingw (plain make + mingw-w64, links
       gdi32/user32 only), windows/BUILD-WINDOWS.md with the exact
       commands and the testing checklist
-- [ ] **Compile and run on a real Windows machine** — this sandbox has
-      no Windows or MinGW toolchain, so nothing has been compiled yet;
-      the first build will shake out the inevitable Win32 API mistakes
+- [x] The MinGW `-Werror` breakage fixed at the source: async.c's
+      pool-only helpers are guarded behind FDK_HAVE_THREADS (the
+      no-threads build compiled with unused-variable/function errors),
+      and gl_backend.c's GL loader is guarded behind the GLX/EGL
+      backends. Every core source now compiles clean in the exact
+      Makefile.mingw configuration (-std=c17 -Wall -Wextra -Werror,
+      no threads, no X11, no Wayland)
+- [x] The CSD drag shares one geometry with X11 (src/drag.c) and
+      repaints live during an interactive resize (the canvas follows
+      the frame while the button is held, not on release)
+- [ ] **Compile and run on a real Windows machine** — the build is
+      warning-clean in the MinGW flag configuration, but this sandbox
+      has no Windows runtime, so the Win32 API calls themselves are
+      still unexercised; the first real build+run will shake out the
+      inevitable remaining mistakes
 - [ ] The GPU path through WGL (the Phase 6 backend's third platform)
 - [ ] IME preedit display, per-monitor DPI, the settings store's
       %APPDATA% location

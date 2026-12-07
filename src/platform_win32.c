@@ -100,7 +100,8 @@ static win32_window *win32_of(fdk_window *win)
  * pointer to the window, a nested message loop tracks the motion and
  * moves/resizes the outer frame, release ends it. The canvas is the
  * client rect; the outer frame grows by the non-client chrome when the
- * window is WM-decorated. */
+ * window is WM-decorated. The geometry arithmetic is the shared one
+ * (src/drag.c), the frame padding added to its clamps. */
 static void win32_deco_start(fdk_window *win, fdk__deco_action act)
 {
     win32_window *st = win32_of(win);
@@ -112,19 +113,24 @@ static void win32_deco_start(fdk_window *win, fdk__deco_action act)
     long base_x = r.left, base_y = r.top;
     long client_w = win->canvas.w, client_h = win->canvas.h;
     long frame_w = base_w - client_w, frame_h = base_h - client_h;
+    fdk__drag drag;
+    fdk__drag_begin(&drag, win, act);
+    drag.base_x = (int)base_x;
+    drag.base_y = (int)base_y;
+    /* the shared math works in canvas pixels; the WM frame adds to
+     * the clamps so the client area never shrinks below the app's
+     * minimum while the outer window obeys the same limits */
+    drag.min_w += (int)frame_w;
+    drag.min_h += (int)frame_h;
     POINT p;
     GetCursorPos(&p);
-    int rx = p.x, ry = p.y;
-    int dth, dew;
-    fdk__deco_metrics(win, &dth, &dew);
-    int min_w = (win->min_w > 0 ? win->min_w : 1) + 2 * dew + frame_w;
-    int min_h = (win->min_h > 0 ? win->min_h : 1) + dth + dew + frame_h;
-    bool left_edge = act == FDK__DECO_ACT_RESIZE_NW
-                     || act == FDK__DECO_ACT_RESIZE_W
-                     || act == FDK__DECO_ACT_RESIZE_SW;
-    bool top_edge = act == FDK__DECO_ACT_RESIZE_NW
-                    || act == FDK__DECO_ACT_RESIZE_N
-                    || act == FDK__DECO_ACT_RESIZE_NE;
+    if (drag.press_root_x == 0 && drag.press_root_y == 0) {
+        /* a drag that began without a recorded press (motion crossed
+         * the threshold): the pointer's current screen position is the
+         * reference */
+        drag.press_root_x = (int)p.x;
+        drag.press_root_y = (int)p.y;
+    }
     SetCapture(st->hwnd);
     bool dragging = true;
     while (dragging) {
@@ -142,57 +148,14 @@ static void win32_deco_start(fdk_window *win, fdk__deco_action act)
             }
             if (msg.message == WM_MOUSEMOVE) {
                 GetCursorPos(&p);
-                int dx = p.x - rx, dy = p.y - ry;
-                long nx = base_x, ny = base_y, nw = base_w,
-                     nh = base_h;
-                switch (act) {
-                case FDK__DECO_ACT_MOVE:
-                    nx = base_x + dx;
-                    ny = base_y + dy;
-                    break;
-                case FDK__DECO_ACT_RESIZE_NW:
-                    nx = base_x + dx; ny = base_y + dy;
-                    nw = base_w - dx; nh = base_h - dy;
-                    break;
-                case FDK__DECO_ACT_RESIZE_N:
-                    ny = base_y + dy; nh = base_h - dy;
-                    break;
-                case FDK__DECO_ACT_RESIZE_NE:
-                    ny = base_y + dy; nh = base_h - dy;
-                    nw = base_w + dx;
-                    break;
-                case FDK__DECO_ACT_RESIZE_E:
-                    nw = base_w + dx;
-                    break;
-                case FDK__DECO_ACT_RESIZE_SE:
-                    nw = base_w + dx; nh = base_h + dy;
-                    break;
-                case FDK__DECO_ACT_RESIZE_S:
-                    nh = base_h + dy;
-                    break;
-                case FDK__DECO_ACT_RESIZE_SW:
-                    nx = base_x + dx; nw = base_w - dx;
-                    nh = base_h + dy;
-                    break;
-                case FDK__DECO_ACT_RESIZE_W:
-                    nx = base_x + dx; nw = base_w - dx;
-                    break;
-                default:
-                    break;
-                }
-                if (act != FDK__DECO_ACT_MOVE) {
-                    if (nw < min_w)
-                        nw = min_w;
-                    if (nh < min_h)
-                        nh = min_h;
-                    if (left_edge)
-                        nx = base_x + base_w - nw;
-                    if (top_edge)
-                        ny = base_y + base_h - nh;
-                }
-                SetWindowPos(st->hwnd, NULL, (int)nx, (int)ny,
-                             (int)nw, (int)nh,
+                int nx, ny, nw, nh;
+                fdk__drag_rect(&drag, (int)p.x, (int)p.y, &nx, &ny, &nw, &nh);
+                SetWindowPos(st->hwnd, NULL, nx, ny, nw, nh,
                              SWP_NOZORDER | SWP_NOACTIVATE);
+                /* the WM_SIZE the SetWindowPos triggers was dispatched
+                 * above; fdk__drag_reconfigured repaints the canvas so
+                 * the frame tracks the resize live */
+                fdk__drag_reconfigured(win);
             }
         }
     }
