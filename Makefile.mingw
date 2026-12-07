@@ -3,19 +3,34 @@
 #   the examples land in build/windows/examples/*.exe
 #
 # Requires: mingw-w64 (gcc + make), e.g. MSYS2's mingw64 shell or
-# https://winlibs.com. Nothing else — FDK links only user32/gdi32 and
-# the C runtime.
+# https://winlibs.com. Nothing else — FDK links only user32/gdi32/
+# shell32 and the C runtime.
 
-CC       ?= gcc
+# In an MSYS2/mingw shell the native gcc is the compiler; on any other
+# host the build cross-compiles with mingw-w64. CC/AR set on the command
+# line (or in the environment) always win.
+ifeq ($(OS),Windows_NT)
+CROSS    :=
+else
+CROSS    ?= x86_64-w64-mingw32-
+endif
+ifeq ($(origin CC),default)
+CC       := $(CROSS)gcc
+endif
+ifeq ($(origin AR),default)
+AR       := $(CROSS)ar
+endif
+
 WARN     := -Wall -Wextra -Werror
 CSTD     := -std=c17
 OPT      ?= -O2
 CFLAGS   := $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -Iinclude -Ivendor -D_GNU_SOURCE
-LIBS     := -lgdi32 -luser32 -lm
+LIBS     := -lgdi32 -luser32 -lshell32 -lm
 
 BUILD    := build/windows
 SRCS     := $(filter-out src/platform_x11.c src/platform_wayland.c,$(wildcard src/*.c))
-EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%.exe,$(wildcard examples/*.c))
+# dialog_probe drives the X11 chrome from a test; it has no Windows build
+EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%.exe,$(filter-out examples/dialog_probe.c,$(wildcard examples/*.c)))
 
 .PHONY: all examples clean
 
@@ -30,8 +45,10 @@ $(BUILD)/%.o: src/%.c | $(BUILD)
 $(BUILD)/libfdk.a: $(SRCS:src/%.c=$(BUILD)/%.o)
 	ar rcs $@ $^
 
+# -mwindows: GUI subsystem — double-clicking an example must not open
+# a console window behind it; printf diagnostics go nowhere
 $(BUILD)/examples/%.exe: examples/%.c $(BUILD)/libfdk.a | $(BUILD)
-	$(CC) $(CFLAGS) $< $(BUILD)/libfdk.a $(LIBS) -mconsole -o $@
+	$(CC) $(CFLAGS) $< $(BUILD)/libfdk.a $(LIBS) -mwindows -o $@
 
 examples: $(EXAMPLES)
 

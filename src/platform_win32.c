@@ -30,13 +30,19 @@ typedef struct {
     HWND hwnd;
     HDC mem_dc;
     HBITMAP mem_bm;
+    BITMAPINFO bmi;      /* the DIB layout, reused by every blit */
     void *mem_bits;      /* the DIB section's own pixels */
     int bm_w, bm_h;
     bool tracking_leave; /* WM_MOUSELEAVE armed */
     bool dead;
+    wchar_t pending_high; /* high half of a WM_CHAR surrogate pair */
+    HCURSOR cursor;       /* the chrome's current cursor */
+    bool cursor_set;      /* cursor is meaningful (NULL = hidden) */
+    RECT restore_rect;   /* pre-maximize geometry (FDK-drawn chrome) */
+    bool restore_valid;
 } win32_window;
 
-static const char *win32_class = "FDKWindowClass";
+static const wchar_t win32_class[] = L"FDKWindowClass";
 static int win32_count;
 
 /* --------------------------------------------------------------- keys --- */
@@ -51,17 +57,15 @@ static fdk_key vk_to_fdk(WPARAM vk)
     case VK_DELETE: return FDK_KEY_DELETE;
     case VK_HOME: return FDK_KEY_HOME;
     case VK_END: return FDK_KEY_END;
-    case VK_PRIOR: return FDK_KEY_PAGEUP;
-    case VK_NEXT: return FDK_KEY_PAGEDOWN;
+    case VK_PRIOR: return FDK_KEY_PAGE_UP;
+    case VK_NEXT: return FDK_KEY_PAGE_DOWN;
     case VK_LEFT: return FDK_KEY_LEFT;
     case VK_RIGHT: return FDK_KEY_RIGHT;
     case VK_UP: return FDK_KEY_UP;
     case VK_DOWN: return FDK_KEY_DOWN;
     case VK_SPACE: return FDK_KEY_SPACE;
-    case VK_SHIFT: return FDK_KEY_SHIFT;
-    case VK_CONTROL: return FDK_KEY_CTRL;
-    case VK_MENU: return FDK_KEY_ALT;
-    case VK_CAPITAL: return FDK_KEY_CAPSLOCK;
+    /* the modifier keys have no fdk_key symbol: their state arrives in
+     * as.key.mods (FDK_MOD_*), the same contract as X11/Wayland */
     case VK_F1: return FDK_KEY_F1;
     case VK_F2: return FDK_KEY_F2;
     case VK_F3: return FDK_KEY_F3;
@@ -93,6 +97,38 @@ static uint32_t win32_mods(void)
 static win32_window *win32_of(fdk_window *win)
 {
     return win ? (win32_window *)win->backend : NULL;
+}
+
+/* ------------------------------------------------------------- cursors --- */
+
+static HCURSOR win32_cursor(fdk_cursor cursor)
+{
+    switch (cursor) {
+    case FDK_CURSOR_NONE: return NULL;
+    case FDK_CURSOR_TEXT: return LoadCursorW(NULL, (LPCWSTR)IDC_IBEAM);
+    case FDK_CURSOR_POINTER: return LoadCursorW(NULL, (LPCWSTR)IDC_HAND);
+    case FDK_CURSOR_CROSSHAIR: return LoadCursorW(NULL, (LPCWSTR)IDC_CROSS);
+    case FDK_CURSOR_WAIT: return LoadCursorW(NULL, (LPCWSTR)IDC_WAIT);
+    case FDK_CURSOR_MOVE: return LoadCursorW(NULL, (LPCWSTR)IDC_SIZEALL);
+    case FDK_CURSOR_RESIZE_NS: return LoadCursorW(NULL, (LPCWSTR)IDC_SIZENS);
+    case FDK_CURSOR_RESIZE_EW: return LoadCursorW(NULL, (LPCWSTR)IDC_SIZEWE);
+    case FDK_CURSOR_RESIZE_NWSE:
+        return LoadCursorW(NULL, (LPCWSTR)IDC_SIZENWSE);
+    case FDK_CURSOR_RESIZE_NESW:
+        return LoadCursorW(NULL, (LPCWSTR)IDC_SIZENESW);
+    case FDK_CURSOR_NOT_ALLOWED: return LoadCursorW(NULL, (LPCWSTR)IDC_NO);
+    default: return LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    }
+}
+
+static void win32_window_set_cursor(fdk_window *win, fdk_cursor cursor)
+{
+    win32_window *st = win32_of(win);
+    if (!st)
+        return;
+    st->cursor = win32_cursor(cursor);
+    st->cursor_set = true;
+    SetCursor(st->cursor);
 }
 
 /* ---------------------------------------------------------- csd drag ---
@@ -135,28 +171,28 @@ static void win32_deco_start(fdk_window *win, fdk__deco_action act)
     bool dragging = true;
     while (dragging) {
         MSG msg;
-        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) {
-                dragging = false;
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-            if (msg.message == WM_LBUTTONUP) {
-                dragging = false;
-                break;
-            }
-            if (msg.message == WM_MOUSEMOVE) {
-                GetCursorPos(&p);
-                int nx, ny, nw, nh;
-                fdk__drag_rect(&drag, (int)p.x, (int)p.y, &nx, &ny, &nw, &nh);
-                SetWindowPos(st->hwnd, NULL, nx, ny, nw, nh,
-                             SWP_NOZORDER | SWP_NOACTIVATE);
-                /* the WM_SIZE the SetWindowPos triggers was dispatched
-                 * above; fdk__drag_reconfigured repaints the canvas so
-                 * the frame tracks the resize live */
-                fdk__drag_reconfigured(win);
-            }
+        BOOL got = GetMessageW(&msg, NULL, 0, 0); /* block, no busy spin */
+        if (got == 0 || got == -1)
+            break;
+        if (msg.message == WM_QUIT) {
+            PostQuitMessage((int)msg.wParam); /* never swallow a quit */
+            break;
+        }
+        bool up = msg.message == WM_LBUTTONUP;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+        if (up || GetCapture() != st->hwnd || win->should_close)
+            break; /* released, captured away, or the window is closing */
+        if (msg.message == WM_MOUSEMOVE) {
+            GetCursorPos(&p);
+            int nx, ny, nw, nh;
+            fdk__drag_rect(&drag, (int)p.x, (int)p.y, &nx, &ny, &nw, &nh);
+            SetWindowPos(st->hwnd, NULL, nx, ny, nw, nh,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            /* the WM_SIZE the SetWindowPos triggers was dispatched
+             * above; fdk__drag_reconfigured repaints the canvas so
+             * the frame tracks the resize live */
+            fdk__drag_reconfigured(win);
         }
     }
     ReleaseCapture();
@@ -166,9 +202,9 @@ static void win32_deco_start(fdk_window *win, fdk__deco_action act)
 /* ------------------------------------------------------------ present --- */
 
 /* the canvas rows are ARGB8888 top-down; the DIB section mirrors that
- * layout (negative biHeight), so the presentation is one copy — or
- * none at all: for the damage rectangles SetDIBitsToDevice's
- * y-aligned per-rect call copies exactly what changed. */
+ * layout (negative biHeight), so the presentation is one copy into the
+ * DIB and a BitBlt — or, for damage, one copy plus one BitBlt per
+ * rectangle. */
 static void win32_present_all(fdk_window *win)
 {
     win32_window *st = win32_of(win);
@@ -177,26 +213,35 @@ static void win32_present_all(fdk_window *win)
     fdk_canvas *cv = &win->canvas;
     int cw = fdk_canvas_width(cv), ch = fdk_canvas_height(cv);
     if (st->mem_bm && (st->bm_w != cw || st->bm_h != ch)) {
+        /* deselect the bitmap before deleting it (the DC owns the old
+         * selection); then rebuild both */
+        if (st->mem_dc) {
+            DeleteDC(st->mem_dc);
+            st->mem_dc = NULL;
+        }
         DeleteObject(st->mem_bm);
         st->mem_bm = NULL;
     }
     if (!st->mem_bm) {
-        BITMAPINFO bi;
-        memset(&bi, 0, sizeof(bi));
-        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = cw;
-        bi.bmiHeader.biHeight = -ch; /* top-down */
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
+        memset(&st->bmi, 0, sizeof(st->bmi));
+        st->bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        st->bmi.bmiHeader.biWidth = cw;
+        st->bmi.bmiHeader.biHeight = -ch; /* top-down: row 0 is the top */
+        st->bmi.bmiHeader.biPlanes = 1;
+        st->bmi.bmiHeader.biBitCount = 32;
+        st->bmi.bmiHeader.biCompression = BI_RGB;
         HDC dc = GetDC(st->hwnd);
+        if (!dc)
+            return;
         st->mem_dc = CreateCompatibleDC(dc);
-        st->mem_bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS,
+        st->mem_bm = CreateDIBSection(dc, &st->bmi, DIB_RGB_COLORS,
                                       &st->mem_bits, NULL, 0);
         ReleaseDC(st->hwnd, dc);
         if (!st->mem_bm) {
-            DeleteDC(st->mem_dc);
-            st->mem_dc = NULL;
+            if (st->mem_dc) {
+                DeleteDC(st->mem_dc);
+                st->mem_dc = NULL;
+            }
             return;
         }
         SelectObject(st->mem_dc, st->mem_bm);
@@ -209,9 +254,11 @@ static void win32_present_all(fdk_window *win)
     memcpy(st->mem_bits, fdk_canvas_pixels(cv),
            (size_t)cw * (size_t)ch * 4);
     HDC dc = GetDC(st->hwnd);
-    SetDIBitsToDevice(dc, 0, 0, (DWORD)cw, (DWORD)ch, 0, 0, 0,
-                      (UINT)ch, st->mem_bits,
-                      (BITMAPINFO *)&st->mem_bm, DIB_RGB_COLORS);
+    if (!dc)
+        return;
+    /* the DIB section is selected into mem_dc; a plain BitBlt presents
+     * it (top-down rows map 1:1 onto the window's client area) */
+    BitBlt(dc, 0, 0, cw, ch, st->mem_dc, 0, 0, SRCCOPY);
     ReleaseDC(st->hwnd, dc);
 }
 
@@ -232,22 +279,30 @@ static void win32_present_damage(fdk_window *win, const fdk_rect *rects,
         win32_present_all(win);
         return;
     }
-    for (int i = 0; i < n; i++) {
-        const fdk_rect *r = &rects[i];
-        for (int y = r->y; y < r->y + r->h; y++) {
-            memcpy((uint8_t *)st->mem_bits
-                       + (size_t)y * (size_t)cw * 4
-                       + (size_t)r->x * 4,
-                   fdk_canvas_pixels(cv) + (size_t)y * cw + r->x,
-                   (size_t)r->w * 4);
-        }
-    }
     HDC dc = GetDC(st->hwnd);
+    if (!dc)
+        return;
     for (int i = 0; i < n; i++) {
-        const fdk_rect *r = &rects[i];
-        SetDIBitsToDevice(dc, r->x, r->y, (DWORD)r->w, (DWORD)r->h, r->x,
-                          ch - r->y - r->h, 0, (UINT)ch, st->mem_bits,
-                          (BITMAPINFO *)&st->mem_bm, DIB_RGB_COLORS);
+        /* damage is clipped by the canvas, but a stale rect from a
+         * resize racing the frame must never index past the DIB */
+        int x0 = rects[i].x < 0 ? 0 : rects[i].x;
+        int y0 = rects[i].y < 0 ? 0 : rects[i].y;
+        int x1 = rects[i].x + rects[i].w;
+        int y1 = rects[i].y + rects[i].h;
+        if (x1 > cw)
+            x1 = cw;
+        if (y1 > ch)
+            y1 = ch;
+        if (x1 <= x0 || y1 <= y0)
+            continue;
+        int dw = x1 - x0, dh = y1 - y0;
+        for (int y = y0; y < y1; y++) {
+            memcpy((uint8_t *)st->mem_bits
+                       + (size_t)y * (size_t)cw * 4 + (size_t)x0 * 4,
+                   fdk_canvas_pixels(cv) + (size_t)y * cw + x0,
+                   (size_t)dw * 4);
+        }
+        BitBlt(dc, x0, y0, dw, dh, st->mem_dc, x0, y0, SRCCOPY);
     }
     ReleaseDC(st->hwnd, dc);
 }
@@ -274,8 +329,17 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
         return DefWindowProcW(hwnd, msg, wp, lp);
     win32_window *st = win32_of(win);
     switch (msg) {
+    case WM_PAINT: {
+        /* the window was uncovered (or shown): repaint the last canvas
+         * instead of letting DefWindowProc validate an empty window */
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        win32_present_all(win);
+        return 0;
+    }
     case WM_CLOSE:
-        fdk_window_set_should_close(win);
+        fdk_window_request_close(win);
         return 0;
     case WM_SIZE: {
         int w = LOWORD(lp), h = HIWORD(lp);
@@ -283,8 +347,29 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
             fdk__window_resized(win, w, h);
         return 0;
     }
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            SetCursor(st && st->cursor_set
+                          ? st->cursor
+                          : LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
+            return TRUE;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_MOUSELEAVE:
+        if (st)
+            st->tracking_leave = false;
+        fdk__deco_leave(win);
+        return 0;
     case WM_MOUSEMOVE: {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+        if (st && !st->tracking_leave) {
+            TRACKMOUSEEVENT tme = { 0 };
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd;
+            if (TrackMouseEvent(&tme))
+                st->tracking_leave = true;
+        }
         fdk__deco_action act = FDK__DECO_ACT_NONE;
         if (fdk__deco_motion(win, x, y, &act)) {
             if (act != FDK__DECO_ACT_NONE)
@@ -366,15 +451,33 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
     }
     case WM_CHAR: {
         /* the translated text: printable code points ride the key
-         * event's codepoint field (the same contract as X11/Wayland) */
+         * event's codepoint field (the same contract as X11/Wayland).
+         * WM_CHAR delivers UTF-16 code units: a non-BMP character is a
+         * high surrogate followed by a low one, combined here into the
+         * single Unicode scalar the other backends deliver. */
         wchar_t wc = (wchar_t)wp;
-        if (wc >= 0x20 && wc != 0x7F) {
+        uint32_t cp = 0;
+        if (wc >= 0xD800 && wc <= 0xDBFF) {
+            st->pending_high = wc;
+            return 0;
+        }
+        if (wc >= 0xDC00 && wc <= 0xDFFF) {
+            if (st->pending_high) {
+                cp = 0x10000u +
+                     (((uint32_t)st->pending_high - 0xD800u) << 10) +
+                     ((uint32_t)wc - 0xDC00u);
+                st->pending_high = 0;
+            }
+        } else {
+            st->pending_high = 0;
+            cp = (uint32_t)wc;
+        }
+        if (cp >= 0x20 && cp != 0x7F) {
             fdk_event ev = { .type = FDK_EVENT_KEY, .window = win };
             ev.as.key.down = true;
             ev.as.key.sym = FDK_KEY_NONE;
             ev.as.key.mods = win32_mods();
-            if (wc < 0x10000 && !(wc >= 0xD800 && wc <= 0xDFFF))
-                ev.as.key.codepoint = wc;
+            ev.as.key.codepoint = cp;
             fdk__push_event(&ev);
         }
         return 0;
@@ -417,23 +520,42 @@ static int win32_window_create(fdk_window *win, const fdk_window_desc *d)
         return -1;
     }
     win->backend = st;
-    int w = d->width, h = d->height;
+
+    /* CSD means FDK paints the whole frame: the window is a borderless
+     * popup whose client area is exactly the canvas, so the Windows
+     * caption never appears next to the FDK title bar. Without CSD the
+     * normal overlapped frame wraps the content canvas. */
+    DWORD style = win->csd ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+    int w = win->canvas.w, h = win->canvas.h;
     if (!win->csd) {
-        /* the WM chrome sits around the client area: the canvas is
-         * the client rect either way, AdjustWindowRect sizes the
-         * outer window so the client matches the desc */
         RECT r = { 0, 0, w, h };
-        AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+        AdjustWindowRect(&r, style, FALSE);
         w = r.right - r.left;
         h = r.bottom - r.top;
     }
-    wchar_t title[256];
-    MultiByteToWideChar(CP_UTF8, 0, d->title ? d->title : "FDK", -1,
-                        title, 256);
-    DWORD style = win->csd ? (WS_OVERLAPPEDWINDOW) : WS_OVERLAPPEDWINDOW;
-    st->hwnd = CreateWindowW(win32_class, title, style, CW_USEDEFAULT,
-                             CW_USEDEFAULT, w, h, NULL, NULL,
-                             GetModuleHandleW(NULL), NULL);
+    wchar_t title[256] = L"FDK";
+    if (d->title && *d->title) {
+        size_t len = strlen(d->title);
+        if (len > 255)
+            len = 255;
+        int n = MultiByteToWideChar(CP_UTF8, 0, d->title, (int)len, title,
+                                    255);
+        title[n > 0 ? n : 0] = 0; /* invalid bytes: empty native title */
+    }
+    /* center on the work area; CW_USEDEFAULT is not meant for popups */
+    RECT wa;
+    int x = 0, y = 0;
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+        x = wa.left + ((wa.right - wa.left) - w) / 2;
+        y = wa.top + ((wa.bottom - wa.top) - h) / 2;
+        if (x < wa.left)
+            x = wa.left;
+        if (y < wa.top)
+            y = wa.top;
+    }
+    st->hwnd = CreateWindowExW(WS_EX_APPWINDOW, win32_class, title, style,
+                               x, y, w, h, NULL, NULL,
+                               GetModuleHandleW(NULL), NULL);
     if (!st->hwnd) {
         fdk__set_error("win32: CreateWindow failed (%lu)",
                        (unsigned long)GetLastError());
@@ -442,7 +564,6 @@ static int win32_window_create(fdk_window *win, const fdk_window_desc *d)
     }
     SetWindowLongPtr(st->hwnd, GWLP_USERDATA, (LONG_PTR)win);
     ShowWindow(st->hwnd, SW_SHOW);
-    UpdateWindow(st->hwnd);
     win32_count++;
     return 0;
 }
@@ -452,12 +573,14 @@ static void win32_window_destroy(fdk_window *win)
     win32_window *st = win32_of(win);
     if (!st)
         return;
-    if (st->mem_bm)
-        DeleteObject(st->mem_bm);
-    if (st->mem_dc)
-        DeleteDC(st->mem_dc);
+    /* destroy the window first: WM_PAINT during teardown must not see
+     * half-freed GDI state */
     if (st->hwnd && !st->dead)
         DestroyWindow(st->hwnd);
+    if (st->mem_dc)
+        DeleteDC(st->mem_dc);
+    if (st->mem_bm)
+        DeleteObject(st->mem_bm);
     if (--win32_count == 0)
         UnregisterClassW(win32_class, GetModuleHandleW(NULL));
     free(st);
@@ -469,8 +592,14 @@ static void win32_window_set_title(fdk_window *win, const char *title)
     win32_window *st = win32_of(win);
     if (!st || !st->hwnd)
         return;
-    wchar_t w[256];
-    MultiByteToWideChar(CP_UTF8, 0, title ? title : "", -1, w, 256);
+    wchar_t w[256] = L"";
+    if (title) {
+        size_t len = strlen(title);
+        if (len > 255)
+            len = 255;
+        int n = MultiByteToWideChar(CP_UTF8, 0, title, (int)len, w, 255);
+        w[n > 0 ? n : 0] = 0;
+    }
     SetWindowTextW(st->hwnd, w);
 }
 
@@ -479,12 +608,15 @@ static void win32_window_resize(fdk_window *win, int w, int h)
     win32_window *st = win32_of(win);
     if (!st || !st->hwnd)
         return;
+    DWORD style = win->csd ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+    if ((DWORD)GetWindowLongPtrW(st->hwnd, GWL_STYLE) != style)
+        SetWindowLongPtrW(st->hwnd, GWL_STYLE, (LONG_PTR)style);
     RECT r = { 0, 0, w, h };
-    AdjustWindowRect(&r, (DWORD)GetWindowLongPtr(st->hwnd, GWL_STYLE),
-                     FALSE);
+    AdjustWindowRect(&r, style, FALSE);
     SetWindowPos(st->hwnd, NULL, 0, 0, r.right - r.left,
                  r.bottom - r.top,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
 }
 
 static void win32_window_minimize(fdk_window *win)
@@ -497,9 +629,33 @@ static void win32_window_minimize(fdk_window *win)
 static void win32_window_maximize(fdk_window *win, bool maximize)
 {
     win32_window *st = win32_of(win);
-    if (st && st->hwnd)
+    if (!st || !st->hwnd)
+        return;
+    if (!win->csd) {
         ShowWindow(st->hwnd, maximize ? SW_MAXIMIZE : SW_RESTORE);
-    win->maximized = maximize;
+        win->maximized = maximize;
+        return;
+    }
+    /* a borderless popup has no caption buttons to drive the native
+     * maximize; fill the work area and remember the frame to restore */
+    if (maximize && !win->maximized) {
+        GetWindowRect(st->hwnd, &st->restore_rect);
+        st->restore_valid = true;
+        RECT wa;
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0))
+            SetWindowPos(st->hwnd, HWND_TOP, wa.left, wa.top,
+                         wa.right - wa.left, wa.bottom - wa.top,
+                         SWP_NOACTIVATE);
+        win->maximized = true;
+    } else if (!maximize && win->maximized) {
+        if (st->restore_valid)
+            SetWindowPos(st->hwnd, HWND_TOP, st->restore_rect.left,
+                         st->restore_rect.top,
+                         st->restore_rect.right - st->restore_rect.left,
+                         st->restore_rect.bottom - st->restore_rect.top,
+                         SWP_NOACTIVATE);
+        win->maximized = false;
+    }
 }
 
 /* --------------------------------------------------------------- pump --- */
@@ -571,7 +727,7 @@ static const fdk_backend win32_backend = {
     .window_create = win32_window_create,
     .window_destroy = win32_window_destroy,
     .window_set_title = win32_window_set_title,
-    .window_set_cursor = NULL, /* the arrow class cursor everywhere */
+    .window_set_cursor = win32_window_set_cursor,
     .present = win32_present,
     .window_minimize = win32_window_minimize,
     .window_maximize = win32_window_maximize,

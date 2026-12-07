@@ -65,7 +65,8 @@ typedef enum {
  * requests client-side mode through zxdg_decoration_manager_v1 and
  * drives interactive move/resize through xdg_toplevel, as the protocol
  * requires. DEFAULT follows the FDK_CSD environment variable (CSD is
- * on unless it is "0").
+ * on unless it is "0"); on Windows DEFAULT always selects FDK's chrome
+ * because the native caption cannot be styled to match it.
  */
 typedef enum {
     FDK_CSD_DEFAULT = 0, /* follow FDK_CSD (on unless it is "0") */

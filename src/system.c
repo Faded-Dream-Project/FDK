@@ -13,8 +13,14 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#else
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 /* ------------------------------------------------------------ open_uri */
 
@@ -22,6 +28,14 @@ int fdk_open_uri(const char *uri)
 {
     if (!uri || !*uri)
         return -1;
+#ifdef _WIN32
+    wchar_t w[2048];
+    if (MultiByteToWideChar(CP_UTF8, 0, uri, -1, w, 2048) == 0)
+        return -1;
+    HINSTANCE r = ShellExecuteW(NULL, L"open", w, NULL, NULL,
+                                SW_SHOWNORMAL);
+    return (INT_PTR)r > 32 ? 0 : -1;
+#else
     pid_t pid = fork();
     if (pid < 0)
         return -1;
@@ -43,6 +57,7 @@ int fdk_open_uri(const char *uri)
         usleep(10 * 1000);
     }
     return 0;
+#endif /* _WIN32 */
 }
 
 /* ---------------------------------------------------------- file dialog */

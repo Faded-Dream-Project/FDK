@@ -23,9 +23,15 @@ static bool csd_from_desc(fdk_csd_mode mode)
         return true;
     if (mode == FDK_CSD_OFF)
         return false;
+#ifdef _WIN32
+    /* the native Windows caption cannot be themed, so the default is
+     * always FDK's own chrome; only an explicit FDK_CSD_OFF opts out */
+    return true;
+#else
     /* FDK_CSD_DEFAULT: CSD is on unless FDK_CSD is "0" */
     const char *e = getenv("FDK_CSD");
     return !(e && strcmp(e, "0") == 0);
+#endif
 }
 
 static bool fdk__gpu_default_value; /* fdk_set_gpu / FDK_GPU */

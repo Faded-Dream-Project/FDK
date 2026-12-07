@@ -5,11 +5,41 @@
  * font covers; when it is not, the caller falls back to the built-in
  * per-code-point path. */
 #include "fdk/fdk.h"
-#include <dlfcn.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+
+/* HarfBuzz is dlopen()'d by soname; Windows has no dlopen and the
+ * library is not shipped there, so the built-in shaper is the whole
+ * story until a LoadLibrary("libharfbuzz-0.dll") path lands. */
+
+bool fdk_harfbuzz_available(void)
+{
+    return false;
+}
+
+int fdk__hb_shape(const void *data, size_t size, int face, double px,
+                  const char *utf8, int len, bool visual,
+                  fdk_shaped_glyph *out, size_t max)
+{
+    (void)data;
+    (void)size;
+    (void)face;
+    (void)px;
+    (void)utf8;
+    (void)len;
+    (void)visual;
+    (void)out;
+    (void)max;
+    return -1;
+}
+
+#else /* !_WIN32 */
+
+#include <dlfcn.h>
 
 /* the small ABI surface we use — all stable since harfbuzz 0.9 */
 typedef struct hb_blob_t hb_blob_t;
@@ -211,3 +241,5 @@ int fdk__hb_shape(const void *data, size_t size, int face, double px,
     hb.buffer_destroy(buf);
     return (int)ni;
 }
+
+#endif /* !_WIN32 */

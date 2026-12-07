@@ -10,6 +10,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 const fdk_backend *fdk__backend;
 fdk_window *fdk__window_list;
@@ -74,6 +78,7 @@ static void wake_pipe_open(void)
 {
     if (!platform->set_wake_fd)
         return; /* the backend polls with the 20 ms cap instead */
+#ifndef _WIN32 /* the Win32 backend has no set_wake_fd (no self-pipe) */
     int fds[2];
     if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) {
         fdk__set_error("fdk_init: no wake pipe (%s)", strerror(errno));
@@ -83,15 +88,18 @@ static void wake_pipe_open(void)
     wake_wr = fds[1];
     platform->set_wake_fd(wake_rd);
     fdk__async_set_wake_fd(wake_wr);
+#endif
 }
 
 static void wake_pipe_close(void)
 {
     fdk__async_set_wake_fd(-1);
+#ifndef _WIN32
     if (wake_rd >= 0)
         close(wake_rd);
     if (wake_wr >= 0)
         close(wake_wr);
+#endif
     wake_rd = wake_wr = -1;
 }
 
@@ -132,10 +140,19 @@ uint32_t fdk_version_number(void)
 
 uint64_t fdk_time_ms(void)
 {
+#ifdef _WIN32
+    /* the performance counter is the monotonic clock on Windows */
+    LARGE_INTEGER freq, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    return (uint64_t)(now.QuadPart / freq.QuadPart * 1000 +
+                      now.QuadPart % freq.QuadPart * 1000 / freq.QuadPart);
+#else
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
         return 0;
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+#endif
 }
 
 /* --------------------------------------------------------------- lifecycle */

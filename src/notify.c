@@ -8,15 +8,17 @@
 #include "fdk/fdk.h"
 #include "fdk_internal.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#endif
 
+#ifndef _WIN32
 /* ------------------------------------------------------------- dbus ---
  * The smallest possible session-bus client: one connection, one
  * method call, one reply read. Marshaling is little-endian ("l"),
@@ -222,6 +224,7 @@ static bool dbus_notify(int fd, const char *summary, const char *body,
     free(h.p);
     return true; /* fire-and-forget: the daemon acts, we do not wait */
 }
+#endif /* !_WIN32 */
 
 /* ------------------------------------------------------------- toast ---
  * The fallback: a small FDK window that shows summary + body and
@@ -276,6 +279,7 @@ int fdk_notify(fdk_window *parent, const char *summary, const char *body,
                int timeout_ms)
 {
     (void)parent;
+#ifndef _WIN32
     int fd = bus_connect();
     if (fd >= 0) {
         bool sent = dbus_notify(fd, summary ? summary : "",
@@ -284,6 +288,7 @@ int fdk_notify(fdk_window *parent, const char *summary, const char *body,
         if (sent)
             return 0;
     }
+#endif
     toast_run(summary, body, timeout_ms);
     return 0;
 }

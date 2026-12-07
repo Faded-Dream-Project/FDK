@@ -5,7 +5,11 @@
 #include "fdk_internal.h"
 #include "gl_backend.h"
 
+/* the GLX/EGL loaders are the only dlopen users; a build with neither
+ * backend (MinGW) still compiles the CPU present helpers */
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_WAYLAND)
 #include <dlfcn.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

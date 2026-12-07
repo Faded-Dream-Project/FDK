@@ -27,6 +27,20 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+#ifdef _WIN32
+/* MinGW has no strcasestr(); the font fast path only needs a
+ * case-insensitive substring test. */
+static const char *fdk_strcasestr(const char *haystack, const char *needle)
+{
+    size_t n = strlen(needle);
+    for (; *haystack; haystack++)
+        if (strncasecmp(haystack, needle, n) == 0)
+            return haystack;
+    return NULL;
+}
+#define strcasestr fdk_strcasestr
+#endif
+
 /* ------------------------------------------------------------- sfnt files --- */
 
 /* sfnt data is big-endian. */
@@ -959,7 +973,11 @@ static void found_push(found_paths *f, const char *path)
     /* resolve symlinks first: the same face is often reachable through
      * /etc/alternatives and its real path, and counting it twice
      * inflates the font list */
+#ifdef _WIN32
+    char *real = _fullpath(NULL, path, 0);
+#else
     char *real = realpath(path, NULL);
+#endif
     const char *want = real ? real : path;
     for (int i = 0; i < f->n; i++)
         if (strcmp(f->paths[i], want) == 0) {
@@ -1020,7 +1038,11 @@ static void discover(found_paths *f)
         char *copy = strdup(env);
         if (copy) {
             for (char *tok = copy, *next; tok; tok = next) {
+#ifdef _WIN32
+                next = strchr(tok, ';'); /* drive letters keep their ':' */
+#else
                 next = strchr(tok, ':');
+#endif
                 if (next)
                     *next++ = '\0';
                 if (*tok)
@@ -1031,8 +1053,24 @@ static void discover(found_paths *f)
     }
     if (only && strcmp(only, "0") != 0)
         return; /* the override is the whole world */
-    const char *home = getenv("HOME");
     char dir[512];
+#ifdef _WIN32
+    /* the system font store; Segoe UI and the rest live here */
+    const char *windir = getenv("WINDIR");
+    if (!windir || !*windir)
+        windir = getenv("SystemRoot");
+    if (!windir || !*windir)
+        windir = "C:\\Windows";
+    snprintf(dir, sizeof(dir), "%s/Fonts", windir);
+    scan_dir(dir, f, 0);
+    /* per-user installs (Windows 10+) */
+    const char *local = getenv("LOCALAPPDATA");
+    if (local && *local) {
+        snprintf(dir, sizeof(dir), "%s/Microsoft/Windows/Fonts", local);
+        scan_dir(dir, f, 0);
+    }
+#endif
+    const char *home = getenv("HOME");
     if (home && *home) {
         snprintf(dir, sizeof(dir), "%s/.fonts", home);
         scan_dir(dir, f, 0);
