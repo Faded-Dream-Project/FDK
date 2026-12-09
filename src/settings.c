@@ -6,9 +6,17 @@
 
 #include "fdk/fdk.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
 
 struct fdk_settings {
     fdk_map *store;   /* key -> owned char* */
@@ -42,6 +50,22 @@ fdk_settings *fdk_settings_open(const char *app_id)
 
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
+#if defined(_WIN32)
+    /* real Windows has no HOME/XDG: %APPDATA% is the per-user config
+     * root (Wine may provide HOME, but its Unix path is the fallback) */
+    const char *appdata = getenv("APPDATA");
+    if (xdg && *xdg)
+        snprintf(s->path, sizeof(s->path), "%s/%s/settings.conf", xdg,
+                 app_id);
+    else if (appdata && *appdata)
+        snprintf(s->path, sizeof(s->path), "%s/%s/settings.conf", appdata,
+                 app_id);
+    else if (home && *home)
+        snprintf(s->path, sizeof(s->path), "%s/.config/%s/settings.conf",
+                 home, app_id);
+    else
+        s->path[0] = '\0'; /* nowhere on disk: memory-only store */
+#else
     if (xdg && *xdg)
         snprintf(s->path, sizeof(s->path), "%s/%s/settings.conf", xdg,
                  app_id);
@@ -50,6 +74,7 @@ fdk_settings *fdk_settings_open(const char *app_id)
                  home, app_id);
     else
         s->path[0] = '\0'; /* nowhere on disk: memory-only store */
+#endif
 
     FILE *f = fopen(s->path, "r");
     if (!f)
@@ -190,6 +215,45 @@ static bool save_visit(const char *key, void *value, void *user)
     return true; /* keep going */
 }
 
+/* mkdir -p: create every missing component of path (both separators).
+ * Running `mkdir -p` through system() does not work on Windows (cmd.exe
+ * has no -p and no quoting), which silently lost every settings save. */
+static int ensure_dir(const char *path)
+{
+    char buf[1024];
+    size_t n = strlen(path);
+    if (n >= sizeof(buf))
+        return -1;
+    memcpy(buf, path, n + 1);
+    for (char *p = buf + 1; *p; p++) {
+        if (*p != '/' && *p != '\\')
+            continue;
+        if (p == buf + 2 && buf[1] == ':')
+            continue; /* C:\: create the components, not "C:" */
+        char sep = *p;
+        *p = '\0';
+#if defined(_WIN32)
+        if (_mkdir(buf) != 0 && errno != EEXIST) {
+            *p = sep;
+            return -1;
+        }
+#else
+        if (mkdir(buf, 0777) != 0 && errno != EEXIST) {
+            *p = sep;
+            return -1;
+        }
+#endif
+        *p = sep;
+    }
+    if (!buf[0])
+        return 0;
+#if defined(_WIN32)
+    return (_mkdir(buf) == 0 || errno == EEXIST) ? 0 : -1;
+#else
+    return (mkdir(buf, 0777) == 0 || errno == EEXIST) ? 0 : -1;
+#endif
+}
+
 int fdk_settings_save(fdk_settings *s)
 {
     if (!s || !s->path[0])
@@ -198,11 +262,11 @@ int fdk_settings_save(fdk_settings *s)
     char dir[1024];
     snprintf(dir, sizeof(dir), "%s", s->path);
     char *slash = strrchr(dir, '/');
+    if (!slash)
+        slash = strrchr(dir, '\\');
     if (slash)
         *slash = '\0';
-    char cmd[1100];
-    snprintf(cmd, sizeof(cmd), "mkdir -p '%s'", dir);
-    if (system(cmd) != 0)
+    if (ensure_dir(dir) != 0)
         return -1;
 
     /* atomic: write the .tmp, rename over the target */
@@ -216,6 +280,11 @@ int fdk_settings_save(fdk_settings *s)
     fdk_map_foreach(s->store, save_visit, &ctx);
     if (fclose(f) != 0)
         ctx.ok = false;
+#if defined(_WIN32)
+    /* the C runtime rename refuses to replace an existing file */
+    if (ctx.ok)
+        remove(s->path);
+#endif
     if (ctx.ok && rename(tmp_path, s->path) != 0)
         ctx.ok = false;
     return ctx.ok ? 0 : -1;

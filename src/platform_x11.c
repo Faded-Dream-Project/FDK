@@ -631,12 +631,21 @@ static void x11_manual_drag(fdk_window *win, fdk__deco_action act,
 
     /* the window's geometry at the moment the drag begins: the shared
      * drag math (drag.c) computes every later rect from it and the
-     * press's root position, which the ButtonPress handler recorded */
+     * press's root position, which the ButtonPress handler recorded.
+     * The coordinates must be root-relative: XGetGeometry reports the
+     * client's offset inside its WM frame (usually 0,0), and feeding
+     * that back to XMoveResizeWindow teleports the window to the
+     * root's top-left corner on every resize. */
     Window wret;
     int gx, gy;
     unsigned int bw, depth;
     unsigned int rw, rh;
     XGetGeometry(dpy, st->xid, &wret, &gx, &gy, &rw, &rh, &bw, &depth);
+    Window child;
+    if (XTranslateCoordinates(dpy, st->xid, root, 0, 0, &gx, &gy,
+                              &child) == False) {
+        gx = gy = 0;
+    }
     fdk__drag drag;
     fdk__drag_begin(&drag, win, act);
     drag.base_x = gx;

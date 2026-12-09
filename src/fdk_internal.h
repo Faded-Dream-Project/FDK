@@ -124,6 +124,7 @@ int fdk__window_resized(fdk_window *win, int new_w, int new_h);
 /* widget.c: force the root widget to relayout to the window's current
  * content rectangle (called when the chrome toggles) */
 void fdk__widgets_relayout(fdk_window *win);
+void fdk__widgets_resize(fdk_window *win);
 
 /*
  * The window chrome (src/deco.c): FDK's own title bar and resize edges

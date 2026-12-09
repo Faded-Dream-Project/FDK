@@ -120,14 +120,6 @@ int main(int argc, char **argv)
     bool esc = false;
     int presented = 0;
     while (!esc && !fdk_window_should_close(win)) {
-        while (fdk_next_event(&ev)) {
-            if (ev.type == FDK_EVENT_WINDOW_RESIZE)
-                set_info();
-            fdk_widget_dispatch(win, &ev);
-            if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
-                ev.as.key.sym == FDK_KEY_ESCAPE)
-                esc = true;
-        }
         set_info(); /* the maximized flag can change asynchronously */
         fdk_widget_frame(win);
         presented++;
@@ -141,6 +133,14 @@ int main(int argc, char **argv)
                 break;
             continue;
         }
+        do {
+            if (ev.type == FDK_EVENT_WINDOW_RESIZE)
+                set_info();
+            fdk_widget_dispatch(win, &ev);
+            if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
+                ev.as.key.sym == FDK_KEY_ESCAPE)
+                esc = true;
+        } while (fdk_next_event(&ev));
     }
 
     if (args.dump && !esc)

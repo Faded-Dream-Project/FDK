@@ -393,6 +393,13 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
         if (fdk__deco_pointer(win, x, y, true, FDK_BUTTON_LEFT, &act)) {
             if (act != FDK__DECO_ACT_NONE)
                 win32_deco_start(win, act);
+            else
+                SetCapture(hwnd); /* a chrome drag starts on the first
+                                   * motion; capture keeps that motion
+                                   * coming even when it leaves the
+                                   * window (an edge drag moves outward
+                                   * immediately, and without capture
+                                   * the resize never begins) */
             return 0; /* the chrome consumed it */
         }
         win32_queue_pointer(win, FDK_EVENT_POINTER_BUTTON, x, y,
@@ -402,8 +409,11 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
     case WM_LBUTTONUP: {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         fdk__deco_action act = FDK__DECO_ACT_NONE;
-        if (fdk__deco_pointer(win, x, y, false, FDK_BUTTON_LEFT, &act))
+        if (fdk__deco_pointer(win, x, y, false, FDK_BUTTON_LEFT, &act)) {
+            if (GetCapture() == hwnd)
+                ReleaseCapture(); /* the press's provisional capture */
             return 0;
+        }
         win32_queue_pointer(win, FDK_EVENT_POINTER_BUTTON, x, y,
                             FDK_BUTTON_LEFT, false);
         return 0;

@@ -65,6 +65,10 @@ static int new_tab(const char *path, const char *content)
                                       FDK_W_CONTAINER);
     fdk_widget_set_layout(page, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
     fdk_widget *e = fdk_widget_add(page, FDK_W_TEXTEDIT);
+    ed.edit[i] = e;
+    ed.page[i] = page;
+    fdk_widget_set_expand(page, true);
+    fdk_widget_set_expand(e, true);
     fdk_widget_textedit_set_wrap(e, ed.wrap);
     fdk_widget_set_text(e, content ? content : "");
     fdk_widget_handlers h = { 0 };
@@ -219,6 +223,7 @@ int main(int argc, char **argv)
         .height = fdk_settings_get_int(ed.cfg, "height", 520),
         .title = "FDK Editor",
         .app_id = "org.fadeddream.fdk.editor",
+        .resizable = true,
     };
     fdk_window *win = fdk_window_create(&desc);
     if (!win) {
@@ -254,6 +259,10 @@ int main(int argc, char **argv)
     bh.on_click = on_quit_click;
     fdk_widget_set_handlers(b_quit, &bh, NULL);
 
+    /* the tab strip: its pages are siblings under the root, shown and
+     * hidden by tabs_apply as the selection changes */
+    ed.tabs = fdk_widget_add(root, FDK_W_TABS);
+
     new_tab(NULL, "");
     for (int a = 1; a < argc; a++)
         open_path(argv[a]);
@@ -267,19 +276,29 @@ int main(int argc, char **argv)
     int frames = 0;
     while (!fdk_window_should_close(win) && frames < 3600) {
         fdk_widget_frame(win);
-        while (fdk_next_event(&ev)) {
+        /* the waited event is part of the loop: fdk_wait_event pops it
+         * from the queue, so it must be dispatched here too (throwing it
+         * away makes every click and keystroke that arrives while the
+         * queue is empty disappear) */
+        if (!fdk_wait_event(&ev, 16))
+            continue;
+        do {
             fdk_widget_dispatch(win, &ev);
             if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
                 ev.as.key.sym == FDK_KEY_ESCAPE)
                 fdk_window_set_should_close(win);
-        }
+        } while (fdk_next_event(&ev));
         frames++;
-        fdk_wait_event(&ev, 16);
     }
 
     fdk_window_set_should_close(win);
-    fdk_settings_set_int(ed.cfg, "height",
-                         fdk_canvas_height(fdk_window_canvas(win)));
+    /* store the content size, not the canvas: the canvas also holds the
+     * CSD title bar, and re-creating a window from it would add that
+     * chrome again on every launch (the window grew each run) */
+    int cx, cy, cw, ch;
+    fdk_window_content_rect(win, &cx, &cy, &cw, &ch);
+    fdk_settings_set_int(ed.cfg, "width", cw);
+    fdk_settings_set_int(ed.cfg, "height", ch);
     fdk_settings_save(ed.cfg);
     fdk_settings_close(ed.cfg);
     fdk_window_destroy(win);

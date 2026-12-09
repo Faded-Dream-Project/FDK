@@ -692,6 +692,9 @@ void fdk_widget_set_handlers(fdk_widget *w, const fdk_widget_handlers *h,
                               void *user);
 /* fixed size (px); 0 keeps the automatic (content) size */
 void fdk_widget_set_size(fdk_widget *w, int width, int height);
+/* let the widget take a share of its stack's leftover main-axis space
+ * (a text page fills the window under a toolbar; fixed rows do not) */
+void fdk_widget_set_expand(fdk_widget *w, bool expand);
 void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align,
                            int pad, int spacing);
 /* grid layout: cols cells per row, pad/spacing between cells; column

@@ -31,6 +31,7 @@ struct fdk_widget {
     fdk_widget_type type;
     int x, y, w, h;      /* assigned rect (window coords) */
     int fixed_w, fixed_h; /* 0 = content size */
+    bool expand;          /* shares the stack's leftover main-axis space */
     bool visible, enabled, dirty, hover, pressed, checked;
     char text[TEXT_MAX];
     int caret;            /* entry: byte offset into text */
@@ -202,10 +203,17 @@ int fdk_theme_load(fdk_theme *t, const char *path)
 static void mark_dirty_rect(fdk_widget *w, int x, int y, int ww, int hh)
 {
     for (fdk_widget *p = w; p; p = p->parent) {
-        p->dirty = true; /* ancestors must repaint their exposed parts */
-        if (p->visible && p->w >= 1 && p->h >= 1 && x >= p->x && y >= p->y
-            && x + ww <= p->x + p->w && y + hh <= p->y + p->h)
-            break; /* a visible ancestor fully covers the damage */
+        p->dirty = true; /* the widget itself and its ancestors repaint */
+        /* Stop at the first ancestor that covers the damage: painting it
+         * clears the shared background and then repaints this widget.
+         * The widget itself counts as dirty but not as a covering
+         * repaint: a transparent label must have its parent's background
+         * redrawn under the new text, or every update overdraws the old
+         * glyphs (the calculator display was the visible case). */
+        if (p != w && p->visible && p->w >= 1 && p->h >= 1 && x >= p->x
+            && y >= p->y && x + ww <= p->x + p->w
+            && y + hh <= p->y + p->h)
+            break;
     }
 }
 
@@ -213,6 +221,10 @@ static void mark_dirty(fdk_widget *w)
 {
     mark_dirty_rect(w, w->x, w->y, w->w, w->h);
 }
+
+static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
+                         fdk_font *font);
+static void clear_subtree(fdk_widget *w);
 
 /* ------------------------------------------------------------- measure --- */
 
@@ -549,6 +561,18 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
     if (extra < 0)
         extra = 0;
 
+    /* widgets marked expand share the leftover main-axis space (the
+     * editor's page grows to fill the window; a fixed keypad does not) */
+    int n_expand = 0;
+    for (int i = 0; i < w->n_children; i++) {
+        fdk_widget *c = w->children[i];
+        if (!c->abs && c->visible && c->expand)
+            n_expand++;
+    }
+    int expand_share = n_expand ? extra / n_expand : 0;
+    int expand_rem = n_expand ? extra % n_expand : 0;
+    int expand_seen = 0;
+
     int pos = (w->dir == FDK_DIR_V) ? inner_y : inner_x;
     for (int i = 0; i < w->n_children; i++) {
         fdk_widget *c = w->children[i];
@@ -560,8 +584,15 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
             cw = fix_px(c->fixed_w, ws->scale);
         if (c->fixed_h > 0)
             ch = fix_px(c->fixed_h, ws->scale);
+        int grow = 0;
+        if (c->expand) {
+            grow = expand_share;
+            expand_seen++;
+            if (expand_seen == n_expand)
+                grow += expand_rem;
+        }
         if (w->dir == FDK_DIR_V) {
-            int ch_alloc = ch;
+            int ch_alloc = ch + grow;
             int cw_alloc = (w->align == FDK_ALIGN_FILL) ? inner_w : cw;
             if (w->align == FDK_ALIGN_CENTER)
                 layout_assign(c, inner_x + (inner_w - cw_alloc) / 2, pos,
@@ -573,7 +604,7 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
                 layout_assign(c, inner_x, pos, cw_alloc, ch_alloc);
             pos += ch_alloc + w->spacing;
         } else {
-            int cw_alloc = cw;
+            int cw_alloc = cw + grow;
             int ch_alloc = (w->align == FDK_ALIGN_FILL) ? inner_h : ch;
             if (w->align == FDK_ALIGN_CENTER)
                 layout_assign(c, pos, inner_y + (inner_h - ch_alloc) / 2,
@@ -653,6 +684,23 @@ static void layout_root(fdk_window *win)
 void fdk__widgets_relayout(fdk_window *win)
 {
     layout_root(win);
+}
+
+/* Relayout and repaint every widget: the drag loops call this while the
+ * application's own event loop is blocked, so a live resize shows the
+ * new layout instead of the old pixels cropped or stretched. */
+void fdk__widgets_resize(fdk_window *win)
+{
+    widget_win *ws = wstate(win);
+    if (!ws || !ws->root)
+        return;
+    fdk_canvas *cv = fdk_window_canvas(win);
+    fdk_theme t = theme_of(ws);
+    layout_root(win);
+    fdk_canvas_clear(cv, t.window_bg);
+    fdk_font *font = default_font(t.font_size);
+    paint_widget(cv, ws->root, &t, font);
+    clear_subtree(ws->root);
 }
 
 /* ---------------------------------------------------------------- paint --- */
@@ -1200,6 +1248,15 @@ void fdk_widget_set_size(fdk_widget *w, int width, int height)
         return;
     w->fixed_w = width > 0 ? width : 0;
     w->fixed_h = height > 0 ? height : 0;
+    mark_dirty(w);
+    layout_root(w->win);
+}
+
+void fdk_widget_set_expand(fdk_widget *w, bool expand)
+{
+    if (!w)
+        return;
+    w->expand = expand;
     mark_dirty(w);
     layout_root(w->win);
 }
@@ -2029,21 +2086,26 @@ static bool te_key(fdk_widget *w, const fdk_event *ev, const fdk_theme *t)
     bool shift = (ev->as.key.mods & FDK_MOD_SHIFT) != 0;
     bool ctrl = (ev->as.key.mods & FDK_MOD_CTRL) != 0;
     int len = (int)w->elen;
-    char ctl[2] = { (char)cp, '\0' };
+    /* X11 and Win32 deliver Ctrl+letter as the corresponding control
+     * byte (Ctrl+Z is 0x1A), not the letter; fold it back so the
+     * editing shortcuts work on every backend. */
+    uint32_t key_cp = cp;
+    if (ctrl && cp >= 1 && cp <= 26)
+        key_cp = (uint32_t)('a' + cp - 1);
 
-    if (ctrl && cp == 'z') {
+    if (ctrl && key_cp == 'z') {
         return te_undo(w);
     }
-    if (ctrl && cp == 'y') {
+    if (ctrl && key_cp == 'y') {
         return te_redo(w);
     }
-    if (ctrl && (cp == 'a')) {
+    if (ctrl && (key_cp == 'a')) {
         w->sel_anchor = 0;
         w->caret = len;
         mark_dirty(w);
         return true;
     }
-    if (ctrl && (cp == 'c' || cp == 'x')) {
+    if (ctrl && (key_cp == 'c' || key_cp == 'x')) {
         int s, e;
         te_sel(w, &s, &e);
         if (s != e) {
@@ -2051,14 +2113,14 @@ static bool te_key(fdk_widget *w, const fdk_event *ev, const fdk_theme *t)
             w->etext[e] = '\0';
             fdk_clipboard_set_text(w->etext + s);
             w->etext[e] = saved;
-            if (cp == 'x') {
+            if (key_cp == 'x') {
                 te_save(w);
                 te_delete_range(w, s, e);
             }
         }
         return true;
     }
-    if (ctrl && (cp == 'v')) {
+    if (ctrl && (key_cp == 'v')) {
         char buf[4096];
         int got = fdk_clipboard_get_text(buf, sizeof(buf) - 1, 100);
         if (got > 0) {
@@ -2219,34 +2281,29 @@ static bool te_key(fdk_widget *w, const fdk_event *ev, const fdk_theme *t)
         return true;
     }
     if (cp >= 0x20 && cp != 0x7F) {
+        char tmp[4];
+        int n = 0;
+        if (cp < 0x80) {
+            tmp[n++] = (char)cp;
+        } else if (cp < 0x800) {
+            tmp[n++] = (char)(0xC0 | (cp >> 6));
+            tmp[n++] = (char)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            tmp[n++] = (char)(0xE0 | (cp >> 12));
+            tmp[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            tmp[n++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            tmp[n++] = (char)(0xF0 | (cp >> 18));
+            tmp[n++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            tmp[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            tmp[n++] = (char)(0x80 | (cp & 0x3F));
+        }
         te_save(w);
         int s, e;
         te_sel(w, &s, &e);
         if (s != e)
             te_delete_range(w, s, e);
-        te_insert(w, ctl, cp < 0x80 ? 1 : 0);
-        if (cp >= 0x80) {
-            /* re-encode properly: the ctl buffer only held one byte */
-            w->elen -= 1;
-            w->etext[w->elen] = '\0';
-            w->caret -= 1;
-            char tmp[5];
-            int n = 0;
-            if (cp < 0x800) {
-                tmp[n++] = (char)(0xC0 | cp >> 6);
-                tmp[n++] = (char)(0x80 | (cp & 0x3F));
-            } else if (cp < 0x10000) {
-                tmp[n++] = (char)(0xE0 | cp >> 12);
-                tmp[n++] = (char)(0x80 | (cp >> 6 & 0x3F));
-                tmp[n++] = (char)(0x80 | (cp & 0x3F));
-            } else {
-                tmp[n++] = (char)(0xF0 | cp >> 18);
-                tmp[n++] = (char)(0x80 | (cp >> 12 & 0x3F));
-                tmp[n++] = (char)(0x80 | (cp >> 6 & 0x3F));
-                tmp[n++] = (char)(0x80 | (cp & 0x3F));
-            }
-            te_insert(w, tmp, (size_t)n);
-        }
+        te_insert(w, tmp, (size_t)n);
         return true;
     }
     return false;

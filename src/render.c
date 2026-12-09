@@ -46,11 +46,29 @@ int fdk__canvas_alloc(fdk_canvas *cv, int w, int h)
         return -1;
     }
     size_t bytes = stride * (size_t)h;
-    fdk_color *pixels = realloc(cv->pixels, bytes);
+    /* A resize must not reinterpret the old rows with the new stride:
+     * realloc preserves the byte block, so every row after the first
+     * would shift and the whole picture would shear. Copy the rows
+     * that still fit into a fresh buffer instead (row by row, old and
+     * new strides differ); the rest starts black and everything is
+     * marked damaged so the next present repairs the window. */
+    fdk_color *old = cv->pixels;
+    int old_w = cv->w, old_h = cv->h;
+    size_t old_stride = cv->stride;
+    fdk_color *pixels = bytes ? calloc(1, bytes) : NULL;
     if (!pixels && bytes) {
         fdk__set_error("canvas: out of memory for %dx%d", w, h);
         return -1; /* old buffer stays valid */
     }
+    if (old && old_w > 0 && old_h > 0) {
+        int cw = w < old_w ? w : old_w;
+        int ch = h < old_h ? h : old_h;
+        for (int y = 0; y < ch; y++)
+            memcpy((uint8_t *)pixels + (size_t)y * stride,
+                   (uint8_t *)old + (size_t)y * old_stride,
+                   (size_t)cw * 4);
+    }
+    free(old);
     cv->pixels = pixels;
     cv->w = w;
     cv->h = h;

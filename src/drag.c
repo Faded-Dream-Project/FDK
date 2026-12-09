@@ -138,10 +138,13 @@ bool fdk__drag_reconfigured(fdk_window *win)
         return false;
     win->deco_drag_seen_w = win->canvas.w;
     win->deco_drag_seen_h = win->canvas.h;
-    /* The fresh canvas is marked all-damaged; paint the chrome over it
-     * and present the whole window so the frame tracks the resize
-     * live. The app's content redraws when its own loop resumes and
-     * pumps the queued RESIZE event. */
+    /* The fresh canvas is marked all-damaged; a widget tree repaints
+     * its new layout (the app loop is blocked inside the drag, so its
+     * own frame call cannot run), the chrome goes over it, and the
+     * whole window present makes the frame track the resize live. A
+     * custom canvas keeps its top-left pixels; its own loop redraws
+     * when it resumes and pumps the queued RESIZE event. */
+    fdk__widgets_resize(win);
     fdk__deco_paint(win);
     fdk_window_present(win);
     return true;
