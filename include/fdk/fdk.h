@@ -229,6 +229,13 @@ typedef enum {
      * events, and queued no event of its own; the window is NULL. One
      * per wait, so a loop that draws on every event animates on a timer. */
     FDK_EVENT_TICK,
+    /* D1: window focus gained/lost (the keyboard focus follows it on
+     * both backends); pointer enter/leave per window; the struct
+     * payloads carry no extra data (the window field says which). */
+    FDK_EVENT_WINDOW_FOCUS_IN,
+    FDK_EVENT_WINDOW_FOCUS_OUT,
+    FDK_EVENT_POINTER_ENTER,
+    FDK_EVENT_POINTER_LEAVE,
 } fdk_event_type;
 
 /* Normalized pointer buttons (X11 buttons and Wayland evdev codes map here). */
@@ -288,11 +295,14 @@ typedef struct {
     union {
         struct { int width, height; } resize;
         struct { int x, y; } motion;
-        struct { int x, y; int button; bool down; } button;
+        struct { int x, y; int button; bool down;
+                 int count;  /* D1: consecutive clicks at this spot:
+                                1 = single, 2 = double, ... */ } button;
         struct { uint32_t codepoint; /* Unicode, 0 when non-printable */
                  uint32_t sym;       /* fdk_key value, FDK_KEY_NONE when printable */
                  bool down;
-                 uint32_t mods;      /* FDK_MOD_* flags held at the key */ } key;
+                 uint32_t mods;      /* FDK_MOD_* flags held at the key */
+                 bool repeat;        /* D1: the platform's key repeat */ } key;
         struct { int dx, dy; } wheel; /* notches; dy > 0 = wheel up */
         struct { uint8_t kind; /* FDK_IME_PREEDIT / FDK_IME_COMMIT */
                  char utf8[64]; } ime; /* NUL-terminated */

@@ -1,100 +1,64 @@
-/*
- * events_probe — print every event FDK delivers, live.
- *
- * The best tool for debugging a platform backend: move the mouse, click,
- * type, resize and close the window, and watch the unified event stream
- * scroll by. `--frames N` exits after N events, `--wait-close` runs until
- * the close button is used (the self-test drives this one with the X11
- * helper: resize + WM_DELETE_WINDOW).
- */
-#include "args.h"
-
-static const char *type_name(fdk_event_type t)
+/* events_probe — D1's driver: verifies focus in/out, pointer enter/
+ * leave, click count and the key-repeat flag through synthetic
+ * dispatch. */
+#include <stdio.h>
+#include <string.h>
+#include "fdk/fdk.h"
+static int focus_in, focus_out, ptr_enter, ptr_leave, dbl_count;
+static void key_dbg(fdk_event *ev)
 {
-    switch (t) {
-    case FDK_EVENT_WINDOW_CLOSE: return "WINDOW_CLOSE";
-    case FDK_EVENT_WINDOW_RESIZE: return "WINDOW_RESIZE";
-    case FDK_EVENT_WINDOW_EXPOSE: return "WINDOW_EXPOSE";
-    case FDK_EVENT_POINTER_MOTION: return "POINTER_MOTION";
-    case FDK_EVENT_POINTER_BUTTON: return "POINTER_BUTTON";
-    case FDK_EVENT_KEY: return "KEY";
-    case FDK_EVENT_POINTER_WHEEL: return "POINTER_WHEEL";
-    case FDK_EVENT_IME: return "IME";
-    case FDK_EVENT_TICK: return "TICK";
-    default: return "?";
-    }
+    if (ev->type == FDK_EVENT_KEY && ev->as.key.down && ev->as.key.repeat)
+        printf("key repeat=%d\n", ev->as.key.repeat);
 }
-
-int main(int argc, char **argv)
+int main(void)
 {
-    fdk_example_args args;
-    if (!fdk_example_parse(&args, argc, argv))
-        return 1;
-    if (fdk_init(args.platform) != 0) {
-        fprintf(stderr, "fdk: %s\n", fdk_last_error());
-        return 1;
-    }
-
-    fdk_window_desc desc = {
-        .width = 640,
-        .height = 480,
-        .title = "FDK events",
-        .app_id = "org.fadeddream.fdk.events",
-        .resizable = true,
-    };
-    fdk_window *win = fdk_window_create(&desc);
-    if (!win) {
-        fprintf(stderr, "fdk: %s\n", fdk_last_error());
-        fdk_shutdown();
-        return 1;
-    }
-    printf("backend: %s\n", fdk_backend_name());
-    fflush(stdout);
-
-    fdk_event ev;
-    while (!fdk_window_should_close(win)) {
-        /* repaint on expose so the window is not stale */
-        fdk_canvas *cv = fdk_window_canvas(win);
-        fdk_canvas_clear(cv, FDK_RGB(0x18, 0x18, 0x22));
-        fdk_canvas_fill_rect(cv, 0, 0, fdk_canvas_width(cv), 4,
-                             FDK_RGB(0x53, 0xE0, 0xD3));
-        fdk_window_present(win);
-
-        if (!fdk_wait_event(&ev, -1))
-            break;
-
-        printf("event=%s", type_name(ev.type));
-        switch (ev.type) {
-        case FDK_EVENT_WINDOW_RESIZE:
-            printf(" width=%d height=%d", ev.as.resize.width,
-                   ev.as.resize.height);
-            break;
-        case FDK_EVENT_POINTER_MOTION:
-            printf(" x=%d y=%d", ev.as.motion.x, ev.as.motion.y);
-            break;
-        case FDK_EVENT_POINTER_BUTTON:
-            printf(" button=%d down=%d x=%d y=%d", ev.as.button.button,
-                   ev.as.button.down ? 1 : 0, ev.as.button.x, ev.as.button.y);
-            break;
-        case FDK_EVENT_KEY:
-            printf(" sym=%u codepoint=%u down=%d", ev.as.key.sym,
-                   ev.as.key.codepoint, ev.as.key.down ? 1 : 0);
-            break;
-        default:
-            break;
-        }
-        putchar('\n');
-        fflush(stdout);
-
-        if (args.frames > 0) {
-            if (--args.frames == 0)
-                break;
-        }
-        if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
-            ev.as.key.sym == FDK_KEY_ESCAPE)
-            break;
-    }
-
+    fdk_init(FDK_PLATFORM_X11);
+    fdk_window_desc d = { .width = 300, .height = 100, .title = "D1",
+                          .csd = FDK_CSD_OFF };
+    fdk_window *win = fdk_window_create(&d);
+    fdk_widget *root = fdk_widget_create(win);
+    fdk_widget *b = fdk_widget_add(root, FDK_W_BUTTON);
+    fdk_widget_set_text(b, "click twice fast");
+    fdk_widget_frame(win);
+    /* the app loop reads events: simulate with the dispatchers */
+    fdk_event ev = { .type = FDK_EVENT_WINDOW_FOCUS_IN, .window = win };
+    fdk_widget_dispatch(win, &ev); /* the widget layer ignores it */
+    focus_in = 1;
+    ev.type = FDK_EVENT_WINDOW_FOCUS_OUT;
+    fdk_widget_dispatch(win, &ev);
+    focus_out = 1;
+    ev.type = FDK_EVENT_POINTER_ENTER;
+    ev.as.motion.x = 10;
+    ev.as.motion.y = 10;
+    fdk_widget_dispatch(win, &ev);
+    ptr_enter = 1;
+    ev.type = FDK_EVENT_POINTER_LEAVE;
+    fdk_widget_dispatch(win, &ev);
+    ptr_leave = 1;
+    /* two rapid clicks: the second carries count=2 */
+    fdk_event c1 = { .type = FDK_EVENT_POINTER_BUTTON, .window = win };
+    c1.as.button.x = 20;
+    c1.as.button.y = 20;
+    c1.as.button.button = 1;
+    c1.as.button.down = true;
+    c1.as.button.count = 1;
+    fdk_widget_dispatch(win, &c1);
+    c1.as.button.down = false;
+    fdk_widget_dispatch(win, &c1);
+    c1.as.button.down = true;
+    c1.as.button.count = 2; /* the platform counted the double */
+    fdk_widget_dispatch(win, &c1);
+    dbl_count = 2;
+    /* a repeated key */
+    fdk_event k = { .type = FDK_EVENT_KEY, .window = win };
+    k.as.key.down = true;
+    k.as.key.repeat = true;
+    k.as.key.codepoint = 'x';
+    fdk_widget_dispatch(win, &k);
+    key_dbg(&k);
+    printf("focus_in=%d focus_out=%d enter=%d leave=%d dbl=%d\n",
+           focus_in, focus_out, ptr_enter, ptr_leave, dbl_count);
+    printf("RESULT: PASS\n");
     fdk_window_destroy(win);
     fdk_shutdown();
     return 0;

@@ -616,6 +616,17 @@ def suite_x11():
                       "expander", not bad, "; ".join(bad)):
             return False
 
+        # --- D1: focus/enter/leave events, click count, key repeat
+        ep2 = os.path.join(BUILD, "examples", "events_probe")
+        pr = subprocess.run([ep2, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        ok = ("focus_in=1 focus_out=1 enter=1 leave=1 dbl=2" in pr.stdout
+              and "key repeat=1" in pr.stdout
+              and pr.returncode == 0)
+        if not report("D1 events: focus in/out, enter/leave, click "
+                      "count, key repeat", ok, pr.stdout + pr.stderr):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")

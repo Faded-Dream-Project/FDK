@@ -32,6 +32,8 @@ typedef struct {
     XImage *img;        /* points at canvas memory (shared path) */
     uint32_t *convert;  /* scratch for visuals that need conversion */
     XIC ic;             /* input context (IME via XIM; NULL = built-in) */
+    int last_key_released;   /* D1: keycode of the last KeyRelease */
+    Time last_release_time;  /* D1: for auto-repeat detection */
     /* the geometry to restore to when a manual maximize un-maximizes
      * (no EWMH window manager: Xvfb, plain twm, ...) */
     bool have_restore;
@@ -283,7 +285,8 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
     attrs.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask |
                        KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                        PointerMotionMask | PropertyChangeMask |
-                       LeaveWindowMask;
+                       EnterWindowMask | LeaveWindowMask |
+                       FocusChangeMask;
     attrs.bit_gravity = NorthWestGravity; /* keep top-left on resize */
     /* The server fills newly exposed areas (the first map, and every
      * pixel a resize adds) with this before the app's next present.
@@ -957,12 +960,29 @@ static void handle_event(XEvent *ev)
     case LeaveNotify:
         /* normal leave only: the grab/ungrab transitions a drag
          * generates must not clear the hover state mid-press */
-        if (ev->xcrossing.mode != NotifyNormal)
-            break;
-        win = find_by_xid(ev->xcrossing.window);
-        if (win) {
-            fdk__deco_leave(win);
-            fdk_window_present(win);
+        if (ev->xcrossing.mode == NotifyNormal) {
+            win = find_by_xid(ev->xcrossing.window);
+            if (win) {
+                fdk_event e = { .type = FDK_EVENT_POINTER_LEAVE,
+                                .window = win };
+                e.as.motion.x = ev->xcrossing.x;
+                e.as.motion.y = ev->xcrossing.y;
+                fdk__push_event(&e);
+                fdk__deco_leave(win);
+                fdk_window_present(win);
+            }
+        }
+        break;
+    case EnterNotify:
+        if (ev->xcrossing.mode == NotifyNormal) {
+            win = find_by_xid(ev->xcrossing.window);
+            if (win) {
+                fdk_event e = { .type = FDK_EVENT_POINTER_ENTER,
+                                .window = win };
+                e.as.motion.x = ev->xcrossing.x;
+                e.as.motion.y = ev->xcrossing.y;
+                fdk__push_event(&e);
+            }
         }
         break;
     case ButtonPress:
@@ -1032,6 +1052,18 @@ static void handle_event(XEvent *ev)
             fdk__push_event(&e);
         }
         break;
+    case FocusIn:
+    case FocusOut: {
+        win = find_by_xid(ev->xfocus.window);
+        if (win) {
+            fdk_event e = { .type = ev->type == FocusIn
+                                   ? FDK_EVENT_WINDOW_FOCUS_IN
+                                   : FDK_EVENT_WINDOW_FOCUS_OUT,
+                            .window = win };
+            fdk__push_event(&e);
+        }
+        return;
+    }
     case KeyPress:
     case KeyRelease:
         win = find_by_xid(ev->xkey.window);
@@ -1081,6 +1113,15 @@ static void handle_event(XEvent *ev)
             e.as.key.sym = keysym_to_fdk(sym);
             e.as.key.codepoint = have_cp ? e.as.key.codepoint : 0;
             e.as.key.down = (ev->type == KeyPress);
+            /* D1: auto-repeat — a press right after the release of the
+             * same key within 30ms (X11 sends no repeat flag) */
+            e.as.key.repeat = false;
+            if (ev->type == KeyPress && xw->last_key_released == (int)ev->xkey.keycode
+                && ev->xkey.time - xw->last_release_time < 30)
+                e.as.key.repeat = true;
+            if (ev->type == KeyRelease)
+                xw->last_key_released = (int)ev->xkey.keycode,
+                xw->last_release_time = ev->xkey.time;
             e.as.key.mods =
                 (unsigned)((ev->xkey.state & ShiftMask ? FDK_MOD_SHIFT : 0) |
                            (ev->xkey.state & ControlMask ? FDK_MOD_CTRL : 0) |

@@ -2714,6 +2714,21 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         bool down = ev->as.button.down;
         ws->ptr_x = x;
         ws->ptr_y = y;
+        /* D1: the click count the platform sent (kept per press
+         * here when the platform does not count) */
+        if (ev->as.button.count == 0 && down) {
+            double now = (double)clock() / CLOCKS_PER_SEC;
+            if (now - ws->last_press_time < 0.35
+                && abs(x - ws->last_press_x) < 6
+                && abs(y - ws->last_press_y) < 6)
+                ws->press_count++;
+            else
+                ws->press_count = 1;
+            ws->last_press_time = now;
+            ws->last_press_x = x;
+            ws->last_press_y = y;
+            ((fdk_event *)ev)->as.button.count = ws->press_count;
+        }
         fdk_widget *hit = hit_test(ws->root, x, y);
 
         /* The press target captures the interaction until release: a
@@ -2753,7 +2768,7 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                     /* B2: multi-select modifiers, double-click
                      * activation, plain selection */
                     fdk__list_activate_or_multi(p, row,
-                                                ws->press_count, 0);
+                                                ev->as.button.count, 0);
                     if (p->handlers.on_click)
                         p->handlers.on_click(p, p->user);
                 }
@@ -2802,20 +2817,8 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 fdk_widget_focus(hit);
             fdk_theme t = theme_of(ws);
             fdk_font *f = default_font(t.font_size);
-            /* consecutive-press counting (D1's click count, kept
-             * here so the entry works today) */
-            double now = (double)clock() / CLOCKS_PER_SEC;
-            if (now - ws->last_press_time < 0.35
-                && abs(x - ws->last_press_x) < 6
-                && abs(y - ws->last_press_y) < 6)
-                ws->press_count++;
-            else
-                ws->press_count = 1;
-            ws->last_press_time = now;
-            ws->last_press_x = x;
-            ws->last_press_y = y;
             fdk__entry_press(hit, f, x - hit->x - t.pad, y - hit->y,
-                             ws->press_count);
+                             ev->as.button.count);
             ws->press = hit;
             ws->grab = hit;
             return true;

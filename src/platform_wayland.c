@@ -1176,6 +1176,11 @@ static void pointer_enter(void *data, struct wl_pointer *proxy,
         ev.as.motion.x = wl.ptr_x;
         ev.as.motion.y = wl.ptr_y;
         fdk__push_event(&ev);
+        /* D1: the public enter event alongside the first motion */
+        fdk_event en = { .type = FDK_EVENT_POINTER_ENTER, .window = win };
+        en.as.motion.x = wl.ptr_x;
+        en.as.motion.y = wl.ptr_y;
+        fdk__push_event(&en);
     }
 }
 
@@ -1186,8 +1191,12 @@ static void pointer_leave(void *data, struct wl_pointer *proxy,
     (void)proxy;
     (void)serial;
     (void)surface;
-    if (wl.ptr_focus)
+    if (wl.ptr_focus) {
+        fdk_event ev = { .type = FDK_EVENT_POINTER_LEAVE,
+                          .window = wl.ptr_focus };
+        fdk__push_event(&ev);
         fdk__deco_leave(wl.ptr_focus); /* chrome hover states reset */
+    }
     wl.ptr_focus = NULL;
 }
 
@@ -1336,6 +1345,11 @@ static void keyboard_enter(void *data, struct wl_keyboard *proxy,
     (void)keys;
     wl.last_serial = serial;
     wl.kbd_focus = wl_proxy_get_user_data((struct wl_proxy *)surface);
+    if (wl.kbd_focus) {
+        fdk_event ev = { .type = FDK_EVENT_WINDOW_FOCUS_IN,
+                          .window = wl.kbd_focus };
+        fdk__push_event(&ev);
+    }
 }
 
 static void keyboard_leave(void *data, struct wl_keyboard *proxy,
@@ -1345,6 +1359,11 @@ static void keyboard_leave(void *data, struct wl_keyboard *proxy,
     (void)proxy;
     (void)serial;
     (void)surface;
+    if (wl.kbd_focus) {
+        fdk_event ev = { .type = FDK_EVENT_WINDOW_FOCUS_OUT,
+                          .window = wl.kbd_focus };
+        fdk__push_event(&ev);
+    }
     wl.kbd_focus = NULL;
 }
 
