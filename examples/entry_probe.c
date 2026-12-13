@@ -96,6 +96,7 @@ int main(void)
     printf("drag selected: [%s]\n", sel ? sel : "(none)");
     for (int i = 0; i < 2; i++) {
         press.as.button.down = true;
+        press.as.button.count = i + 1; /* the platform's counting */
         fdk_widget_dispatch(win, &press);
         press.as.button.down = false;
         fdk_widget_dispatch(win, &press);

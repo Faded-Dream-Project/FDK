@@ -617,7 +617,7 @@ def suite_x11():
             return False
 
         # --- D1: focus/enter/leave events, click count, key repeat
-        ep2 = os.path.join(BUILD, "examples", "events_probe")
+        ep2 = os.path.join(BUILD, "examples", "d1_events_probe")
         pr = subprocess.run([ep2, "--backend", "x11"], env=env,
                             capture_output=True, text=True, timeout=60)
         ok = ("focus_in=1 focus_out=1 enter=1 leave=1 dbl=2" in pr.stdout
