@@ -488,6 +488,19 @@ def suite_x11():
                             checks):
             return False
 
+        # --- A1: heap text — a 100 KB textview, a 5000-char label, a
+        # 500-key entry; the probe prints PASS/FAIL
+        lt = os.path.join(BUILD, "examples", "longtext_probe")
+        pr = subprocess.run([lt, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        ok = (pr.returncode == 0 and "RESULT: PASS" in pr.stdout
+              and "textview: 102400 bytes" in pr.stdout
+              and "label: 5000 chars" in pr.stdout
+              and "entry: 500 chars" in pr.stdout)
+        if not report("A1 heap text: 100KB textview, 5000-char label, "
+                      "500-key entry", ok, pr.stdout + pr.stderr):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")

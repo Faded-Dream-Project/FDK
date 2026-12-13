@@ -311,6 +311,52 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     }
 }
 
+/* heap text (A1): every widget's text is unlimited; growth is
+ * geometric and the empty string is a shared static. */
+static char g_empty_text[1] = ""; /* never freed, never realloc'd */
+
+static void text_free(fdk_widget *w)
+{
+    if (w->text && w->text != g_empty_text)
+        free(w->text);
+    w->text = g_empty_text;
+}
+
+/* replace the text with a copy of s (empty -> the shared static).
+ * Returns false only on OOM (the widget keeps the old text then). */
+static bool text_set(fdk_widget *w, const char *s)
+{
+    size_t n = strlen(s);
+    if (n == 0) {
+        text_free(w);
+        return true;
+    }
+    if (w->text == g_empty_text)
+        w->text = NULL;
+    char *p = malloc(n + 1);
+    if (!p)
+        return false;
+    memcpy(p, s, n + 1);
+    text_free(w);
+    w->text = p;
+    return true;
+}
+
+/* make room for n more bytes at the caret (entry inserts); the text
+ * stays NUL-terminated. 0 on success, -1 on OOM. */
+static int w_grow_text_for_insert(fdk_widget *w, size_t n)
+{
+    size_t old = strlen(w->text);
+    char *p = realloc(w->text == g_empty_text ? NULL : w->text,
+                      old + n + 1);
+    if (!p)
+        return -1;
+    if (w->text == g_empty_text)
+        p[0] = '\0'; /* the fresh buffer is a valid empty string */
+    w->text = p;
+    return 0;
+}
+
 static int line_height(const fdk_theme *t, fdk_font *f)
 {
     (void)t;
@@ -686,23 +732,28 @@ static const char *display_text(const char *text, char *buf, size_t cap)
     if (!non_ascii)
         return text;
     const char *work = text;
-    char shaped[W_TEXT_MAX];
-    if (arabic) {
-        size_t n = fdk_shape_arabic(text, shaped, sizeof shaped);
+    /* A1: the shaping buffers are heap-sized to the text (the old
+     * W_TEXT_MAX stack arrays truncated long non-ASCII text) */
+    size_t tlen = strlen(text);
+    char *shaped = malloc(tlen + 1);
+    if (arabic && shaped) {
+        size_t n = fdk_shape_arabic(text, shaped, tlen + 1);
         work = n ? shaped : text; /* 0 = overflow: unshaped */
     }
-    char indic_buf[W_TEXT_MAX];
-    if (indic) {
-        size_t n = fdk_shape_indic(work, indic_buf, sizeof indic_buf);
-        work = n ? indic_buf : work;
+    char *indic_buf = malloc(tlen + 1);
+    if (indic && indic_buf) {
+        size_t n = fdk_shape_indic(work, indic_buf, tlen + 1);
+        if (n)
+            work = indic_buf;
     }
     /* the line's own paragraph base (P2/P3): a line that starts with
      * right-to-left text reorders as one, not as an embedded run in a
      * base-LTR line */
     size_t n = fdk_bidi_reorder_ex(work, buf, cap, fdk_bidi_paragraph(work));
-    /* 0 = overflow: fall back to the logical text (never the local
-     * shaped buffers — they die with the call) */
-    return n ? buf : text;
+    const char *ret = n ? buf : text;
+    free(shaped);
+    free(indic_buf);
+    return ret;
 }
 
 static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
@@ -710,7 +761,13 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
 {
     if (!w->visible)
         return;
-    char dbuf[W_TEXT_MAX]; /* reorder scratch for display text */
+    /* A1: the reorder scratch is heap-sized to the longest text this
+     * widget paints (its own text and its list rows) */
+    size_t dbuf_cap = strlen(w->text) + 1;
+    for (int i = 0; i < w->n_items; i++)
+        if ((size_t)strlen(w->items[i]) + 1 > dbuf_cap)
+            dbuf_cap = strlen(w->items[i]) + 1;
+    char *dbuf = malloc(dbuf_cap);
     fdk_color bg = t->widget_bg;
     if (w->hover && (w->type == FDK_W_BUTTON || w->type == FDK_W_SCROLLBAR))
         bg = w->pressed ? t->widget_bg_active : t->widget_bg_hover;
@@ -774,14 +831,14 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, bg);
         fdk_canvas_draw_text(cv, font, w->x + t->pad,
                              w->y + t->pad + fdk_font_ascent(font),
-                             display_text(w->text, dbuf, sizeof dbuf), -1,
+                             display_text(w->text, dbuf, dbuf_cap), -1,
                              fg);
         fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
         break;
     case FDK_W_LABEL:
         fdk_canvas_draw_text(cv, font, w->x + t->pad,
                              w->y + t->pad + fdk_font_ascent(font),
-                             display_text(w->text, dbuf, sizeof dbuf),
+                             display_text(w->text, dbuf, dbuf_cap),
                              -1, fg);
         break;
     case FDK_W_ENTRY: {
@@ -851,18 +908,22 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                 len = (int)(line_end - line);
             }
             if (y + lh > w->y + t->pad) {
-                /* the wrapped segment reorders for display */
-                char seg[W_TEXT_MAX];
-                if (len >= 0 && (size_t)len < sizeof seg) {
-                    memcpy(seg, line, (size_t)len);
-                    seg[len] = '\0';
-                } else {
-                    snprintf(seg, sizeof seg, "%s", line);
+                /* the wrapped segment reorders for display; heap-sized
+                 * (A1) so a long line renders instead of truncating */
+                char *seg = malloc((size_t)len + 1);
+                if (seg) {
+                    if (len >= 0) {
+                        memcpy(seg, line, (size_t)len);
+                        seg[len] = '\0';
+                    } else {
+                        seg[0] = '\0';
+                    }
+                    fdk_canvas_draw_text(cv, font, w->x + t->pad,
+                                         y + fdk_font_ascent(font),
+                                         display_text(seg, dbuf, dbuf_cap),
+                                         -1, fg);
+                    free(seg);
                 }
-                fdk_canvas_draw_text(cv, font, w->x + t->pad,
-                                     y + fdk_font_ascent(font),
-                                     display_text(seg, dbuf, sizeof dbuf),
-                                     -1, fg);
             }
             y += lh;
             total_h += lh;
@@ -896,7 +957,7 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
             fdk_canvas_draw_text(cv, font, w->x + t->pad,
                                  ry + t->pad + fdk_font_ascent(font),
                                  display_text(w->items[i], dbuf,
-                                              sizeof dbuf),
+                                              dbuf_cap),
                                  -1, fg);
         }
         w->content_h = w->n_items * row_h + 2; /* for scroll_max */
@@ -951,11 +1012,12 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         }
         fdk_canvas_draw_text(cv, font, w->x + t->pad + box + 8,
                              w->y + t->pad + fdk_font_ascent(font),
-                             display_text(w->text, dbuf, sizeof dbuf), -1,
+                             display_text(w->text, dbuf, dbuf_cap), -1,
                              fg);
         break;
     }
     }
+    free(dbuf);
     for (int i = 0; i < w->n_children; i++)
         paint_widget(cv, w->children[i], t, font);
 }
@@ -1011,6 +1073,7 @@ fdk_widget *fdk_widget_create(fdk_window *win)
     root->pad = 8;
     root->spacing = 8;
     root->cursor = -1;
+    root->text = g_empty_text;
     ws->root = root;
     win->widgets = ws;
     return root;
@@ -1047,6 +1110,7 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
     w->thumb = 0.25;
     w->selected = -1;
     w->cursor = -1;
+    w->text = g_empty_text;
     if (type == FDK_W_CONTAINER) {
         w->dir = FDK_DIR_V;
         w->align = FDK_ALIGN_START;
@@ -1066,6 +1130,7 @@ void fdk_widget_destroy(fdk_widget *w)
         fdk__menu_destroy(w);
     if (w->type == FDK_W_IMAGE)
         fdk__image_destroy(w);
+    text_free(w);
     for (int i = 0; i < w->n_children; i++)
         fdk_widget_destroy(w->children[i]);
     for (int i = 0; i < w->n_items; i++)
@@ -1131,7 +1196,10 @@ void fdk_widget_set_text(fdk_widget *w, const char *utf8)
         return;
     if (strcmp(w->text, utf8) == 0)
         return; /* unchanged: no relayout, no damage */
-    snprintf(w->text, sizeof(w->text), "%s", utf8);
+    if (!text_set(w, utf8)) {
+        fdk__set_error("widget: out of memory for the text");
+        return;
+    }
     w->caret = (int)strlen(utf8); /* caret trails the new text */
     mark_dirty(w);
     layout_root(w->win); /* text changed the content size */
@@ -1577,11 +1645,8 @@ static void entry_insert_utf8(fdk_widget *e, const char *utf8)
 {
     int len = (int)strlen(e->text);
     int add = (int)strlen(utf8);
-    if (len + add + 1 >= W_TEXT_MAX) {
-        add = W_TEXT_MAX - 1 - len;
-        if (add <= 0)
-            return;
-    }
+    if (w_grow_text_for_insert(e, (size_t)add) != 0)
+        return; /* out of memory: the old text stays */
     memmove(e->text + e->caret + add, e->text + e->caret,
             (size_t)(len - e->caret) + 1);
     memcpy(e->text + e->caret, utf8, (size_t)add);
@@ -2644,8 +2709,9 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             e->caret = 0;
         } else if (sym == FDK_KEY_END) {
             e->caret = len;
-        } else if (cp >= 0x20 && cp != 0x7F && len + 4 < W_TEXT_MAX) {
-            /* insert the UTF-8 encoding of the codepoint at the caret */
+        } else if (cp >= 0x20 && cp != 0x7F) {
+            /* insert the UTF-8 encoding of the codepoint at the caret
+             * (heap text: the length is unbounded) */
             char tmp[5];
             int n = 0;
             if (cp < 0x80) {
@@ -2662,6 +2728,11 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 tmp[n++] = (char)(0x80 | (cp >> 12 & 0x3F));
                 tmp[n++] = (char)(0x80 | (cp >> 6 & 0x3F));
                 tmp[n++] = (char)(0x80 | (cp & 0x3F));
+            }
+            /* grow the text, then shift the tail right */
+            if (w_grow_text_for_insert(e, (size_t)n) != 0) {
+                fdk__set_error("entry: out of memory");
+                return false;
             }
             memmove(e->text + e->caret + n, e->text + e->caret,
                     (size_t)(len - e->caret) + 1);

@@ -16,9 +16,7 @@
  * The struct and the per-window state must be visible to every widget_*.c
  * that paints, measures or dispatches a widget type. The definitions are
  * kept in this header (single source of truth) and widget.c builds on
- * them; the defaults (MAX_CHILDREN children inline, TEXT_MAX text inline)
- * remain as they were — the dynamic-children / heap-text work upgrades
- * these in place.
+ * them; A1/A2 replaced the inline buffers with heap storage.
  */
 
 #define W_MAX_CHILDREN 64
@@ -45,7 +43,7 @@ struct fdk_widget {
     int fixed_w, fixed_h; /* 0 = content size */
     bool expand;          /* shares the stack's leftover main-axis space */
     bool visible, enabled, dirty, hover, pressed, checked;
-    char text[W_TEXT_MAX];
+    char *text;           /* heap text, unlimited length (A1) */
     int caret;            /* entry: byte offset into text */
     char preedit[64];     /* entry: the IME preedit at the caret */
 

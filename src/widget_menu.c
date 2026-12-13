@@ -208,8 +208,8 @@ fdk_widget *fdk_widget_menu_add(fdk_widget *bar, const char *title)
         return NULL;
     }
     menu_set_state(menu, m);
-    menu->text[0] = '\0';
-    snprintf(menu->text, sizeof menu->text, "%s", m->title_noamp);
+    /* heap text (A1): the title is unlimited */
+    fdk_widget_set_text(menu, m->title_noamp);
     menu->handlers = bar->handlers; /* inherit; apps override per menu */
     fdk__w_mark_dirty(bar);
     return menu;
