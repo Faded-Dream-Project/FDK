@@ -109,6 +109,10 @@ struct fdk_widget {
 
     int cursor;              /* fdk_cursor override, -1 = natural */
     int radio_group_id;      /* B3: explicit radio group (0 = siblings) */
+    /* C-rest widget state */
+    double split_frac;       /* FDK_W_SPLIT: first pane fraction */
+    bool label_wrap, ellipsize, label_selectable; /* label upgrades */
+    fdk_align label_align;   /* label line alignment */
     /* C widgets */
     double min_v, max_v;     /* slider/spin range */
     double val;               /* slider/spin value (val repurposed) */

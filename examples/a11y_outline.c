@@ -38,6 +38,10 @@ static const char *role_name(fdk_widget_type t)
     case FDK_W_TOOLBAR: return "toolbar";
     case FDK_W_EXPANDER: return "expander";
     case FDK_W_LINK: return "link";
+    case FDK_W_SPLIT: return "split";
+    case FDK_W_TREE: return "tree";
+    case FDK_W_TABLE: return "table";
+    case FDK_W_CALENDAR: return "calendar";
     case FDK_W_TABS: return "tabs";
     }
     return "widget";

@@ -20,9 +20,6 @@ int main(void)
         printf("FAIL: no window\n");
         return 1;
     }
-    fdk_window_desc c = { .width = 100, .height = 50, .title = "child",
-                          .csd = FDK_CSD_OFF };
-    fdk_window *child = fdk_window_create(&c);
     int fails = 0;
 
     /* fullscreen + min/max through xdg_toplevel */
@@ -56,11 +53,25 @@ int main(void)
     else
         fails++;
 
-    /* a frame so the mock sees a commit, then close */
+    /* the main window's first frame completes the configure/ack
+     * handshake; the child is created after it (a real app's pattern
+     * — a dialog opens after its parent is on screen) */
     fdk_canvas *cv = fdk_window_canvas(win);
     if (cv)
         fdk_canvas_clear(cv, FDK_RGB(40, 40, 48));
     fdk_widget_frame(win);
+
+    fdk_window_desc c = { .width = 100, .height = 50, .title = "child",
+                          .csd = FDK_CSD_OFF };
+    fdk_window *child = fdk_window_create(&c);
+    if (!child) {
+        printf("FAIL: no child window\n");
+        fdk_window_destroy(win);
+        fdk_shutdown();
+        return 1;
+    }
+    if (fdk_window_set_transient_for(child, win) != 0)
+        fails++;
     printf("RESULT: %s\n", fails ? "FAIL" : "PASS");
     fdk_window_destroy(child);
     fdk_window_destroy(win);

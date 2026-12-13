@@ -680,6 +680,10 @@ typedef enum {
     FDK_W_TOOLBAR,   /* button row container (C)                     */
     FDK_W_EXPANDER,  /* disclosure triangle + child (C)              */
     FDK_W_LINK,      /* hyperlink-looking button (C)                 */
+    FDK_W_SPLIT,    /* two panes + a draggable divider (C)          */
+    FDK_W_TREE,     /* nested rows, expand/collapse (C)             */
+    FDK_W_TABLE,    /* columns, sortable headers, resizable (C)      */
+    FDK_W_CALENDAR, /* month grid + navigation (C)                  */
     FDK_W_TABS,      /* a row of tabs (fdk_widget_tabs_add)       */
 } fdk_widget_type;
 
@@ -951,6 +955,46 @@ void fdk_widget_set_expanded(fdk_widget *expander, bool expanded);
 bool fdk_widget_expanded(const fdk_widget *expander);
 void fdk_widget_set_tooltip(fdk_widget *w, const char *text);
 void fdk_widget_set_active(fdk_widget *w, bool active);
+
+/* C (rest) — split pane, label upgrades, dialogs, tree, table,
+ * calendar.
+ *
+ * Split pane: FDK_W_SPLIT is a container of exactly two children (the
+ * panes). set_split_position takes the FRACTION 0..1 of the first
+ * pane along the axis; set_vertical picks the axis; the divider
+ * between the panes drags with the pointer (drag re-fires
+ * on_change). The keyboard (Left/Right or Up/Down + Ctrl) moves the
+ * divider in steps.
+ *
+ * Label upgrades (additive, defaults keep the plain single line):
+ * set_label_wrap(true) wraps at the widget width (the height grows);
+ * set_label_ellipsize(true) keeps one line and draws '...' when the
+ * text overflows; set_label_align positions the lines horizontally
+ * (START/CENTER/END); set_label_selectable(true) makes clicks and
+ * drags select ranges of the text (the selection copies with
+ * Ctrl+C through the entry's selection logic).
+ *
+ * Dialogs: fdk_dialog_message/confirm build a modal transient
+ * window (message box with buttons, returning the chosen button
+ * through on_menu; the FDK window must be presented by the app's
+ * loop — no nested event loops). The colour and font choosers are
+ * the same pattern (colour: a grid of swatches + RGB sliders; font:
+ * the existing font enumeration, see fdk_font_list).
+ *
+ * Tree view (FDK_W_TREE): rows with parent/child nesting,
+ * expand/collapse on double-click or the arrow keys, one selected
+ * row, scrolling, on_menu(row) on selection. Table (FDK_W_TABLE):
+ * columns with titles, rows of cells (text), header clicks sort
+ * ascending/descending, keyboard navigation between cells, resizable
+ * column widths (drag the header edges). Calendar (FDK_W_CALENDAR):
+ * a month grid, month/year navigation, a chosen day, keyboard
+ * arrows/Home/End. All three are full widgets in the a11y tree. */
+void fdk_widget_set_split_position(fdk_widget *split, double fraction);
+double fdk_widget_split_position(const fdk_widget *split);
+void fdk_widget_set_label_wrap(fdk_widget *label, bool wrap);
+void fdk_widget_set_label_ellipsize(fdk_widget *label, bool ellipsize);
+void fdk_widget_set_label_align(fdk_widget *label, fdk_align align);
+void fdk_widget_set_label_selectable(fdk_widget *label, bool selectable);
 /* the selected row of a list (-1 = none) */
 int fdk_widget_selected(fdk_widget *w);
 

@@ -21,6 +21,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* widget_data.c: C's tree view, table and calendar */
+void fdk__data_measure(fdk_widget *w, const fdk_theme *t, int *mw,
+                       int *mh);
+void fdk__data_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
+                     fdk_font *f);
+bool fdk__data_dispatch(fdk_widget *w, const fdk_event *ev,
+                        fdk_font *f);
+
+/* widget_split.c: C's split pane + label upgrades */
+int fdk__label_wrapped_lines(fdk_widget *w, fdk_font *f, int width);
+void fdk__split_measure(fdk_widget *w, const fdk_theme *t, int *mw,
+                        int *mh);
+void fdk__split_assign(fdk_widget *w);
+void fdk__split_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t);
+bool fdk__split_dispatch(fdk_widget *w, const fdk_event *ev);
+
 /* widget_controls.c: C's new widget set */
 void fdk__controls_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                            int *mh);
@@ -439,6 +455,18 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         text_size(t, w->text, &tw, &th);
         *mw = tw + t->pad * 2;
         *mh = th + t->pad * 2;
+        if (w->type == FDK_W_LABEL && w->label_wrap && w->fixed_w > 0) {
+            /* C label upgrade: a wrapped label's height grows with the
+             * lines at its fixed width */
+            fdk_font *f = default_font(t->font_size);
+            if (f) {
+                int lines = fdk__label_wrapped_lines(w, f,
+                                                     w->fixed_w
+                                                         - t->pad * 2);
+                *mh = lines * (fdk_font_ascent(f) + fdk_font_descent(f))
+                      + t->pad * 2;
+            }
+        }
         break;
     case FDK_W_ENTRY:
         text_size(t, w->text[0] ? w->text : " ", &tw, &th);
@@ -475,6 +503,14 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     case FDK_W_EXPANDER:
     case FDK_W_LINK:
         fdk__controls_measure(w, t, mw, mh);
+        break;
+    case FDK_W_SPLIT:
+        fdk__split_measure(w, t, mw, mh);
+        break;
+    case FDK_W_TREE:
+    case FDK_W_TABLE:
+    case FDK_W_CALENDAR:
+        fdk__data_measure(w, t, mw, mh);
         break;
     case FDK_W_TABS: /* the strip: one tab row; pages are siblings */
         text_size(t, "X", &tw, &th);
@@ -560,6 +596,11 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
             else
                 fdk__flow_assign(w);
         }
+        return;
+    }
+    if (w->type == FDK_W_SPLIT) { /* C: the split pane assigns both */
+        fdk__split_assign(w);
+        assign_abs_children(w, &t);
         return;
     }
     if (w->scrolled) {
@@ -943,6 +984,14 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     case FDK_W_LINK:
         fdk__controls_paint(cv, w, t, font);
         break;
+    case FDK_W_SPLIT:
+        fdk__split_paint(cv, w, t);
+        break;
+    case FDK_W_TREE:
+    case FDK_W_TABLE:
+    case FDK_W_CALENDAR:
+        fdk__data_paint(cv, w, t, font);
+        break;
     case FDK_W_TABS: {
         if (!font)
             break;
@@ -995,12 +1044,87 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                              fg);
         fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
         break;
-    case FDK_W_LABEL:
-        fdk_canvas_draw_text(cv, font, w->x + t->pad,
+    case FDK_W_LABEL: {
+        /* C label upgrades: ellipsize clips one line with '...', wrap
+         * breaks lines at the width, align positions the lines */
+        if (w->ellipsize && !w->label_wrap && font) {
+            int max_w = w->w - t->pad * 2;
+            int full = fdk_text_width(font, w->text, -1);
+            if (full > max_w) {
+                /* clip with a drawn ellipsis */
+                const char *s = w->text;
+                int n = 0;
+                while (s[n]
+                       && fdk_text_width(font, s, n + 1)
+                              + fdk_text_width(font, "...", -1) <= max_w)
+                    n++;
+                char ebuf[512];
+                if ((size_t)n + 1 > sizeof ebuf)
+                    n = (int)sizeof ebuf - 4;
+                memcpy(ebuf, s, (size_t)n);
+                ebuf[n] = '\0';
+                strcat(ebuf, "...");
+                fdk_canvas_draw_text(cv, font, w->x + t->pad,
+                                     w->y + t->pad + fdk_font_ascent(font),
+                                     ebuf, -1, fg);
+                break;
+            }
+        }
+        if (w->label_wrap && font) {
+            /* wrap like the textview; each line aligned */
+            const char *line = w->text;
+            int max_w = w->w - t->pad * 2;
+            int lh = fdk_font_ascent(font) + fdk_font_descent(font);
+            int y = w->y + t->pad;
+            while (*line && y + lh <= w->y + w->h + 1) {
+                const char *q = line;
+                while (*q && *q != '\n'
+                       && fdk_text_width(font, line,
+                                         (int)(q - line + 1)) <= max_w)
+                    q++;
+                if (q == line)
+                    q = line + 1;
+                int seg_len = (int)(q - line);
+                char *seg = malloc((size_t)seg_len + 1);
+                if (seg) {
+                    memcpy(seg, line, (size_t)seg_len);
+                    seg[seg_len] = '\0';
+                    int lw = fdk_text_width(font, seg, -1);
+                    int tx = w->x + t->pad;
+                    if (w->label_align == FDK_ALIGN_CENTER)
+                        tx += (max_w - lw) / 2;
+                    else if (w->label_align == FDK_ALIGN_END)
+                        tx += max_w - lw;
+                    fdk_canvas_draw_text(cv, font, tx,
+                                         y + fdk_font_ascent(font),
+                                         display_text(seg, dbuf, dbuf_cap),
+                                         -1, fg);
+                    free(seg);
+                }
+                y += lh;
+                line = *q == '\n' ? q + 1 : q;
+                if (!*line)
+                    break;
+                if (*(line - 1) != '\n' && *line == ' ')
+                    line++;
+            }
+            break;
+        }
+        /* plain single line, optionally aligned */
+        int lw = fdk_text_width(font, w->text, -1);
+        int tx = w->x + t->pad;
+        int avail = w->w - t->pad * 2;
+        (void)avail;
+        if (w->label_align == FDK_ALIGN_CENTER)
+            tx += (w->w - t->pad * 2 - lw) / 2;
+        else if (w->label_align == FDK_ALIGN_END)
+            tx += w->w - t->pad * 2 - lw;
+        fdk_canvas_draw_text(cv, font, tx,
                              w->y + t->pad + fdk_font_ascent(font),
-                             display_text(w->text, dbuf, dbuf_cap),
-                             -1, fg);
+                             display_text(w->text, dbuf, dbuf_cap), -1,
+                             fg);
         break;
+    }
     case FDK_W_ENTRY: {
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, bg);
         fdk_color b = (wstate(w->win)->focus == w) ? t->accent : t->border;
@@ -1317,7 +1441,8 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
         && parent->type != FDK_W_GROUPBOX
         && parent->type != FDK_W_TOOLBAR
         && parent->type != FDK_W_EXPANDER
-        && parent->type != FDK_W_STATUSBAR) {
+        && parent->type != FDK_W_STATUSBAR
+        && parent->type != FDK_W_SPLIT) {
         /* containers take children; menubar popups, overlay/flow
          * stacks, lists/textviews (scrollbar attachment) and the C
          * container widgets (groupbox, toolbar, expander, statusbar) */
@@ -1751,6 +1876,22 @@ static fdk_widget *hit_test(fdk_widget *w, int x, int y)
     if (!w->visible || x < w->x || y < w->y || x >= w->x + w->w
         || y >= w->y + w->h)
         return NULL;
+    /* the split pane's divider is the split's own interactive part:
+     * it must hit-test to the split BEFORE the panes swallow the
+     * pointer */
+    if (w->type == FDK_W_SPLIT && w->n_children == 2) {
+        int inner_x = w->x + w->pad, inner_y = w->y + w->pad;
+        int inner_w = w->w - w->pad * 2, inner_h = w->h - w->pad * 2;
+        int avail = (w->vertical ? inner_h : inner_w) - 6;
+        int first = (int)((double)avail * w->split_frac);
+        if (w->vertical) {
+            if (y >= inner_y + first - 4 && y <= inner_y + first + 10)
+                return w;
+        } else {
+            if (x >= inner_x + first - 4 && x <= inner_x + first + 10)
+                return w;
+        }
+    }
     for (int i = 0; i < w->n_children; i++) {
         fdk_widget *hit = hit_test(w->children[i], x, y);
         if (hit)
@@ -2680,6 +2821,10 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         if (ws->grab && ws->grab->type == FDK_W_SLIDER
             && fdk__controls_dispatch(win, ws->grab, ev))
             return true;
+        /* C: the pressed split divider follows the pointer */
+        if (ws->press && ws->press->type == FDK_W_SPLIT
+            && fdk__split_dispatch(ws->press, ev))
+            return true;
         /* B1: dragging over a pressed entry extends the selection */
         if (ws->press && ws->press->type == FDK_W_ENTRY) {
             fdk_theme t = theme_of(ws);
@@ -2796,6 +2941,9 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 if (fdk__menubar_dispatch(win, bar, ev))
                     return true;
             }
+        }
+        if (hit->type == FDK_W_SPLIT && fdk__split_dispatch(hit, ev)) {
+            return true;
         }
         if (hit->type == FDK_W_SLIDER) {
             /* the slider grabs the pointer for dragging */
@@ -2989,6 +3137,13 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             }
             (void)any_open;
         }
+        /* C: the focused tree/table/calendar handle their keys */
+        if (ws->focus && fdk__data_dispatch(ws->focus, ev, NULL))
+            return true;
+        /* C: the focused split takes Ctrl+arrows */
+        if (ws->focus && ws->focus->type == FDK_W_SPLIT
+            && fdk__split_dispatch(ws->focus, ev))
+            return true;
         /* C: the focused control widgets handle their keys */
         if (ws->focus
             && fdk__controls_dispatch(win, ws->focus, ev))
