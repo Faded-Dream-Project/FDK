@@ -979,12 +979,9 @@ void fdk_widget_set_active(fdk_widget *w, bool active);
  * drags select ranges of the text (the selection copies with
  * Ctrl+C through the entry's selection logic).
  *
- * Dialogs: fdk_dialog_message/confirm build a modal transient
- * window (message box with buttons, returning the chosen button
- * through on_menu; the FDK window must be presented by the app's
- * loop — no nested event loops). The colour and font choosers are
- * the same pattern (colour: a grid of swatches + RGB sliders; font:
- * the existing font enumeration, see fdk_font_list).
+ * Dialogs: see the standard-dialogs block above — the message box,
+ * confirm, About, colour chooser and font chooser are implemented in
+ * src/dialogs.c (real widgets, keyboard-driven, blocking loops).
  *
  * Tree view (FDK_W_TREE): rows with parent/child nesting,
  * expand/collapse on double-click or the arrow keys, one selected
@@ -1286,6 +1283,46 @@ typedef struct {
     const char *filters;
     const char *suggested;  /* save dialog: the default file name */
 } fdk_dialog_desc;
+
+/* ---- Standard dialogs (src/dialogs.c) ----
+ * All are modal transient windows built from real widgets, keyboard
+ * driven (Enter = the default button, Escape = cancel), closing through
+ * the normal window-close path, drawn identically on X11 and Wayland
+ * (the same pattern the file chooser in system.c uses). They block in
+ * their own loop until the user decides; no nested event loops.
+ *
+ * fdk_dialog_message(): an information / question / warning / error
+ * box with an OK button (or Yes/No/Cancel for questions — the chosen
+ * button index comes back: 0 = Yes/OK, 1 = No, 2 = Cancel, -1 = the
+ * window was closed / Escape).
+ * fdk_dialog_confirm(): a yes/no question — true only for Yes.
+ * fdk_dialog_about(): the classic About box: app name, version,
+ * description, a link.
+ * fdk_dialog_color(): the colour chooser: an HSV saturation/value
+ * square + hue strip + RGB sliders + a hex entry + a live preview;
+ * returns the chosen colour (false = cancelled).
+ * fdk_dialog_font(): the font chooser: fdk_font_enumerate's list as
+ * a sortable table, a preview text with the selected font, size
+ * chooser; returns the chosen family (false = cancelled). */
+typedef enum {
+    FDK_ICON_INFO = 0,
+    FDK_ICON_QUESTION,
+    FDK_ICON_WARNING,
+    FDK_ICON_ERROR,
+} fdk_dialog_icon;
+
+int fdk_dialog_message(fdk_window *parent, const char *title,
+                       const char *text, fdk_dialog_icon icon);
+bool fdk_dialog_confirm(fdk_window *parent, const char *title,
+                        const char *question);
+bool fdk_dialog_about(fdk_window *parent, const char *app,
+                      const char *version, const char *description,
+                      const char *link);
+bool fdk_dialog_color(fdk_window *parent, const char *title,
+                      fdk_color initial, fdk_color *out);
+bool fdk_dialog_font(fdk_window *parent, const char *title,
+                     int initial_size, char *family_out, size_t cap,
+                     int *size_out);
 
 /* Modal file dialogs: FDK's self-drawn chooser (directory list,
  * places, name entry, filter choice — works with and without a

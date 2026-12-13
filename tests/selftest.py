@@ -674,6 +674,25 @@ def suite_x11():
                       "ellipsize)", not bad, "; ".join(bad)):
             return False
 
+        # --- the standard dialogs (message/confirm/about/colour/font)
+        dg = os.path.join(BUILD, "examples", "dialog_probe")
+        pr = subprocess.run([dg, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=180)
+        out = pr.stdout
+        checks = [
+            ("message info OK", "message info rc=0"),
+            ("message question Yes", "message question rc=0"),
+            ("confirm true", "confirm rc=1"),
+            ("about true", "about rc=1"),
+            ("colour initial kept", "color rc=1 value=4080C0"),
+            ("font family picked", "font rc=1 family="),
+        ]
+        bad = [n for n, s in checks if s not in out]
+        if not report("standard dialogs (message/confirm/about/colour/"
+                      "font, keyboard-driven)", not bad,
+                      "; ".join(bad) or pr.stdout):
+            return False
+
         # --- C rest: tree + table + calendar
         dp = os.path.join(BUILD, "examples", "data_probe")
         pr = subprocess.run([dp, "--backend", "x11"], env=env,
@@ -789,7 +808,7 @@ def suite_x11():
                       nr.returncode == 0 and "toast: shown" in nr.stdout,
                       nr.stdout + nr.stderr):
             return False
-        dialog = os.path.join(BUILD, "examples", "dialog_probe")
+        dialog = os.path.join(BUILD, "examples", "stdlib_dialog_probe")
         dr = subprocess.run([dialog, "--dir", str(ROOT), "--cancel"],
                             env=env, capture_output=True, text=True,
                             timeout=60)

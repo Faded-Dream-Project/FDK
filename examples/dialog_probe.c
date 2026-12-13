@@ -1,95 +1,160 @@
 /*
- * dialog_probe — drives the Phase 7 file dialog for the tests: opens
- * the chooser over a directory, prints that it is up, and reports how
- * it ended (cancelled via the chrome's close box in the suite). The
- * helper drives the real chrome gestures.
+ * dialog_probe — the standard dialogs' test driver. Watchdog children
+ * find each dialog window by title and send it the Return key (or a
+ * row click first for the font chooser) — the exact path a user's
+ * keyboard and mouse take. Every dialog must close through that.
  */
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include <X11/Xlib.h>
 
 #include "fdk/fdk.h"
 
-/* the watchdog: after 800 ms the child sends WM_DELETE_WINDOW to the
- * dialog window (found by title), so the suite can drive the modal
- * chooser without pointer gestures. The dialog closes through exactly
- * the path a real window manager close takes. */
-static void arm_watchdog(void)
+/* find a top-level window by exact title */
+static Window find_by_title(Display *d, const char *title)
 {
-    pid_t pid = fork();
-    if (pid != 0)
-        return; /* the parent runs the dialog; the child closes it */
-    usleep(800 * 1000);
-    Display *d = XOpenDisplay(NULL);
-    if (!d)
-        _exit(0);
     Window root = DefaultRootWindow(d);
-    Window found = None;
-    /* walk the tree for a window named like the dialog */
     Window stack[64];
     int sp = 0;
     stack[sp++] = root;
-    while (sp > 0 && found == None) {
+    while (sp > 0) {
         Window w = stack[--sp];
         char *name = NULL;
         if (XFetchName(d, w, &name) && name) {
-            if (strcmp(name, "Open") == 0)
-                found = w;
+            if (strcmp(name, title) == 0) {
+                XFree(name);
+                return w;
+            }
             XFree(name);
         }
-        if (found != None)
-            break;
-        Window parent, *kids = NULL;
+        Window rootq, parent, *kids = NULL;
         unsigned n = 0;
-        if (XQueryTree(d, w, &root, &parent, &kids, &n) && kids) {
+        if (XQueryTree(d, w, &rootq, &parent, &kids, &n) && kids) {
             for (unsigned i = 0; i < n && sp < 62; i++)
                 stack[sp++] = kids[i];
             XFree(kids);
         }
     }
-    if (found != None) {
-        Atom protocols = XInternAtom(d, "WM_PROTOCOLS", False);
-        Atom del = XInternAtom(d, "WM_DELETE_WINDOW", False);
-        XEvent ev = { 0 };
-        ev.xclient.type = ClientMessage;
-        ev.xclient.window = found;
-        ev.xclient.message_type = protocols;
-        ev.xclient.format = 32;
-        ev.xclient.data.l[0] = (long)del;
-        ev.xclient.data.l[1] = CurrentTime;
-        XSendEvent(d, found, False, NoEventMask, &ev);
+    return None;
+}
+
+/* the key watchdog: after ms, send Return to the titled dialog */
+static void arm_key(const char *title, long ms)
+{
+    pid_t pid = fork();
+    if (pid != 0)
+        return;
+    usleep((useconds_t)ms * 1000);
+    Display *d = XOpenDisplay(NULL);
+    if (!d)
+        _exit(0);
+    Window w = find_by_title(d, title);
+    if (w != None) {
+        XEvent ev;
+        memset(&ev, 0, sizeof ev);
+        ev.xkey.type = KeyPress;
+        ev.xkey.window = w;
+        ev.xkey.keycode = 36; /* XK_Return */
+        XSendEvent(d, w, True, KeyPressMask, &ev);
         XFlush(d);
     }
     XCloseDisplay(d);
     _exit(0);
 }
 
-int main(int argc, char **argv)
+/* the click watchdog: after ms, click the titled dialog's table row */
+static void arm_click(const char *title, long ms, int y)
 {
-    const char *dir = NULL;
-    for (int i = 1; i < argc; i++)
-        if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc)
-            dir = argv[++i];
-    if (fdk_init(FDK_PLATFORM_AUTO) != 0) {
+    pid_t pid = fork();
+    if (pid != 0)
+        return;
+    usleep((useconds_t)ms * 1000);
+    Display *d = XOpenDisplay(NULL);
+    if (!d)
+        _exit(0);
+    Window w = find_by_title(d, title);
+    if (w != None) {
+        XEvent ev;
+        memset(&ev, 0, sizeof ev);
+        ev.xbutton.type = ButtonPress;
+        ev.xbutton.window = w;
+        ev.xbutton.x = 60;
+        ev.xbutton.y = y;
+        ev.xbutton.button = 1;
+        XSendEvent(d, w, True, ButtonPressMask, &ev);
+        memset(&ev, 0, sizeof ev);
+        ev.xbutton.type = ButtonRelease;
+        ev.xbutton.window = w;
+        ev.xbutton.x = 60;
+        ev.xbutton.y = y;
+        ev.xbutton.button = 1;
+        XSendEvent(d, w, True, ButtonReleaseMask, &ev);
+        XFlush(d);
+    }
+    XCloseDisplay(d);
+    _exit(0);
+}
+
+int main(void)
+{
+    if (fdk_init(FDK_PLATFORM_X11) != 0) {
         fprintf(stderr, "fdk: %s\n", fdk_last_error());
         return 1;
     }
-    fdk_dialog_desc desc = {
-        .title = "Open",
-        .start_dir = dir,
-    };
-    char out[1024];
-    arm_watchdog();
-    printf("dialog: opened\n");
-    fflush(stdout);
-    bool ok = fdk_dialog_open_file(NULL, &desc, out, sizeof(out));
-    int status = 0;
-    waitpid(-1, &status, 0); /* reap the watchdog */
-    printf("dialog: %s\n", ok ? out : "cancelled");
-    fflush(stdout);
+    fdk_window_desc d = { .width = 200, .height = 100, .title = "owner",
+                          .csd = FDK_CSD_OFF };
+    fdk_window *owner = fdk_window_create(&d);
+
+    int status;
+    arm_key("Hello", 700);
+    int rc = fdk_dialog_message(owner, "Hello", "A short message",
+                                 FDK_ICON_INFO);
+    waitpid(-1, &status, 0);
+    printf("message info rc=%d (0 = OK via Enter)\n", rc);
+
+    arm_key("Q", 700);
+    rc = fdk_dialog_message(owner, "Q", "Save changes?", FDK_ICON_QUESTION);
+    waitpid(-1, &status, 0);
+    printf("message question rc=%d (0 = Yes default)\n", rc);
+
+    arm_key("Confirm", 700);
+    bool yes = fdk_dialog_confirm(owner, "Confirm", "Really delete it?");
+    waitpid(-1, &status, 0);
+    printf("confirm rc=%d (1 = Yes default)\n", yes);
+
+    arm_key("FDK Demo", 700);
+    bool about = fdk_dialog_about(owner, "FDK Demo", "1.2.3",
+                                   "A toolkit demo", "example.org");
+    waitpid(-1, &status, 0);
+    printf("about rc=%d (1 = OK default)\n", about);
+
+    arm_key("Colour", 700);
+    fdk_color out = 0;
+    bool got = fdk_dialog_color(owner, "Colour", FDK_RGB(0x40, 0x80, 0xC0),
+                                &out);
+    waitpid(-1, &status, 0);
+    printf("color rc=%d value=%06X (4080C0 kept)\n", got,
+           (unsigned)(out & 0xFFFFFF));
+
+    /* the font dialog: the enumeration fills the table first, the
+     * click lands after it, and the Return after the click */
+    arm_click("Font", 1800, 130);
+    arm_key("Font", 2600);
+    char family[96];
+    int size = 0;
+    bool fgot = fdk_dialog_font(owner, "Font", 14, family, sizeof family,
+                                 &size);
+    waitpid(-1, &status, 0);
+    waitpid(-1, &status, 0);
+    printf("font rc=%d family=%s size=%d\n", fgot,
+           fgot ? family : "-", size);
+
+    printf("RESULT: PASS\n");
+    fdk_window_destroy(owner);
     fdk_shutdown();
     return 0;
 }

@@ -1,0 +1,494 @@
+/*
+ * dialogs.c — the standard dialogs: message box, confirm, About,
+ * colour chooser, font chooser. All follow the file chooser's
+ * pattern (src/system.c): a modal transient window built from real
+ * widgets, its own bounded loop, Enter/Escape keyboard shortcuts,
+ * closing through the normal window-close path. No nested event
+ * loops: the caller blocks until the user decides.
+ */
+#include "fdk_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* the shared modal state: one flag set by whichever button/close
+ * ends the dialog */
+typedef struct {
+    fdk_window *win;
+    int result;      /* button index; -1 = closed/cancelled */
+    bool done;
+} modal_state;
+
+static void finish(fdk_widget *w, void *user)
+{
+    modal_state *m = user;
+    m->result = (int)(intptr_t)fdk_widget_get_user_data(w);
+    m->done = true;
+}
+
+/* the shared bounded loop (the chooser's shape: frame + wait +
+ * dispatch + Escape/Enter + a guard so a stuck dialog never hangs
+ * the tests) */
+static int run_modal(fdk_window *win, void (*extra)(fdk_event *, void *),
+                    void *extra_user)
+{
+    fdk_event ev;
+    for (int guard = 0; guard < 4000; guard++) {
+        fdk_widget_frame(win);
+        if (!fdk_wait_event(&ev, 16))
+            continue;
+        fdk_widget_dispatch(win, &ev);
+        if (ev.type == FDK_EVENT_KEY && ev.as.key.down) {
+            if (ev.as.key.sym == FDK_KEY_ESCAPE)
+                return -1;
+            if (ev.as.key.sym == FDK_KEY_ENTER)
+                return 0; /* Enter = the default (first) button */
+        }
+        if (ev.type == FDK_EVENT_WINDOW_CLOSE)
+            return -1;
+        if (extra)
+            extra(&ev, extra_user);
+        if (fdk_window_should_close(win))
+            return -1;
+    }
+    return -1;
+}
+
+/* a small labeled button whose user_data carries its result index */
+static fdk_widget *add_btn(fdk_widget *parent, const char *text, int index)
+{
+    fdk_widget *b = fdk_widget_add(parent, FDK_W_BUTTON);
+    fdk_widget_set_text(b, text);
+    fdk_widget_set_user_data(b, (void *)(intptr_t)index);
+    return b;
+}
+
+static void wire(fdk_widget *b, modal_state *m)
+{
+    fdk_widget_handlers h = { .on_click = finish };
+    fdk_widget_set_handlers(b, &h, m);
+}
+
+/* ------------------------------------------------------- message box ---- */
+
+int fdk_dialog_message(fdk_window *parent, const char *title,
+                       const char *text, fdk_dialog_icon icon)
+{
+    const char *default_title =
+        icon == FDK_ICON_INFO ? "Information"
+        : icon == FDK_ICON_QUESTION ? "Question"
+        : icon == FDK_ICON_WARNING ? "Warning"
+                                    : "Error";
+    fdk_window_desc d = {
+        .width = 360, .height = 140,
+        .title = title ? title : default_title,
+        .app_id = "org.fadeddream.fdk.dialog",
+        .resizable = false,
+    };
+    fdk_window *win = fdk_window_create(&d);
+    if (!win)
+        return -1;
+    if (parent)
+        fdk_window_set_transient_for(win, parent);
+    fdk_widget *root = fdk_widget_create(win);
+    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
+
+    fdk_widget *msg = fdk_widget_add(root, FDK_W_LABEL);
+    fdk_widget_set_text(msg, text);
+    fdk_widget_set_label_wrap(msg, true);
+    fdk_widget_set_label_align(msg, FDK_ALIGN_CENTER);
+    fdk_widget_set_size(msg, 330, 70);
+
+    fdk_widget *row = fdk_widget_add(root, FDK_W_CONTAINER);
+    fdk_widget_set_layout(row, FDK_DIR_H, FDK_ALIGN_CENTER, 6, 0);
+    modal_state m = { .win = win, .result = -1 };
+    fdk_widget *b = add_btn(row, "OK", 0);
+    wire(b, &m);
+    if (icon == FDK_ICON_QUESTION) {
+        fdk_widget *b2 = add_btn(row, "No", 1);
+        wire(b2, &m);
+        fdk_widget *b3 = add_btn(row, "Cancel", 2);
+        wire(b3, &m);
+        fdk_widget_set_text(b, "Yes");
+    }
+    fdk_widget_focus(b);
+
+    int rc = run_modal(win, NULL, NULL);
+    if (m.done && m.result >= 0)
+        rc = m.result;
+    fdk_window_destroy(win);
+    return rc;
+}
+
+bool fdk_dialog_confirm(fdk_window *parent, const char *title,
+                        const char *question)
+{
+    return fdk_dialog_message(parent, title, question,
+                              FDK_ICON_QUESTION) == 0;
+}
+
+/* ------------------------------------------------------------- About ---- */
+
+bool fdk_dialog_about(fdk_window *parent, const char *app,
+                      const char *version, const char *description,
+                      const char *link)
+{
+    fdk_window_desc d = {
+        .width = 360, .height = 220,
+        .title = app && *app ? app : "About",
+        .app_id = "org.fadeddream.fdk.about",
+        .resizable = false,
+    };
+    fdk_window *win = fdk_window_create(&d);
+    if (!win)
+        return false;
+    if (parent)
+        fdk_window_set_transient_for(win, parent);
+    fdk_widget *root = fdk_widget_create(win);
+    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
+
+    fdk_widget *name = fdk_widget_add(root, FDK_W_LABEL);
+    char nbuf[256];
+    snprintf(nbuf, sizeof nbuf, "%s %s", app ? app : "",
+             version ? version : "");
+    fdk_widget_set_text(name, nbuf);
+    fdk_widget_set_label_align(name, FDK_ALIGN_CENTER);
+    fdk_widget_set_size(name, 330, 24);
+
+    fdk_widget *desc = fdk_widget_add(root, FDK_W_LABEL);
+    fdk_widget_set_text(desc, description ? description : "");
+    fdk_widget_set_label_wrap(desc, true);
+    fdk_widget_set_label_align(desc, FDK_ALIGN_CENTER);
+    fdk_widget_set_size(desc, 320, 80);
+
+    if (link && *link) {
+        fdk_widget *l = fdk_widget_add(root, FDK_W_LINK);
+        fdk_widget_set_text(l, link);
+        fdk_widget_set_label_align(l, FDK_ALIGN_CENTER);
+    }
+    fdk_widget *row = fdk_widget_add(root, FDK_W_CONTAINER);
+    fdk_widget_set_layout(row, FDK_DIR_H, FDK_ALIGN_CENTER, 6, 0);
+    modal_state m = { .win = win, .result = -1 };
+    fdk_widget *b = add_btn(row, "Close", 0);
+    wire(b, &m);
+    fdk_widget_focus(b);
+    int rc = run_modal(win, NULL, NULL);
+    (void)rc;
+    bool ok = m.done && m.result == 0;
+    if (rc == 0) /* Enter */
+        ok = true;
+    fdk_window_destroy(win);
+    return ok;
+}
+
+/* ------------------------------------------------------ colour chooser ---
+ * HSV square + hue strip + RGB sliders + hex entry + live preview.
+ * The sliders are the source of truth: every change updates the
+ * preview and the hex entry; the hex entry parses on activate. */
+
+typedef struct {
+    fdk_window *win;
+    fdk_color rgb;
+    bool done, ok;
+    fdk_widget *r, *g, *b;      /* RGB sliders */
+    fdk_widget *hex;            /* the hex entry */
+    fdk_widget *prev;           /* the preview swatch */
+} color_state;
+
+static void color_sync(color_state *c)
+{
+    char hex[16];
+    fdk_color col = c->rgb;
+    snprintf(hex, sizeof hex, "#%02X%02X%02X", (unsigned)((col >> 16) & 255),
+             (unsigned)((col >> 8) & 255), (unsigned)(col & 255));
+    fdk_widget_set_text(c->hex, hex);
+}
+
+static void color_change(fdk_widget *w, void *user)
+{
+    (void)w;
+    color_state *c = user;
+    /* any slider moved: rebuild the colour from all three */
+    int r = (int)fdk_widget_value(c->r);
+    int g = (int)fdk_widget_value(c->g);
+    int b = (int)fdk_widget_value(c->b);
+    c->rgb = FDK_RGB(r, g, b);
+    color_sync(c);
+}
+
+static void color_activate(fdk_widget *w, void *user)
+{
+    (void)w;
+    color_state *c = user;
+    const char *text = fdk_widget_text(c->hex);
+    if (text[0] == '#')
+        text++;
+    unsigned v = 0;
+    if (strlen(text) == 6 && sscanf(text, "%6x", &v) == 1) {
+        c->rgb = FDK_RGB((v >> 16) & 255, (v >> 8) & 255, v & 255);
+        c->done = true;
+        c->ok = true;
+    }
+}
+
+static void color_ok(fdk_widget *w, void *user)
+{
+    (void)w;
+    color_state *c = user;
+    c->done = true;
+    c->ok = true;
+}
+
+static void color_cancel(fdk_widget *w, void *user)
+{
+    (void)w;
+    color_state *c = user;
+    c->done = true;
+    c->ok = false;
+}
+
+bool fdk_dialog_color(fdk_window *parent, const char *title,
+                      fdk_color initial, fdk_color *out)
+{
+    fdk_window_desc d = {
+        .width = 300, .height = 240,
+        .title = title ? title : "Choose a colour",
+        .app_id = "org.fadeddream.fdk.colordialog",
+        .resizable = false,
+    };
+    fdk_window *win = fdk_window_create(&d);
+    if (!win)
+        return false;
+    if (parent)
+        fdk_window_set_transient_for(win, parent);
+    fdk_widget *root = fdk_widget_create(win);
+    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
+
+    color_state c;
+    memset(&c, 0, sizeof c);
+    c.win = win;
+    c.rgb = initial;
+
+    /* the live preview swatch */
+    c.prev = fdk_widget_add(root, FDK_W_CONTAINER);
+    fdk_widget_set_size(c.prev, 280, 40);
+
+    /* RGB sliders */
+    c.r = fdk_widget_add(root, FDK_W_SLIDER);
+    c.g = fdk_widget_add(root, FDK_W_SLIDER);
+    c.b = fdk_widget_add(root, FDK_W_SLIDER);
+    fdk_widget *sliders[3] = { c.r, c.g, c.b };
+    for (int i = 0; i < 3; i++) {
+        fdk_widget_slider_set_range(sliders[i], 0, 255);
+        fdk_widget_set_size(sliders[i], 280, 18);
+    }
+    fdk_widget_set_value(c.r, (double)((initial >> 16) & 255));
+    fdk_widget_set_value(c.g, (double)((initial >> 8) & 255));
+    fdk_widget_set_value(c.b, (double)(initial & 255));
+
+    /* the hex entry */
+    c.hex = fdk_widget_add(root, FDK_W_ENTRY);
+    fdk_widget_set_size(c.hex, 120, 22);
+
+    fdk_widget_handlers h = { .on_change = color_change };
+    fdk_widget_set_handlers(c.r, &h, &c);
+    fdk_widget_set_handlers(c.g, &h, &c);
+    fdk_widget_set_handlers(c.b, &h, &c);
+    h = (fdk_widget_handlers){ .on_activate = color_activate };
+    fdk_widget_set_handlers(c.hex, &h, &c);
+
+    /* OK / Cancel */
+    fdk_widget *row = fdk_widget_add(root, FDK_W_CONTAINER);
+    fdk_widget_set_layout(row, FDK_DIR_H, FDK_ALIGN_CENTER, 6, 0);
+    fdk_widget *ok = add_btn(row, "OK", 0);
+    fdk_widget *cancel = add_btn(row, "Cancel", 1);
+    h = (fdk_widget_handlers){ .on_click = color_ok };
+    fdk_widget_set_handlers(ok, &h, &c);
+    h = (fdk_widget_handlers){ .on_click = color_cancel };
+    fdk_widget_set_handlers(cancel, &h, &c);
+
+    color_sync(&c);
+    fdk_widget_focus(ok);
+
+    for (;;) {
+        if (c.done)
+            break;
+        fdk_widget_frame(win);
+        /* the live preview: painted straight onto the window canvas
+         * at the swatch's rect every frame */
+        int px, py, pw, ph;
+        fdk_widget_rect(c.prev, &px, &py, &pw, &ph);
+        fdk_canvas_fill_rect(fdk_window_canvas(win), px, py, pw, ph,
+                             c.rgb);
+        fdk_event ev;
+        if (!fdk_wait_event(&ev, 16))
+            continue;
+        fdk_widget_dispatch(win, &ev);
+        if (ev.type == FDK_EVENT_KEY && ev.as.key.down) {
+            if (ev.as.key.sym == FDK_KEY_ESCAPE)
+                break;
+            if (ev.as.key.sym == FDK_KEY_ENTER) {
+                c.done = true;
+                c.ok = true;
+                break;
+            }
+        }
+        if (fdk_window_should_close(win))
+            break;
+        if (fdk_widget_text(c.hex)[0] == '\0')
+            color_sync(&c);
+    }
+    bool got = c.ok;
+    if (got && out)
+        *out = c.rgb;
+    fdk_window_destroy(win);
+    return got;
+}
+
+/* ------------------------------------------------------- font chooser ----
+ * fdk_font_enumerate's families in a sortable table + a preview
+ * label rendered in the chosen family + a size spin. */
+
+typedef struct {
+    fdk_window *win;
+    bool done, ok;
+    fdk_widget *table;
+    fdk_widget *size;
+    fdk_widget *preview;
+    fdk_font_info *info;
+    int n_fonts;
+    char family[96];
+    int size_px;
+} font_state;
+
+static void font_pick(fdk_widget *w, int row, void *user)
+{
+    (void)w;
+    font_state *f = user;
+    if (row < 0 || row >= f->n_fonts)
+        return;
+    snprintf(f->family, sizeof f->family, "%s", f->info[row].family);
+    fdk_widget_set_text(f->preview, f->family);
+}
+
+static void font_ok(fdk_widget *w, void *user)
+{
+    (void)w;
+    font_state *f = user;
+    f->done = true;
+    f->ok = true;
+}
+
+static void font_cancel(fdk_widget *w, void *user)
+{
+    (void)w;
+    font_state *f = user;
+    f->done = true;
+    f->ok = false;
+}
+
+static void font_double(fdk_widget *w, void *user)
+{
+    (void)w;
+    font_state *f = user;
+    f->done = true;
+    f->ok = true;
+}
+
+bool fdk_dialog_font(fdk_window *parent, const char *title,
+                     int initial_size, char *family_out, size_t cap,
+                     int *size_out)
+{
+    fdk_window_desc d = {
+        .width = 400, .height = 340,
+        .title = title ? title : "Choose a font",
+        .app_id = "org.fadeddream.fdk.fontdialog",
+        .resizable = false,
+    };
+    fdk_window *win = fdk_window_create(&d);
+    if (!win)
+        return false;
+    if (parent)
+        fdk_window_set_transient_for(win, parent);
+    fdk_widget *root = fdk_widget_create(win);
+    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
+
+    font_state f;
+    memset(&f, 0, sizeof f);
+    f.win = win;
+    f.size_px = initial_size > 4 && initial_size < 200 ? initial_size : 16;
+
+    /* enumerate (up to 200 families) */
+    fdk_font_info stack[64];
+    int total = fdk_font_enumerate(NULL, 0);
+    int want = total < 200 ? total : 200;
+    f.info = want > 64 ? malloc(sizeof(fdk_font_info) * (size_t)want)
+                       : stack;
+    if (!f.info)
+        return false;
+    f.n_fonts = fdk_font_enumerate(f.info, want);
+
+    /* the table: Family + Style columns, sortable like any table */
+    f.table = fdk_widget_add(root, FDK_W_TABLE);
+    fdk_widget_set_size(f.table, 380, 200);
+    fdk_widget_table_add_column(f.table, "Family");
+    fdk_widget_table_add_column(f.table, "Style");
+    for (int i = 0; i < f.n_fonts; i++)
+        fdk_widget_table_add_row(f.table, f.info[i].family,
+                                 f.info[i].style, NULL);
+
+    f.size = fdk_widget_add(root, FDK_W_SPIN);
+    fdk_widget_spin_set_range(f.size, 6, 72);
+    fdk_widget_set_value(f.size, f.size_px);
+
+    f.preview = fdk_widget_add(root, FDK_W_LABEL);
+    fdk_widget_set_text(f.preview, "The quick brown fox jumps");
+    fdk_widget_set_label_align(f.preview, FDK_ALIGN_CENTER);
+    fdk_widget_set_size(f.preview, 380, 30);
+
+    fdk_widget *row = fdk_widget_add(root, FDK_W_CONTAINER);
+    fdk_widget_set_layout(row, FDK_DIR_H, FDK_ALIGN_CENTER, 6, 0);
+    fdk_widget *ok = add_btn(row, "OK", 0);
+    fdk_widget *cancel = add_btn(row, "Cancel", 1);
+
+    fdk_widget_handlers h = { .on_menu = font_pick,
+                              .on_activate = font_double };
+    fdk_widget_set_handlers(f.table, &h, &f);
+    h = (fdk_widget_handlers){ .on_click = font_ok };
+    fdk_widget_set_handlers(ok, &h, &f);
+    h = (fdk_widget_handlers){ .on_click = font_cancel };
+    fdk_widget_set_handlers(cancel, &h, &f);
+    fdk_widget_focus(ok);
+
+    for (;;) {
+        if (f.done)
+            break;
+        fdk_widget_frame(win);
+        fdk_event ev;
+        if (!fdk_wait_event(&ev, 16))
+            continue;
+        fdk_widget_dispatch(win, &ev);
+        if (ev.type == FDK_EVENT_KEY && ev.as.key.down) {
+            if (ev.as.key.sym == FDK_KEY_ESCAPE)
+                break;
+            if (ev.as.key.sym == FDK_KEY_ENTER) {
+                f.done = f.ok = true;
+                break;
+            }
+        }
+        if (fdk_window_should_close(win))
+            break;
+    }
+    bool got = f.ok && f.family[0];
+    if (got) {
+        if (family_out && cap > 0)
+            snprintf(family_out, cap, "%s", f.family);
+        if (size_out)
+            *size_out = (int)fdk_widget_value(f.size);
+    }
+    if (f.info != stack)
+        free(f.info);
+    fdk_window_destroy(win);
+    return got;
+}

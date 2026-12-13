@@ -625,6 +625,9 @@ void fdk__data_click(fdk_widget *w, int x, int y, int click_count)
             return;
         w->selected = r;
         fdk__w_mark_dirty(w);
+        /* a row selection reports like the tree's (on_menu) */
+        if (w->handlers.on_menu)
+            w->handlers.on_menu(w, r, w->user);
         if (click_count >= 2 && w->handlers.on_activate)
             w->handlers.on_activate(w, w->user);
         break;
