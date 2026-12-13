@@ -685,23 +685,56 @@ static void x11_manual_drag(fdk_window *win, fdk__deco_action act,
                      PointerMotionMask | ButtonReleaseMask | ButtonPressMask,
                      GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
     }
+    XEvent ev;
+    XNextEvent(dpy, &ev);
     for (;;) {
-        XEvent ev;
-        XNextEvent(dpy, &ev);
-        if (ev.type == MotionNotify) {
-            x11_apply_drag_rect(st, &drag, ev.xmotion.x_root,
-                                ev.xmotion.y_root);
-        } else if (ev.type == ButtonRelease) {
-            break;
-        } else {
-            /* everything else keeps flowing (exposes, configure,
-             * property notify) while the pointer is ours */
-            if (im && XFilterEvent(&ev, None))
-                continue;
-            handle_event(&ev);
+        int last_x = 0, last_y = 0;
+        bool have_motion = false, have_cfg = false, released = false;
+        XEvent cfg;
+        memset(&cfg, 0, sizeof cfg);
+
+        /* Drain the events already queued as one batch. Only the last
+         * pointer position and the last window size in the batch
+         * matter: applying every intermediate motion made a fast drag
+         * replay hundreds of old sizes after the pointer had stopped,
+         * reallocating and presenting the whole canvas for each one.
+         * That backlog was the X11-only resize lag. XEventsQueued
+         * (QueuedAlready) bounds the batch to events already in hand,
+         * so a pointer that keeps moving cannot starve the resize. */
+        for (;;) {
+            if (ev.type == MotionNotify) {
+                if (!released) {
+                    last_x = ev.xmotion.x_root;
+                    last_y = ev.xmotion.y_root;
+                    have_motion = true;
+                }
+            } else if (ev.type == ButtonRelease) {
+                released = true;
+            } else if (ev.type == ConfigureNotify &&
+                       find_by_xid(ev.xconfigure.window) == win) {
+                cfg = ev; /* the newest configure wins */
+                have_cfg = true;
+            } else {
+                /* everything else keeps flowing (exposes, property
+                 * notify, other windows) while the pointer is ours */
+                if (!im || !XFilterEvent(&ev, None))
+                    handle_event(&ev);
+            }
+            if (XEventsQueued(dpy, QueuedAlready) <= 0)
+                break;
+            XNextEvent(dpy, &ev);
+        }
+
+        if (have_motion)
+            x11_apply_drag_rect(st, &drag, last_x, last_y);
+        if (have_cfg) {
+            handle_event(&cfg);
             fdk__drag_reconfigured(win); /* the window follows the frame
                                           * live while it is resized */
         }
+        if (released)
+            break;
+        XNextEvent(dpy, &ev);
     }
     /* the grab belongs to this drag whichever function took it: drop
      * it now or the pointer stays frozen to this window */
@@ -1084,13 +1117,46 @@ static void x11_pump(int timeout_ms)
         if (n == 2 && (pfds[1].revents & POLLIN))
             fdk__wake_drain(x11_wake_fd); /* a job finished: the caller polls */
     }
+    /* A window manager honoring _NET_WM_MOVERESIZE sends one configure
+     * per pointer sample, usually interleaved with the exposes each
+     * resize generates. Reallocating the canvas for every one of them
+     * makes a fast drag keep resizing after the pointer stopped. Keep
+     * only the newest configure per window in this batch and dispatch
+     * it once after the other events; input and clipboard events keep
+     * their order. */
+    struct {
+        Window window;
+        XEvent ev;
+    } cfgs[8];
+    int ncfgs = 0;
     while (XPending(dpy)) {
         XEvent ev;
         XNextEvent(dpy, &ev);
+        if (ev.type == ConfigureNotify) {
+            int i;
+            for (i = 0; i < ncfgs; i++) {
+                if (cfgs[i].window == ev.xconfigure.window) {
+                    cfgs[i].ev = ev;
+                    break;
+                }
+            }
+            if (i == ncfgs) {
+                if (ncfgs < (int)(sizeof(cfgs) / sizeof(cfgs[0]))) {
+                    cfgs[ncfgs].window = ev.xconfigure.window;
+                    cfgs[ncfgs].ev = ev;
+                    ncfgs++;
+                } else {
+                    handle_event(&ev); /* more windows than slots */
+                }
+            }
+            continue;
+        }
         if (im && XFilterEvent(&ev, None))
             continue; /* the IM consumed it (a dead key in flight) */
         handle_event(&ev);
     }
+    for (int i = 0; i < ncfgs; i++)
+        handle_event(&cfgs[i].ev);
 }
 
 /* ------------------------------------------------------------------ backend */
