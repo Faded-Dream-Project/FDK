@@ -1680,6 +1680,62 @@ def suite_x11_csd():
                 return False
             x0, y0 = g0[0], g0[1]
 
+            # Take the window down until its content leaves the virtual
+            # screen and bring it back in one gesture. The server drops
+            # pixels that were off-screen and owes Expose events for the
+            # uncovered area; FDK must restore them from the retained
+            # canvas during the drag, not leave the text blank until some
+            # later damage happens to repaint it.
+            before = os.path.join(tmp, "csd_expose_before.ppm")
+            after = os.path.join(tmp, "csd_expose_after.ppm")
+            subprocess.run([helper, "--capture", "CSD Demo", before],
+                           env=env, capture_output=True)
+            down_y = 1023 - g0[1]  # window-relative: pointer at screen bottom
+            subprocess.run([helper, "--csd-drag-back", "CSD Demo", "325",
+                            "17", str(down_y)], env=env,
+                           capture_output=True)
+            time.sleep(0.25)
+            g_off = geom()
+            subprocess.run([helper, "--capture", "CSD Demo", after],
+                           env=env, capture_output=True)
+
+            def ppm_load(path):
+                try:
+                    with open(path, "rb") as f:
+                        if f.readline().strip() != b"P6":
+                            return None
+                        dims = f.readline().split()
+                        if len(dims) != 2:
+                            return None
+                        w, h = map(int, dims)
+                        if f.readline().strip() != b"255":
+                            return None
+                        return w, h, f.read()
+                except OSError:
+                    return None
+
+            b_img, a_img = ppm_load(before), ppm_load(after)
+            diff = None
+            if (b_img and a_img and b_img[:2] == a_img[:2]
+                    and len(b_img[2]) == len(a_img[2])):
+                w, h, b_px = b_img
+                a_px = a_img[2]
+                # compare the content rows only: the title bar may
+                # change focus colours after the press
+                diff = 0
+                for y in range(40, h):
+                    for x in range(w):
+                        i = (y * w + x) * 3
+                        if b_px[i:i + 3] != a_px[i:i + 3]:
+                            diff += 1
+            ok = (g_off == g0 and diff is not None
+                  and diff * 100 <= b_img[0] * (b_img[1] - 40))
+            if not report("x11 csd: off-screen move restores exposed "
+                          "content", ok,
+                          f"{g0} -> {g_off}, {diff} content px differ"):
+                proc.kill()
+                return False
+
             # title bar drag: the window moves, the size does not
             subprocess.run([helper, "--csd-drag", "CSD Demo", "30", "17",
                             "130", "67"], env=env, capture_output=True)

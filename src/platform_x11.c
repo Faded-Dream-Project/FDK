@@ -734,6 +734,11 @@ static void x11_manual_drag(fdk_window *win, fdk__deco_action act,
         }
         if (released)
             break;
+        /* The app loop is blocked inside this drag. Exposes handled
+         * above (a move that took the window off-screen and back) have
+         * marked damage; upload it now so the restored content appears
+         * while the pointer is still held, not when the loop resumes. */
+        fdk_window_present(win);
         XNextEvent(dpy, &ev);
     }
     /* the grab belongs to this drag whichever function took it: drop
@@ -868,9 +873,21 @@ static void handle_event(XEvent *ev)
     switch (ev->type) {
     case Expose:
         win = find_by_xid(ev->xexpose.window);
-        if (win && ev->xexpose.count == 0) {
-            fdk_event e = { .type = FDK_EVENT_WINDOW_EXPOSE, .window = win };
-            fdk__push_event(&e);
+        if (win) {
+            /* The server dropped these pixels (the window moved partly
+             * off-screen and back, something covering it moved away, a
+             * resize uncovered a strip). The retained canvas still has
+             * the right pixels, so mark the rectangle damaged and let
+             * the next present upload it instead of leaving the area
+             * blank until the app happens to draw there again. */
+            fdk__canvas_damage(&win->canvas, ev->xexpose.x,
+                               ev->xexpose.y, ev->xexpose.width,
+                               ev->xexpose.height);
+            if (ev->xexpose.count == 0) {
+                fdk_event e = { .type = FDK_EVENT_WINDOW_EXPOSE,
+                                .window = win };
+                fdk__push_event(&e);
+            }
         }
         break;
     case ConfigureNotify:

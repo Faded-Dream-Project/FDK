@@ -25,6 +25,7 @@
 #define _GNU_SOURCE
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -88,16 +89,22 @@ int main(int argc, char **argv)
     bool click_mode = argc == 5 && strcmp(argv[1], "--csd-click") == 0;
     bool dclick_mode = argc == 5 && strcmp(argv[1], "--csd-dclick") == 0;
     bool drag_mode = argc == 7 && strcmp(argv[1], "--csd-drag") == 0;
+    bool dragback_mode =
+        argc == 6 && strcmp(argv[1], "--csd-drag-back") == 0;
+    bool capture_mode = argc == 4 && strcmp(argv[1], "--capture") == 0;
     if (!keys_mode && !motif_mode && !fake_wm_mode && !geom_mode &&
-        !click_mode && !dclick_mode && !drag_mode && argc != 4 &&
-        argc != 5) {
+        !click_mode && !dclick_mode && !drag_mode && !dragback_mode &&
+        !capture_mode && argc != 4 && argc != 5) {
         fprintf(stderr,
                 "usage: %s <title> <new-width> <new-height>\n"
                 "       %s --keys <title> <keysym>...\n"
                 "       %s --geom <title>\n"
+                "       %s --capture <title> <file.ppm>\n"
                 "       %s --csd-click <title> <x> <y>\n"
-                "       %s --csd-drag <title> <x0> <y0> <x1> <y1>\n",
-                argv[0], argv[0], argv[0], argv[0], argv[0]);
+                "       %s --csd-drag <title> <x0> <y0> <x1> <y1>\n"
+                "       %s --csd-drag-back <title> <x0> <y0> <y1>\n",
+                argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],
+                argv[0]);
         return 2;
     }
     if (keys_mode && argc < 4) {
@@ -112,7 +119,8 @@ int main(int argc, char **argv)
     /* the classic mode is "<title> <new-width> <new-height>" (the title
      * first); every --flag mode takes the title as argv[2] */
     bool classic = argc == 4 && !keys_mode && !geom_mode && !click_mode &&
-                   !dclick_mode && !drag_mode;
+                   !dclick_mode && !drag_mode && !dragback_mode &&
+                   !capture_mode;
     const char *title = classic ? argv[1] : argv[2];
     int nw = 0, nh = 0;
     if (classic) {
@@ -241,6 +249,46 @@ int main(int argc, char **argv)
         XTranslateCoordinates(dpy, win, DefaultRootWindow(dpy), 0, 0, &rx,
                               &ry, &child);
         printf("geom %d %d %d %d\n", rx, ry, a.width, a.height);
+        XCloseDisplay(dpy);
+        return 0;
+    }
+    if (capture_mode) {
+        /* what the server actually shows for the window (the canvas
+         * itself always has the right pixels): the off-screen-excursion
+         * check compares this before and after the move */
+        XWindowAttributes a;
+        if (!XGetWindowAttributes(dpy, win, &a) || a.width <= 0 ||
+            a.height <= 0) {
+            fprintf(stderr, "capture: no window attributes\n");
+            XCloseDisplay(dpy);
+            return 1;
+        }
+        XImage *im = XGetImage(dpy, win, 0, 0, (unsigned)a.width,
+                               (unsigned)a.height, AllPlanes, ZPixmap);
+        if (!im) {
+            fprintf(stderr, "capture: XGetImage failed\n");
+            XCloseDisplay(dpy);
+            return 1;
+        }
+        FILE *f = fopen(argv[3], "wb");
+        if (!f) {
+            fprintf(stderr, "capture: cannot write %s\n", argv[3]);
+            XDestroyImage(im);
+            XCloseDisplay(dpy);
+            return 1;
+        }
+        fprintf(f, "P6\n%d %d\n255\n", a.width, a.height);
+        for (int y = 0; y < a.height; y++) {
+            for (int x = 0; x < a.width; x++) {
+                unsigned long px = XGetPixel(im, x, y);
+                unsigned char rgb[3] = { (px >> 16) & 255,
+                                         (px >> 8) & 255, px & 255 };
+                fwrite(rgb, 1, 3, f);
+            }
+        }
+        fclose(f);
+        XDestroyImage(im);
+        printf("captured %dx%d to %s\n", a.width, a.height, argv[3]);
         XCloseDisplay(dpy);
         return 0;
     }
@@ -373,6 +421,77 @@ int main(int argc, char **argv)
             usleep(200 * 1000);
             XCloseDisplay(dpy);
             return 0;
+    }
+    if (dragback_mode) {
+        /* one gesture that takes the window down until its content is
+         * off the screen and brings it back, then releases: the server
+         * discards the off-screen pixels and owes Expose events for
+         * them, so the client must restore the text from its retained
+         * canvas while the pointer is still held */
+        int x0 = atoi(argv[3]), y0 = atoi(argv[4]), y1 = atoi(argv[5]);
+        Window child;
+        int ox, oy;
+        XTranslateCoordinates(dpy, win, DefaultRootWindow(dpy), 0, 0, &ox,
+                              &oy, &child);
+        XWarpPointer(dpy, None, DefaultRootWindow(dpy), 0, 0, 0, 0,
+                     ox + x0, oy + y0);
+        XSync(dpy, False);
+        usleep(120 * 1000);
+        XEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.xbutton.type = ButtonPress;
+        ev.xbutton.window = win;
+        ev.xbutton.root = DefaultRootWindow(dpy);
+        ev.xbutton.time = CurrentTime;
+        ev.xbutton.x = x0;
+        ev.xbutton.y = y0;
+        ev.xbutton.x_root = ox + x0;
+        ev.xbutton.y_root = oy + y0;
+        ev.xbutton.button = Button1;
+        ev.xbutton.same_screen = True;
+        XSendEvent(dpy, win, False, ButtonPressMask, &ev);
+        XFlush(dpy);
+        usleep(200 * 1000);
+
+        int ys[4] = { (y0 + y1) / 2, y1, (y0 + y1) / 2, y0 };
+        for (int i = 0; i < 4; i++) {
+            XWarpPointer(dpy, None, DefaultRootWindow(dpy), 0, 0, 0, 0,
+                         ox + x0, oy + ys[i]);
+            XSync(dpy, False);
+            usleep(120 * 1000);
+            memset(&ev, 0, sizeof(ev));
+            ev.xmotion.type = MotionNotify;
+            ev.xmotion.window = win;
+            ev.xmotion.root = DefaultRootWindow(dpy);
+            ev.xmotion.time = CurrentTime;
+            ev.xmotion.x = x0;
+            ev.xmotion.y = ys[i];
+            ev.xmotion.x_root = ox + x0;
+            ev.xmotion.y_root = oy + ys[i];
+            ev.xmotion.state = Button1Mask;
+            ev.xmotion.same_screen = True;
+            XSendEvent(dpy, win, False, PointerMotionMask, &ev);
+            XFlush(dpy);
+            usleep(150 * 1000);
+        }
+
+        memset(&ev, 0, sizeof(ev));
+        ev.xbutton.type = ButtonRelease;
+        ev.xbutton.window = win;
+        ev.xbutton.root = DefaultRootWindow(dpy);
+        ev.xbutton.time = CurrentTime;
+        ev.xbutton.x = x0;
+        ev.xbutton.y = y0;
+        ev.xbutton.x_root = ox + x0;
+        ev.xbutton.y_root = oy + y0;
+        ev.xbutton.button = Button1;
+        ev.xbutton.state = Button1Mask;
+        ev.xbutton.same_screen = True;
+        XSendEvent(dpy, win, False, ButtonReleaseMask, &ev);
+        XFlush(dpy);
+        usleep(200 * 1000);
+        XCloseDisplay(dpy);
+        return 0;
     }
 
     if (argc > 2 && strcmp(argv[1], "--keys") == 0) {
