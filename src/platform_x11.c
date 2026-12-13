@@ -74,7 +74,8 @@ static Atom atom_clipboard, atom_utf8, atom_targets, atom_string, atom_text,
 /* EWMH + Motif: CSD window management */
 static Atom atom_motif_hints, atom_netwm_state, atom_netwm_maxvert,
     atom_netwm_maxhorz, atom_netwm_moveresize, atom_net_supported,
-    atom_net_wm_check;
+    atom_net_wm_check, atom_netwm_fullscreen, atom_netwm_above,
+    atom_netwm_opacity, atom_netwm_icon;
 
 /* clipboard state: owned text + a hidden window that owns the selection */
 static char *clip_text;
@@ -170,6 +171,10 @@ static int x11_init(void)
     atom_netwm_maxhorz = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
     atom_netwm_moveresize = XInternAtom(dpy, "_NET_WM_MOVERESIZE", False);
     atom_net_supported = XInternAtom(dpy, "_NET_SUPPORTED", False);
+    atom_netwm_fullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+    atom_netwm_above = XInternAtom(dpy, "_NET_WM_STATE_ABOVE", False);
+    atom_netwm_opacity = XInternAtom(dpy, "_NET_WM_WINDOW_OPACITY", False);
+    atom_netwm_icon = XInternAtom(dpy, "_NET_WM_ICON", False);
     atom_net_wm_check = XInternAtom(dpy, "_NET_SUPPORTING_WM_CHECK", False);
     return 0;
 }
@@ -1494,3 +1499,18 @@ const fdk_backend *fdk__x11_backend(void)
 #else
 typedef int fdk_x11_backend_disabled; /* backend compiled out */
 #endif /* FDK_HAVE_X11 */
+
+/* window_ext.c (D2) needs the raw X11 plumbing */
+Display *fdk__x11_display(void) { return dpy; }
+int fdk__x11_screen(void) { return scr; }
+Atom fdk__x11_atom_netwm_state(void) { return atom_netwm_state; }
+Atom fdk__x11_atom_netwm_fullscreen(void) { return atom_netwm_fullscreen; }
+Atom fdk__x11_atom_netwm_above(void) { return atom_netwm_above; }
+Atom fdk__x11_atom_netwm_opacity(void) { return atom_netwm_opacity; }
+Atom fdk__x11_atom_netwm_icon(void) { return atom_netwm_icon; }
+bool fdk__x11_ewmh_has(Atom atom) { return x11_ewmh_has(atom); }
+Window fdk__x11_xid(const fdk_window *win)
+{
+    return ((const x11_window *)win->backend)->xid;
+}
+void fdk__x11_flush(void) { XFlush(dpy); }

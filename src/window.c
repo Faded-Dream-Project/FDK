@@ -146,6 +146,7 @@ fdk_window *fdk_window_create(const fdk_window_desc *desc)
         free(win);
         return NULL; /* backend error, already recorded */
     }
+    win->backend_name = fdk__backend->name;
 
     /* link into the global list */
     win->prev = NULL;

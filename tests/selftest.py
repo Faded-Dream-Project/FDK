@@ -627,6 +627,35 @@ def suite_x11():
                       "count, key repeat", ok, pr.stdout + pr.stderr):
             return False
 
+        # --- D2: the window-management API (X11 probe + Wayland mock)
+        wp = os.path.join(BUILD, "examples", "window_api_probe")
+        pr = subprocess.run([wp, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        out = pr.stdout
+        checks = [
+            ("set_position", "set_position(40,50) rc=0"),
+            ("get_position round-trip", "get_position rc=0 x=40 y=50"),
+            ("min size", "set_min_size rc=0"),
+            ("max size", "set_max_size rc=0"),
+            ("icon", "set_icon rc=0"),
+            ("opacity ok", "set_opacity(0.75) rc=0"),
+            ("opacity range rejected", "set_opacity(2.0) rc=-1"),
+            ("single output", "outputs=1"),
+            ("output geometry", "output0 rc=0 1280x1024 scale=1"),
+            ("bad output index", "output5 rc=-1"),
+            ("transient", "set_transient_for rc=0"),
+            ("fullscreen fails honestly (no WM)",
+             "fullscreen rc=-1 err=[fullscreen: no EWMH window manager"),
+            ("on-top fails honestly",
+             "always_on_top rc=-1 err=[always_on_top: no EWMH"),
+            ("theme unknown", "system_theme=0"),
+        ]
+        bad = [n for n, s in checks if s not in out]
+        if not report("D2 window API (X11): position/icon/sizes/opacity/"
+                      "outputs/honest failures", not bad,
+                      "; ".join(bad)):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")
@@ -2262,6 +2291,13 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland IME (zwp_text_input_v3 preedit + commit)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "wm"],
+                         capture_output=True, text=True, timeout=120)
+    if not report("D2 window API (Wayland): fullscreen/min/max/parent "
+                  "+ honest failures",
+                  rc.returncode == 0, rc.stdout + rc.stderr):
+        ok = False
+
     rc = subprocess.run([sys.executable, mock, "--scenario", "csd"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland CSD (xdg-decoration CLIENT, move/resize, "

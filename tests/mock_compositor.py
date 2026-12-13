@@ -144,6 +144,7 @@ class Server:
         self.tl_resizes = []        # (seat, serial, edges) of resize
         self.tl_maximized = []      # set_maximized / unset_maximized log
         self.tl_minimized = False
+        self.tl_fullscreen = False
         self.tl_close_sent = False  # the mock never closes in the csd run
         # quiescence: damage-driven presentation means a scripted input
         # step can change no pixels (the list is at the bottom, the
@@ -248,7 +249,7 @@ class Server:
                                   "zwp_text_input_manager_v3", 1)
                 self.event_global(self.registry, 8,
                                   "zxdg_decoration_manager_v1", 1)
-                if self.scenario in ("scale", "text_lcd"):
+                if self.scenario in ("scale", "text_lcd", "wm"):
                     # per-monitor scale: the client must bind v2 and
                     # grow its buffers before the first configure; the
                     # LCD scenario announces the panel's subpixel order
@@ -437,9 +438,10 @@ class Server:
                 # wire order follows the XML: the new_id comes first
                 # (signature "no": id: new_id, surface: object)
                 xid, sid = u32(payload, 0), u32(payload, 4)
-                if sid != self.surface:
+                if sid != self.surface and sid not in self.roles:
                     raise ProtocolError("xdg_surface for unknown surface")
-                self.xdg_surface = xid
+                if sid == self.surface:
+                    self.xdg_surface = xid
                 self.roles[xid] = "xdg_surface"
             elif opcode == XDG_WM_BASE_PONG:
                 self.pongs.append(u32(payload, 0))
@@ -483,6 +485,24 @@ class Server:
             elif opcode == XDG_TOPLEVEL_SET_MINIMIZED:
                 self.tl_minimized = True
                 self.log("toplevel set_minimized")
+            elif opcode == 11:  # D2: set_fullscreen(output?)
+                self.tl_fullscreen = True
+                self.log("toplevel set_fullscreen")
+            elif opcode == 12:  # D2: unset_fullscreen
+                self.tl_fullscreen = False
+                self.log("toplevel unset_fullscreen")
+            elif opcode == 7:  # D2: set_max_size(w, h)
+                w, h = struct.unpack_from("<ii", payload, 0)
+                self.log(f"toplevel set_max_size {w}x{h}")
+            elif opcode == 8:  # D2: set_min_size(w, h)
+                w, h = struct.unpack_from("<ii", payload, 0)
+                self.tl_min_sizes = getattr(self, "tl_min_sizes", [])
+                self.tl_min_sizes.append((w, h))
+                self.log(f"toplevel set_min_size {w}x{h}")
+            elif opcode == 1:  # D2: set_parent(toplevel?)
+                parent = u32(payload, 0)
+                self.tl_parent = parent
+                self.log(f"toplevel set_parent {parent}")
             elif opcode == XDG_TOPLEVEL_DESTROY:
                 self.log("toplevel destroy")
         elif role == "wl_seat":
@@ -1242,6 +1262,8 @@ def main():
         example = os.path.join(root, "build", "examples", "async_demo")
     elif scenario == "csd":
         example = os.path.join(root, "build", "examples", "csd_demo")
+    elif scenario == "wm":
+        example = os.path.join(root, "build", "examples", "wm_probe")
 
     log_lines = []
 
@@ -1271,7 +1293,7 @@ def main():
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
-                                          "text_lcd", "csd") else None
+                                          "text_lcd", "csd", "wm") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -1593,6 +1615,33 @@ def main():
               f"interactions, bg #{bg[0]:02x}{bg[1]:02x}{bg[2]:02x}, rc={rc}")
         check("theme_preview: menu, list, scrollbar, wheel scroll, scale, "
               "theme switch, popup erase", ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
+
+    if scenario == "wm":
+        # D2: the client issues fullscreen/min/max/parent at startup;
+        # assert the wire requests and the honest-failure prints
+        expected = [
+            "toplevel set_fullscreen",
+            "toplevel set_min_size",
+            "toplevel set_max_size",
+            "toplevel set_parent",
+        ]
+        wire = "".join(log_lines)
+        missing = [s for s in expected if s not in wire]
+        client_ok = "RESULT: PASS" in client_out
+        ok = not missing and client_ok
+        for m in missing:
+            print(f"wm missing request: {m}")
+        if "set_position rc=-1" not in client_out:
+            print("wm: set_position should fail honestly on Wayland")
+            ok = False
+        if "always_on_top rc=-1" not in client_out:
+            print("wm: always_on_top should fail honestly on Wayland")
+            ok = False
+        check("wm: D2 window management on Wayland (fullscreen/min/max/"
+              "parent + honest position/stacking failures)", ok)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
               else "WAYLAND MOCK COMPOSITOR: FAILED")
         return 0 if ok else 1

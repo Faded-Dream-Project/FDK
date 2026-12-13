@@ -180,6 +180,65 @@ void fdk_window_minimize(fdk_window *win);
 void fdk_window_set_maximized(fdk_window *win, bool maximize);
 bool fdk_window_maximized(const fdk_window *win);
 
+/* ---------------------------------------------------------------- D2 ----
+ * Window management beyond create/resize — all optional per platform
+ * and every function RETURNS 0 on success, -1 when the platform
+ * cannot do it (the reason sits in fdk_last_error()).
+ *
+ * fullscreen(): EWMH _NET_WM_STATE_FULLSCREEN on X11 (the geometry is
+ *   remembered so toggling back restores it); on Wayland
+ *   xdg_toplevel.set_fullscreen — the compositor configures the new
+ *   size, so the next FDK_EVENT_WINDOW_RESIZE reports it.
+ * set_icon(): 32-bit ARGB pixels, any size; X11 _NET_WM_ICON; the
+ *   Wayland side is set through the freedesktop icon-controller
+ *   protocol when the compositor offers it (no-op failure otherwise).
+ * set_min_size()/set_max_size(): after creation; X11 applies ICCCM
+ *   size hints; Wayland xdg_toplevel.set_min/max_size (the next
+ *   configure respects them).
+ * position()/get_position(): X11 moves the window; on Wayland the
+ *   compositor owns the placement — fdk_last_error() says so and -1
+ *   is returned (honest failure, never a pretend success).
+ * set_always_on_top(): X11 _NET_WM_STATE_ABOVE; Wayland: failure
+ *   (the compositor decides stacking).
+ * set_transient_for(): the modal/transient-parent link — X11
+ *   XSetTransientForHint, Wayland xdg_toplevel.set_parent; the modal
+ *   grab is the toolkit's focus routing, so a dialog's parent stays
+ *   interactive-free while the transient child runs.
+ * set_opacity(): 0..1; X11 _NET_WM_WINDOW_OPACITY on ARGB-capable
+ *   visuals (compositing WM) or a per-window opacity property the WM
+ *   honors; failure with the reason otherwise.
+ * outputs()/output_count()/output_at(): the monitor list with size
+ *   and scale (wl_output on Wayland, Xinerama/RandR-free X11 via the
+ *   root window geometry — one output on plain X11).
+ * system_theme(): FDK_THEME_DARK, FDK_THEME_LIGHT or _UNKNOWN when
+ *   the platform exposes no preference (X11: the resource/
+ *   _NET color scheme; Wayland: read from the settings protocol if
+ *   present).
+ */
+int fdk_window_fullscreen(fdk_window *win, bool fullscreen);
+bool fdk_window_is_fullscreen(const fdk_window *win);
+int fdk_window_set_icon(fdk_window *win, const uint32_t *argb, int width,
+                        int height);
+int fdk_window_set_min_size(fdk_window *win, int width, int height);
+int fdk_window_set_max_size(fdk_window *win, int width, int height);
+int fdk_window_set_position(fdk_window *win, int x, int y);
+int fdk_window_get_position(const fdk_window *win, int *x, int *y);
+int fdk_window_set_always_on_top(fdk_window *win, bool on_top);
+int fdk_window_set_transient_for(fdk_window *win, fdk_window *parent);
+int fdk_window_set_opacity(fdk_window *win, double opacity);
+typedef struct {
+    int x, y, width, height;
+    int scale;  /* the compositor's scale factor (1 = none) */
+} fdk_output;
+int fdk_window_output_count(const fdk_window *win);
+int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out);
+typedef enum {
+    FDK_THEME_UNKNOWN = 0,
+    FDK_THEME_LIGHT,
+    FDK_THEME_DARK,
+} fdk_system_theme;
+fdk_system_theme fdk_system_theme_get(void);
+
 /*
  * Mouse cursor shapes, loaded from the system cursor themes (no bundled
  * cursors — same policy as fonts). XCURSOR_THEME / XCURSOR_SIZE select

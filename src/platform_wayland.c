@@ -717,6 +717,12 @@ static struct {
     int ptr_x, ptr_y;
     uint32_t last_serial; /* most recent input serial */
     struct wl_output *output;   /* first output: the scale source */
+    /* D2: every bound output's geometry (the output list API) */
+    struct {
+        struct wl_output *proxy;
+        int x, y, w, h, scale;
+    } outputs[8];
+    int n_outputs;
     int output_scale;          /* max wl_output.scale seen (>= 1) */
     int output_subpixel;       /* wl_output.geometry subpixel (0 unknown) */
     struct wl_data_device_manager *ddm;
@@ -1511,16 +1517,32 @@ static const struct wl_seat_listener {
 
 /* -------------------------------------------------------------- registry --- */
 
+static int output_slot(struct wl_output *proxy)
+{
+    for (int i = 0; i < wl.n_outputs; i++)
+        if (wl.outputs[i].proxy == proxy)
+            return i;
+    /* a new proxy: keep it (max 8) */
+    if (wl.n_outputs < 8) {
+        wl.outputs[wl.n_outputs].proxy = proxy;
+        wl.outputs[wl.n_outputs].scale = 1;
+        return wl.n_outputs++;
+    }
+    return -1;
+}
+
 static void output_scale(void *data, struct wl_output *proxy,
                           int32_t scale)
 {
     (void)data;
-    (void)proxy;
     /* the buffer scale of the window is decided at creation (apps run
      * per-window on one scale for now); the largest announced scale
      * wins on multi-monitor setups */
     if (scale > 0 && scale < 4 && scale > wl.output_scale)
         wl.output_scale = scale;
+    int slot = output_slot(proxy);
+    if (slot >= 0 && scale > 0)
+        wl.outputs[slot].scale = scale;
 }
 
 /* geometry carries the output's sub-pixel order (the text antialiasing
@@ -1531,16 +1553,29 @@ static void output_geometry(void *data, struct wl_output *proxy,
                             int32_t subpixel, const char *make,
                             const char *model, int32_t transform)
 {
-    (void)data; (void)proxy; (void)x; (void)y; (void)pw; (void)ph;
-    (void)make; (void)model; (void)transform;
+    (void)data; (void)proxy; (void)make; (void)model; (void)transform;
+    (void)pw; (void)ph;
     wl.output_subpixel = subpixel;
+    int slot = output_slot(proxy);
+    if (slot >= 0) {
+        wl.outputs[slot].x = x;
+        wl.outputs[slot].y = y;
+    }
 }
 
 static void output_mode(void *data, struct wl_output *proxy,
                         uint32_t flags, int32_t w, int32_t h,
                         int32_t refresh)
 {
-    (void)data; (void)proxy; (void)flags; (void)w; (void)h; (void)refresh;
+    (void)data; (void)proxy; (void)refresh;
+    /* the current mode (the first with the CURSOR flag, else any) */
+    int slot = output_slot(proxy);
+    if (slot >= 0 && (flags & 2 /* WL_OUTPUT_MODE_CURRENT */) == 0)
+        return;
+    if (slot >= 0) {
+        wl.outputs[slot].w = w;
+        wl.outputs[slot].h = h;
+    }
 }
 
 static void output_done(void *data, struct wl_output *proxy)
@@ -2796,3 +2831,128 @@ const fdk_backend *fdk__wayland_backend(void)
 #else
 typedef int fdk_wayland_backend_disabled; /* backend compiled out */
 #endif /* FDK_HAVE_WAYLAND */
+
+/* ------------------------------------------------- D2 (window_ext.c) ---
+ * The Wayland half of the window-management API: fullscreen/min/max/
+ * parent through xdg_toplevel, outputs from the bound wl_outputs. The
+ * compositor owns placement and stacking — those requests return the
+ * honest failure instead of pretending. */
+enum {
+    XDG_TOPLEVEL_SET_PARENT = 1,
+    XDG_TOPLEVEL_SET_MAX_SIZE = 7,
+    XDG_TOPLEVEL_SET_FULLSCREEN = 11,
+    XDG_TOPLEVEL_UNSET_FULLSCREEN = 12,
+};
+
+int fdk__wl_window_fullscreen(fdk_window *win, bool on);
+int fdk__wl_window_fullscreen(fdk_window *win, bool on)
+{
+    if (!win || !win->backend) {
+        fdk__set_error("fullscreen: no window");
+        return -1;
+    }
+    wl_window *st = win->backend;
+    if (on) {
+        /* set_fullscreen(output?) — the optional output may be NULL
+         * (fullscreen on the current one), but this libwayland
+         * rejects a NULL object argument, so the bound output is
+         * sent; without one bound the request cannot go out */
+        if (!wl.output) {
+            fdk__set_error("fullscreen: no wl_output bound (this "
+                           "libwayland refuses a NULL output argument)");
+            return -1;
+        }
+        wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+                         XDG_TOPLEVEL_SET_FULLSCREEN,
+                         (struct wl_output *)wl.output);
+    } else {
+        wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+                         XDG_TOPLEVEL_UNSET_FULLSCREEN);
+    }
+    wl_display_flush(wl.display);
+    return 0;
+}
+
+int fdk__wl_window_min_size(fdk_window *win, int w, int h);
+int fdk__wl_window_min_size(fdk_window *win, int w, int h)
+{
+    if (!win || !win->backend || w <= 0 || h <= 0) {
+        fdk__set_error("min size: no window or bad size");
+        return -1;
+    }
+    wl_window *st = win->backend;
+    int edge = win->resizable ? FDK_DECO_EDGE_PX : FDK_DECO_EDGE_FIXED_PX;
+    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+                     XDG_TOPLEVEL_SET_MIN_SIZE, w + 2 * edge,
+                     h + FDK_DECO_TITLE_PX + edge);
+    wl_display_flush(wl.display);
+    return 0;
+}
+
+int fdk__wl_window_max_size(fdk_window *win, int w, int h);
+int fdk__wl_window_max_size(fdk_window *win, int w, int h)
+{
+    if (!win || !win->backend || w <= 0 || h <= 0) {
+        fdk__set_error("max size: no window or bad size");
+        return -1;
+    }
+    wl_window *st = win->backend;
+    int edge = win->resizable ? FDK_DECO_EDGE_PX : FDK_DECO_EDGE_FIXED_PX;
+    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+                     XDG_TOPLEVEL_SET_MAX_SIZE, w + 2 * edge,
+                     h + FDK_DECO_TITLE_PX + edge);
+    wl_display_flush(wl.display);
+    return 0;
+}
+
+int fdk__wl_window_transient(fdk_window *win, fdk_window *parent);
+int fdk__wl_window_transient(fdk_window *win, fdk_window *parent)
+{
+    if (!win || !win->backend) {
+        fdk__set_error("transient: no window");
+        return -1;
+    }
+    wl_window *st = win->backend;
+    if (!parent || !parent->backend) {
+        /* this libwayland refuses NULL for the optional object arg, so
+         * unlinking a parent is not wired; the honest failure beats a
+         * fake success */
+        fdk__set_error("transient: unlinking needs a NULL parent the "
+                       "wire library here refuses to marshal");
+        return -1;
+    }
+    void *parent_proxy = ((wl_window *)parent->backend)->toplevel;
+    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+                     XDG_TOPLEVEL_SET_PARENT, parent_proxy);
+    wl_display_flush(wl.display);
+    return 0;
+}
+
+int fdk__wl_output_count(void);
+int fdk__wl_output_count(void)
+{
+    return wl.n_outputs > 0 ? wl.n_outputs : 1;
+}
+
+int fdk__wl_output_at(int index, fdk_output *out);
+int fdk__wl_output_at(int index, fdk_output *out)
+{
+    if (!out || index < 0 || index >= (wl.n_outputs > 0 ? wl.n_outputs : 1)) {
+        fdk__set_error("outputs: no such output");
+        return -1;
+    }
+    if (wl.n_outputs > 0) {
+        out->x = wl.outputs[index].x;
+        out->y = wl.outputs[index].y;
+        out->width = wl.outputs[index].w;
+        out->height = wl.outputs[index].h;
+        out->scale = wl.outputs[index].scale > 0 ? wl.outputs[index].scale : 1;
+        return 0;
+    }
+    /* nothing bound yet (the registry never delivered one): an honest
+     * single unknown output */
+    out->x = out->y = 0;
+    out->width = out->height = 0;
+    out->scale = 1;
+    return 0;
+}

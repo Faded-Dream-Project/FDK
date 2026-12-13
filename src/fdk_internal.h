@@ -82,6 +82,8 @@ void fdk__canvas_draw_glyph_lcd(fdk_canvas *cv, int gx, int gy,
 struct fdk_window {
     fdk_window *prev, *next; /* global list, fdk__window_list */
     fdk_canvas canvas;
+    const char *backend_name; /* the active backend's name (never
+                               * NULL while the backend runs) */
     char *title;             /* owned copy, never NULL */
     bool should_close;
     bool resizable;
