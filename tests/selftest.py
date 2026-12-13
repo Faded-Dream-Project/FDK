@@ -1944,6 +1944,22 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok = report("wayland conformance (mock compositor)", rc.returncode == 0,
                 rc.stdout + rc.stderr)
+    # the wl_surface request table speaks the REAL protocol order now
+    # (attach=1, damage=2, frame=3, commit=6, damage_buffer=9 — see
+    # the note in src/platform_wayland.c). The mock was updated with it;
+    # this check additionally validates the marshaling path itself
+    # against the reference libwayland-client: the probe drives
+    # libwayland through FDK's exact interface tables and asserts the
+    # wire bytes (binds, create_surface, create_pool fd, create_buffer,
+    # attach, damage, frame new_id, commit) carry the real opcodes —
+    # the historic failure mode was the first commit being dropped.
+    wl_check = os.path.join(ROOT, "tools", "wl_commit_check.py")
+    rc = subprocess.run([sys.executable, wl_check],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland real-protocol marshaling (reference libwayland "
+                 "emits attach/damage/frame/commit at the real opcodes)",
+                 rc.returncode == 0 and "WL COMMIT CHECK: PASS" in rc.stdout,
+                 rc.stdout + rc.stderr)
     # Phase 6: with the GPU requested, EGL init fails against the mock
     # compositor (no dmabuf, no real EGL display) and every window must
     # silently fall back to the CPU path — all scenarios still pass

@@ -181,12 +181,23 @@ glyphs with steep parallel diagonals.
       follows (fonts, pads, fixed sizes render sharp), pointer input
       scales logical → device; FDK_SCALE= overrides for testing;
       mock-verified: 2x buffers, scale-proof pixel checks)
-      — KNOWN DIVERGENCE: the client's wl_surface request table is
-      shifted from the real protocol order from frame on (mock and
-      client share the dialect, so conformance passes; a real
-      compositor would reject the first frame request). Root-causing
-      the libwayland interaction + fix tracked for the Wayland
-      real-compositor test pass (needs a real compositor)
+      — FIXED (2026-12-13): the wl_surface request table now carries the
+      real protocol order (destroy=0, attach=1, damage=2, frame=3,
+      set_opaque_region=4, set_input_region=5, commit=6,
+      set_buffer_transform=7, set_buffer_scale=8, damage_buffer=9,
+      offset=10), verified byte-for-byte against the installed
+      libwayland-client's own wl_surface_interface dump, the reference
+      marshaling check (tools/wl_commit_check.py: libwayland itself
+      emits attach/damage/frame/commit at the real opcodes with the
+      table, the frame new_id on the wire matches the callback proxy),
+      and a REAL weston 14.0.2 headless compositor: hello_window,
+      text_hello and widget_gallery present windows and exit cleanly.
+      The same test pass also caught and fixed a second divergence the
+      mock could never see: xdg_wm_base.get_xdg_surface's arg order
+      (the XML says id:new_id THEN surface:object — weston rejected
+      the old swapped order with "invalid arguments"; signature now
+      "no", the mock reads the new_id first). xdg_surface.get_popup
+      takes the same XML order ("noon").
 - Examples: `widget_gallery`, `calculator` (grid keypad + working
       immediate-execution arithmetic), `theme_preview` (menu, list +
       scrollbar, text view, metric scale toggle) ✅ all shipped

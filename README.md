@@ -23,19 +23,34 @@ GTK/Qt". If FDK can do it itself, FDK does it itself. And at the
 server and the Wayland compositor directly over the socket
 ([Roadmap.md](Roadmap.md), "Version strategy").
 
-## Status: Phase 1 (foundations)
+## Status: Phases 1–7 shipped (0.2.0); Windows backend pending a real machine
 
 Working **today**, in this repository:
 
-- **Windows** on X11 and Wayland with one API (`fdk_window_create`, present, close, resize)
-- **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles, blending, clipping
-- **Unified event loop**: close, resize, expose, pointer motion/buttons, keys — one event
-  struct for every backend
-- **Wayland through libwayland-client** — runtime-loaded (`src/wayland_client.h`), so
-  building FDK needs no wayland headers and libfdk keeps no link-time dependency; the
-  wire conventions FDK relies on are verified against the reference implementation
-  (`tools/wire_check.py`, `tools/wire_check2.py`)
-- **Examples for every app**: everything FDK can do is a runnable example in `examples/`
+- **Windows** on X11 and Wayland with one API (`fdk_window_create`, present, close,
+  resize), CSD chrome, minimize/maximize, DPI/fractional scale (see Roadmap.md)
+- **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles,
+  blending, clipping, anti-aliased vector shapes, damage-driven presentation
+- **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
+  subpixel (LCD) rendering, gamma/contrast, optional HarfBuzz shaping (dlopen,
+  never required), the full UAX #9 bidi reordering, Arabic/Indic shaping
+- **The widget layer**: retained tree, stacks/boxes/grids, themes, buttons,
+  entries, checkboxes, radios, lists, scrollbars, tabs, the multi-line
+  TEXTEDIT editor (undo/redo, selection, clipboard), menus composed from
+  popups — with keyboard navigation and an accessibility outline
+- **i18n**: message catalogs with plural rules, IME (Wayland text-input,
+  X11 XIM + built-in Compose)
+- **System integration**: file dialogs, notifications (raw-C D-Bus client
+  or self-drawn toast), `fdk_open_uri`, settings store, async jobs/timers
+- **Acceleration**: SIMD kernels with runtime dispatch, optional OpenGL
+  present path (GLX/EGL, runtime-loaded, automatic CPU fallback)
+- **Wayland through libwayland-client** — runtime-loaded
+  (`src/wayland_client.h`); the wire conventions are verified against the
+  reference implementation (`tools/wire_check*.py`,
+  `tools/wl_commit_check.py`), and the wl_surface request table was
+  byte-verified against a real weston 14.0.2 headless compositor
+- **Examples for every app**: everything FDK can do is a runnable example
+  in `examples/`
 
 Planned next (details, acceptance criteria and progress: [Roadmap.md](Roadmap.md)):
 text via system fonts and a built-in TrueType rasterizer, the widget system, i18n,

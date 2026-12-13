@@ -52,13 +52,13 @@ WL_SURFACE_DESTROY = 0
 WL_POINTER_SET_CURSOR = 0
 WL_SURFACE_ATTACH = 1
 WL_SURFACE_DAMAGE = 2
-# matches the client's surface request table (the shifted dialect —
-# see the KNOWN DIVERGENCE note in src/platform_wayland.c)
-WL_SURFACE_SET_BUFFER_SCALE = 9
-WL_SURFACE_DAMAGE_BUFFER = 3
-WL_SURFACE_FRAME = 4
-WL_SURFACE_COMMIT = 7
-WL_SURFACE_COMMIT = 7
+# the real wl_surface request order (wayland.xml) — the same table the
+# client's surface_requests[] now carries, verified against the
+# installed libwayland-client's wl_surface_interface
+WL_SURFACE_FRAME = 3
+WL_SURFACE_COMMIT = 6
+WL_SURFACE_SET_BUFFER_SCALE = 8
+WL_SURFACE_DAMAGE_BUFFER = 9
 WL_SEAT_GET_POINTER = 0
 WL_SEAT_GET_KEYBOARD = 1
 DDM_CREATE_DATA_SOURCE = 0
@@ -434,8 +434,9 @@ class Server:
                 self.log("surface destroy")
         elif role == "xdg_wm_base":
             if opcode == XDG_WM_BASE_GET_XDG_SURFACE:
-                # wire order follows the XML: surface, then the new_id
-                sid, xid = u32(payload, 0), u32(payload, 4)
+                # wire order follows the XML: the new_id comes first
+                # (signature "no": id: new_id, surface: object)
+                xid, sid = u32(payload, 0), u32(payload, 4)
                 if sid != self.surface:
                     raise ProtocolError("xdg_surface for unknown surface")
                 self.xdg_surface = xid

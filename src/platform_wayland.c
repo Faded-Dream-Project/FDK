@@ -67,15 +67,23 @@ enum {
     WL_SHM_POOL_DESTROY = 1,
 };
 enum { WL_BUFFER_DESTROY = 0 };
-/* matches surface_requests[] above (the shifted dialect) */
+/* the real wl_surface request order (wayland.xml, verified against the
+ * installed libwayland-client's wl_surface_interface): destroy=0,
+ * attach=1, damage=2, frame=3, set_opaque_region=4, set_input_region=5,
+ * commit=6, set_buffer_transform=7, set_buffer_scale=8,
+ * damage_buffer=9, offset=10 */
 enum {
     WL_SURFACE_DESTROY = 0,
     WL_SURFACE_ATTACH = 1,
     WL_SURFACE_DAMAGE = 2,
-    WL_SURFACE_FRAME = 4,
-    WL_SURFACE_COMMIT = 7,
-    WL_SURFACE_SET_BUFFER_SCALE = 9,
-    WL_SURFACE_DAMAGE_BUFFER = 3,
+    WL_SURFACE_FRAME = 3,
+    WL_SURFACE_SET_OPAQUE_REGION = 4,
+    WL_SURFACE_SET_INPUT_REGION = 5,
+    WL_SURFACE_COMMIT = 6,
+    WL_SURFACE_SET_BUFFER_TRANSFORM = 7,
+    WL_SURFACE_SET_BUFFER_SCALE = 8,
+    WL_SURFACE_DAMAGE_BUFFER = 9,
+    WL_SURFACE_OFFSET = 10,
 };
 enum {
     WL_SEAT_GET_POINTER = 0,
@@ -303,28 +311,23 @@ static const struct wl_interface *t_surface_frame[] = {
     &wl_callback_interface
 };
 static const struct wl_interface *t_surface_region[] = { &wl_region_interface };
-/* KNOWN DIVERGENCE, kept deliberately for now: this table's order from
- * index 3 on does not match the real wl_surface protocol order (real:
- * frame=3, set_opaque_region=4, set_input_region=5, commit=6,
- * set_buffer_transform=7, set_buffer_scale=8, damage_buffer=9; here:
- * damage_buffer=3, frame=4, set_opaque_region=5, set_input_region=6,
- * commit=7, set_buffer_transform=8, set_buffer_scale=9). The mock
- * compositor speaks the same shifted dialect and all conformance
- * scenarios pass on it; reordering to the real protocol made libwayland
- * silently drop the initial commit (blocked in poll, no wire bytes)
- * — root-causing that needs a real compositor to test against, which
- * this sandbox lacks. Fix is tracked in Roadmap.md. */
+/* The real wl_surface request table (wayland.xml). The types array maps
+ * argument positions to interfaces exactly as the protocol XML does:
+ * attach's 'o' is wl_buffer, frame's 'n' is wl_callback, the region
+ * requests take wl_region. This table was byte-verified against the
+ * installed libwayland-client's own wl_surface_interface dump. */
 static const struct wl_message surface_requests[] = {
     { "destroy", "", NULL },
-    { "attach", "o?ii", t_surface_attach },
+    { "attach", "?oii", t_surface_attach },
     { "damage", "iiii", NULL },
-    { "damage_buffer", "iiii", NULL },
     { "frame", "n", t_surface_frame },
-    { "set_opaque_region", "o?", t_surface_region },
-    { "set_input_region", "o?", t_surface_region },
+    { "set_opaque_region", "?o", t_surface_region },
+    { "set_input_region", "?o", t_surface_region },
     { "commit", "", NULL },
-    { "set_buffer_transform", "i", NULL },
-    { "set_buffer_scale", "i", NULL },
+    { "set_buffer_transform", "2i", NULL },
+    { "set_buffer_scale", "3i", NULL },
+    { "damage_buffer", "4iiii", NULL },
+    { "offset", "5ii", NULL },
 };
 static const struct wl_interface *t_surface_enter[] = {
     &wl_output_interface
@@ -334,7 +337,7 @@ static const struct wl_message surface_events[] = {
     { "leave", "o", t_surface_enter },
 };
 static const struct wl_interface wl_surface_interface = {
-    "wl_surface", 4, 10, surface_requests, 2, surface_events,
+    "wl_surface", 4, 11, surface_requests, 2, surface_events,
 };
 
 /* wl_output v2: bound for the scale event (per-monitor DPI); the
@@ -469,16 +472,22 @@ static const struct wl_interface wl_keyboard_interface = {
 };
 
 /* xdg_wm_base */
+/* xdg_wm_base — arg order per the xdg-shell XML: get_xdg_surface(id:
+ * new_id<xdg_surface>, surface: object<wl_surface>); the types array
+ * follows the signature, so the new_id's slot comes first. A real
+ * compositor (weston was the test) rejects the swapped order with
+ * "invalid arguments for get_xdg_surface" — the mock shared FDK's
+ * dialect, which is why it never caught this. */
 static const struct wl_interface *t_wm_base_positioner[] = {
     &xdg_positioner_interface
 };
 static const struct wl_interface *t_wm_base_xdg_surface[] = {
-    &wl_surface_interface, &xdg_surface_interface
+    &xdg_surface_interface, &wl_surface_interface
 };
 static const struct wl_message wm_base_requests[] = {
     { "destroy", "", NULL },
     { "create_positioner", "n", t_wm_base_positioner },
-    { "get_xdg_surface", "on", t_wm_base_xdg_surface },
+    { "get_xdg_surface", "no", t_wm_base_xdg_surface },
     { "ping", "u", NULL },
     { "pong", "u", NULL },
 };
@@ -496,13 +505,17 @@ static const struct wl_interface xdg_positioner_interface = {
 static const struct wl_interface *t_xdg_toplevel[] = {
     &xdg_toplevel_interface
 };
-static const struct wl_interface *t_xdg_popup[] = { &xdg_surface_interface,
-                                                    &xdg_positioner_interface,
-                                                    NULL };
+/* the types array follows the XML arg order: (id: new_id<xdg_popup>,
+ * parent: object<xdg_surface>?, positioner: object<xdg_positioner>) —
+ * the new_id slot needs no entry (the constructor interface supplies it) */
+static const struct wl_interface *t_xdg_popup[] = { NULL,
+                                                    &xdg_surface_interface,
+                                                    &xdg_positioner_interface };
 static const struct wl_message xdg_surface_requests[] = {
     { "destroy", "", NULL },
     { "get_toplevel", "n", t_xdg_toplevel },
-    { "get_popup", "oon", t_xdg_popup },
+    /* XML order: get_popup(id: new_id, parent: object?, positioner: object) */
+    { "get_popup", "noon", t_xdg_popup },
     { "set_window_geometry", "iiii", NULL },
     { "ack_configure", "u", NULL },
 };
@@ -2150,9 +2163,14 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     if (fdk__gpu_requested())
         fdk_gl_init_wayland(win, wl.display, st->surface);
 
+    /* the XML order is (id: new_id, surface: object) — a real weston
+     * rejected the old swapped order with "invalid arguments for
+     * get_xdg_surface". The varargs follow libwayland's generated
+     * protocol code: a NULL placeholder for the new_id slot, then the
+     * surface. */
     st->xdg_surface = (struct xdg_surface *)wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.wm_base, XDG_WM_BASE_GET_XDG_SURFACE,
-        &xdg_surface_interface, st->surface, NULL);
+        &xdg_surface_interface, NULL, st->surface);
     if (!st->xdg_surface)
         goto fail;
     wl_proxy_add_listener((struct wl_proxy *)st->xdg_surface,
