@@ -1,6 +1,11 @@
 /*
  * FDK — Faded Dream Toolkit
- * Public C API. Phase 1: platform init, windows, events, 2D canvas.
+ * Public C API. Phases 1–7 plus the widget-system sessions: heap text,
+ * dynamic children, layout (margin/min-max/weights/overlay/flow/
+ * scrolled), entry/list/tree/table/calendar and the C widget set,
+ * plus window management (fullscreen/icon/position/outputs — the
+ * D2 additions) and the focus/enter/leave/click-count/key-repeat
+ * events. The version string reports the real library version.
  *
  * Design contract (see README "Design rules"):
  *   - raw C11 only, no C++, one library, minimal dependencies;

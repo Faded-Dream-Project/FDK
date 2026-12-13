@@ -23,7 +23,24 @@ GTK/Qt". If FDK can do it itself, FDK does it itself. And at the
 server and the Wayland compositor directly over the socket
 ([Roadmap.md](Roadmap.md), "Version strategy").
 
-## Status: Phases 1–7 shipped (0.2.0); Windows backend pending a real machine
+## Status: Phases 1–7 + the widget-system and window-management sessions (0.3.0); Windows backend pending a real machine
+
+Newest beyond the phases: heap (unlimited) widget text, dynamic
+children with child enumeration/getters/user_data; layout with margins,
+min/max sizes, expand weights, overlay/flow containers and a
+ScrolledContainer; the entry's full interaction set (caret-by-click,
+drag/double-click selection, clipboard, undo/redo, password,
+placeholder, on_activate); the list's item management, keyboard
+navigation, multi-select and built-in scrollbars; explicit radio
+groups; the C widget set (slider, progress, spin, combo, switch,
+spinner, separator, group box, status bar, toolbar, expander, link,
+tooltips, split pane, tree view, sortable table, calendar) — all in
+examples/widget_gallery.c; window management (fullscreen, icon,
+min/max size, position, transient parent, opacity, outputs, honest
+Wayland limits); focus/enter/leave events, click counts and key-repeat
+flags. Drag-and-drop, clipboard image formats, the primary-selection
+API, the session-bus tray and the file-chooser portal are NOT
+implemented — see Roadmap.md.
 
 Working **today**, in this repository:
 

@@ -585,3 +585,28 @@ be built or honestly tested from here.
   optional accelerator, never a prerequisite
 - More than the platform's own display-server client libraries as
   dependencies during 1.x — and in 2.0, none at all
+
+
+## Session status (this commit: 8a2ac27; make check 124 passed, 0 failed)
+
+Done and test-verified (each its own green commit):
+- A1 heap text; A2 dynamic children + enumeration/getters/user_data;
+  A3 margin/min-max/expand weights/overlay/flow/ScrolledContainer
+- B1 entry interactions; B2 list management/keys/multi-select/scrollbars;
+  B3 radio groups
+- C widgets: slider, progress, spin, combo, switch, spinner,
+  separator, groupbox, statusbar, toolbar, expander, link, tooltip,
+  split pane, label wrap/ellipsize/align/selectable, tree, table,
+  calendar; all shown in examples/widget_gallery.c
+- D1 events (focus in/out, pointer enter/leave, click count,
+  key-repeat); D2 window API (fullscreen/icon/min-max/position/
+  always-on-top/transient/opacity/outputs; honest Wayland failures)
+
+Not done (honest):
+- D3 drag-and-drop, clipboard formats beyond UTF-8 text, primary
+  selection as a public API — unstarted this session (budget).
+- E1 tray icon, E2 file-chooser portal — unstarted: no dbus-daemon
+  was built from .debs yet.
+- From C: tab-strip overflow scrolling, standard dialogs (message box/
+  confirm/colour/font choosers/About) — deferred (budget); the
+  colour/font choosers and dialogs documented as unimplemented.
