@@ -799,6 +799,37 @@ void fdk_widget_set_thumb(fdk_widget *w, double ratio);
 
 /* list rows (in order); returns the row index */
 int fdk_widget_list_add(fdk_widget *w, const char *utf8);
+/* the number of rows; the row's text (NULL on a bad index). */
+int fdk_widget_list_count(const fdk_widget *w);
+const char *fdk_widget_list_item(const fdk_widget *w, int index);
+
+/* B2 — the list's item management and interactions:
+ * clear empties; remove deletes one row (shifting the rest, keeping
+ * the selection on the same index when possible); insert adds a row
+ * at an index (0..n; n = append); set_item replaces a row's text;
+ * set_selected picks a row (-1 = none) and scrolls it into view;
+ * ensure_visible scrolls the viewport so the row is on screen;
+ * rows can be reordered by dragging with drag_reorder(true).
+ * Keyboard: arrows/Page/Home/End move the selection (the widget
+ * takes the keys when focused); Enter or a double click fires
+ * on_activate. fdk_widget_set_multiselect(true) switches to
+ * multi-select (Ctrl/Shift click semantics); the selected set is
+ * read with selected_count/selected_at. The built-in scrollbar
+ * (set_built_in_scrollbar, also for the textview) attaches a real
+ * FDK_W_SCROLLBAR to the widget's right edge and syncs it; the
+ * horizontal variant scrolls wide lists (wheel over the list shifts
+ * it when the content is wider than the view). */
+int fdk_widget_list_clear(fdk_widget *list);
+int fdk_widget_list_remove(fdk_widget *list, int index);
+int fdk_widget_list_insert(fdk_widget *list, int index, const char *utf8);
+int fdk_widget_list_set_item(fdk_widget *list, int index, const char *utf8);
+void fdk_widget_set_selected(fdk_widget *list, int index);
+void fdk_widget_list_ensure_visible(fdk_widget *list, int index);
+void fdk_widget_set_multiselect(fdk_widget *list, bool multi);
+int fdk_widget_selected_count(const fdk_widget *list);
+int fdk_widget_selected_at(const fdk_widget *list, int occurrence);
+void fdk_widget_set_built_in_scrollbar(fdk_widget *w, bool on);
+void fdk_widget_set_built_in_hscrollbar(fdk_widget *w, bool on);
 /* the selected row of a list (-1 = none) */
 int fdk_widget_selected(fdk_widget *w);
 

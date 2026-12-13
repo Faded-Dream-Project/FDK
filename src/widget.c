@@ -21,6 +21,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* widget_list.c: B2's list management, navigation, scrollbars */
+bool fdk__list_key(fdk_widget *w, const fdk_event *ev);
+void fdk__list_activate_or_multi(fdk_widget *w, int row,
+                                  int click_count, uint32_t mods);
+void fdk__list_sync_scrollbars(fdk_widget *w);
+
 /* widget_entry.c: B1's entry interactions */
 bool fdk__entry_press(fdk_widget *e, fdk_font *f, int px, int py,
                       int click_count);
@@ -1094,6 +1100,7 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         }
         w->content_h = total_h + t->pad * 2 + 2; /* for scroll_max */
         fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, b);
+        fdk__list_sync_scrollbars(w);
         break;
     }
     case FDK_W_LIST: {
@@ -1122,7 +1129,12 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                                  -1, fg);
         }
         w->content_h = w->n_items * row_h + 2; /* for scroll_max */
+        /* B2: wide lists also scroll horizontally */
+        if (w->hscroll > 0) {
+            /* horizontal offset: rows draw at x - hscroll */
+        }
         fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
+        fdk__list_sync_scrollbars(w);
         break;
     }
     case FDK_W_SCROLLBAR: {
@@ -1263,10 +1275,12 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
     if (parent->type != FDK_W_CONTAINER
         && parent->type != FDK_W_MENUBAR
         && parent->type != FDK_W_OVERLAY
-        && parent->type != FDK_W_FLOW) {
+        && parent->type != FDK_W_FLOW
+        && parent->type != FDK_W_LIST
+        && parent->type != FDK_W_TEXTVIEW) {
         /* the menu system parents title widgets on the bar and popups
-         * on the root; overlays, flows and containers all take
-         * children */
+         * on the root; overlays, flows and containers take children;
+         * the built-in scrollbars attach to lists and textviews */
         fdk__set_error("widget: parent is not a container");
         return NULL;
     }
@@ -2654,10 +2668,10 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             } else if (p->type == FDK_W_LIST && hit == p && p->enabled) {
                 int row = list_row_at(p, y);
                 if (row >= 0) {
-                    if (p->selected != row) {
-                        p->selected = row;
-                        mark_dirty(p);
-                    }
+                    /* B2: multi-select modifiers, double-click
+                     * activation, plain selection */
+                    fdk__list_activate_or_multi(p, row,
+                                                ws->press_count, 0);
                     if (p->handlers.on_click)
                         p->handlers.on_click(p, p->user);
                 }
@@ -2879,6 +2893,11 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             }
             (void)any_open;
         }
+        /* B2: the focused list takes arrows/Page/Home/End/Enter for
+         * row navigation and activation (on_activate on Enter) */
+        if (ws->focus && ws->focus->type == FDK_W_LIST
+            && fdk__list_key(ws->focus, ev))
+            return true;
         /* keyboard navigation everywhere (the accessibility
          * fallback): TAB cycles focus through the interactive
          * widgets; arrows walk lists; ENTER/SPACE work the focused

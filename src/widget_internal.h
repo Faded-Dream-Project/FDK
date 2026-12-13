@@ -69,6 +69,12 @@ struct fdk_widget {
     char **items;          /* list rows */
     int n_items, cap_items;
     int selected;          /* list row (-1 = none) */
+    bool multiselect;       /* B2: Ctrl/Shift click semantics */
+    int *sel_set;           /* B2: the multi-selected row indices */
+    int n_sel, cap_sel;
+    bool builtin_sb, builtin_hsb; /* B2: auto-attached scrollbars */
+    fdk_widget *sb, *hsb;   /* the attached scrollbar widgets */
+    int hscroll;            /* B2: horizontal scroll of wide lists */
     /* textedit (FDK_W_TEXTEDIT): the document lives on the heap —
      * w->text's 256 bytes are for labels and entries */
     /* B1 entry extras */

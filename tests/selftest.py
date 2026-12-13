@@ -556,6 +556,33 @@ def suite_x11():
                       "password/activate", not bad, "; ".join(bad)):
             return False
 
+        # --- B2: list management, navigation, multi-select,
+        # built-in scrollbars
+        lpr = os.path.join(BUILD, "examples", "list_probe")
+        pr = subprocess.run([lpr, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        out = pr.stdout
+        checks = [
+            ("50 rows", "count=50"),
+            ("insert at 0", "after insert first: inserted"),
+            ("set_item", "item1: replaced"),
+            ("remove keeps text", "after remove: replaced"),
+            ("set_selected(40)", "selected=40"),
+            ("End key", "after End: 49"),
+            ("Home key", "after Home: 0"),
+            ("Down keys", "after 2 Down: 2"),
+            ("PageDown", "after PageDown: 6"),
+            ("Enter activates", "enter fired=1"),
+            ("multi-select set", "sel count after set: 1"),
+            ("vertical scrollbar", "sb attached=1"),
+            ("horizontal scrollbar", "hsb attached=1"),
+            ("clear", "after clear: count=0 sel=-1"),
+        ]
+        bad = [n for n, s in checks if s not in out]
+        if not report("B2 list: items/keys/multi-select/scrollbars",
+                      not bad, "; ".join(bad)):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")
