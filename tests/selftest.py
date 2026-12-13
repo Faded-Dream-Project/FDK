@@ -595,6 +595,27 @@ def suite_x11():
                       ok, pr.stdout + pr.stderr):
             return False
 
+        # --- C: the new widget set through the probe
+        cp2 = os.path.join(BUILD, "examples", "controls_probe")
+        pr = subprocess.run([cp2, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        out = pr.stdout
+        checks = [
+            ("slider range+value", "slider value=25"),
+            ("slider drag", "slider after drag=9"),
+            ("slider on_change fires", "changes=2"),
+            ("progress value", "progress=0.50"),
+            ("spin stepper click", "spin after +=6"),
+            ("combo open signal", "combo opened signal item=-1"),
+            ("switch toggles + on_change", "switch=1 changes=1"),
+            ("expander expands child", "expander=1 child visible=1"),
+            ("final", "RESULT: PASS"),
+        ]
+        bad = [n for n, s in checks if s not in out]
+        if not report("C widgets: slider/progress/spin/combo/switch/"
+                      "expander", not bad, "; ".join(bad)):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")

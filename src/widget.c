@@ -21,6 +21,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* widget_controls.c: C's new widget set */
+void fdk__controls_measure(fdk_widget *w, const fdk_theme *t, int *mw,
+                           int *mh);
+void fdk__controls_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
+                         fdk_font *f);
+bool fdk__controls_dispatch(fdk_window *win, fdk_widget *w,
+                             const fdk_event *ev);
+
 /* widget_list.c: B2's list management, navigation, scrollbars */
 bool fdk__list_key(fdk_widget *w, const fdk_event *ev);
 void fdk__list_activate_or_multi(fdk_widget *w, int row,
@@ -453,6 +461,20 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         break;
     case FDK_W_FLOW:
         fdk__flow_measure(w, t, mw, mh);
+        break;
+    case FDK_W_SLIDER:
+    case FDK_W_PROGRESS:
+    case FDK_W_SPIN:
+    case FDK_W_COMBO:
+    case FDK_W_SWITCH:
+    case FDK_W_SPINNER:
+    case FDK_W_SEPARATOR:
+    case FDK_W_GROUPBOX:
+    case FDK_W_STATUSBAR:
+    case FDK_W_TOOLBAR:
+    case FDK_W_EXPANDER:
+    case FDK_W_LINK:
+        fdk__controls_measure(w, t, mw, mh);
         break;
     case FDK_W_TABS: /* the strip: one tab row; pages are siblings */
         text_size(t, "X", &tw, &th);
@@ -907,6 +929,20 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         /* stack/flow paint the plain window background (children on top) */
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->window_bg);
         break;
+    case FDK_W_SLIDER:
+    case FDK_W_PROGRESS:
+    case FDK_W_SPIN:
+    case FDK_W_COMBO:
+    case FDK_W_SWITCH:
+    case FDK_W_SPINNER:
+    case FDK_W_SEPARATOR:
+    case FDK_W_GROUPBOX:
+    case FDK_W_STATUSBAR:
+    case FDK_W_TOOLBAR:
+    case FDK_W_EXPANDER:
+    case FDK_W_LINK:
+        fdk__controls_paint(cv, w, t, font);
+        break;
     case FDK_W_TABS: {
         if (!font)
             break;
@@ -1277,10 +1313,14 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
         && parent->type != FDK_W_OVERLAY
         && parent->type != FDK_W_FLOW
         && parent->type != FDK_W_LIST
-        && parent->type != FDK_W_TEXTVIEW) {
-        /* the menu system parents title widgets on the bar and popups
-         * on the root; overlays, flows and containers take children;
-         * the built-in scrollbars attach to lists and textviews */
+        && parent->type != FDK_W_TEXTVIEW
+        && parent->type != FDK_W_GROUPBOX
+        && parent->type != FDK_W_TOOLBAR
+        && parent->type != FDK_W_EXPANDER
+        && parent->type != FDK_W_STATUSBAR) {
+        /* containers take children; menubar popups, overlay/flow
+         * stacks, lists/textviews (scrollbar attachment) and the C
+         * container widgets (groupbox, toolbar, expander, statusbar) */
         fdk__set_error("widget: parent is not a container");
         return NULL;
     }
@@ -1618,17 +1658,35 @@ void fdk_widget_set_value(fdk_widget *w, double value)
 {
     if (!w)
         return;
-    if (value < 0)
-        value = 0;
-    if (value > 1)
-        value = 1;
-    w->value = value;
+    if (w->type == FDK_W_SLIDER || w->type == FDK_W_SPIN) {
+        if (value < w->min_v)
+            value = w->min_v;
+        if (value > w->max_v)
+            value = w->max_v;
+        w->val = value;
+        if (w->type == FDK_W_SPIN) {
+            char buf[32];
+            snprintf(buf, sizeof buf, "%.0f", value);
+            fdk_widget_set_text(w, buf);
+        }
+    } else { /* scrollbar: 0..1 */
+        if (value < 0)
+            value = 0;
+        if (value > 1)
+            value = 1;
+        w->value = value;
+    }
     mark_dirty(w);
 }
 
 double fdk_widget_value(fdk_widget *w)
 {
-    return w ? w->value : 0.0;
+    if (!w)
+        return 0.0;
+    if (w->type == FDK_W_SLIDER || w->type == FDK_W_SPIN
+        || w->type == FDK_W_PROGRESS)
+        return w->val;
+    return w->value; /* scrollbar 0..1 */
 }
 
 void fdk_widget_set_thumb(fdk_widget *w, double ratio)
@@ -2618,6 +2676,10 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 g->handlers.on_change(g, g->user);
             return true;
         }
+        /* C: the grabbed slider follows the pointer */
+        if (ws->grab && ws->grab->type == FDK_W_SLIDER
+            && fdk__controls_dispatch(win, ws->grab, ev))
+            return true;
         /* B1: dragging over a pressed entry extends the selection */
         if (ws->press && ws->press->type == FDK_W_ENTRY) {
             fdk_theme t = theme_of(ws);
@@ -2681,6 +2743,10 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 /* B1: release keeps the caret; the grab ends */
                 ws->grab = NULL;
                 layout_root(win);
+            } else if (p->type == FDK_W_SLIDER) {
+                p->pressed = false;
+                ws->grab = NULL;
+                mark_dirty(p);
             } else if (p->type == FDK_W_LIST && hit == p && p->enabled) {
                 int row = list_row_at(p, y);
                 if (row >= 0) {
@@ -2716,6 +2782,17 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                     return true;
             }
         }
+        if (hit->type == FDK_W_SLIDER) {
+            /* the slider grabs the pointer for dragging */
+            if (fdk__controls_dispatch(win, hit, ev)) {
+                hit->pressed = true;
+                ws->press = hit;
+                ws->grab = hit;
+                return true;
+            }
+        }
+        if (fdk__controls_dispatch(win, hit, ev))
+            return true;
         if (hit->type == FDK_W_ENTRY) {
             /* B1: click places the caret (double-click selects the
              * word); the drag that follows selects. The press is
@@ -2909,6 +2986,10 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             }
             (void)any_open;
         }
+        /* C: the focused control widgets handle their keys */
+        if (ws->focus
+            && fdk__controls_dispatch(win, ws->focus, ev))
+            return true;
         /* B2: the focused list takes arrows/Page/Home/End/Enter for
          * row navigation and activation (on_activate on Enter) */
         if (ws->focus && ws->focus->type == FDK_W_LIST

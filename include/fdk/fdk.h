@@ -599,6 +599,18 @@ typedef enum {
     FDK_W_IMAGE,     /* shows an fdk_image (fdk_widget_set_image)  */
     FDK_W_OVERLAY,   /* stack: children paint over each other (A3)   */
     FDK_W_FLOW,      /* wraps children into rows (A3)                */
+    FDK_W_SLIDER,    /* drag handle on a track (C)                   */
+    FDK_W_PROGRESS,  /* determinate + indeterminate bar (C)          */
+    FDK_W_SPIN,      /* numeric entry with +/- steppers (C)           */
+    FDK_W_COMBO,     /* dropdown over a list of choices (C)          */
+    FDK_W_SWITCH,    /* on/off toggle (C)                            */
+    FDK_W_SPINNER,   /* busy animation (C)                          */
+    FDK_W_SEPARATOR, /* visual rule (C)                              */
+    FDK_W_GROUPBOX,  /* frame with a title (C)                       */
+    FDK_W_STATUSBAR, /* bottom message strip (C)                     */
+    FDK_W_TOOLBAR,   /* button row container (C)                     */
+    FDK_W_EXPANDER,  /* disclosure triangle + child (C)              */
+    FDK_W_LINK,      /* hyperlink-looking button (C)                 */
     FDK_W_TABS,      /* a row of tabs (fdk_widget_tabs_add)       */
 } fdk_widget_type;
 
@@ -837,6 +849,39 @@ int fdk_widget_selected_count(const fdk_widget *list);
 int fdk_widget_selected_at(const fdk_widget *list, int occurrence);
 void fdk_widget_set_built_in_scrollbar(fdk_widget *w, bool on);
 void fdk_widget_set_built_in_hscrollbar(fdk_widget *w, bool on);
+
+/* C — new widgets (src/widget_controls.c). All themed, keyboard
+ * accessible (arrows/Enter where they apply) and in the a11y tree.
+ *
+ * Slider: set_range(min,max), set_value; on_change fires on drag and
+ * keys; vertical via set_vertical. Progress: set_progress(0..1), or
+ * set_indeterminate(true) for the moving bar. Spin: set_range +
+ * set_value, steppers and Up/Down keys, on_change. Combo: items via
+ * the list API (fdk_widget_list_add on the combo), open shows a
+ * popup, selection fires on_menu(index) and on_activate; the editable
+ * variant types (edit_mode). Switch: set_checked, on_change.
+ * Spinner: an indeterminate busy animation (set_active). Separator:
+ * a rule (set_vertical for the vertical form). GroupBox: a titled
+ * frame container (children via fdk_widget_add). StatusBar: a label
+ * strip with set_text. Toolbar: a horizontal button container with
+ * item_add(text) creating buttons that fire on_menu(index).
+ * Expander: set_expanded toggles its single child's visibility; the
+ * child is added with fdk_widget_add. Link: a hyperlink-styled
+ * button; fdk_open_uri opens it (returns -1 when the system has no
+ * opener). Tooltips: set_tooltip on ANY widget; shows after a hover
+ * pause, any type. */
+void fdk_widget_slider_set_range(fdk_widget *w, double min, double max);
+void fdk_widget_set_vertical(fdk_widget *w, bool vertical);
+void fdk_widget_set_progress(fdk_widget *w, double fraction);
+void fdk_widget_set_indeterminate(fdk_widget *w, bool indeterminate);
+void fdk_widget_spin_set_range(fdk_widget *w, double min, double max);
+void fdk_widget_combo_set_editable(fdk_widget *w, bool editable);
+fdk_widget *fdk_widget_toolbar_item_add(fdk_widget *toolbar,
+                                        const char *text);
+void fdk_widget_set_expanded(fdk_widget *expander, bool expanded);
+bool fdk_widget_expanded(const fdk_widget *expander);
+void fdk_widget_set_tooltip(fdk_widget *w, const char *text);
+void fdk_widget_set_active(fdk_widget *w, bool active);
 /* the selected row of a list (-1 = none) */
 int fdk_widget_selected(fdk_widget *w);
 
@@ -1124,7 +1169,7 @@ int fdk_notify(fdk_window *parent, const char *summary, const char *body,
 
 /* Hand a URI (or a path) to the desktop's handler — xdg-open, started
  * detached. Returns 0 when it was started, -1 when there is none. */
-int fdk_open_uri(const char *uri);
+
 
 /* A system-tray icon: X11's freedesktop tray (XEmbed) or, on Wayland,
  * the StatusNotifierItem D-Bus protocol. The icon canvas is copied.

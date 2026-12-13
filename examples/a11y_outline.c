@@ -26,6 +26,18 @@ static const char *role_name(fdk_widget_type t)
     case FDK_W_IMAGE: return "image";
     case FDK_W_OVERLAY: return "overlay";
     case FDK_W_FLOW: return "flow";
+    case FDK_W_SLIDER: return "slider";
+    case FDK_W_PROGRESS: return "progress";
+    case FDK_W_SPIN: return "spin";
+    case FDK_W_COMBO: return "combo";
+    case FDK_W_SWITCH: return "switch";
+    case FDK_W_SPINNER: return "spinner";
+    case FDK_W_SEPARATOR: return "separator";
+    case FDK_W_GROUPBOX: return "groupbox";
+    case FDK_W_STATUSBAR: return "statusbar";
+    case FDK_W_TOOLBAR: return "toolbar";
+    case FDK_W_EXPANDER: return "expander";
+    case FDK_W_LINK: return "link";
     case FDK_W_TABS: return "tabs";
     }
     return "widget";

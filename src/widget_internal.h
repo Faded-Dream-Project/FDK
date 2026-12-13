@@ -109,6 +109,14 @@ struct fdk_widget {
 
     int cursor;              /* fdk_cursor override, -1 = natural */
     int radio_group_id;      /* B3: explicit radio group (0 = siblings) */
+    /* C widgets */
+    double min_v, max_v;     /* slider/spin range */
+    double val;               /* slider/spin value (val repurposed) */
+    bool vertical;            /* slider/separator orientation */
+    bool indeterminate;       /* progress/spinner mode */
+    char *tooltip;            /* hover hint (heap) */
+    bool combo_open;          /* the combo's popup state */
+    int combo_sel;            /* the combo's chosen row */
     fdk_widget_handlers handlers;
     void *user;               /* the handlers' context (set_handlers) */
     void *user_data;          /* the app's own pointer (set_user_data):
