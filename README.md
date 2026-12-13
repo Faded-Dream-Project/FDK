@@ -23,7 +23,22 @@ GTK/Qt". If FDK can do it itself, FDK does it itself. And at the
 server and the Wayland compositor directly over the socket
 ([Roadmap.md](Roadmap.md), "Version strategy").
 
-## Status: Phases 1–7 + the widget-system and window-management sessions (0.3.0); Windows backend pending a real machine
+## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow (0.3.0); Windows backend pending a real machine
+
+Since the last status: the standard dialogs (message box with
+button sets, confirm, About, colour chooser with RGB sliders + hex +
+live preview, font chooser over the font enumeration in a sortable
+table — src/dialogs.c, real widgets, keyboard-driven, modal
+transients); tab-strip overflow scrolling (into-view on select,
+wheel, end arrows); and two real Wayland protocol fixes — the
+shutdown now flushes + roundtrips before disconnect (closing with
+unread server data got an RST that discarded the client's own
+just-flushed requests), and the cursor pool is double-buffered with
+per-buffer release tracking (writing an attached wl_buffer in place
+tore pixels under load — a genuine wl_buffer contract violation).
+Drag-and-drop (D3), clipboard formats beyond UTF-8, the
+primary-selection API, the session-bus tray and the file-chooser
+portal are NOT implemented — see Roadmap.md.
 
 Newest beyond the phases: heap (unlimited) widget text, dynamic
 children with child enumeration/getters/user_data; layout with margins,

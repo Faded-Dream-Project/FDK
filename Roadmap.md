@@ -610,3 +610,38 @@ Not done (honest):
 - From C: tab-strip overflow scrolling, standard dialogs (message box/
   confirm/colour/font choosers/About) — deferred (budget); the
   colour/font choosers and dialogs documented as unimplemented.
+
+
+## Session 3 status (this commit; make check 126 passed, 0 failed)
+
+Done and test-verified (each its own green commit):
+- The Wayland "marshal race" ROOT-CAUSED and fixed in FDK (d291024):
+  the evidence chain is in the commit message — an LD_PRELOAD
+  write-trace shim proved the marshals left the process (flush
+  rc=12), the mock never saw them; cause = abortive close (RST
+  discards in-flight requests); fix = flush + roundtrip before
+  disconnect + an EAGAIN-correct flush helper at interactive sites
+  + the cursor double-buffering (a real protocol violation found on
+  the way). The selftest retry loop was REMOVED (no longer needed:
+  25/25 wm runs green). The 'x11 csd live resize' load failures were
+  my own test-env artifact (accumulated `yes` burners; controlled
+  load: 4/4 green).
+- The standard dialogs (240c8e2): message/confirm/About/colour/font
+  in src/dialogs.c — the fdk.h claims are now true. Found+fixed:
+  set_handlers overwrites the whole struct (the font table's
+  on_menu was silently wiped).
+- Tab-strip overflow scrolling (a86cbe3): into-view, wheel, arrows;
+  found+fixed a REAL regression from the data-widget session (the
+  list_add guard dropped FDK_W_TABS — tabs_add silently failed).
+
+Not done, and why (honest):
+- D3 (XDND + wl_data_device drag-and-drop, clipboard formats beyond
+  UTF-8 text, primary selection API): not started — the session
+  budget went to items 1–4 (the root-cause work alone took a third
+  of it). The weston harness for its testing is in download/ and
+  /tmp (weston-run3.sh works; verified this session: hello_window,
+  wm_probe and cursor_demo all run against real headless weston).
+- E (dbus-daemon from .debs → tray icon + file-chooser portal): not
+  started — no session bus was built. fdk.h makes no claim about a
+  tray; the portal section already states plainly that the
+  self-drawn chooser is used and the portal is NOT wired.
