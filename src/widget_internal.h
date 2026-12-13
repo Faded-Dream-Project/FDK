@@ -49,6 +49,11 @@ struct fdk_widget {
     fdk_direction dir;
     fdk_align align;
     int pad, spacing;
+    int margin;              /* A3: per-child margin around this widget */
+    int min_w, min_h;        /* A3: 0 = no constraint */
+    int max_w, max_h;        /* A3: 0 = no constraint */
+    int expand_weight;       /* A3: 0 = plain expand rules */
+    bool scrolled;           /* A3: viewport scrollbars (container) */
     int grid_cols;         /* FDK_DIR_GRID: cells per row */
     int old_x, old_y, old_w, old_h; /* pre-layout rect: union damage */
     int content_h;         /* scrolled widgets: painted content height */
@@ -110,5 +115,11 @@ int fdk__w_line_height(const fdk_theme *t, fdk_font *f);
 int fdk__w_fix_px(int v, double scale);
 /* relayout the whole tree to the window's content rect */
 void fdk__w_layout_root(fdk_window *win);
+/* measure one widget (the shared switch in widget.c); layout_assign is
+ * the recursive assign — both exported for the per-widget files */
+void fdk__w_widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
+                           int *mh);
+void fdk__w_layout_assign(fdk_widget *w, int x, int y, int width,
+                          int height);
 
 #endif /* FDK_WIDGET_INTERNAL_H */

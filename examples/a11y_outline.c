@@ -24,6 +24,8 @@ static const char *role_name(fdk_widget_type t)
     case FDK_W_TEXTEDIT: return "textedit";
     case FDK_W_MENUBAR: return "menubar";
     case FDK_W_IMAGE: return "image";
+    case FDK_W_OVERLAY: return "overlay";
+    case FDK_W_FLOW: return "flow";
     case FDK_W_TABS: return "tabs";
     }
     return "widget";

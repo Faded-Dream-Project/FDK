@@ -512,6 +512,27 @@ def suite_x11():
                       ok, pr.stdout + pr.stderr):
             return False
 
+        # --- A3: layout additions — margin, max size, expand weights,
+        # overlay, flow, the ScrolledContainer
+        lp = os.path.join(BUILD, "examples", "layout_probe")
+        pr = subprocess.run([lp, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        out = pr.stdout
+        checks = [
+            ("margin+max applied", "a (margin 10, weight 3, max 200): 10,0 200x186"),
+            ("expand weight 3:1 split", "b (weight 1): 0,206 400x94"),
+            ("overlay fills children", "o1 full: 0,240 200x60"),
+            ("overlay centered fixed child", "o2 centered 60x20: 70,240 60x20"),
+            ("flow first child", "F0: 0,130 40x20"),
+            ("scrolled viewport rect", "scrolled viewport: 0,330 200x50"),
+            ("scrolled content natural size", "tall content: 8,338 62x130"),
+            ("scrolled range", "scroll_max=84"),
+        ]
+        bad = [n for n, s in checks if s not in out]
+        if not report("A3 layout: margin/max/weights/overlay/flow/"
+                      "scrolled", not bad, "; ".join(bad)):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")

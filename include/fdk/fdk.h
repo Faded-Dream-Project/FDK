@@ -597,6 +597,8 @@ typedef enum {
     FDK_W_TEXTEDIT,  /* multi-line text editor (see Phase 7)      */
     FDK_W_MENUBAR,   /* a row of menus (fdk_widget_menu_add)      */
     FDK_W_IMAGE,     /* shows an fdk_image (fdk_widget_set_image)  */
+    FDK_W_OVERLAY,   /* stack: children paint over each other (A3)   */
+    FDK_W_FLOW,      /* wraps children into rows (A3)                */
     FDK_W_TABS,      /* a row of tabs (fdk_widget_tabs_add)       */
 } fdk_widget_type;
 
@@ -721,6 +723,28 @@ void fdk_widget_set_size(fdk_widget *w, int width, int height);
 /* let the widget take a share of its stack's leftover main-axis space
  * (a text page fills the window under a toolbar; fixed rows do not) */
 void fdk_widget_set_expand(fdk_widget *w, bool expand);
+
+/* A3 — per-child layout extras, all optional (defaults keep today's
+ * behavior):
+ * margin: extra space kept around this child inside its cell (both
+ *   axes; reduces the child's assigned rect, keeps hit-testing exact);
+ * min/max size: clamps the assigned rect after measurement (0 = no
+ *   constraint; a fixed size set with fdk_widget_set_size still wins
+ *   over both);
+ * expand weight: like set_expand(true) but weighted — children with
+ *   weights share the leftover main-axis space proportionally (a plain
+ *   expand child counts as weight 1 alongside them).
+ * Containers: FDK_W_OVERLAY stacks its children over the full rect
+ * (last added paints on top; children usually set their own alignment
+ * inside); FDK_W_FLOW wraps children into rows like text; the
+ * ScrolledContainer (fdk_widget_add(root, FDK_W_CONTAINER) +
+ * fdk_widget_set_scrolled) is a viewport that scrolls ANY child tree
+ * with built-in scrollbars. */
+void fdk_widget_set_margin(fdk_widget *w, int pixels);
+void fdk_widget_set_min_size(fdk_widget *w, int width, int height);
+void fdk_widget_set_max_size(fdk_widget *w, int width, int height);
+void fdk_widget_set_expand_weight(fdk_widget *w, int weight);
+void fdk_widget_set_scrolled(fdk_widget *container, bool scrolled);
 void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align,
                            int pad, int spacing);
 /* grid layout: cols cells per row, pad/spacing between cells; column

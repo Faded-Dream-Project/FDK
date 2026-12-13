@@ -20,6 +20,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* widget_layout.c: A3's overlay/flow containers and layout setters */
+void fdk__overlay_measure(fdk_widget *w, const fdk_theme *t, int *mw,
+                          int *mh);
+void fdk__overlay_assign(fdk_widget *w);
+void fdk__flow_measure(fdk_widget *w, const fdk_theme *t, int *mw,
+                        int *mh);
+void fdk__flow_assign(fdk_widget *w);
+
 /* widget_image.c: the FDK_W_IMAGE widget */
 void fdk__image_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                          int *mh);
@@ -228,6 +236,13 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                               int *mh)
 {
     int main = 0, cross = 0, n = 0;
+    if (w->scrolled) {
+        /* A3 ScrolledContainer: the viewport is its own (fixed) size;
+         * the content child is measured for scroll_max separately */
+        *mw = w->fixed_w ? w->fixed_w : 100;
+        *mh = w->fixed_h ? w->fixed_h : 60;
+        return;
+    }
     if (w->dir == FDK_DIR_GRID) {
         int cols = w->grid_cols > 0 ? w->grid_cols : 1;
         int *colw = calloc((size_t)cols, sizeof(int));
@@ -413,6 +428,12 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     case FDK_W_IMAGE:
         fdk__image_measure(w, t, mw, mh);
         break;
+    case FDK_W_OVERLAY:
+        fdk__overlay_measure(w, t, mw, mh);
+        break;
+    case FDK_W_FLOW:
+        fdk__flow_measure(w, t, mw, mh);
+        break;
     case FDK_W_TABS: /* the strip: one tab row; pages are siblings */
         text_size(t, "X", &tw, &th);
         *mw = w->fixed_w ? w->fixed_w : tw + t->pad * 8;
@@ -489,6 +510,41 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
     w->w = width;
     w->h = height;
 
+    if (w->type == FDK_W_OVERLAY || w->type == FDK_W_FLOW) {
+        /* A3 containers lay their children out themselves */
+        if (w->n_children > 0) {
+            if (w->type == FDK_W_OVERLAY)
+                fdk__overlay_assign(w);
+            else
+                fdk__flow_assign(w);
+        }
+        return;
+    }
+    if (w->scrolled) {
+        /* A3 ScrolledContainer: children keep their natural size at
+         * the top-left of the content origin (y - scroll); the paint
+         * pass clips to the viewport */
+        fdk_theme t2 = theme_of(ws);
+        int content_bottom = w->y + w->pad;
+        for (int i = 0; i < w->n_children; i++) {
+            fdk_widget *c = w->children[i];
+            if (!c->visible)
+                continue;
+            int cw = 0, ch = 0;
+            widget_measure(c, &t2, &cw, &ch);
+            if (c->fixed_w > 0)
+                cw = fix_px(c->fixed_w, sc);
+            if (c->fixed_h > 0)
+                ch = fix_px(c->fixed_h, sc);
+            layout_assign(c, w->x + w->pad, w->y + w->pad - w->scroll,
+                          cw, ch);
+            if (w->y + w->pad + ch > content_bottom)
+                content_bottom = w->y + w->pad + ch;
+        }
+        w->content_h = content_bottom - (w->y + w->pad) + 2;
+        assign_abs_children(w, &t2);
+        return;
+    }
     if (w->type != FDK_W_CONTAINER || w->n_children == 0)
         return;
 
@@ -585,15 +641,19 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
         extra = 0;
 
     /* widgets marked expand share the leftover main-axis space (the
-     * editor's page grows to fill the window; a fixed keypad does not) */
-    int n_expand = 0;
+     * editor's page grows to fill the window; a fixed keypad does
+     * not). A3: a positive expand_weight makes the share weighted;
+     * plain expand children count as weight 1 next to them. */
+    int n_expand = 0, total_weight = 0;
     for (int i = 0; i < w->n_children; i++) {
         fdk_widget *c = w->children[i];
-        if (!c->abs && c->visible && c->expand)
+        if (!c->abs && c->visible && (c->expand || c->expand_weight > 0)) {
             n_expand++;
+            total_weight += c->expand_weight > 0 ? c->expand_weight : 1;
+        }
     }
-    int expand_share = n_expand ? extra / n_expand : 0;
-    int expand_rem = n_expand ? extra % n_expand : 0;
+    int expand_share = total_weight ? extra / total_weight : 0;
+    int expand_rem = total_weight ? extra % total_weight : 0;
     int expand_seen = 0;
 
     int pos = (w->dir == FDK_DIR_V) ? inner_y : inner_x;
@@ -608,36 +668,57 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
         if (c->fixed_h > 0)
             ch = fix_px(c->fixed_h, ws->scale);
         int grow = 0;
-        if (c->expand) {
-            grow = expand_share;
+        if (c->expand || c->expand_weight > 0) {
+            int weight = c->expand_weight > 0 ? c->expand_weight : 1;
+            grow = expand_share * weight;
             expand_seen++;
             if (expand_seen == n_expand)
                 grow += expand_rem;
         }
+        /* A3: margins eat into the child's rect; min/max clamp it */
+        int mg = c->margin;
         if (w->dir == FDK_DIR_V) {
-            int ch_alloc = ch + grow;
-            int cw_alloc = (w->align == FDK_ALIGN_FILL) ? inner_w : cw;
+            int ch_alloc = ch + grow - mg * 2;
+            int cw_alloc = (w->align == FDK_ALIGN_FILL)
+                               ? inner_w - mg * 2 : cw;
+            if (cw_alloc < 0)
+                cw_alloc = 0;
+            if (c->min_w && cw_alloc < c->min_w)
+                cw_alloc = c->min_w;
+            if (c->max_w && cw_alloc > c->max_w)
+                cw_alloc = c->max_w;
+            if (c->min_h && ch_alloc < c->min_h)
+                ch_alloc = c->min_h;
+            if (c->max_h && ch_alloc > c->max_h)
+                ch_alloc = c->max_h;
+            int cx = inner_x + mg;
             if (w->align == FDK_ALIGN_CENTER)
-                layout_assign(c, inner_x + (inner_w - cw_alloc) / 2, pos,
-                              cw_alloc, ch_alloc);
+                cx += (inner_w - mg * 2 - cw_alloc) / 2;
             else if (w->align == FDK_ALIGN_END)
-                layout_assign(c, inner_x + inner_w - cw_alloc, pos,
-                              cw_alloc, ch_alloc);
-            else
-                layout_assign(c, inner_x, pos, cw_alloc, ch_alloc);
-            pos += ch_alloc + w->spacing;
+                cx += inner_w - mg * 2 - cw_alloc;
+            layout_assign(c, cx, pos, cw_alloc, ch_alloc);
+            pos += ch_alloc + mg * 2 + w->spacing;
         } else {
-            int cw_alloc = cw + grow;
-            int ch_alloc = (w->align == FDK_ALIGN_FILL) ? inner_h : ch;
+            int cw_alloc = cw + grow - mg * 2;
+            int ch_alloc = (w->align == FDK_ALIGN_FILL)
+                               ? inner_h - mg * 2 : ch;
+            if (ch_alloc < 0)
+                ch_alloc = 0;
+            if (c->min_h && ch_alloc < c->min_h)
+                ch_alloc = c->min_h;
+            if (c->max_h && ch_alloc > c->max_h)
+                ch_alloc = c->max_h;
+            if (c->min_w && cw_alloc < c->min_w)
+                cw_alloc = c->min_w;
+            if (c->max_w && cw_alloc > c->max_w)
+                cw_alloc = c->max_w;
+            int cy = inner_y + mg;
             if (w->align == FDK_ALIGN_CENTER)
-                layout_assign(c, pos, inner_y + (inner_h - ch_alloc) / 2,
-                              cw_alloc, ch_alloc);
+                cy += (inner_h - mg * 2 - ch_alloc) / 2;
             else if (w->align == FDK_ALIGN_END)
-                layout_assign(c, pos, inner_y + inner_h - ch_alloc,
-                              cw_alloc, ch_alloc);
-            else
-                layout_assign(c, pos, inner_y, cw_alloc, ch_alloc);
-            pos += cw_alloc + w->spacing;
+                cy += inner_h - mg * 2 - ch_alloc;
+            layout_assign(c, pos, cy, cw_alloc, ch_alloc);
+            pos += cw_alloc + mg * 2 + w->spacing;
         }
     }
     assign_abs_children(w, &t);
@@ -800,6 +881,11 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         break;
     case FDK_W_IMAGE:
         fdk__image_paint(cv, w, t, font);
+        break;
+    case FDK_W_OVERLAY:
+    case FDK_W_FLOW:
+        /* stack/flow paint the plain window background (children on top) */
+        fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->window_bg);
         break;
     case FDK_W_TABS: {
         if (!font)
@@ -1036,6 +1122,20 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     }
     }
     free(dbuf);
+    /* A3: a scrolled container's children paint through a viewport
+     * clip; the clip is restored for the rest of the tree */
+    if (w->scrolled) {
+        fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->window_bg);
+        fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
+        int saved_clip_x = cv->clip_x, saved_clip_y = cv->clip_y;
+        int saved_clip_w = cv->clip_w, saved_clip_h = cv->clip_h;
+        fdk_canvas_set_clip(cv, w->x + 1, w->y + 1, w->w - 2, w->h - 2);
+        for (int i = 0; i < w->n_children; i++)
+            paint_widget(cv, w->children[i], t, font);
+        fdk_canvas_set_clip(cv, saved_clip_x, saved_clip_y, saved_clip_w,
+                            saved_clip_h);
+        return;
+    }
     for (int i = 0; i < w->n_children; i++)
         paint_widget(cv, w->children[i], t, font);
 }
@@ -1104,9 +1204,12 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
         return NULL;
     }
     if (parent->type != FDK_W_CONTAINER
-        && parent->type != FDK_W_MENUBAR) {
+        && parent->type != FDK_W_MENUBAR
+        && parent->type != FDK_W_OVERLAY
+        && parent->type != FDK_W_FLOW) {
         /* the menu system parents title widgets on the bar and popups
-         * on the root; both act as containers for their children */
+         * on the root; overlays, flows and containers all take
+         * children */
         fdk__set_error("widget: parent is not a container");
         return NULL;
     }
@@ -1395,7 +1498,8 @@ static fdk_cursor widget_natural_cursor(const fdk_widget *w)
 
 int fdk_widget_scroll_max(fdk_widget *w)
 {
-    if (!w || (w->type != FDK_W_LIST && w->type != FDK_W_TEXTVIEW))
+    if (!w || (w->type != FDK_W_LIST && w->type != FDK_W_TEXTVIEW
+               && !w->scrolled))
         return 0;
     int content = w->content_h; /* measured during the last paint */
     int max = content > w->h ? content - w->h + 2 : 0;
@@ -1406,7 +1510,7 @@ void fdk_widget_set_scroll(fdk_widget *w, int px)
 {
     if (!w || px < 0)
         return;
-    if (w->type == FDK_W_LIST || w->type == FDK_W_TEXTVIEW) {
+    if (w->type == FDK_W_LIST || w->type == FDK_W_TEXTVIEW || w->scrolled) {
         int max = fdk_widget_scroll_max(w);
         if (px > max)
             px = max; /* never scroll past the content */
@@ -2622,6 +2726,15 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             mark_dirty(hit);
             return true;
         }
+        if (hit->scrolled) { /* the A3 viewport scrolls on the wheel */
+            fdk_theme t = theme_of(ws);
+            fdk_font *f = default_font(t.font_size);
+            int lh = f ? fdk_font_ascent(f) + fdk_font_descent(f) : 16;
+            fdk_widget_set_scroll(hit,
+                                  hit->scroll - ev->as.wheel.dy * lh * 3);
+            mark_dirty(hit);
+            return true;
+        }
         return false;
     }
     case FDK_EVENT_IME: {
@@ -3076,3 +3189,15 @@ void fdk_widget_remove_all_children(fdk_widget *w)
     layout_root(w->win);
 }
 
+
+void fdk__w_widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
+                           int *mh)
+{
+    widget_measure(w, t, mw, mh);
+}
+
+void fdk__w_layout_assign(fdk_widget *w, int x, int y, int width,
+                          int height)
+{
+    layout_assign(w, x, y, width, height);
+}
