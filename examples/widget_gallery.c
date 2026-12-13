@@ -85,6 +85,63 @@ static fdk_widget *build(fdk_window *win)
         fdk_widget_handlers hr = { .on_change = on_change };
         fdk_widget_set_handlers(r, &hr, NULL);
     }
+    /* ---- C: the new widget set (slider, progress, spin, combo, switch,
+   separator, groupbox, statusbar, toolbar, expander, link, split,
+   tree, table, calendar) ---- */
+    fdk_widget *sec = fdk_widget_add(root, FDK_W_SEPARATOR);
+    (void)sec;
+    fdk_widget *sl = fdk_widget_add(root, FDK_W_SLIDER);
+    fdk_widget_slider_set_range(sl, 0, 100);
+    fdk_widget_set_value(sl, 40);
+    fdk_widget_set_tooltip(sl, "volume slider");
+    fdk_widget *pg = fdk_widget_add(root, FDK_W_PROGRESS);
+    fdk_widget_set_progress(pg, 0.6);
+    fdk_widget *spn = fdk_widget_add(root, FDK_W_SPIN);
+    fdk_widget_spin_set_range(spn, 0, 10);
+    fdk_widget_set_value(spn, 5);
+    fdk_widget *cbox = fdk_widget_add(root, FDK_W_COMBO);
+    fdk_widget_set_text(cbox, "combo...");
+    fdk_widget *sw = fdk_widget_add(root, FDK_W_SWITCH);
+    fdk_widget_set_checked(sw, true);
+    fdk_widget *grp = fdk_widget_add(root, FDK_W_GROUPBOX);
+    fdk_widget_set_text(grp, "Group");
+    fdk_widget *gl = fdk_widget_add(grp, FDK_W_LABEL);
+    fdk_widget_set_text(gl, "inside the group");
+    fdk_widget_set_size(grp, 140, 60);
+    fdk_widget *bar = fdk_widget_add(root, FDK_W_STATUSBAR);
+    fdk_widget_set_text(bar, "Ready — the C widget set");
+    fdk_widget *tool = fdk_widget_add(root, FDK_W_TOOLBAR);
+    fdk_widget_toolbar_item_add(tool, "New");
+    fdk_widget_toolbar_item_add(tool, "Open");
+    fdk_widget *ex = fdk_widget_add(root, FDK_W_EXPANDER);
+    fdk_widget_set_text(ex, "More");
+    fdk_widget *exl = fdk_widget_add(ex, FDK_W_LABEL);
+    fdk_widget_set_text(exl, "expanded content");
+    fdk_widget *lk = fdk_widget_add(root, FDK_W_LINK);
+    fdk_widget_set_text(lk, "example.org");
+    fdk_widget *split = fdk_widget_add(root, FDK_W_SPLIT);
+    fdk_widget_set_size(split, 300, 80);
+    fdk_widget_set_split_position(split, 0.5);
+    fdk_widget *pl = fdk_widget_add(split, FDK_W_LABEL);
+    fdk_widget_set_text(pl, "pane A");
+    fdk_widget *pr = fdk_widget_add(split, FDK_W_LABEL);
+    fdk_widget_set_text(pr, "pane B");
+    fdk_widget *tree = fdk_widget_add(root, FDK_W_TREE);
+    fdk_widget_set_size(tree, 180, 100);
+    int docs = fdk_widget_tree_row_add(tree, -1, "Documents");
+    fdk_widget_tree_row_add(tree, docs, "resume.pdf");
+    fdk_widget_tree_row_add(tree, -1, "Pictures");
+    fdk_widget *table = fdk_widget_add(root, FDK_W_TABLE);
+    fdk_widget_set_size(table, 240, 90);
+    fdk_widget_table_add_column(table, "Name");
+    fdk_widget_table_add_column(table, "Size");
+    fdk_widget_table_add_row(table, "banana", "42", NULL);
+    fdk_widget_table_add_row(table, "apple", "7", NULL);
+    fdk_widget *cal = fdk_widget_add(root, FDK_W_CALENDAR);
+    fdk_widget_set_size(cal, 210, 170);
+    fdk_widget_calendar_set(cal, 2026, 1);
+    fdk_widget_set_tooltip(lk, "the link tooltip");
+
     return root;
 }
 
@@ -162,7 +219,8 @@ int main(int argc, char **argv)
         fdk_shutdown();
         return 1;
     }
-    fdk_window_destroy(win);
+
+fdk_window_destroy(win);
     fdk_shutdown();
     return 0;
 }
