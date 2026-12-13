@@ -1023,7 +1023,34 @@ void fdk_tray_icon_destroy(fdk_tray_icon *tray);
  * on_menu handler (fdk_widget_handlers) with that index. Items are
  * dispatched from fdk_widget_frame(), so no extra loop is needed. */
 fdk_widget *fdk_widget_menu_add(fdk_widget *bar, const char *title);
+
+/* Menu item variants: separators draw a rule and never fire; check
+ * items toggle (on_menu still fires); radio items uncheck their run;
+ * submenu items attach a nested menu widget created with
+ * fdk_widget_menu_add on the same bar (or standalone). All append and
+ * return the item index, -1 on error (fdk_last_error()). '&' in a
+ * label marks the mnemonic: Alt+letter jumps there when the menu is
+ * open, and a plain letter press activates it. */
 int fdk_widget_menu_item(fdk_widget *menu, const char *label, const char *shortcut);
+int fdk_widget_menu_item_check(fdk_widget *menu, const char *label,
+                               const char *shortcut, bool checked);
+int fdk_widget_menu_item_radio(fdk_widget *menu, const char *label,
+                               const char *shortcut);
+int fdk_widget_menu_item_separator(fdk_widget *menu);
+int fdk_widget_menu_item_submenu(fdk_widget *menu, const char *label,
+                                 fdk_widget *submenu);
+/* check state of a check/radio item; set_checked toggles or (radio)
+ * checks it and unchecks its run */
+bool fdk_widget_menu_item_checked(fdk_widget *menu, int index);
+void fdk_widget_menu_item_set_checked(fdk_widget *menu, int index, bool checked);
+
+/* A standalone context menu: create it on a window, add items with the
+ * fdk_widget_menu_item* calls, then fdk_menu_context() pops it up at a
+ * position (clamp to the window); on_menu fires from the widget loop
+ * like a bar menu. Returns the popup widget or NULL on error. */
+fdk_widget *fdk_menu_create(fdk_window *win);
+fdk_widget *fdk_menu_context(fdk_window *win, int x, int y,
+                             fdk_widget *menu);
 
 /* Tabs: one row of tabs (fdk_widget_tabs_add), the selected tab is
  * highlighted; choosing one fires on_menu with its index; a tab's close

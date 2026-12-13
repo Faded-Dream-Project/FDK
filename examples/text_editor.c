@@ -193,6 +193,53 @@ static void on_quit_click(fdk_widget *w, void *user)
     fdk_window_set_should_close(main_win);
 }
 
+static fdk_widget *ctx_menu;
+static int menu_fired_count;
+
+/* the File menu: 0 new, 1 open, 2 save, 4 quit; 3 is a separator */
+static void on_file_menu(fdk_widget *w, int item, void *user)
+{
+    (void)w;
+    (void)user;
+    menu_fired_count++;
+    switch (item) {
+    case 0: new_tab(NULL, ""); set_title(); break;
+    case 1: do_open(NULL, NULL); break;
+    case 2: do_save_as(NULL, NULL); break;
+    case 4: fdk_window_set_should_close(main_win); break;
+    default: break;
+    }
+}
+
+/* the View menu: 1 toggles wrap (a check item) */
+static void on_view_menu(fdk_widget *w, int item, void *user)
+{
+    (void)w;
+    (void)user;
+    menu_fired_count++;
+    if (item == 1)
+        toggle_wrap(NULL, NULL);
+}
+
+/* the context menu over the editor: 0 cut? plain demo — copy/paste info */
+static void on_ctx_menu(fdk_widget *w, int item, void *user)
+{
+    (void)w;
+    (void)user;
+    menu_fired_count++;
+    /* items: 0 "Select all" 1 "Wrap" (check) 2 "About" */
+    if (item == 0) {
+        int sel = fdk_widget_tabs_selected(ed.tabs);
+        if (sel >= 0)
+            fdk_widget_textedit_select(ed.edit[sel], 0, -1);
+    } else if (item == 1) {
+        toggle_wrap(NULL, NULL);
+    } else if (item == 2) {
+        fdk_notify(NULL, "FDK Editor",
+                   "Context menu item fired — FDK menus work", 4000);
+    }
+}
+
 static void open_path(const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -236,28 +283,50 @@ int main(int argc, char **argv)
     fdk_widget *root = fdk_widget_create(win);
     fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
 
-    /* the toolbar: buttons until the menubar widget lands (declared,
-     * not yet implemented — see Roadmap.md) */
-    fdk_widget *bar = fdk_widget_add(root, FDK_W_CONTAINER);
-    fdk_widget_set_layout(bar, FDK_DIR_H, FDK_ALIGN_START, 0, 6);
-    fdk_widget *b_open = fdk_widget_add(bar, FDK_W_BUTTON);
-    fdk_widget_set_text(b_open, "Open...");
-    fdk_widget *b_save = fdk_widget_add(bar, FDK_W_BUTTON);
-    fdk_widget_set_text(b_save, "Save as...");
-    fdk_widget *b_wrap = fdk_widget_add(bar, FDK_W_BUTTON);
-    fdk_widget_set_text(b_wrap, "Toggle wrap");
-    fdk_widget *b_quit = fdk_widget_add(bar, FDK_W_BUTTON);
-    fdk_widget_set_text(b_quit, "Quit");
+    /* the menu bar (fdk_widget_menu_add / fdk_widget_menu_item):
+     * File and View, with mnemonics ('&' marks the letter), a
+     * separator, a check item, a submenu and shortcut hints */
+    fdk_widget *bar = fdk_widget_add(root, FDK_W_MENUBAR);
 
-    fdk_widget_handlers bh = { 0 };
-    bh.on_click = on_open_click;
-    fdk_widget_set_handlers(b_open, &bh, NULL);
-    bh.on_click = on_save_click;
-    fdk_widget_set_handlers(b_save, &bh, NULL);
-    bh.on_click = on_wrap_click;
-    fdk_widget_set_handlers(b_wrap, &bh, NULL);
-    bh.on_click = on_quit_click;
-    fdk_widget_set_handlers(b_quit, &bh, NULL);
+    fdk_widget *file_menu = fdk_widget_menu_add(bar, "&File");
+    fdk_widget_handlers mh = { 0 };
+    mh.on_menu = on_file_menu;
+    fdk_widget_set_handlers(file_menu, &mh, NULL);
+    fdk_widget_menu_item(file_menu, "&New", "Ctrl+N");
+    fdk_widget_menu_item(file_menu, "&Open...", "Ctrl+O");
+    fdk_widget_menu_item(file_menu, "&Save as...", "Ctrl+S");
+    fdk_widget_menu_item_separator(file_menu);
+    fdk_widget_menu_item(file_menu, "&Quit", "Ctrl+Q");
+
+    fdk_widget *view_menu = fdk_widget_menu_add(bar, "&View");
+    fdk_widget_handlers vh = { 0 };
+    vh.on_menu = on_view_menu;
+    fdk_widget_set_handlers(view_menu, &vh, NULL);
+    fdk_widget_menu_item_separator(view_menu); /* under the title */
+    fdk_widget_menu_item_check(view_menu, "&Wrap", NULL, ed.wrap);
+
+    /* a submenu demo: Export -> inside File */
+    fdk_widget *export_menu = fdk_widget_menu_add(bar, "Export");
+    fdk_widget_menu_item(export_menu, "As &text", NULL);
+    fdk_widget_menu_item(export_menu, "As &copy", NULL);
+    fdk_widget_menu_item_submenu(file_menu, "&Export", export_menu);
+
+    /* the context menu over the editor (right-click) */
+    ctx_menu = fdk_menu_create(win);
+    if (ctx_menu) {
+        fdk_widget_handlers ch = { 0 };
+        ch.on_menu = on_ctx_menu;
+        fdk_widget_set_handlers(ctx_menu, &ch, NULL);
+        fdk_widget_menu_item(ctx_menu, "Select &all", NULL);
+        fdk_widget_menu_item_check(ctx_menu, "&Wrap", NULL, ed.wrap);
+        fdk_widget_menu_item_separator(ctx_menu);
+        fdk_widget_menu_item(ctx_menu, "&About", NULL);
+    }
+
+    (void)on_open_click;
+    (void)on_save_click;
+    (void)on_wrap_click;
+    (void)on_quit_click;
 
     /* the tab strip: its pages are siblings under the root, shown and
      * hidden by tabs_apply as the selection changes */
@@ -267,7 +336,8 @@ int main(int argc, char **argv)
     for (int a = 1; a < argc; a++)
         open_path(argv[a]);
 
-    printf("editor: %d tab(s), wrap=%d, settings=%s\n", ed.count,
+    printf("editor: %d tab(s), wrap=%d, settings=%s, menus=file+view+export+context\n",
+           ed.count,
            ed.wrap ? 1 : 0,
            fdk_settings_get(ed.cfg, "wrap", NULL) ? "loaded" : "fresh");
     fflush(stdout);
@@ -283,7 +353,14 @@ int main(int argc, char **argv)
         if (!fdk_wait_event(&ev, 16))
             continue;
         do {
-            fdk_widget_dispatch(win, &ev);
+            /* right-press over the window opens the context menu */
+            if (ctx_menu && ev.type == FDK_EVENT_POINTER_BUTTON
+                && ev.as.button.down && ev.as.button.button == 3
+                && !fdk_widget_dispatch(win, &ev))
+                fdk_menu_context(win, ev.as.button.x, ev.as.button.y,
+                                 ctx_menu);
+            else
+                fdk_widget_dispatch(win, &ev);
             if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
                 ev.as.key.sym == FDK_KEY_ESCAPE)
                 fdk_window_set_should_close(win);

@@ -412,6 +412,45 @@ def suite_x11():
                       ok_anim, ar.stdout + ar.stderr):
             return False
 
+        # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
+        # context menu — all through the menu_probe's synthetic events
+        menu_probe = os.path.join(BUILD, "examples", "menu_probe")
+        pr = subprocess.run([menu_probe, "--backend", "x11",
+                             "--open-file", "--hover-quit", "--enter"],
+                            env=env, capture_output=True, text=True)
+        ok = (pr.returncode == 0 and "file_fired=3," in pr.stdout)
+        if not report("x11 menu: open File, hover Quit, Enter fires it",
+                      ok, pr.stdout + pr.stderr):
+            return False
+        pr = subprocess.run([menu_probe, "--backend", "x11", "--alt-f",
+                             "--down", "--down", "--down", "--enter"],
+                            env=env, capture_output=True, text=True)
+        ok = (pr.returncode == 0 and "file_fired=3," in pr.stdout)
+        if not report("x11 menu: Alt+F mnemonic opens, arrows walk, Enter",
+                      ok, pr.stdout + pr.stderr):
+            return False
+        pr = subprocess.run([menu_probe, "--backend", "x11", "--letter-n"],
+                            env=env, capture_output=True, text=True)
+        ok = (pr.returncode == 0 and "file_fired=0," in pr.stdout)
+        if not report("x11 menu: letter jump fires the &New item",
+                      ok, pr.stdout + pr.stderr):
+            return False
+        pr = subprocess.run([menu_probe, "--backend", "x11",
+                             "--toggle-check"],
+                            env=env, capture_output=True, text=True)
+        ok = (pr.returncode == 0 and "view_fired=0," in pr.stdout
+              and "wrap_checked=0" in pr.stdout)
+        if not report("x11 menu: View mnemonic + Enter toggles the check "
+                      "(wrap true -> false)", ok, pr.stdout + pr.stderr):
+            return False
+        pr = subprocess.run([menu_probe, "--backend", "x11",
+                             "--open-file", "--hover-sub", "--enter-sub"],
+                            env=env, capture_output=True, text=True)
+        ok = (pr.returncode == 0 and "sub_fired=0," in pr.stdout)
+        if not report("x11 menu: hover opens the submenu, Enter fires it",
+                      ok, pr.stdout + pr.stderr):
+            return False
+
         # --- Phase 7: the textedit widget, driven by synthetic events
         probe = os.path.join(BUILD, "examples", "textedit_probe")
         pr = subprocess.run([probe, "--backend", "x11",

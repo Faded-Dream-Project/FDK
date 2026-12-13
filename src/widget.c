@@ -12,6 +12,7 @@
  */
 #include <limits.h>
 #include "fdk_internal.h"
+#include "widget_internal.h"
 
 #include "fdk/fdk_unicode.h"
 
@@ -19,73 +20,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_CHILDREN 64
-#define TEXT_MAX 256
+/* widget_menu.c: the menu system on FDK_W_MENUBAR */
+void fdk__menubar_measure(fdk_widget *w, const fdk_theme *t, int *mw,
+                          int *mh);
+void fdk__menubar_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
+                        fdk_font *f);
+bool fdk__menubar_dispatch(fdk_window *win, fdk_widget *bar,
+                           const fdk_event *ev);
+void fdk__menu_destroy(fdk_widget *w);
+bool fdk__menu_is_menu(fdk_widget *w);
 
-struct fdk_widget {
-    fdk_window *win;
-    fdk_widget *parent;
-    fdk_widget *children[MAX_CHILDREN];
-    int n_children;
+#include "widget_internal.h"
 
-    fdk_widget_type type;
-    int x, y, w, h;      /* assigned rect (window coords) */
-    int fixed_w, fixed_h; /* 0 = content size */
-    bool expand;          /* shares the stack's leftover main-axis space */
-    bool visible, enabled, dirty, hover, pressed, checked;
-    char text[TEXT_MAX];
-    int caret;            /* entry: byte offset into text */
-    char preedit[64];     /* entry: the IME preedit at the caret */
-
-    fdk_direction dir;
-    fdk_align align;
-    int pad, spacing;
-    int grid_cols;         /* FDK_DIR_GRID: cells per row */
-    int old_x, old_y, old_w, old_h; /* pre-layout rect: union damage */
-    int content_h;         /* scrolled widgets: painted content height */
-    bool abs;              /* positioned by set_pos, not layout */
-    bool popup;            /* hides when a press hits elsewhere */
-    double value;          /* scrollbar: 0..1 */
-    double thumb;          /* scrollbar: visible fraction */
-    int scroll;            /* list/textview: vertical px offset */
-    char **items;          /* list rows */
-    int n_items, cap_items;
-    int selected;          /* list row (-1 = none) */
-    /* textedit (FDK_W_TEXTEDIT): the document lives on the heap —
-     * w->text's 256 bytes are for labels and entries */
-    char *etext;             /* NUL-terminated UTF-8 document */
-    size_t elen, ecap;
-    bool wrap;               /* soft wrap (on) */
-    bool modified;           /* changed since the last set_modified(false) */
-    int sel_anchor;          /* byte offset of the selection anchor (-1) */
-    char **undo;             /* undo stack: malloc'd snapshots */
-    size_t *undo_lens;
-    int *undo_carets;
-    int undo_n, undo_cap;
-    char **redo;
-    size_t *redo_lens;
-    int *redo_carets;
-    int redo_n, redo_cap;
-    /* tabs (FDK_W_TABS): labels in items, pages alongside */
-    fdk_widget **pages;    /* the page widget of each tab (or NULL) */
-    int n_pages, cap_pages;
-    unsigned closable_mask; /* bit i: the tab's close box is shown */
-    int selected_tab;
-
-    fdk_widget_handlers handlers;
-    void *user;
-};
-
-/* per-window widget state, keyed off win->widgets (weak) */
-typedef struct {
-    fdk_widget *root;
-    fdk_widget *hover, *focus; /* hover and focused widgets */
-    fdk_widget *grab;         /* motion goes here while pressed */
-    fdk_widget *press;        /* the widget the button press hit */
-    int ptr_x, ptr_y;         /* last pointer position (window px) */
-    fdk_theme theme;
-    double scale;              /* metric scale over the theme */
-} widget_win;
+/* widget_win and struct fdk_widget live in widget_internal.h */
 
 static widget_win *wstate(fdk_window *win)
 {
@@ -109,6 +56,7 @@ static fdk_theme theme_of(widget_win *ws)
     }
     return t;
 }
+
 
 /* -------------------------------------------------------------- theme --- */
 
@@ -389,6 +337,7 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         *mh = w->fixed_h ? w->fixed_h : 120;
         break;
     case FDK_W_MENUBAR:
+        fdk__menubar_measure(w, t, mw, mh);
         break;
     case FDK_W_TABS: /* the strip: one tab row; pages are siblings */
         text_size(t, "X", &tw, &th);
@@ -727,12 +676,12 @@ static const char *display_text(const char *text, char *buf, size_t cap)
     if (!non_ascii)
         return text;
     const char *work = text;
-    char shaped[TEXT_MAX];
+    char shaped[W_TEXT_MAX];
     if (arabic) {
         size_t n = fdk_shape_arabic(text, shaped, sizeof shaped);
         work = n ? shaped : text; /* 0 = overflow: unshaped */
     }
-    char indic_buf[TEXT_MAX];
+    char indic_buf[W_TEXT_MAX];
     if (indic) {
         size_t n = fdk_shape_indic(work, indic_buf, sizeof indic_buf);
         work = n ? indic_buf : work;
@@ -751,7 +700,7 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
 {
     if (!w->visible)
         return;
-    char dbuf[TEXT_MAX]; /* reorder scratch for display text */
+    char dbuf[W_TEXT_MAX]; /* reorder scratch for display text */
     fdk_color bg = t->widget_bg;
     if (w->hover && (w->type == FDK_W_BUTTON || w->type == FDK_W_SCROLLBAR))
         bg = w->pressed ? t->widget_bg_active : t->widget_bg_hover;
@@ -762,6 +711,7 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         te_paint(w, cv, t, font);
         break;
     case FDK_W_MENUBAR:
+        fdk__menubar_paint(cv, w, t, font);
         break;
     case FDK_W_TABS: {
         if (!font)
@@ -889,7 +839,7 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
             }
             if (y + lh > w->y + t->pad) {
                 /* the wrapped segment reorders for display */
-                char seg[TEXT_MAX];
+                char seg[W_TEXT_MAX];
                 if (len >= 0 && (size_t)len < sizeof seg) {
                     memcpy(seg, line, (size_t)len);
                     seg[len] = '\0';
@@ -1058,11 +1008,14 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
         fdk__set_error("widget: no parent");
         return NULL;
     }
-    if (parent->type != FDK_W_CONTAINER) {
+    if (parent->type != FDK_W_CONTAINER
+        && parent->type != FDK_W_MENUBAR) {
+        /* the menu system parents title widgets on the bar and popups
+         * on the root; both act as containers for their children */
         fdk__set_error("widget: parent is not a container");
         return NULL;
     }
-    if (parent->n_children >= MAX_CHILDREN) {
+    if (parent->n_children >= W_MAX_CHILDREN) {
         fdk__set_error("widget: too many children");
         return NULL;
     }
@@ -1094,6 +1047,8 @@ void fdk_widget_destroy(fdk_widget *w)
 {
     if (!w)
         return;
+    if (w->type == FDK_W_MENUBAR)
+        fdk__menu_destroy(w);
     for (int i = 0; i < w->n_children; i++)
         fdk_widget_destroy(w->children[i]);
     for (int i = 0; i < w->n_items; i++)
@@ -1440,13 +1395,18 @@ static int next_utf8(const char *s, int i)
 }
 
 /* a press that does not land inside a visible popup hides it; true
- * when a popup was closed (the press is consumed) */
+ * when a popup was closed (the press is consumed). Menu popups
+ * (FDK_W_MENUBAR with ->popup, owned by widget_menu.c) are skipped:
+ * the menu system manages its own open/close cycle through its
+ * dispatch, which runs right after this in the same event — closing
+ * them here would free the popup the menu is about to use. */
 static bool close_popups(fdk_widget *w, fdk_widget *hit)
 {
     bool closed = false;
     for (int i = 0; i < w->n_children; i++) {
         fdk_widget *c = w->children[i];
-        if (c->popup && c->visible && c != hit
+        bool menu_popup = c->popup && c->type == FDK_W_MENUBAR;
+        if (!menu_popup && c->popup && c->visible && c != hit
             && (!hit || hit->parent != c)) {
             c->visible = false;
             mark_dirty(c);
@@ -1570,8 +1530,8 @@ static void entry_insert_utf8(fdk_widget *e, const char *utf8)
 {
     int len = (int)strlen(e->text);
     int add = (int)strlen(utf8);
-    if (len + add + 1 >= TEXT_MAX) {
-        add = TEXT_MAX - 1 - len;
+    if (len + add + 1 >= W_TEXT_MAX) {
+        add = W_TEXT_MAX - 1 - len;
         if (add <= 0)
             return;
     }
@@ -2345,6 +2305,13 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 mark_dirty(hit);
             }
         }
+        /* an open menu chain tracks its own hover (popup rows) */
+        for (int i = 0; i < ws->root->n_children; i++) {
+            fdk_widget *c = ws->root->children[i];
+            if (c->type == FDK_W_MENUBAR
+                && fdk__menubar_dispatch(win, c, ev))
+                return true;
+        }
         return hit != NULL;
     }
     case FDK_EVENT_POINTER_BUTTON: {
@@ -2400,6 +2367,18 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             return false;
         ws->press = hit;
 
+        if (hit->type == FDK_W_MENUBAR) {
+            /* the bar or a menu title handles the press (open/close);
+             * the open popups are plain containers — their hits land
+             * here only after close_popups already ran and missed them
+             * because they ARE the popup */
+            fdk_widget *bar = hit->parent && hit->parent->type == FDK_W_MENUBAR
+                                   ? hit->parent : hit;
+            if (bar == hit || hit->parent->type == FDK_W_MENUBAR) {
+                if (fdk__menubar_dispatch(win, bar, ev))
+                    return true;
+            }
+        }
         if (hit->type == FDK_W_SCROLLBAR) {
             hit->pressed = true;
             ws->grab = hit; /* pointer capture until release */
@@ -2541,6 +2520,22 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         if (!ev->as.key.down)
             return false;
         fdk_key sym = ev->as.key.sym;
+        /* an open menu chain takes the keys (arrows/Enter/Esc/mnemonics);
+         * Alt+mnemonic opens even with nothing focused */
+        {
+            bool any_open = false;
+            for (int i = 0; i < ws->root->n_children; i++)
+                if (ws->root->children[i]->type == FDK_W_MENUBAR)
+                    any_open = true;
+            for (int i = 0; i < ws->root->n_children; i++) {
+                fdk_widget *c = ws->root->children[i];
+                if (c->type != FDK_W_MENUBAR)
+                    continue;
+                if (fdk__menubar_dispatch(win, c, ev))
+                    return true;
+            }
+            (void)any_open;
+        }
         /* keyboard navigation everywhere (the accessibility
          * fallback): TAB cycles focus through the interactive
          * widgets; arrows walk lists; ENTER/SPACE work the focused
@@ -2600,7 +2595,7 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             e->caret = 0;
         } else if (sym == FDK_KEY_END) {
             e->caret = len;
-        } else if (cp >= 0x20 && cp != 0x7F && len + 4 < TEXT_MAX) {
+        } else if (cp >= 0x20 && cp != 0x7F && len + 4 < W_TEXT_MAX) {
             /* insert the UTF-8 encoding of the codepoint at the caret */
             char tmp[5];
             int n = 0;
@@ -2833,4 +2828,52 @@ void fdk_widget_tabs_set_page(fdk_widget *tabs, int index, fdk_widget *page)
     }
     tabs->pages[index] = page;
     tabs_apply(tabs);
+}
+
+/* exported widget internals (widget_internal.h) — defined after the
+ * static helpers they wrap, at the end of the file where every static
+ * is already visible */
+widget_win *fdk__w_wstate(fdk_window *win)
+{
+    return wstate(win);
+}
+
+fdk_theme fdk__w_theme_of(widget_win *ws)
+{
+    return theme_of(ws);
+}
+
+void fdk__w_mark_dirty_rect(fdk_widget *w, int x, int y, int ww, int hh)
+{
+    mark_dirty_rect(w, x, y, ww, hh);
+}
+
+void fdk__w_mark_dirty(fdk_widget *w)
+{
+    mark_dirty(w);
+}
+
+fdk_font *fdk__w_default_font(int size)
+{
+    return default_font(size);
+}
+
+void fdk__w_text_size(const fdk_theme *t, const char *text, int *w, int *h)
+{
+    text_size(t, text, w, h);
+}
+
+int fdk__w_line_height(const fdk_theme *t, fdk_font *f)
+{
+    return line_height(t, f);
+}
+
+int fdk__w_fix_px(int v, double scale)
+{
+    return fix_px(v, scale);
+}
+
+void fdk__w_layout_root(fdk_window *win)
+{
+    layout_root(win);
 }

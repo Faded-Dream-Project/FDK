@@ -1,0 +1,113 @@
+/*
+ * widget_internal.h — shared internals of the widget layer, for the
+ * per-widget source files (src/widget_*.c) that build on the retained
+ * tree defined in widget.c. NOT public API; not installed.
+ */
+#ifndef FDK_WIDGET_INTERNAL_H
+#define FDK_WIDGET_INTERNAL_H
+
+#include "fdk_internal.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* ------------------------------------------------------------- the tree ---
+ * The struct and the per-window state must be visible to every widget_*.c
+ * that paints, measures or dispatches a widget type. The definitions are
+ * kept in this header (single source of truth) and widget.c builds on
+ * them; the defaults (MAX_CHILDREN children inline, TEXT_MAX text inline)
+ * remain as they were — the dynamic-children / heap-text work upgrades
+ * these in place.
+ */
+
+#define W_MAX_CHILDREN 64
+#define W_TEXT_MAX 256
+
+typedef struct {
+    fdk_widget *root;
+    fdk_widget *hover, *focus; /* hover and focused widgets */
+    fdk_widget *grab;         /* motion goes here while pressed */
+    fdk_widget *press;        /* the widget the button press hit */
+    int ptr_x, ptr_y;         /* last pointer position (window px) */
+    fdk_theme theme;
+    double scale;              /* metric scale over the theme */
+} widget_win;
+
+struct fdk_widget {
+    fdk_window *win;
+    fdk_widget *parent;
+    fdk_widget *children[W_MAX_CHILDREN];
+    int n_children;
+
+    fdk_widget_type type;
+    int x, y, w, h;      /* assigned rect (window coords) */
+    int fixed_w, fixed_h; /* 0 = content size */
+    bool expand;          /* shares the stack's leftover main-axis space */
+    bool visible, enabled, dirty, hover, pressed, checked;
+    char text[W_TEXT_MAX];
+    int caret;            /* entry: byte offset into text */
+    char preedit[64];     /* entry: the IME preedit at the caret */
+
+    fdk_direction dir;
+    fdk_align align;
+    int pad, spacing;
+    int grid_cols;         /* FDK_DIR_GRID: cells per row */
+    int old_x, old_y, old_w, old_h; /* pre-layout rect: union damage */
+    int content_h;         /* scrolled widgets: painted content height */
+    bool abs;              /* positioned by set_pos, not layout */
+    bool popup;            /* hides when a press hits elsewhere */
+    double value;          /* scrollbar: 0..1 */
+    double thumb;          /* scrollbar: visible fraction */
+    int scroll;            /* list/textview: vertical px offset */
+    char **items;          /* list rows */
+    int n_items, cap_items;
+    int selected;          /* list row (-1 = none) */
+    /* textedit (FDK_W_TEXTEDIT): the document lives on the heap —
+     * w->text's 256 bytes are for labels and entries */
+    char *etext;             /* NUL-terminated UTF-8 document */
+    size_t elen, ecap;
+    bool wrap;               /* soft wrap (on) */
+    bool modified;           /* changed since the last set_modified(false) */
+    int sel_anchor;          /* byte offset of the selection anchor (-1) */
+    char **undo;             /* undo stack: malloc'd snapshots */
+    size_t *undo_lens;
+    int *undo_carets;
+    int undo_n, undo_cap;
+    char **redo;
+    size_t *redo_lens;
+    int *redo_carets;
+    int redo_n, redo_cap;
+    /* tabs (FDK_W_TABS): labels in items, pages alongside */
+    fdk_widget **pages;    /* the page widget of each tab (or NULL) */
+    int n_pages, cap_pages;
+    unsigned closable_mask; /* bit i: the tab's close box is shown */
+    int selected_tab;
+
+    fdk_widget_handlers handlers;
+    void *user;
+};
+
+/* ------------------------------------------------------------- helpers ---
+ * Implemented in widget.c (they were static there); the non-static
+ * copies live in widget.c under the fdk__w_ prefix.
+ */
+
+/* per-window widget state, keyed off win->widgets */
+widget_win *fdk__w_wstate(fdk_window *win);
+/* layout and paint see the theme with its metrics scaled */
+fdk_theme fdk__w_theme_of(widget_win *ws);
+/* damage: the widget and its ancestors repaint */
+void fdk__w_mark_dirty(fdk_widget *w);
+void fdk__w_mark_dirty_rect(fdk_widget *w, int x, int y, int ww, int hh);
+/* the cached default UI font at the theme's size */
+fdk_font *fdk__w_default_font(int size);
+/* text extent (w) and line height (h) with the default font */
+void fdk__w_text_size(const fdk_theme *t, const char *text, int *w, int *h);
+int fdk__w_line_height(const fdk_theme *t, fdk_font *f);
+/* logical-px -> device px under the metric scale */
+int fdk__w_fix_px(int v, double scale);
+/* relayout the whole tree to the window's content rect */
+void fdk__w_layout_root(fdk_window *win);
+
+#endif /* FDK_WIDGET_INTERNAL_H */
