@@ -993,12 +993,18 @@ typedef struct {
     const char *suggested;  /* save dialog: the default file name */
 } fdk_dialog_desc;
 
-/* Modal file dialogs: a self-drawn FDK chooser (directory list, places,
- * name entry, filter choice — works with and without a desktop), unless
- * the session has the freedesktop file-chooser portal, which is used
- * instead when FDK_FILE_DIALOG is "portal" or unset. Blocks in its own
+/* Modal file dialogs: FDK's self-drawn chooser (directory list,
+ * places, name entry, filter choice — works with and without a
+ * desktop; X11 and Wayland render it identically). Blocks in its own
  * loop until the user decides. The chosen absolute path is copied into
- * out. Returns false on cancel or error (fdk_last_error()). */
+ * out. Returns false on cancel or error (fdk_last_error()).
+ *
+ * The freedesktop file-chooser portal is NOT used today: talking to it
+ * needs the full xdg-desktop-portal request/response protocol over
+ * D-Bus (AddMatch + a Request object + a{sv} marshaling) beyond the
+ * one-shot client src/notify.c has; until that lands, FDK_FILE_DIALOG
+ * is ignored and the self-drawn chooser is always used — stated here
+ * plainly so the header claims nothing false. */
 bool fdk_dialog_open_file(fdk_window *parent, const fdk_dialog_desc *desc,
                           char *out, size_t cap);
 bool fdk_dialog_save_file(fdk_window *parent, const fdk_dialog_desc *desc,
