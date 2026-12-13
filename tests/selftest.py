@@ -501,6 +501,17 @@ def suite_x11():
                       "500-key entry", ok, pr.stdout + pr.stderr):
             return False
 
+        # --- A2: dynamic children, enumeration, getters, user_data
+        ch = os.path.join(BUILD, "examples", "children_probe")
+        pr = subprocess.run([ch, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        ok = (pr.returncode == 0 and "RESULT: PASS" in pr.stdout
+              and "children: 200" in pr.stdout
+              and "user_data survives set_handlers: 1" in pr.stdout)
+        if not report("A2 dynamic children + user_data (200 children)",
+                      ok, pr.stdout + pr.stderr):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")

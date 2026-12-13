@@ -699,6 +699,23 @@ void fdk_widget_set_handlers(fdk_widget *w, const fdk_widget_handlers *h,
  * argument/widget. */
 int fdk_widget_set_cursor(fdk_widget *w, fdk_cursor cursor);
 
+/* A2 — child enumeration and per-widget state:
+ * child_count/child_at walk the children in add order (child_at
+ * returns NULL when index is out of range); the getters report the
+ * enabled/visible flags and keyboard focus; set_user_data stores the
+ * app's own pointer (kept in a field separate from the handlers'
+ * context — fdk_widget_set_handlers never touches it);
+ * remove_all_children destroys and frees every child subtree in one
+ * call (the container itself stays). */
+int fdk_widget_child_count(const fdk_widget *w);
+fdk_widget *fdk_widget_child_at(fdk_widget *w, int index);
+bool fdk_widget_enabled(const fdk_widget *w);
+bool fdk_widget_visible(const fdk_widget *w);
+bool fdk_widget_has_focus(const fdk_widget *w);
+void fdk_widget_set_user_data(fdk_widget *w, void *data);
+void *fdk_widget_get_user_data(const fdk_widget *w);
+void fdk_widget_remove_all_children(fdk_widget *w);
+
 /* fixed size (px); 0 keeps the automatic (content) size */
 void fdk_widget_set_size(fdk_widget *w, int width, int height);
 /* let the widget take a share of its stack's leftover main-axis space

@@ -357,6 +357,24 @@ static int w_grow_text_for_insert(fdk_widget *w, size_t n)
     return 0;
 }
 
+/* children array growth (A2): unlimited children, geometric */
+static bool children_reserve(fdk_widget *w, int need)
+{
+    if (need <= w->cap_children)
+        return true;
+    int cap = w->cap_children ? w->cap_children * 2 : 8;
+    while (cap < need)
+        cap *= 2;
+    fdk_widget **c = realloc(w->children, (size_t)cap * sizeof *c);
+    if (!c) {
+        fdk__set_error("widget: out of memory for children");
+        return false;
+    }
+    w->children = c;
+    w->cap_children = cap;
+    return true;
+}
+
 static int line_height(const fdk_theme *t, fdk_font *f)
 {
     (void)t;
@@ -1092,8 +1110,7 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
         fdk__set_error("widget: parent is not a container");
         return NULL;
     }
-    if (parent->n_children >= W_MAX_CHILDREN) {
-        fdk__set_error("widget: too many children");
+    if (!children_reserve(parent, parent->n_children + 1)) {
         return NULL;
     }
     fdk_widget *w = calloc(1, sizeof(*w));
@@ -1133,6 +1150,9 @@ void fdk_widget_destroy(fdk_widget *w)
     text_free(w);
     for (int i = 0; i < w->n_children; i++)
         fdk_widget_destroy(w->children[i]);
+    free(w->children);
+    w->children = NULL;
+    w->n_children = w->cap_children = 0;
     for (int i = 0; i < w->n_items; i++)
         free(w->items[i]);
     free(w->items);
@@ -2997,3 +3017,62 @@ void fdk__w_layout_root(fdk_window *win)
 {
     layout_root(win);
 }
+
+/* ------------------------------------------------------- A2 additions --- */
+
+int fdk_widget_child_count(const fdk_widget *w)
+{
+    return w ? w->n_children : 0;
+}
+
+fdk_widget *fdk_widget_child_at(fdk_widget *w, int index)
+{
+    if (!w || index < 0 || index >= w->n_children)
+        return NULL;
+    return w->children[index];
+}
+
+bool fdk_widget_enabled(const fdk_widget *w)
+{
+    return w ? w->enabled : false;
+}
+
+bool fdk_widget_visible(const fdk_widget *w)
+{
+    return w ? w->visible : false;
+}
+
+bool fdk_widget_has_focus(const fdk_widget *w)
+{
+    if (!w || !w->win)
+        return false;
+    widget_win *ws = wstate(w->win);
+    return ws && ws->focus == w;
+}
+
+void fdk_widget_set_user_data(fdk_widget *w, void *data)
+{
+    if (w)
+        w->user_data = data;
+}
+
+void *fdk_widget_get_user_data(const fdk_widget *w)
+{
+    return w ? w->user_data : NULL;
+}
+
+void fdk_widget_remove_all_children(fdk_widget *w)
+{
+    if (!w)
+        return;
+    /* destroy children first (they free their own state), then the
+     * array itself; the parent stays intact for new children */
+    for (int i = 0; i < w->n_children; i++)
+        fdk_widget_destroy(w->children[i]);
+    free(w->children);
+    w->children = NULL;
+    w->n_children = w->cap_children = 0;
+    mark_dirty(w);
+    layout_root(w->win);
+}
+

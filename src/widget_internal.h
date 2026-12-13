@@ -19,7 +19,6 @@
  * them; A1/A2 replaced the inline buffers with heap storage.
  */
 
-#define W_MAX_CHILDREN 64
 #define W_TEXT_MAX 256
 
 typedef struct {
@@ -35,8 +34,8 @@ typedef struct {
 struct fdk_widget {
     fdk_window *win;
     fdk_widget *parent;
-    fdk_widget *children[W_MAX_CHILDREN];
-    int n_children;
+    fdk_widget **children; /* heap-grown (A2); NULL until first child */
+    int n_children, cap_children;
 
     fdk_widget_type type;
     int x, y, w, h;      /* assigned rect (window coords) */
@@ -84,7 +83,10 @@ struct fdk_widget {
 
     int cursor;              /* fdk_cursor override, -1 = natural */
     fdk_widget_handlers handlers;
-    void *user;
+    void *user;               /* the handlers' context (set_handlers) */
+    void *user_data;          /* the app's own pointer (set_user_data):
+                               * a SEPARATE field so set_handlers can
+                               * never clobber it */
 };
 
 /* ------------------------------------------------------------- helpers ---
