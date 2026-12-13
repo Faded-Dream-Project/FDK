@@ -326,6 +326,17 @@ static uint32_t crc32_buf(const unsigned char *p, size_t n)
     return c ^ 0xFFFFFFFFu;
 }
 
+/* running (raw-state) CRC for the encoder: c is the un-xored state;
+ * finalize with ~c. png_encode.c chunks with type then data. */
+uint32_t fdk__png_crc32_update(uint32_t c, const unsigned char *p, size_t n)
+{
+    if (!crc_built)
+        crc_init();
+    for (size_t i = 0; i < n; i++)
+        c = crc_table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    return c;
+}
+
 /* Paeth predictor (filters) */
 static int paeth(int a, int b, int c)
 {
@@ -554,7 +565,7 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
         }
         for (int y = 0; y < pi.h; y++) {
             unsigned char *row = raw + (size_t)y * (stride + 1);
-            png_defilter(row, y ? row - (stride + 1) : NULL, stride,
+            png_defilter(row, y ? row - stride : NULL, stride,
                          (png_bpp(pi.ctype, pi.depth) + 7) / 8);
             memcpy(prev, row + 1, stride);
             for (int x = 0; x < pi.w; x++) {
@@ -636,7 +647,7 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
         for (int sy = 0; sy < ph; sy++) {
             unsigned char *row = raw + rpos;
             rpos += stride + 1; /* the pass's rows follow back to back */
-            png_defilter(row, sy ? row - (stride + 1) : NULL, stride, bpp);
+            png_defilter(row, sy ? row - stride : NULL, stride, bpp);
             memcpy(prev, row + 1, stride);
             int y = ystart[pass] + sy * ystep[pass];
             for (int sx = 0; sx < pw; sx++) {

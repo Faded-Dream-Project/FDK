@@ -1271,6 +1271,14 @@ typedef struct {
 /* 0 on success; -1 with fdk_last_error() on an unsupported or broken file. */
 int fdk_image_load(const char *path, fdk_image *out);
 void fdk_image_free(fdk_image *img);
+/* The ENCODER: a straight-ARGB image as a PNG byte stream — colour
+ * type 6, per-row filter heuristic (none/sub/up/avg/paeth), zlib
+ * stored-deflate wrapper (no third-party compressor: the decoder reads
+ * it back byte-exact, and so does any other PNG decoder).
+ * fdk_png_encode mallocs into *out (free it); returns 0 on failure.
+ * fdk_image_save writes the PNG to path. */
+size_t fdk_png_encode(const fdk_image *img, unsigned char **out);
+int fdk_image_save(const fdk_image *img, const char *path);
 /* Source-over blend, clipped; the scaled variants filter bilinearly. */
 void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y);
 void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, int x,

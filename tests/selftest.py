@@ -674,6 +674,17 @@ def suite_x11():
                       "ellipsize)", not bad, "; ".join(bad)):
             return False
 
+        # --- the PNG encoder: round-trip through FDK's own decoder
+        png = os.path.join(BUILD, "examples", "png_probe")
+        pr = subprocess.run([png], env=env, capture_output=True,
+                            text=True, timeout=60)
+        ok = (pr.returncode == 0 and "mismatches=0" in pr.stdout
+              and "RESULT: PASS" in pr.stdout)
+        if not report("png encoder: encode -> decode round-trip exact "
+                      "(all filters) + save/load", ok,
+                      pr.stdout + pr.stderr):
+            return False
+
         # --- the standard dialogs (message/confirm/about/colour/font)
         dg = os.path.join(BUILD, "examples", "dialog_probe")
         pr = subprocess.run([dg, "--backend", "x11"], env=env,
