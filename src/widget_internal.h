@@ -84,6 +84,7 @@ struct fdk_widget {
     unsigned closable_mask; /* bit i: the tab's close box is shown */
     int selected_tab;
 
+    int cursor;              /* fdk_cursor override, -1 = natural */
     fdk_widget_handlers handlers;
     void *user;
 };

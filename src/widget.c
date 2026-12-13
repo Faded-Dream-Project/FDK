@@ -1010,6 +1010,7 @@ fdk_widget *fdk_widget_create(fdk_window *win)
     root->align = FDK_ALIGN_START;
     root->pad = 8;
     root->spacing = 8;
+    root->cursor = -1;
     ws->root = root;
     win->widgets = ws;
     return root;
@@ -1045,6 +1046,7 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
     w->dirty = true;
     w->thumb = 0.25;
     w->selected = -1;
+    w->cursor = -1;
     if (type == FDK_W_CONTAINER) {
         w->dir = FDK_DIR_V;
         w->align = FDK_ALIGN_START;
@@ -1271,6 +1273,36 @@ void fdk_widget_set_popup(fdk_widget *w, bool popup)
     if (!w)
         return;
     w->popup = popup;
+}
+
+int fdk_widget_set_cursor(fdk_widget *w, fdk_cursor cursor)
+{
+    if (!w || cursor < FDK_CURSOR_DEFAULT || cursor >= FDK_CURSOR_COUNT)
+        return -1;
+    w->cursor = (int)cursor;
+    return 0;
+}
+
+/* the cursor the pointer should show over this widget (the override,
+ * else the widget's natural shape) */
+static fdk_cursor widget_natural_cursor(const fdk_widget *w)
+{
+    if (w->cursor >= 0)
+        return (fdk_cursor)w->cursor;
+    switch (w->type) {
+    case FDK_W_ENTRY:
+    case FDK_W_TEXTEDIT:
+    case FDK_W_TEXTVIEW:
+        return FDK_CURSOR_TEXT;
+    case FDK_W_BUTTON:
+    case FDK_W_CHECKBOX:
+    case FDK_W_RADIO:
+    case FDK_W_TABS:
+    case FDK_W_MENUBAR:
+        return FDK_CURSOR_POINTER;
+    default:
+        return FDK_CURSOR_DEFAULT;
+    }
 }
 
 int fdk_widget_scroll_max(fdk_widget *w)
@@ -2318,6 +2350,8 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             if (hit) {
                 hit->hover = true;
                 mark_dirty(hit);
+                /* per-widget cursor: the hovered widget's shape wins */
+                fdk_window_set_cursor(hit->win, widget_natural_cursor(hit));
             }
         }
         /* an open menu chain tracks its own hover (popup rows) */

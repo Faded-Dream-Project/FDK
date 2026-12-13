@@ -691,6 +691,14 @@ void fdk_widget_set_enabled(fdk_widget *w, bool enabled);
 void fdk_widget_set_visible(fdk_widget *w, bool visible);
 void fdk_widget_set_handlers(fdk_widget *w, const fdk_widget_handlers *h,
                               void *user);
+/* Per-widget cursor: overrides the window cursor while the pointer is
+ * over this widget. fdk_cursor_default (0) means "the widget's
+ * natural cursor": entries and textedits get the I-beam, buttons get
+ * the hand, everything else the arrow. Takes effect from the next
+ * pointer motion over the widget. Returns 0, or -1 on a bad
+ * argument/widget. */
+int fdk_widget_set_cursor(fdk_widget *w, fdk_cursor cursor);
+
 /* fixed size (px); 0 keeps the automatic (content) size */
 void fdk_widget_set_size(fdk_widget *w, int width, int height);
 /* let the widget take a share of its stack's leftover main-axis space
