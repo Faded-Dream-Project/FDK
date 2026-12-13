@@ -535,9 +535,12 @@ class Server:
             if opcode == DATA_SOURCE_OFFER:
                 slen = u32(payload, 0)
                 mime = payload[4:4 + slen - 1].decode()
-                if mime != "text/plain;charset=utf-8":
-                    raise ProtocolError(f"bad clipboard mime {mime!r}")
+                if not mime:
+                    raise ProtocolError("empty clipboard mime")
                 self.log(f"source offers {mime!r}")
+                if not hasattr(self, "source_mimes"):
+                    self.source_mimes = []
+                self.source_mimes.append(mime)
             elif opcode == DATA_SOURCE_DESTROY:
                 self.log("source destroy")
         elif role == "wl_data_device":
@@ -554,9 +557,14 @@ class Server:
                 fd = self.take_fd()
                 if fd is None:
                     raise ProtocolError("receive without an fd")
-                if mime != "text/plain;charset=utf-8":
-                    raise ProtocolError(f"receive: bad mime {mime!r}")
-                os.write(fd, b"from the mock compositor")
+                # the bytes the client asked for: the scenario's payload
+                payload_map = {
+                    "text/plain;charset=utf-8": b"from the mock compositor",
+                    "image/png": bytes(range(256)) * 3,  # 768 fake bytes
+                    "text/uri-list": b"file:///mock/a.txt\r\n",
+                    "application/x-fdk-probe": b"probe-bytes",
+                }
+                os.write(fd, payload_map.get(mime, b""))
                 os.close(fd)
                 self.log("receive -> mock wrote its text")
         else:
@@ -673,8 +681,9 @@ class Server:
         if not self.data_device:
             raise ProtocolError("no data device")
         # data_offer(new_id, [mimes]) then selection(offer)
-        offer_id = 0xf0000000
-        mimes = b"text/plain;charset=utf-8\0"
+        offer_id = 0xff000000
+        mimes = (b"text/plain;charset=utf-8\0image/png\0"
+                 b"text/uri-list\0application/x-fdk-probe\0")
         arr = struct.pack("<I", len(mimes)) + mimes + b"\0" * (-len(mimes) % 4)
         self.send(self.data_device, 0,
                   struct.pack("<I", offer_id) + arr)
@@ -1251,6 +1260,9 @@ def main():
             root, "build", "examples", "keymap_probe")
     elif scenario == "clipboard":
         example = os.path.join(root, "build", "examples", "clipboard_demo")
+    elif scenario == "clipfmt":
+        example = os.path.join(root, "build", "examples",
+                               "wl_clipfmt_demo")
     elif scenario in ("text", "text_lcd"):
         example = os.path.join(root, "build", "examples", "text_hello")
     elif scenario == "scroll":
@@ -1302,7 +1314,8 @@ def main():
     dump = os.path.join(runtime, "fdk-mock-dump.ppm")
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
-                                          "text_lcd", "csd", "wm") else None
+                                          "text_lcd", "csd", "wm",
+                                          "clipfmt") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -1437,8 +1450,23 @@ def main():
         check("backend: wayland", "backend: wayland" in client_out)
         check("set acknowledged", "set: FDK clipboard! (ok)" in client_out)
         check("paste through the mock selection",
-              "got: from the mock compositor" in client_out,
-              client_out)
+              "got: from the mock compositor" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "clipfmt":
+        check("wl formats: the four mimes offered",
+              "\n".join(log_lines).count("source offers") >= 4)
+        check("wl formats: custom mime bytes exact",
+              "custom 11 bytes exact" in client_out)
+        check("wl formats: png bytes through the pipe",
+              "png 768 bytes exact" in client_out)
+        check("wl formats: uri-list parsed",
+              "uri-list 1 paths exact" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

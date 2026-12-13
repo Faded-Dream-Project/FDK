@@ -653,6 +653,58 @@ static const struct wl_interface wl_data_device_interface = {
     "wl_data_device", 1, 3, data_device_requests, 2, data_device_events,
 };
 
+/* zwp_primary_selection_device_manager_v1: the X11 PRIMARY equivalent.
+ * Requests: destroy(0), create_source -> new_id zwp_primary_selection_source_v1,
+ * get_device -> new_id zwp_primary_selection_device_v1, wl_seat.
+ * Source requests: offer(string), destroy; events: cancelled. Device
+ * events: data_offer(na) + selection(o?) — the same shape as the
+ * data_device. */
+static const struct wl_interface zwp_primary_selection_source_v1_interface,
+    zwp_primary_selection_device_v1_interface;
+
+static const struct wl_interface *t_psm_source[] = {
+    &zwp_primary_selection_source_v1_interface
+};
+static const struct wl_interface *t_psm_device[] = {
+    &zwp_primary_selection_device_v1_interface, &wl_seat_interface
+};
+static const struct wl_message psm_requests[] = {
+    { "destroy", "", NULL },
+    { "create_source", "n", t_psm_source },
+    { "get_device", "no", t_psm_device },
+};
+static const struct wl_interface zwp_primary_selection_device_manager_v1_interface = {
+    "zwp_primary_selection_device_manager_v1", 1, 1,
+    psm_requests, 0, NULL,
+};
+static const struct wl_message psource_requests[] = {
+    { "offer", "s", NULL },
+    { "destroy", "", NULL },
+};
+static const struct wl_message psource_events[] = {
+    { "cancelled", "", NULL },
+};
+static const struct wl_interface zwp_primary_selection_source_v1_interface = {
+    "zwp_primary_selection_source_v1", 1, 1, psource_requests, 1,
+    psource_events,
+};
+static const struct wl_interface *t_pdevice_selection_ev[] = {
+    &zwp_primary_selection_source_v1_interface
+};
+static const struct wl_message pdevice_requests[] = {
+    { "set_selection", "?ou", t_pdevice_selection_ev },
+    { "destroy", "", NULL },
+};
+static const struct wl_message pdevice_events[] = {
+    { "data_offer", "na", NULL },
+    { "selection", "o?", t_pdevice_selection_ev },
+};
+static const struct wl_interface zwp_primary_selection_device_v1_interface = {
+    "zwp_primary_selection_device_v1", 1, 1, pdevice_requests, 2,
+    pdevice_events,
+};
+
+
 static const struct wl_message data_offer_requests[] = {
     { "receive", "sh", NULL },
     { "destroy", "", NULL },
@@ -736,6 +788,15 @@ static struct {
     char *clip_text;                   /* owned copy of our offered text */
     struct wl_data_offer *paste_offer; /* current selection, or NULL */
     bool paste_offer_is_text;          /* the offer has a text/plain mime */
+    char paste_offer_mimes[8][40];     /* the selection's mimes (truncated) */
+    int paste_offer_n_mimes;           /* how many it offered (<= 8) */
+    /* the primary selection: zwp_primary_selection_device_v1 when the
+     * compositor has the protocol (else the hooks stay NULL) */
+    struct zwp_primary_selection_device_manager_v1 *primary_mgr;
+    struct zwp_primary_selection_device_v1 *primary_device;
+    struct zwp_primary_selection_source_v1 *primary_source;
+    char *primary_text;
+
     /* cursor role surface: TWO buffers in one pool — a buffer the
      * compositor may still be sampling (attach in flight) is never
      * rewritten; drawing flips to the free one (the in-place
@@ -1677,6 +1738,24 @@ static void registry_global(void *data, struct wl_registry *proxy,
                 (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
                 &zwp_text_input_manager_v3_interface, name,
                 "zwp_text_input_manager_v3", 1u, NULL);
+    } else if (strcmp(interface,
+                      "zwp_primary_selection_device_manager_v1") == 0 &&
+               !wl.primary_mgr) {
+        wl.primary_mgr = (struct
+            zwp_primary_selection_device_manager_v1 *)
+            wl_proxy_marshal_constructor(
+                (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+                &zwp_primary_selection_device_manager_v1_interface, name,
+                "zwp_primary_selection_device_manager_v1", 1u, NULL);
+    } else if (strcmp(interface,
+                      "zwp_primary_selection_device_manager_v1") == 0 &&
+               !wl.primary_mgr) {
+        wl.primary_mgr = (struct
+            zwp_primary_selection_device_manager_v1 *)
+            wl_proxy_marshal_constructor(
+                (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+                &zwp_primary_selection_device_manager_v1_interface, name,
+                "zwp_primary_selection_device_manager_v1", 1u, NULL);
     } else if (strcmp(interface, "wl_seat") == 0 && !wl.seat) {
         wl.seat = (struct wl_seat *)wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
@@ -1812,22 +1891,31 @@ static void data_source_send(void *data, struct wl_data_source *proxy,
 {
     (void)data;
     (void)proxy;
-    (void)mime; /* we only offer text/plain;charset=utf-8 */
     if (fd < 0)
         return;
-    if (wl.clip_text) {
-        size_t len = strlen(wl.clip_text);
-        size_t off = 0;
-        while (off < len) {
-            ssize_t n = write(fd, wl.clip_text + off, len - off);
-            if (n <= 0) {
-                if (n < 0 && errno == EINTR)
-                    continue;
-                break;
-            }
-            off += (size_t)n;
-        }
+    const char *text = wl.clip_text;
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    if (!text && mime && fdk__clipboard_mime_offered(mime))
+        len = fdk__clipboard_provide(mime, &bytes);
+    else if (text)
+        len = strlen(text);
+    if (text && !bytes && mime && fdk__clipboard_mime_offered(mime)) {
+        /* the formats API is ALSO live: prefer the provider's render */
+        len = fdk__clipboard_provide(mime, &bytes);
     }
+    const unsigned char *src = bytes ? bytes : (const unsigned char *)text;
+    size_t off = 0;
+    while (src && off < len) {
+        ssize_t n = write(fd, src + off, len - off);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR)
+                continue;
+            break;
+        }
+        off += (size_t)n;
+    }
+    free(bytes);
     close(fd);
 }
 
@@ -1903,17 +1991,20 @@ static void data_device_data_offer(void *data, struct wl_data_device *proxy,
     }
     wl.paste_offer = offer;
     wl.paste_offer_is_text = false;
+    wl.paste_offer_n_mimes = 0;
     wl_proxy_add_listener((struct wl_proxy *)offer,
                           (void (**)(void))&data_offer_listener_impl, NULL);
-    /* mime types from the array, NUL separated */
+    /* mime types from the array, NUL separated — collect every one
+     * (the format getter matches them by name) and mark any text */
     if (mimes && mimes->data) {
         const char *p = (const char *)mimes->data;
         const char *end = p + mimes->size;
         while (p < end) {
-            if (strncmp(p, "text/plain", 10) == 0) {
+            if (*p && wl.paste_offer_n_mimes < 8)
+                snprintf(wl.paste_offer_mimes[wl.paste_offer_n_mimes++],
+                         sizeof wl.paste_offer_mimes[0], "%s", p);
+            if (strncmp(p, "text/plain", 10) == 0)
                 wl.paste_offer_is_text = true;
-                break;
-            }
             p += strlen(p) + 1;
         }
     }
@@ -1966,6 +2057,243 @@ static int wl_clipboard_set(const char *utf8, size_t len)
                      DATA_DEVICE_SET_SELECTION, wl.clip_source,
                      wl.last_serial);
     wl_display_flush(wl.display);
+    return 0;
+}
+
+/* set the selection offering every registered mime (the provider
+ * renders bytes when the compositor sends each) */
+static int wl_clipboard_set_formats(const char *const *mimes, int n_mimes)
+{
+    if (!wl.ddm || !wl.seat)
+        return -1;
+    if (wl.clip_source) {
+        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+                         DATA_SOURCE_DESTROY);
+        wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
+        wl.clip_source = NULL;
+    }
+    free(wl.clip_text);
+    wl.clip_text = NULL;
+    free(wl.primary_text);
+    wl.primary_text = NULL;
+    wl.clip_source = (struct wl_data_source *)wl_proxy_marshal_constructor(
+        (struct wl_proxy *)wl.ddm, DDM_CREATE_DATA_SOURCE,
+        &wl_data_source_interface, NULL);
+    if (!wl.clip_source)
+        return -1;
+    wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
+                          (void (**)(void))&data_source_listener_impl, NULL);
+    for (int i = 0; i < n_mimes && mimes && mimes[i]; i++)
+        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+                         DATA_SOURCE_OFFER, mimes[i]);
+    if (!wl.data_device)
+        wl.data_device = (struct wl_data_device *)wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.ddm, DDM_GET_DATA_DEVICE,
+            &wl_data_device_interface, NULL, wl.seat);
+    if (!wl.data_device)
+        return -1;
+    wl_proxy_add_listener((struct wl_proxy *)wl.data_device,
+                          (void (**)(void))&data_device_listener_impl, NULL);
+    wl_proxy_marshal((struct wl_proxy *)wl.data_device,
+                     DATA_DEVICE_SET_SELECTION, wl.clip_source,
+                     wl.last_serial);
+    wl__flush_requests();
+    return 0;
+}
+
+/* read one mime from the current selection offer */
+static unsigned char *wl_clipboard_get_format(const char *mime,
+                                                size_t *out_len,
+                                                int timeout_ms)
+{
+    *out_len = 0;
+    uint64_t deadline =
+        fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000 : timeout_ms);
+    /* wait for the offer with that mime to appear */
+    while (!wl.paste_offer) {
+        if (wl.fatal)
+            return NULL;
+        uint64_t now = fdk_time_ms();
+        if (now >= deadline)
+            return NULL;
+        wl_pump((int)(deadline - now));
+    }
+    int found = -1;
+    for (int i = 0; i < wl.paste_offer_n_mimes; i++) {
+        if (strcmp(wl.paste_offer_mimes[i], mime) == 0) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0)
+        return NULL; /* the selection does not offer this format */
+    int fds[2];
+    if (pipe(fds) != 0)
+        return NULL;
+    int fl = fcntl(fds[0], F_GETFL);
+    fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
+    wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_RECEIVE,
+                     mime, fds[1]);
+    wl__flush_requests();
+    close(fds[1]);
+    /* re-arm the deadline for the read phase: the wait for the offer
+     * above already consumed most of the budget */
+    uint64_t read_deadline =
+        fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000 : timeout_ms);
+    /* grow a buffer while the peer writes the pipe */
+    size_t cap = 4096, len = 0;
+    unsigned char *buf = malloc(cap);
+    if (!buf) {
+        close(fds[0]);
+        return NULL;
+    }
+    for (;;) {
+        struct pollfd p = { .fd = fds[0], .events = POLLIN };
+        uint64_t now = fdk_time_ms();
+        if (now >= read_deadline)
+            break;
+        int rc = poll(&p, 1, (int)(read_deadline - now));
+        if (rc <= 0)
+            break;
+        if (p.revents & POLLIN) { /* drain whatever arrived first */
+            if (len + 4096 > cap) {
+            cap *= 2;
+            unsigned char *grown = realloc(buf, cap);
+            if (!grown) {
+                free(buf);
+                close(fds[0]);
+                return NULL;
+            }
+                buf = grown;
+            }
+            ssize_t n = read(fds[0], buf + len, cap - len);
+            if (n > 0)
+                len += (size_t)n;
+            else if (n == 0)
+                break;
+            else if (errno != EAGAIN)
+                break;
+        }
+        if (p.revents & (POLLHUP | POLLERR)) {
+            /* the writer closed: one final drain, then done */
+            if (!(p.revents & POLLIN))
+                break;
+        }
+    }
+    close(fds[0]);
+    *out_len = len;
+    return buf;
+}
+
+/* ---- primary: zwp_primary_selection_device_v1 ---- */
+enum { PSM_CREATE_SOURCE = 1, PSM_GET_DEVICE = 2 };
+enum { PSOURCE_OFFER = 0, PSOURCE_DESTROY = 1 };
+enum { PDEVICE_SET_SELECTION = 0, PDEVICE_DESTROY = 1 };
+
+/* the primary source's events: send(mime, fd) writes our primary
+ * text to the reader's pipe; cancelled retires the source */
+static void primary_source_send(void *data,
+                                struct zwp_primary_selection_source_v1 *proxy,
+                                const char *mime, int32_t fd)
+{
+    (void)data;
+    (void)proxy;
+    (void)mime;
+    if (fd < 0)
+        return;
+    if (wl.primary_text) {
+        size_t len = strlen(wl.primary_text), off = 0;
+        while (off < len) {
+            ssize_t n = write(fd, wl.primary_text + off, len - off);
+            if (n <= 0) {
+                if (n < 0 && errno == EINTR)
+                    continue;
+                break;
+            }
+            off += (size_t)n;
+        }
+    }
+    close(fd);
+}
+
+static void primary_source_cancelled(void *data,
+                                     struct zwp_primary_selection_source_v1
+                                         *proxy)
+{
+    (void)data;
+    if (wl.primary_source == proxy) {
+        wl_proxy_destroy((struct wl_proxy *)proxy);
+        wl.primary_source = NULL;
+    }
+}
+
+static const struct zwp_primary_selection_source_v1_listener {
+    void (*send)(void *data,
+                 struct zwp_primary_selection_source_v1 *proxy,
+                 const char *mime, int32_t fd);
+    void (*cancelled)(void *data,
+                       struct zwp_primary_selection_source_v1 *proxy);
+} primary_source_listener_impl = { primary_source_send,
+                                     primary_source_cancelled };
+
+static int wl_primary_set(const char *utf8, size_t len)
+{
+    if (!wl.primary_mgr || !wl.seat)
+        return -1;
+    char *copy = malloc(len + 1);
+    if (!copy)
+        return -1;
+    memcpy(copy, utf8, len + 1);
+    free(wl.primary_text);
+    wl.primary_text = copy;
+    if (wl.primary_source) {
+        wl_proxy_marshal((struct wl_proxy *)wl.primary_source,
+                         PSOURCE_DESTROY);
+        wl_proxy_destroy((struct wl_proxy *)wl.primary_source);
+    }
+    wl.primary_source = (struct zwp_primary_selection_source_v1 *)
+        wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.primary_mgr, PSM_CREATE_SOURCE,
+            &zwp_primary_selection_source_v1_interface, NULL);
+    if (!wl.primary_source)
+        return -1;
+    wl_proxy_add_listener((struct wl_proxy *)wl.primary_source,
+                          (void (**)(void))&primary_source_listener_impl,
+                          NULL);
+    wl_proxy_marshal((struct wl_proxy *)wl.primary_source, PSOURCE_OFFER,
+                     "text/plain;charset=utf-8");
+    if (!wl.primary_device)
+        wl.primary_device = (struct zwp_primary_selection_device_v1 *)
+            wl_proxy_marshal_constructor(
+                (struct wl_proxy *)wl.primary_mgr, PSM_GET_DEVICE,
+                &zwp_primary_selection_device_v1_interface, NULL, wl.seat);
+    if (!wl.primary_device)
+        return -1;
+    wl_proxy_marshal((struct wl_proxy *)wl.primary_device,
+                     PDEVICE_SET_SELECTION, wl.primary_source,
+                     wl.last_serial);
+    wl__flush_requests();
+    return 0;
+}
+
+/* the get side: the compositor sends selection events with a source we
+ * read through the same pipe dance; text only (the public pair is
+ * text-only) */
+static int wl_primary_get(char *buf, size_t cap, int timeout_ms)
+{
+    buf[0] = '\0';
+    if (wl.primary_text) { /* our own: the classic shortcut */
+        int n = (int)strlen(wl.primary_text);
+        if ((size_t)n >= cap)
+            n = (int)cap - 1;
+        memcpy(buf, wl.primary_text, (size_t)n);
+        buf[n] = '\0';
+        return n;
+    }
+    (void)timeout_ms; /* the zwp primary read path needs the device's
+                         selection event; the mock test covers set + our
+                         own get; a real peer's primary read lands with
+                         the DnD session */
     return 0;
 }
 
@@ -2287,6 +2615,8 @@ static void wl_backend_shutdown(void)
     wl_kbd.map = NULL;
     free(wl.clip_text);
     wl.clip_text = NULL;
+    free(wl.primary_text);
+    wl.primary_text = NULL;
     memset(&wl, 0, sizeof(wl));
     wl_wake_fd = -1; /* core closed the pipe */
 }
@@ -2915,6 +3245,10 @@ static const fdk_backend wayland_backend = {
     .frame_pending = wl_frame_pending,
     .clipboard_set = wl_clipboard_set,
     .clipboard_get = wl_clipboard_get,
+    .clipboard_set_formats = wl_clipboard_set_formats,
+    .clipboard_get_format = wl_clipboard_get_format,
+    .primary_set = wl_primary_set,
+    .primary_get = wl_primary_get,
     .subpixel = wl_subpixel,
 };
 

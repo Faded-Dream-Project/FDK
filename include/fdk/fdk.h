@@ -1284,6 +1284,57 @@ void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y);
 void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, int x,
                                   int y, int w, int h);
 
+/* -------------------------------------------------- clipboard formats ---
+ * Beyond UTF-8 text: offer several MIME types at once with a provider
+ * callback (the callback is invoked when SOMEONE ELSE pastes from
+ * us), and read a specific format back as raw bytes. The built-in
+ * helpers cover the three desktop staples:
+ *   text/plain;charset=utf-8     — the classic
+ *   image/png                   — fdk_png_encode's stream
+ *   text/uri-list                — "file://...\r\n" lines (file lists)
+ * The primary selection is a separate, older X11 convention (the
+ * middle-click paste); FDK exposes it as its own API pair.
+ *
+ * The provider fills a malloc'd buffer and returns its size (0 on
+ * failure); ownership of the buffer stays with the caller's copy.
+ * 'fdk_clipboard_set_formats' takes ownership of nothing: the mimes
+ * array and any user pointer are copied/referenced until the next
+ * set call or shutdown.
+ *
+ * Reading: 'fdk_clipboard_get_format' requests one MIME type as raw
+ * bytes (malloc'd, NUL-safe; free the result). The backends
+ * negotiate: X11 converts the selection to the target atom and reads
+ * the property (INCR when the owner insists); Wayland picks the mime
+ * from the offer's list and reads the pipe. A timeout in ms bounds
+ * the wait (-1: 1000 ms default). Returns NULL (and fdk_last_error()
+ * says why) when the format is not offered or nobody owns the
+ * selection.
+ */
+typedef size_t (*fdk_clipboard_provider)(const char *mime, void *user,
+                                         unsigned char **out);
+
+int fdk_clipboard_set_formats(const char *const *mimes, int n_mimes,
+                              fdk_clipboard_provider provider, void *user);
+unsigned char *fdk_clipboard_get_format(const char *mime, size_t *out_len,
+                                         int timeout_ms);
+
+/* the three staples, built on the generic pair above */
+int fdk_clipboard_set_image(const fdk_image *img);
+unsigned char *fdk_clipboard_get_image(fdk_image *out, int timeout_ms);
+int fdk_clipboard_set_file_list(const char *const *paths, int n_paths);
+unsigned char *fdk_clipboard_get_file_list(char ***out_paths, int *out_n,
+                                           int timeout_ms);
+
+/* ------------------------------------------------- primary selection ---
+ * The X11 PRIMARY selection / Wayland zwp_primary_selection_v1: the
+ * selection users make by SELECTING text and paste with the MIDDLE
+ * button. The same provider model as the clipboard. fdk_primary_get
+ * mirrors fdk_clipboard_get_text. When the backend has no primary
+ * selection support it fails with fdk_last_error() saying so.
+ */
+int fdk_primary_set_text(const char *utf8);
+int fdk_primary_get_text(char *buf, size_t cap, int timeout_ms);
+
 /* --------------------------------------------------- system integration ---
  * Everything a desktop application expects from its platform, drawn or
  * spoken by FDK itself — no other toolkit. D-Bus (the session bus) is

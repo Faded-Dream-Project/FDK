@@ -261,6 +261,7 @@ void fdk_shutdown(void)
         fdk_window_destroy(fdk__window_list);
     if (fdk__backend && fdk__backend->shutdown)
         fdk__backend->shutdown();
+    fdk__clipboard_formats_clear();
     fdk__cursor_shutdown();
     fdk__deco_shutdown(); /* the chrome's font */
     fdk__backend = NULL;

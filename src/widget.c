@@ -2951,6 +2951,52 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         }
         fdk_widget *hit = hit_test(ws->root, x, y);
 
+        /* the PRIMARY selection's classic gestures: a finished
+         * selection in an entry/textedit/textview sets PRIMARY, and
+         * button 2 (the middle paste) inserts it at the caret. This
+         * runs on BOTH down (paste) and up (selection-set) phases. */
+        if (ev->as.button.button == 2 && down && hit
+            && (hit->type == FDK_W_ENTRY || hit->type == FDK_W_TEXTEDIT
+                || hit->type == FDK_W_TEXTVIEW)) {
+            /* the middle-click paste: PRIMARY at the caret */
+            char primary[FDK_CLIPBOARD_MAX];
+            int pn = fdk_primary_get_text(primary, sizeof primary, 250);
+            if (pn > 0) {
+                if (hit->type == FDK_W_ENTRY) {
+                    fdk__entry_insert(hit, primary, (size_t)pn);
+                } else if (hit->type == FDK_W_TEXTEDIT) {
+                    int s, e;
+                    te_sel(hit, &s, &e);
+                    if (s != e)
+                        te_delete_range(hit, s, e);
+                    te_insert(hit, primary, (size_t)pn);
+                } else {
+                    fdk_widget_set_text(hit, primary);
+                }
+                mark_dirty(hit);
+            }
+        }
+        if (!down && ws->press
+            && (ws->press->type == FDK_W_ENTRY
+                || ws->press->type == FDK_W_TEXTEDIT)) {
+            /* a finished selection becomes the PRIMARY selection */
+            if (ws->press->type == FDK_W_ENTRY) {
+                const char *sel = fdk_widget_entry_selected_text(ws->press);
+                if (sel && *sel)
+                    fdk_primary_set_text(sel);
+            } else {
+                fdk_widget *te = ws->press;
+                int s, e;
+                te_sel(te, &s, &e);
+                if (s != e) {
+                    char saved = te->etext[e];
+                    te->etext[e] = '\0';
+                    fdk_primary_set_text(te->etext + s);
+                    te->etext[e] = saved;
+                }
+            }
+        }
+
         /* The press target captures the interaction until release: a
          * tiny pointer move off the widget during the click still
          * fires it (a release that genuinely left the widget fires

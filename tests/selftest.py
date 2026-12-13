@@ -2375,6 +2375,16 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland IME (zwp_text_input_v3 preedit + commit)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "clipboard"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland clipboard (set + paste through the mock "
+                 "selection)", rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "clipfmt"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland multi-format clipboard (4 mimes, png/uri/custom "
+                 "bytes through the pipe)", rc.returncode == 0,
+                 rc.stdout + rc.stderr)
+
     import tempfile as _wm_tf
     _wm_rt = _wm_tf.mkdtemp(prefix="fdk-wm-")
     _wm_env = {k: v for k, v in os.environ.items()

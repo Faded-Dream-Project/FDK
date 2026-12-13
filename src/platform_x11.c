@@ -70,7 +70,7 @@ static bool vis_default; /* vis is the screen default visual */
 static bool layout_shared; /* canvas pixels can back the XImage directly */
 static Atom atom_wm_protocols, atom_wm_delete;
 static Atom atom_clipboard, atom_utf8, atom_targets, atom_string, atom_text,
-    atom_sel_prop;
+    atom_sel_prop, atom_incr, atom_image_png, atom_uri_list;
 /* EWMH + Motif: CSD window management */
 static Atom atom_motif_hints, atom_netwm_state, atom_netwm_maxvert,
     atom_netwm_maxhorz, atom_netwm_moveresize, atom_net_supported,
@@ -79,6 +79,37 @@ static Atom atom_motif_hints, atom_netwm_state, atom_netwm_maxvert,
 
 /* clipboard state: owned text + a hidden window that owns the selection */
 static char *clip_text;
+static Atom clip_target_atoms[16]; /* TARGETS we advertise to peers */
+static int clip_n_target_atoms;
+static char *primary_text; /* our PRIMARY selection, when set through
+                            * fdk_primary_set_text */
+/* an INCR transfer we are serving (the provider's big bytes) */
+#define INCR_CHUNK (64 * 1024)
+static unsigned char *incr_data;
+static size_t incr_len, incr_off;
+static Window incr_requestor;
+static Atom incr_property, incr_target;
+
+static void incr_stash_free(void)
+{
+    free(incr_data);
+    incr_data = NULL;
+    incr_len = incr_off = 0;
+    incr_requestor = None;
+    incr_property = incr_target = None;
+}
+
+/* XGetAtomName into a fixed buffer (no leak on truncation) */
+static void XGetAtomNameBuf(Atom a, char *buf, size_t cap)
+{
+    char *name = XGetAtomName(dpy, a);
+    if (!name) {
+        buf[0] = '\0';
+        return;
+    }
+    snprintf(buf, cap, "%s", name);
+    XFree(name);
+}
 static Window clip_win = None;
 static bool clip_got; /* SelectionNotify for our convert arrived */
 
@@ -165,6 +196,9 @@ static int x11_init(void)
     atom_string = XInternAtom(dpy, "STRING", False);
     atom_text = XInternAtom(dpy, "TEXT", False);
     atom_sel_prop = XInternAtom(dpy, "FDK_SELECTION", False);
+    atom_incr = XInternAtom(dpy, "INCR", False);
+    atom_image_png = XInternAtom(dpy, "image/png", False);
+    atom_uri_list = XInternAtom(dpy, "text/uri-list", False);
     atom_motif_hints = XInternAtom(dpy, "_MOTIF_WM_HINTS", False);
     atom_netwm_state = XInternAtom(dpy, "_NET_WM_STATE", False);
     atom_netwm_maxvert = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False);
@@ -191,6 +225,9 @@ static void x11_shutdown(void)
         }
         free(clip_text);
         clip_text = NULL;
+        free(primary_text);
+        primary_text = NULL;
+        incr_stash_free();
         if (clip_win != None) {
             XDestroyWindow(dpy, clip_win);
             clip_win = None;
@@ -913,6 +950,26 @@ static void handle_event(XEvent *ev)
         win = find_by_xid(ev->xproperty.window);
         if (win && ev->xproperty.atom == atom_netwm_state)
             x11_sync_maximized(win); /* the WM's maximize word */
+        /* the INCR chunk loop: a requestor deleting the INCR property
+         * asks for the next chunk */
+        if (incr_data && ev->xproperty.window == incr_requestor &&
+            ev->xproperty.atom == incr_property &&
+            ev->xproperty.state == PropertyNewValue) {
+            size_t take = incr_len - incr_off;
+            if (take > INCR_CHUNK)
+                take = INCR_CHUNK;
+            XChangeProperty(dpy, incr_requestor, incr_property,
+                            incr_target, 8, PropModeAppend,
+                            incr_data + incr_off, (int)take);
+            incr_off += take;
+            if (incr_off >= incr_len) { /* done: a zero-size chunk ends it */
+                XChangeProperty(dpy, incr_requestor, incr_property,
+                                incr_target, 8, PropModeAppend,
+                                (unsigned char *)"", 0);
+                incr_stash_free();
+                XSelectInput(dpy, incr_requestor, NoEventMask);
+            }
+        }
         break;
     case ClientMessage:
         win = find_by_xid(ev->xclient.window);
@@ -921,7 +978,9 @@ static void handle_event(XEvent *ev)
             push_close(win);
         break;
     case SelectionRequest: {
-        /* someone pastes from us: answer TARGETS and the text targets */
+        /* someone pastes from us: answer TARGETS, the text targets and
+         * any format we offered (the provider renders it), with INCR
+         * for sizes that do not fit one property reply */
         const XSelectionRequestEvent *req = &ev->xselectionrequest;
         XEvent reply;
         memset(&reply, 0, sizeof(reply));
@@ -933,28 +992,110 @@ static void handle_event(XEvent *ev)
         reply.xselection.property = req->property;
         if (req->property == None)
             reply.xselection.property = req->target; /* per ICCCM */
-        if (req->target == atom_targets) {
-            Atom targets[] = { atom_targets, atom_utf8, atom_string,
-                               atom_text };
+        bool served = false;
+        if (req->selection == XA_PRIMARY && primary_text &&
+            (req->target == atom_utf8 || req->target == atom_string ||
+             req->target == atom_text)) {
+            /* the PRIMARY answer comes from the primary text, before
+             * any clipboard-format fallback can shadow it */
+            XChangeProperty(dpy, req->requestor,
+                             reply.xselection.property, req->target, 8,
+                             PropModeReplace,
+                             (unsigned char *)primary_text,
+                             (int)strlen(primary_text));
+            served = true;
+        } else if (req->target == atom_targets) {
+            Atom targets[8 + 16];
+            int n = 0;
+            targets[n++] = atom_targets;
+            targets[n++] = atom_utf8;
+            targets[n++] = atom_string;
+            targets[n++] = atom_text;
+            for (int i = 0; i < clip_n_target_atoms && n < 8 + 16; i++)
+                targets[n++] = clip_target_atoms[i];
             XChangeProperty(dpy, req->requestor, reply.xselection.property,
                             XA_ATOM, 32, PropModeReplace,
-                            (unsigned char *)targets, 4);
+                            (unsigned char *)targets, n);
+            served = true;
         } else if (req->target == atom_utf8 || req->target == atom_string ||
                    req->target == atom_text) {
-            XChangeProperty(dpy, req->requestor, reply.xselection.property,
-                            req->target, 8, PropModeReplace,
-                            (unsigned char *)(clip_text ? clip_text : ""),
-                            clip_text ? (int)strlen(clip_text) : 0);
+            /* plain text: our own or the text the formats provider
+             * renders (the provider's text/plain;charset=utf-8) */
+            const char *text = clip_text;
+            unsigned char *freeme = NULL;
+            size_t text_len = clip_text ? strlen(clip_text) : 0;
+            if (!text && fdk__clipboard_mime_offered(
+                             "text/plain;charset=utf-8")) {
+                text_len = fdk__clipboard_provide(
+                    "text/plain;charset=utf-8",
+                    (unsigned char **)&freeme);
+                text = (const char *)freeme;
+            }
+            if (text || freeme) {
+                XChangeProperty(dpy, req->requestor,
+                                reply.xselection.property, req->target, 8,
+                                PropModeReplace, (unsigned char *)text,
+                                (int)text_len);
+                served = true;
+            } else if (!text) {
+                XChangeProperty(dpy, req->requestor,
+                                reply.xselection.property, req->target, 8,
+                                PropModeReplace,
+                                (unsigned char *)"", 0);
+                served = true;
+            }
+            free(freeme);
         } else {
-            reply.xselection.property = None; /* unsupported target */
+            /* a format target: the provider renders the mime bytes.
+             * Anything above the server's largest single property
+             * answer goes the INCR way (ICCCM 2.6.2): reply with the
+             * INCR atom and the total size; the requestor then deletes
+             * the property and reads the chunks we append. */
+            char mime[64];
+            XGetAtomNameBuf(req->target, mime, sizeof mime);
+            if (fdk__clipboard_mime_offered(mime)) {
+                unsigned char *data = NULL;
+                size_t n = fdk__clipboard_provide(mime, &data);
+                if (!n) {
+                    reply.xselection.property = None;
+                } else if (n <= 900 * 1024) {
+                    XChangeProperty(dpy, req->requestor,
+                                    reply.xselection.property,
+                                    req->target, 8, PropModeReplace, data,
+                                    (int)n);
+                    free(data);
+                    served = true;
+                } else {
+                    /* INCR: the chunk series is driven by the
+                     * requestor's PropertyNotify deletes; the buffer
+                     * is stashed for the loop below */
+                    incr_stash_free();
+                    incr_data = data;
+                    incr_len = n;
+                    incr_off = 0;
+                    incr_target = req->target;
+                    incr_requestor = req->requestor;
+                    incr_property = reply.xselection.property;
+                    XSelectInput(dpy, req->requestor, PropertyChangeMask);
+                    XChangeProperty(dpy, req->requestor,
+                                    reply.xselection.property, atom_incr,
+                                    32, PropModeReplace,
+                                    (unsigned char *)&(long){ 0 }, 1);
+                    served = true;
+                }
+            } else {
+                reply.xselection.property = None;
+            }
         }
+        (void)served;
         XSendEvent(dpy, req->requestor, False, NoEventMask, &reply);
         XFlush(dpy);
         break;
     }
     case SelectionNotify:
-        /* the answer to our own paste request */
-        if (ev->xselection.selection == atom_clipboard)
+        /* the answer to our own paste request (clipboard or primary) */
+        if (ev->xselection.selection == atom_clipboard
+            || ev->xselection.selection == XA_PRIMARY)
             clip_got = true;
         break;
     case DestroyNotify: /* window manager or X client killed the window */
@@ -1304,6 +1445,210 @@ static int x11_clipboard_get(char *buf, size_t cap, int timeout_ms)
     return n;
 }
 
+/* -------------------------------------------------- clipboard formats ---
+ * The multi-format half: set_formats takes the selection and records
+ * the TARGETS list (the provider renders bytes on demand);
+ * get_format converts the clipboard to the target atom and reads the
+ * property (INCR-aware). PRIMARY: text only, the classic pair.
+ */
+static int x11_clipboard_set_formats(const char *const *mimes, int n_mimes)
+{
+    (void)n_mimes;
+    clip_n_target_atoms = 0;
+    for (int i = 0; mimes && mimes[i] && i < 16; i++) {
+        Atom a = XInternAtom(dpy, mimes[i], False);
+        if (a != None)
+            clip_target_atoms[clip_n_target_atoms++] = a;
+    }
+    Window w = clip_window();
+    XSetSelectionOwner(dpy, atom_clipboard, w, CurrentTime);
+    XFlush(dpy);
+    return 0;
+}
+
+static unsigned char *x11_clipboard_get_format(const char *mime,
+                                                size_t *out_len,
+                                                int timeout_ms)
+{
+    *out_len = 0;
+    if (XGetSelectionOwner(dpy, atom_clipboard) == None)
+        return NULL;
+    Atom target = XInternAtom(dpy, mime, False);
+    if (target == None)
+        return NULL;
+    /* our own offer? serve it from the provider directly (the
+     * round-trip through the server would also work, but a local
+     * owner must not block on its own reply) */
+    if (XGetSelectionOwner(dpy, atom_clipboard) == clip_window() &&
+        fdk__clipboard_mime_offered(mime)) {
+        unsigned char *data = NULL;
+        size_t n = fdk__clipboard_provide(mime, &data);
+        if (!n) {
+            free(data);
+            return NULL;
+        }
+        *out_len = n;
+        return data;
+    }
+    Window w = clip_window();
+    clip_got = false;
+    XConvertSelection(dpy, atom_clipboard, target, atom_sel_prop, w,
+                      CurrentTime);
+    XFlush(dpy);
+    uint64_t deadline = fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000
+                                                          : timeout_ms);
+    while (!clip_got) {
+        uint64_t now = fdk_time_ms();
+        if (now >= deadline)
+            return NULL;
+        x11_pump((int)(deadline - now));
+    }
+    Atom type;
+    int fmt;
+    unsigned long nitems, left;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(dpy, w, atom_sel_prop, 0, 0, False,
+                           AnyPropertyType, &type, &fmt, &nitems, &left,
+                           &data) != Success) {
+        return NULL;
+    }
+    long n32 = (long)left + (nitems + 3) / 4; /* 32-bit units to read */
+    XFree(data);
+    data = NULL;
+    if (XGetWindowProperty(dpy, w, atom_sel_prop, 0, n32, True,
+                           AnyPropertyType, &type, &fmt, &nitems, &left,
+                           &data) != Success)
+        return NULL;
+    unsigned char *out = NULL;
+    if (data && type == atom_incr) {
+        /* the owner insists on INCR: read the chunk series */
+        size_t total = (size_t)((data[0] | data[1] << 8 | data[2] << 16 |
+                                 (unsigned)data[3] << 24));
+        XFree(data);
+        out = malloc(total ? total : 1);
+        if (!out)
+            return NULL;
+        size_t got = 0;
+        clip_got = false;
+        XDeleteProperty(dpy, w, atom_sel_prop);
+        XFlush(dpy);
+        for (;;) {
+            /* each PropertyNotify (our own delete) brings the next
+             * chunk onto the property */
+            uint64_t now = fdk_time_ms();
+            if (now >= deadline) {
+                free(out);
+                return NULL;
+            }
+            x11_pump((int)(deadline - now));
+            if (!XPending(dpy))
+                continue;
+            XEvent ev;
+            XNextEvent(dpy, &ev);
+            if (ev.type != PropertyNotify ||
+                ev.xproperty.window != w ||
+                ev.xproperty.atom != atom_sel_prop)
+                continue;
+            Atom t2;
+            int f2;
+            unsigned long n2, l2;
+            unsigned char *chunk = NULL;
+            if (XGetWindowProperty(dpy, w, atom_sel_prop, 0,
+                                   (long)(total + 16), False,
+                                   AnyPropertyType, &t2, &f2, &n2, &l2,
+                                   &chunk) != Success)
+                continue;
+            if (chunk || l2 == 0) {
+                size_t take = n2;
+                if (got + take > total)
+                    take = total - got;
+                if (take)
+                    memcpy(out + got, chunk, take);
+                got += n2;
+                XFree(chunk);
+                XDeleteProperty(dpy, w, atom_sel_prop);
+                XFlush(dpy);
+                if (n2 == 0) { /* the zero chunk: end */
+                    *out_len = got;
+                    return out;
+                }
+            } else {
+                XFree(chunk);
+            }
+        }
+    }
+    if (data) {
+        out = malloc(nitems ? nitems : 1);
+        if (out) {
+            memcpy(out, data, nitems);
+            *out_len = nitems;
+        }
+        XFree(data);
+    }
+    return out;
+}
+
+static int x11_primary_set(const char *utf8, size_t len)
+{
+    char *copy = malloc(len + 1);
+    if (!copy)
+        return -1;
+    memcpy(copy, utf8, len + 1);
+    free(primary_text);
+    primary_text = copy;
+    XSetSelectionOwner(dpy, XA_PRIMARY, clip_window(), CurrentTime);
+    XFlush(dpy);
+    return 0;
+}
+
+static int x11_primary_get(char *buf, size_t cap, int timeout_ms)
+{
+    buf[0] = '\0';
+    if (XGetSelectionOwner(dpy, XA_PRIMARY) == clip_window() &&
+        primary_text) {
+        int n = (int)strlen(primary_text);
+        if ((size_t)n >= cap)
+            n = (int)cap - 1;
+        memcpy(buf, primary_text, (size_t)n);
+        buf[n] = '\0';
+        return n;
+    }
+    /* ask the current owner through the server (the classic path) */
+    Window w = clip_window();
+    clip_got = false;
+    XConvertSelection(dpy, XA_PRIMARY, atom_utf8, atom_sel_prop, w,
+                      CurrentTime);
+    XFlush(dpy);
+    uint64_t deadline = fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000
+                                                          : timeout_ms);
+    while (!clip_got) {
+        uint64_t now = fdk_time_ms();
+        if (now >= deadline)
+            return 0;
+        x11_pump((int)(deadline - now));
+    }
+    Atom type;
+    int format;
+    unsigned long nitems, left;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(dpy, w, atom_sel_prop, 0,
+                           FDK_CLIPBOARD_MAX / 4, True, AnyPropertyType,
+                           &type, &format, &nitems, &left, &data)
+        != Success)
+        return 0;
+    int n = 0;
+    if (data && type == atom_utf8 && format == 8) {
+        n = (int)nitems;
+        if ((size_t)n >= cap)
+            n = (int)cap - 1;
+        memcpy(buf, data, (size_t)n);
+        buf[n] = '\0';
+    }
+    if (data)
+        XFree(data);
+    return n;
+}
+
 /* ------------------------------------------------------------ cursors ---
  * Cursor shapes from the system cursor themes: the loaded ARGB image
  * becomes a core X11 two-color cursor (1-bit source in the theme's
@@ -1488,6 +1833,10 @@ static const fdk_backend x11_backend = {
     /* frame_pending stays NULL: X11 reports no frame timing */
     .clipboard_set = x11_clipboard_set,
     .clipboard_get = x11_clipboard_get,
+    .clipboard_set_formats = x11_clipboard_set_formats,
+    .clipboard_get_format = x11_clipboard_get_format,
+    .primary_set = x11_primary_set,
+    .primary_get = x11_primary_get,
     .subpixel = x11_subpixel,
 };
 

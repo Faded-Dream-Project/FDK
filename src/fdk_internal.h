@@ -330,6 +330,14 @@ typedef struct fdk_backend {
     /* clipboard (optional; NULL when the backend cannot do it) */
     int (*clipboard_set)(const char *utf8, size_t len);
     int (*clipboard_get)(char *buf, size_t cap, int timeout_ms);
+    /* multi-format clipboard + primary selection (D3; NULL = not
+     * supported: the public API reports it through fdk_last_error) */
+    int (*clipboard_set_formats)(const char *const *mimes, int n_mimes);
+    unsigned char *(*clipboard_get_format)(const char *mime,
+                                            size_t *out_len,
+                                            int timeout_ms);
+    int (*primary_set)(const char *utf8, size_t len);
+    int (*primary_get)(char *buf, size_t cap, int timeout_ms);
     /*
      * Optional: the sub-pixel order of the output as the platform knows
      * it (the compositor's wl_output geometry, the Xft.rgba resource) —
@@ -340,6 +348,11 @@ typedef struct fdk_backend {
 } fdk_backend;
 
 extern const fdk_backend *fdk__backend;
+
+/* clipboard_formats.c: the provider state both backends share */
+void fdk__clipboard_formats_clear(void);
+size_t fdk__clipboard_provide(const char *mime, unsigned char **out);
+bool fdk__clipboard_mime_offered(const char *mime);
 
 /* Empty a non-blocking wake fd (the self-pipe core hands to the
  * backends): reads until EAGAIN, so one wake costs one poll return. */

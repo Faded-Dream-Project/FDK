@@ -30,6 +30,9 @@ int main(int argc, char **argv)
     const char *SET_TEXT = "FDK clipboard!";
     char got[FDK_CLIPBOARD_MAX];
 
+    printf("backend: %s\n", fdk_backend_name());
+    fflush(stdout);
+
     int rc = fdk_clipboard_set_text(SET_TEXT);
     printf("set: %s (%s)\n", rc == 0 ? SET_TEXT : "(failed)",
            rc == 0 ? "ok" : fdk_last_error());

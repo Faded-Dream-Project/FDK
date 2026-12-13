@@ -1,0 +1,342 @@
+/*
+ * clipboard_formats.c — the multi-format clipboard: the provider
+ * model (offer mimes + a callback that produces the bytes when a
+ * peer pastes), the read side (request one mime, get bytes), and the
+ * three staple wrappers (text, image/png, text/uri-list). The
+ * platform halves live in the backends; this file owns the shared
+ * state and the public entry points.
+ */
+#include "fdk_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* ------------------------------------------------------------- provider ---
+ * The app's offer: a list of mimes plus the callback that renders
+ * them. Kept here so both backends reach the same data.
+ */
+typedef struct {
+    char **mimes;
+    int n_mimes;
+    fdk_clipboard_provider provider;
+    void *user;
+} fdk__formats;
+
+static fdk__formats g_formats;
+static bool g_formats_owned; /* set via the formats API (vs plain text) */
+
+void fdk__clipboard_formats_clear(void)
+{
+    for (int i = 0; i < g_formats.n_mimes; i++)
+        free(g_formats.mimes[i]);
+    free(g_formats.mimes);
+    memset(&g_formats, 0, sizeof g_formats);
+    g_formats_owned = false;
+}
+
+/* Called by a backend when a peer requests 'mime' from us: fills the
+ * malloc'd buffer through the provider. Returns the size (0: the
+ * provider declined). */
+size_t fdk__clipboard_provide(const char *mime, unsigned char **out)
+{
+    if (!g_formats.provider || !out)
+        return 0;
+    *out = NULL;
+    size_t n = g_formats.provider(mime, g_formats.user, out);
+    if (!n) {
+        free(*out);
+        *out = NULL;
+        return 0;
+    }
+    return n;
+}
+
+bool fdk__clipboard_mime_offered(const char *mime)
+{
+    for (int i = 0; i < g_formats.n_mimes; i++)
+        if (strcmp(g_formats.mimes[i], mime) == 0)
+            return true;
+    return false;
+}
+
+/* The provider-side entry: register the formats, then let the backend
+ * take the selection with the same TARGETS/offer machinery as plain
+ * text. */
+int fdk_clipboard_set_formats(const char *const *mimes, int n_mimes,
+                              fdk_clipboard_provider provider, void *user)
+{
+    if (!mimes || n_mimes <= 0 || !provider || !mimes[0]) {
+        fdk__set_error("clipboard: no mimes or provider given");
+        return -1;
+    }
+    char **copy = calloc((size_t)n_mimes, sizeof(char *));
+    if (!copy)
+        return -1;
+    for (int i = 0; i < n_mimes; i++) {
+        copy[i] = mimes[i] ? strdup(mimes[i]) : NULL;
+        if (!copy[i]) {
+            while (--i >= 0)
+                free(copy[i]);
+            free(copy);
+            return -1;
+        }
+    }
+    fdk__clipboard_formats_clear();
+    g_formats.mimes = copy;
+    g_formats.n_mimes = n_mimes;
+    g_formats.provider = provider;
+    g_formats.user = user;
+    g_formats_owned = true;
+
+    if (!fdk__backend || !fdk__backend->clipboard_set_formats) {
+        fdk__set_error("clipboard: the %s backend has no format support",
+                       fdk_backend_name());
+        return -1;
+    }
+    return fdk__backend->clipboard_set_formats(mimes, n_mimes);
+}
+
+unsigned char *fdk_clipboard_get_format(const char *mime, size_t *out_len,
+                                        int timeout_ms)
+{
+    if (!mime || !*mime) {
+        fdk__set_error("clipboard: empty mime");
+        return NULL;
+    }
+    if (!fdk__backend || !fdk__backend->clipboard_get_format) {
+        fdk__set_error("clipboard: the %s backend has no format support",
+                       fdk_backend_name());
+        return NULL;
+    }
+    return fdk__backend->clipboard_get_format(mime, out_len, timeout_ms);
+}
+
+/* ---------------------------------------------------------- the staples ---
+
+ * image/png: the provider encodes lazily at PASTE time (a peer asking
+ * for image/png gets a fresh fdk_png_encode of the image the app
+ * set). The image is copied here because the caller's may go away.
+ */
+typedef struct {
+    fdk_image img;
+} png_clip;
+
+static size_t png_provider(const char *mime, void *user, unsigned char **out)
+{
+    if (strcmp(mime, "image/png") != 0)
+        return 0;
+    png_clip *pc = user;
+    return fdk_png_encode(&pc->img, out);
+}
+
+static png_clip g_png_clip;
+
+int fdk_clipboard_set_image(const fdk_image *img)
+{
+    if (!img || !img->pixels || img->w <= 0 || img->h <= 0) {
+        fdk__set_error("clipboard: empty image");
+        return -1;
+    }
+    size_t npx = (size_t)img->w * (size_t)img->h;
+    uint32_t *px = malloc(npx * sizeof(uint32_t));
+    if (!px)
+        return -1;
+    memcpy(px, img->pixels, npx * sizeof(uint32_t));
+    free(g_png_clip.img.pixels);
+    g_png_clip.img.w = img->w;
+    g_png_clip.img.h = img->h;
+    g_png_clip.img.pixels = px;
+
+    const char *mimes[] = { "image/png" };
+    return fdk_clipboard_set_formats(mimes, 1, png_provider, &g_png_clip);
+}
+
+unsigned char *fdk_clipboard_get_image(fdk_image *out, int timeout_ms)
+{
+    if (!out) {
+        fdk__set_error("clipboard: NULL image out");
+        return NULL;
+    }
+    size_t n = 0;
+    unsigned char *png = fdk_clipboard_get_format("image/png", &n,
+                                                   timeout_ms);
+    if (!png)
+        return NULL;
+    /* decode through the existing loader: write to a memfile-free
+     * path is overkill for the format pair — temp file it */
+    /* mkstemp wants the template to END in X's; the loader sniffs
+     * magic bytes, not extensions */
+    char path[] = "/tmp/fdk-clip-png-XXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0) {
+        free(png);
+        fdk__set_error("clipboard: no temp file for the png decode");
+        return NULL;
+    }
+    FILE *f = fdopen(fd, "wb");
+    fwrite(png, 1, n, f);
+    fclose(f);
+    int rc = fdk_image_load(path, out);
+    unlink(path);
+    free(png);
+    if (rc != 0)
+        return NULL;
+    return (unsigned char *)out->pixels; /* non-NULL marker: decoded */
+}
+
+/* text/uri-list: "file://path\r\n" per line, a leading '#' comment
+ * line is allowed and skipped by readers. */
+typedef struct {
+    char **paths;
+    int n_paths;
+} uri_clip;
+
+static size_t uri_provider(const char *mime, void *user, unsigned char **out)
+{
+    if (strcmp(mime, "text/uri-list") != 0)
+        return 0;
+    uri_clip *uc = user;
+    /* total size: each "file://" + path + "\r\n" */
+    size_t total = 0;
+    for (int i = 0; i < uc->n_paths; i++)
+        total += 7 + strlen(uc->paths[i]) + 2;
+    unsigned char *buf = malloc(total + 1);
+    if (!buf)
+        return 0;
+    size_t o = 0;
+    for (int i = 0; i < uc->n_paths; i++) {
+        memcpy(buf + o, "file://", 7);
+        o += 7;
+        size_t l = strlen(uc->paths[i]);
+        memcpy(buf + o, uc->paths[i], l);
+        o += l;
+        buf[o++] = '\r';
+        buf[o++] = '\n';
+    }
+    buf[o] = '\0';
+    *out = buf;
+    return o;
+}
+
+static uri_clip g_uri_clip;
+
+int fdk_clipboard_set_file_list(const char *const *paths, int n_paths)
+{
+    if (!paths || n_paths <= 0 || !paths[0]) {
+        fdk__set_error("clipboard: no paths given");
+        return -1;
+    }
+    char **copy = calloc((size_t)n_paths, sizeof(char *));
+    if (!copy)
+        return -1;
+    for (int i = 0; i < n_paths; i++) {
+        copy[i] = paths[i] ? strdup(paths[i]) : NULL;
+        if (!copy[i]) {
+            while (--i >= 0)
+                free(copy[i]);
+            free(copy);
+            return -1;
+        }
+    }
+    for (int i = 0; i < g_uri_clip.n_paths; i++)
+        free(g_uri_clip.paths[i]);
+    free(g_uri_clip.paths);
+    g_uri_clip.paths = copy;
+    g_uri_clip.n_paths = n_paths;
+
+    const char *mimes[] = { "text/uri-list" };
+    return fdk_clipboard_set_formats(mimes, 1, uri_provider, &g_uri_clip);
+}
+
+unsigned char *fdk_clipboard_get_file_list(char ***out_paths, int *out_n,
+                                           int timeout_ms)
+{
+    if (!out_paths || !out_n) {
+        fdk__set_error("clipboard: NULL out array");
+        return NULL;
+    }
+    *out_paths = NULL;
+    *out_n = 0;
+    size_t n = 0;
+    unsigned char *raw = fdk_clipboard_get_format("text/uri-list", &n,
+                                                  timeout_ms);
+    if (!raw)
+        return NULL;
+    /* parse: skip comment lines (#), strip 'file://', split at CRLF/LF */
+    char **list = NULL;
+    int count = 0;
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && (raw[i] == '\r' || raw[i] == '\n'))
+            i++;
+        if (i >= n)
+            break;
+        size_t start = i;
+        while (i < n && raw[i] != '\r' && raw[i] != '\n')
+            i++;
+        if (raw[start] == '#')
+            continue; /* comment */
+        size_t len = i - start;
+        const char *line = (const char *)raw + start;
+        if (len > 7 && strncmp(line, "file://", 7) == 0) {
+            line += 7;
+            len -= 7;
+        }
+        char **grown = realloc(list, (size_t)(count + 1) * sizeof(char *));
+        if (!grown)
+            break;
+        list = grown;
+        char *item = malloc(len + 1);
+        if (!item)
+            break;
+        memcpy(item, line, len);
+        item[len] = '\0';
+        list[count++] = item;
+    }
+    free(raw);
+    *out_paths = list;
+    *out_n = count;
+    if (!count) {
+        fdk__set_error("clipboard: uri-list had no file lines");
+        return NULL;
+    }
+    return (unsigned char *)1; /* a marker: the caller owns *out_paths */
+}
+
+/* ------------------------------------------------------------- primary ---
+ * Text-only pair for the primary selection; backends with real
+ * support override these. */
+int fdk_primary_set_text(const char *utf8)
+{
+    if (!utf8 || !*utf8) {
+        fdk__set_error("primary: empty text");
+        return -1;
+    }
+    if (!fdk__backend || !fdk__backend->primary_set) {
+        fdk__set_error("primary: the %s backend has no primary "
+                       "selection", fdk_backend_name());
+        return -1;
+    }
+    return fdk__backend->primary_set(utf8, strlen(utf8));
+}
+
+int fdk_primary_get_text(char *buf, size_t cap, int timeout_ms)
+{
+    if (!buf || cap == 0)
+        return 0;
+    buf[0] = '\0';
+    if (!fdk__backend || !fdk__backend->primary_get) {
+        fdk__set_error("primary: the %s backend has no primary "
+                       "selection", fdk_backend_name());
+        return 0;
+    }
+    int n = fdk__backend->primary_get(buf, cap, timeout_ms);
+    if (n < 0)
+        return 0;
+    if ((size_t)n >= cap)
+        n = (int)cap - 1;
+    buf[n] = '\0';
+    return n;
+}
