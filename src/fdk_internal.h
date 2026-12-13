@@ -338,6 +338,9 @@ typedef struct fdk_backend {
                                             int timeout_ms);
     int (*primary_set)(const char *utf8, size_t len);
     int (*primary_get)(char *buf, size_t cap, int timeout_ms);
+    /* D3 drag and drop: NULL when the backend cannot do it */
+    int (*drag_start)(fdk_window *win, const char *const *mimes,
+                      int n_mimes);
     /*
      * Optional: the sub-pixel order of the output as the platform knows
      * it (the compositor's wl_output geometry, the Xft.rgba resource) —
@@ -353,6 +356,12 @@ extern const fdk_backend *fdk__backend;
 void fdk__clipboard_formats_clear(void);
 size_t fdk__clipboard_provide(const char *mime, unsigned char **out);
 bool fdk__clipboard_mime_offered(const char *mime);
+
+/* dnd.c: the drop-target hooks the backends call */
+void fdk__dnd_deliver(fdk_widget *w, const char *mime,
+                      const unsigned char *data, size_t len, int x, int y);
+bool fdk__dnd_accepts(fdk_widget *w, const char *mime);
+fdk_widget *fdk__widget_at(fdk_window *win, int x, int y);
 
 /* Empty a non-blocking wake fd (the self-pipe core hands to the
  * backends): reads until EAGAIN, so one wake costs one poll return. */

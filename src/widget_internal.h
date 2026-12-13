@@ -106,6 +106,11 @@ struct fdk_widget {
     int n_pages, cap_pages;
     unsigned closable_mask; /* bit i: the tab's close box is shown */
     int selected_tab;
+    /* D3 drop target: the mimes this widget accepts + the callback */
+    char drop_mimes[8][40];
+    int n_drop_mimes;
+    fdk_drop_cb on_drop;
+    void *drop_user;
     int tab_scroll;          /* the strip's left scroll offset (px) */
 
     int cursor;              /* fdk_cursor override, -1 = natural */

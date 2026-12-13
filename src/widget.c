@@ -1977,6 +1977,17 @@ static fdk_widget *hit_test(fdk_widget *w, int x, int y)
     return w;
 }
 
+/* the backends' DnD search: the deepest widget under a window point */
+fdk_widget *fdk__widget_at(fdk_window *win, int x, int y)
+{
+    if (!win)
+        return NULL;
+    widget_win *ws = wstate(win);
+    if (!ws || !ws->root)
+        return NULL;
+    return hit_test(ws->root, x, y);
+}
+
 /* entry editing: caret moves on UTF-8 boundaries */
 static int prev_utf8(const char *s, int i)
 {

@@ -23,7 +23,19 @@ GTK/Qt". If FDK can do it itself, FDK does it itself. And at the
 server and the Wayland compositor directly over the socket
 ([Roadmap.md](Roadmap.md), "Version strategy").
 
-## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow (0.3.0); Windows backend pending a real machine
+## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow, clipboard formats + primary (0.3.0); Windows backend pending a real machine
+
+Session 4: the PNG ENCODER (round-trip exact through FDK's own
+decoder — it exposed and fixed a real off-by-one in the decoder's
+inter-row filters), the multi-format clipboard (images as PNG, file
+lists as text/uri-list, arbitrary mimes through one provider
+callback; X11 TARGETS/INCR — 70KB through the chunked path in the
+two-process probe; Wayland multi-mime sources + per-mime pipe reads
+against the mock), and the PRIMARY selection (set/get + entry hooks:
+select sets it, middle-click pastes). DnD's widget API and the X11
+XDND v5 protocol code are in but the drop path is NOT working
+(KNOWN-ISSUES.md); the session bus work (E) is not started. The tray
+stubs return NULL with an honest error until E lands.
 
 Since the last status: the standard dialogs (message box with
 button sets, confirm, About, colour chooser with RGB sliders + hex +

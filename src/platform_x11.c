@@ -70,7 +70,9 @@ static bool vis_default; /* vis is the screen default visual */
 static bool layout_shared; /* canvas pixels can back the XImage directly */
 static Atom atom_wm_protocols, atom_wm_delete;
 static Atom atom_clipboard, atom_utf8, atom_targets, atom_string, atom_text,
-    atom_sel_prop, atom_incr, atom_image_png, atom_uri_list;
+    atom_sel_prop, atom_incr, atom_image_png, atom_uri_list,
+    atom_xdnd_aware, atom_xdnd_enter, atom_xdnd_position,
+    atom_xdnd_status, atom_xdnd_leave, atom_xdnd_drop, atom_xdnd_finished;
 /* EWMH + Motif: CSD window management */
 static Atom atom_motif_hints, atom_netwm_state, atom_netwm_maxvert,
     atom_netwm_maxhorz, atom_netwm_moveresize, atom_net_supported,
@@ -79,6 +81,16 @@ static Atom atom_motif_hints, atom_netwm_state, atom_netwm_maxvert,
 
 /* clipboard state: owned text + a hidden window that owns the selection */
 static char *clip_text;
+/* ---- XDND v5 (drag and drop): source side (we drag) + target side
+ * (an XdndAware window receives). The drag itself is driven by the
+ * pointer motion/release events the app already pumps. */
+#define XDND_VERSION 5
+static bool xdnd_source_active;
+static Window xdnd_target_win;
+static Atom xdnd_source_types[3];
+static int xdnd_n_source_types;
+static bool xdnd_drop_pending;
+static Window xdnd_drop_win;
 static Atom clip_target_atoms[16]; /* TARGETS we advertise to peers */
 static int clip_n_target_atoms;
 static char *primary_text; /* our PRIMARY selection, when set through
@@ -196,6 +208,13 @@ static int x11_init(void)
     atom_string = XInternAtom(dpy, "STRING", False);
     atom_text = XInternAtom(dpy, "TEXT", False);
     atom_sel_prop = XInternAtom(dpy, "FDK_SELECTION", False);
+    atom_xdnd_aware = XInternAtom(dpy, "XdndAware", False);
+    atom_xdnd_enter = XInternAtom(dpy, "XdndEnter", False);
+    atom_xdnd_position = XInternAtom(dpy, "XdndPosition", False);
+    atom_xdnd_status = XInternAtom(dpy, "XdndStatus", False);
+    atom_xdnd_leave = XInternAtom(dpy, "XdndLeave", False);
+    atom_xdnd_drop = XInternAtom(dpy, "XdndDrop", False);
+    atom_xdnd_finished = XInternAtom(dpy, "XdndFinished", False);
     atom_incr = XInternAtom(dpy, "INCR", False);
     atom_image_png = XInternAtom(dpy, "image/png", False);
     atom_uri_list = XInternAtom(dpy, "text/uri-list", False);
@@ -655,6 +674,81 @@ static void push_close(fdk_window *win)
  * directly, so CSD works everywhere.
  */
 
+
+/* ------------------------------------------------------------- XDND v5 ---
+ * send an XDND ClientMessage */
+static Window clip_window(void);
+
+static void xdnd_send(Window w, Atom type, long l0, long l1, long l2,
+                      long l3, long l4)
+{
+    XEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = w;
+    ev.xclient.message_type = type;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = l0;
+    ev.xclient.data.l[1] = l1;
+    ev.xclient.data.l[2] = l2;
+    ev.xclient.data.l[3] = l3;
+    ev.xclient.data.l[4] = l4;
+    XSendEvent(dpy, w, False, NoEventMask, &ev);
+    XFlush(dpy);
+}
+
+static void xdnd_source_motion(fdk_window *win, int root_x, int root_y)
+{
+    Window child = None;
+    int wx, wy;
+    Window root = RootWindow(dpy, scr);
+    Window target = None;
+    if (XTranslateCoordinates(dpy, ((x11_window *)win->backend)->xid,
+                              root, root_x, root_y, &wx, &wy, &child)
+        && child != None)
+        target = child;
+    if (target != xdnd_target_win) {
+        if (xdnd_target_win != None)
+            xdnd_send(xdnd_target_win, atom_xdnd_leave,
+                      (long)((x11_window *)win->backend)->xid, 0, 0, 0, 0);
+        xdnd_target_win = target;
+        if (target != None)
+            xdnd_send(target, atom_xdnd_enter,
+                      (long)((x11_window *)win->backend)->xid,
+                      (long)XDND_VERSION << 24,
+                      (long)xdnd_source_types[0], 0, 0);
+    }
+    if (target != None)
+        xdnd_send(target, atom_xdnd_position,
+                  (long)((x11_window *)win->backend)->xid, 0,
+                  root_x, root_y, CurrentTime);
+}
+
+/* the backend hook: fdk_drag_start registered the mimes; the motion
+ * events of the gesture then drive enter/position, the release drops */
+static int x11_drag_start(fdk_window *win, const char *const *mimes,
+                          int n_mimes)
+{
+    if (!win || !win->backend || n_mimes <= 0)
+        return -1;
+    xdnd_n_source_types = 0;
+    for (int i = 0; i < n_mimes && i < 3; i++)
+        xdnd_source_types[xdnd_n_source_types++] =
+            XInternAtom(dpy, mimes[i], False);
+    xdnd_source_active = true;
+    xdnd_target_win = None;
+    return 0;
+}
+
+/* the TARGET side: our XdndAware window under a foreign drag */
+static void xdnd_target_status(Window source, fdk_window *win,
+                                bool accepts)
+{
+    xdnd_send(source, atom_xdnd_status,
+              (long)((x11_window *)win->backend)->xid,
+              (accepts ? 1 : 0) | 2, 0, 0, 0);
+}
+
 static void handle_event(XEvent *ev);
 
 static void x11_apply_drag_rect(x11_window *st, const fdk__drag *drag,
@@ -976,6 +1070,43 @@ static void handle_event(XEvent *ev)
         if (win && ev->xclient.message_type == atom_wm_protocols &&
             (Atom)ev->xclient.data.l[0] == atom_wm_delete)
             push_close(win);
+        if (ev->xclient.message_type == atom_xdnd_enter && win) {
+            xdnd_source_types[0] = (Atom)ev->xclient.data.l[2];
+            xdnd_source_types[1] = (Atom)ev->xclient.data.l[3];
+            xdnd_source_types[2] = (Atom)ev->xclient.data.l[4];
+            xdnd_n_source_types = 3;
+            break;
+        }
+        if (ev->xclient.message_type == atom_xdnd_position && win) {
+            fdk_widget *hit = fdk__widget_at(
+                win, (int)ev->xclient.data.l[2] & 0xFFFF,
+                (int)ev->xclient.data.l[3] & 0xFFFF);
+            bool accepts = false;
+            for (int i = 0; i < xdnd_n_source_types && i < 3; i++) {
+                char *nm = XGetAtomName(dpy, xdnd_source_types[i]);
+                if (nm) {
+                    accepts = accepts || fdk__dnd_accepts(hit, nm);
+                    XFree(nm);
+                }
+            }
+            xdnd_target_status((Window)ev->xclient.data.l[0], win, accepts);
+            break;
+        }
+        if (ev->xclient.message_type == atom_xdnd_drop && win) {
+            /* the drop: request the source's selection bytes; the
+             * answer arrives as SelectionNotify and delivers below */
+            xdnd_drop_pending = true;
+            xdnd_drop_win = ((x11_window *)win->backend)->xid;
+            clip_got = false;
+            XConvertSelection(dpy, atom_clipboard, AnyPropertyType,
+                              atom_sel_prop, clip_window(), CurrentTime);
+            XFlush(dpy);
+            xdnd_send((Window)ev->xclient.data.l[0], atom_xdnd_finished,
+                      (long)((x11_window *)win->backend)->xid, 0, 0, 0, 0);
+            break;
+        }
+        if (ev->xclient.message_type == atom_xdnd_leave && win)
+            break; /* the drag left our window */
         break;
     case SelectionRequest: {
         /* someone pastes from us: answer TARGETS, the text targets and
@@ -1097,6 +1228,31 @@ static void handle_event(XEvent *ev)
         if (ev->xselection.selection == atom_clipboard
             || ev->xselection.selection == XA_PRIMARY)
             clip_got = true;
+        if (xdnd_drop_pending
+            && ev->xselection.selection == atom_clipboard) {
+            /* the dropped data: deliver to the widget under the drop */
+            xdnd_drop_pending = false;
+            fdk_window *dwin = find_by_xid(xdnd_drop_win);
+            if (dwin) {
+                Atom type;
+                int fmt;
+                unsigned long nitems, left;
+                unsigned char *data = NULL;
+                if (XGetWindowProperty(dpy, clip_window(), atom_sel_prop, 0,
+                                       FDK_CLIPBOARD_MAX / 4, True,
+                                       AnyPropertyType, &type, &fmt,
+                                       &nitems, &left, &data)
+                    == Success && data) {
+                    char *nm = type ? XGetAtomName(dpy, type) : NULL;
+                    fdk_widget *hit = fdk__widget_at(dwin, 0, 0);
+                    if (nm) {
+                        fdk__dnd_deliver(hit, nm, data, (size_t)nitems, 0, 0);
+                        XFree(nm);
+                    }
+                    XFree(data);
+                }
+            }
+        }
         break;
     case DestroyNotify: /* window manager or X client killed the window */
         win = find_by_xid(ev->xdestroywindow.window);
@@ -1181,6 +1337,8 @@ static void handle_event(XEvent *ev)
         break;
     case MotionNotify:
         win = find_by_xid(ev->xmotion.window);
+        if (xdnd_source_active && win)
+            xdnd_source_motion(win, ev->xmotion.x_root, ev->xmotion.y_root);
         if (win) {
             fdk__deco_action act = FDK__DECO_ACT_NONE;
             if (fdk__deco_motion(win, ev->xmotion.x, ev->xmotion.y, &act)) {
@@ -1837,6 +1995,7 @@ static const fdk_backend x11_backend = {
     .clipboard_get_format = x11_clipboard_get_format,
     .primary_set = x11_primary_set,
     .primary_get = x11_primary_get,
+    .drag_start = x11_drag_start,
     .subpixel = x11_subpixel,
 };
 
