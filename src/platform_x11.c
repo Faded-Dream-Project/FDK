@@ -282,8 +282,15 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
     XSetWindowAttributes attrs;
     attrs.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask |
                        KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
-                       PointerMotionMask | PropertyChangeMask;
+                       PointerMotionMask | PropertyChangeMask |
+                       LeaveWindowMask;
     attrs.bit_gravity = NorthWestGravity; /* keep top-left on resize */
+    /* The server fills newly exposed areas (the first map, and every
+     * pixel a resize adds) with this before the app's next present.
+     * Without it the X background is undefined and the flash is white
+     * until FDK repaints; the dark theme colour is what the canvas and
+     * the chrome start from. */
+    attrs.background_pixel = BlackPixel(dpy, scr);
 
     void *gl_state = NULL;
     Visual *gl_vis = NULL;
@@ -299,18 +306,21 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
         st->xid = XCreateWindow(dpy, root, 0, 0, (unsigned)win->canvas.w,
                                 (unsigned)win->canvas.h, 0, gl_depth,
                                 InputOutput, gl_vis,
-                                CWEventMask | CWBitGravity | CWColormap,
+                                CWEventMask | CWBitGravity | CWBackPixel |
+                                    CWColormap,
                                 &attrs);
     } else if (vis_default) {
         st->xid = XCreateWindow(dpy, root, 0, 0, (unsigned)win->canvas.w,
                                 (unsigned)win->canvas.h, 0, CopyFromParent,
                                 InputOutput, CopyFromParent,
-                                CWEventMask | CWBitGravity, &attrs);
+                                CWEventMask | CWBitGravity | CWBackPixel,
+                                &attrs);
     } else {
         attrs.colormap = XCreateColormap(dpy, root, vis, AllocNone);
         st->xid = XCreateWindow(dpy, root, 0, 0, (unsigned)win->canvas.w,
                                 (unsigned)win->canvas.h, 0, vis_depth, InputOutput,
-                                vis, CWEventMask | CWBitGravity | CWColormap,
+                                vis, CWEventMask | CWBitGravity | CWBackPixel |
+                                         CWColormap,
                                 &attrs);
     }
     if (!st->xid) {
@@ -624,7 +634,8 @@ static void x11_apply_drag_rect(x11_window *st, const fdk__drag *drag,
  * a drag with a single motion (a fast flick, or the WM replaying the
  * pointer history at grab time) resizes nothing at all. */
 static void x11_manual_drag(fdk_window *win, fdk__deco_action act,
-                            int start_root_x, int start_root_y)
+                            int start_root_x, int start_root_y,
+                            bool already_grabbed)
 {
     x11_window *st = win->backend;
     Window root = RootWindow(dpy, scr);
@@ -669,9 +680,11 @@ static void x11_manual_drag(fdk_window *win, fdk__deco_action act,
         x11_apply_drag_rect(st, &drag, start_root_x, start_root_y);
     }
 
-    XGrabPointer(dpy, st->xid, True,
-                 PointerMotionMask | ButtonReleaseMask | ButtonPressMask,
-                 GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+    if (!already_grabbed) {
+        XGrabPointer(dpy, st->xid, True,
+                     PointerMotionMask | ButtonReleaseMask | ButtonPressMask,
+                     GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+    }
     for (;;) {
         XEvent ev;
         XNextEvent(dpy, &ev);
@@ -690,6 +703,8 @@ static void x11_manual_drag(fdk_window *win, fdk__deco_action act,
                                           * live while it is resized */
         }
     }
+    /* the grab belongs to this drag whichever function took it: drop
+     * it now or the pointer stays frozen to this window */
     XUngrabPointer(dpy, CurrentTime);
     XFlush(dpy);
     fdk__deco_drag_done(win);
@@ -725,53 +740,34 @@ static void x11_deco_start(fdk_window *win, fdk__deco_action act, int x_root,
             fprintf(stderr, "csd: EWMH _NET_WM_MOVERESIZE dir=%ld sent\n",
                     dir);
         /* Some window managers advertise _NET_WM_MOVERESIZE and then
-         * ignore the message (Openbox did exactly that on the user's
-         * desktop). When the WM takes the drag it grabs the pointer
-         * and our motion stops; motion still arriving with the button
-         * held means the message was dropped, and the manual drag
-         * takes over with the same press reference. */
-        int motion_seen = 0;
-        for (;;) {
-            XEvent pe;
-            if (!XPending(dpy)) {
-                usleep(120 * 1000);
-                if (!XPending(dpy))
-                    break; /* silence: the WM owns the pointer */
-            }
-            XNextEvent(dpy, &pe);
-            if (pe.type == MotionNotify
-                && (pe.xmotion.state & Button1Mask)) {
-                motion_seen++;
-                if (motion_seen >= 2) {
-                    if (getenv("FDK_CSD_DEBUG"))
-                        fprintf(stderr, "csd: EWMH ignored — manual "
-                                        "drag takes over\n");
-                    /* drop the deco's drag state first: the events the
-                     * manual grab replays would otherwise re-cross the
-                     * deco's threshold and start a second drag */
-                    fdk__deco_drag_done(win);
-                    x11_manual_drag(win, act, pe.xmotion.x_root,
-                                    pe.xmotion.y_root);
-                    return;
-                }
-            } else if (pe.type == ButtonRelease) {
-                fdk__deco_drag_done(win);
-                return;
-            } else {
-                if (im && XFilterEvent(&pe, None))
-                    continue;
-                handle_event(&pe);
-                /* the WM drives the resize; the canvas follows live the
-                 * same way the manual drag's does */
-                fdk__drag_reconfigured(win);
-            }
+         * ignore it (Openbox did exactly that on the user's desktop).
+         * Racing the WM for the pointer settles it without a fixed
+         * sleep: if our grab wins we drive the drag immediately; if the
+         * WM already grabbed, the grab fails and it drives instead.
+         * The old code waited up to 240 ms for motion before deciding,
+         * which was exactly the lag felt at the start of every CSD
+         * move/resize. */
+        XSync(dpy, False);
+        int grab = XGrabPointer(
+            dpy, ((x11_window *)win->backend)->xid, True,
+            PointerMotionMask | ButtonReleaseMask | ButtonPressMask,
+            GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+        if (grab == GrabSuccess) {
+            if (getenv("FDK_CSD_DEBUG"))
+                fprintf(stderr, "csd: EWMH ignored — manual drag takes "
+                                "over immediately\n");
+            x11_manual_drag(win, act, x_root, y_root, true);
+            return;
         }
+        if (getenv("FDK_CSD_DEBUG"))
+            fprintf(stderr, "csd: WM grabbed the pointer (%d), drag is "
+                            "WM-driven\n", grab);
         fdk__deco_drag_done(win); /* the WM owns the pointer now */
         return;
     }
     if (getenv("FDK_CSD_DEBUG"))
         fprintf(stderr, "csd: no EWMH moveresize: manual drag\n");
-    x11_manual_drag(win, act, x_root, y_root);
+    x11_manual_drag(win, act, x_root, y_root, false);
 }
 
 static void x11_minimize(fdk_window *win)
@@ -908,6 +904,17 @@ static void handle_event(XEvent *ev)
         if (win)
             push_close(win);
         break;
+    case LeaveNotify:
+        /* normal leave only: the grab/ungrab transitions a drag
+         * generates must not clear the hover state mid-press */
+        if (ev->xcrossing.mode != NotifyNormal)
+            break;
+        win = find_by_xid(ev->xcrossing.window);
+        if (win) {
+            fdk__deco_leave(win);
+            fdk_window_present(win);
+        }
+        break;
     case ButtonPress:
     case ButtonRelease:
         win = find_by_xid(ev->xbutton.window);
@@ -939,6 +946,9 @@ static void handle_event(XEvent *ev)
             fdk__deco_action act = FDK__DECO_ACT_NONE;
             if (fdk__deco_pointer(win, ev->xbutton.x, ev->xbutton.y,
                                   ev->type == ButtonPress, (int)btn, &act)) {
+                /* the chrome owns the button, so no app present will
+                 * draw its hover/pressed pill: do it now */
+                fdk_window_present(win);
                 if (act != FDK__DECO_ACT_NONE)
                     x11_deco_start(win, act, ev->xbutton.x_root,
                                    ev->xbutton.y_root);
@@ -958,6 +968,9 @@ static void handle_event(XEvent *ev)
         if (win) {
             fdk__deco_action act = FDK__DECO_ACT_NONE;
             if (fdk__deco_motion(win, ev->xmotion.x, ev->xmotion.y, &act)) {
+                /* hover changes are chrome-only: an app blocked in
+                 * fdk_wait_event(-1) would never present them */
+                fdk_window_present(win);
                 if (act != FDK__DECO_ACT_NONE)
                     x11_deco_start(win, act, ev->xmotion.x_root,
                                    ev->xmotion.y_root);

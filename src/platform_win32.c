@@ -359,6 +359,9 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
         if (st)
             st->tracking_leave = false;
         fdk__deco_leave(win);
+        /* the leave only changes chrome pixels; an app waiting in
+         * GetMessage never presents it, so do it here */
+        fdk_window_present(win);
         return 0;
     case WM_MOUSEMOVE: {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
@@ -372,6 +375,9 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
         }
         fdk__deco_action act = FDK__DECO_ACT_NONE;
         if (fdk__deco_motion(win, x, y, &act)) {
+            /* a hover change is chrome-only: present it now rather than
+             * waiting for an app that may be blocked in GetMessage(-1) */
+            fdk_window_present(win);
             if (act != FDK__DECO_ACT_NONE)
                 win32_deco_start(win, act);
             return 0;
@@ -391,6 +397,8 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
         win->deco_press_root_y = sp.y;
         fdk__deco_action act = FDK__DECO_ACT_NONE;
         if (fdk__deco_pointer(win, x, y, true, FDK_BUTTON_LEFT, &act)) {
+            /* the pressed pill is chrome state: draw it immediately */
+            fdk_window_present(win);
             if (act != FDK__DECO_ACT_NONE)
                 win32_deco_start(win, act);
             else
@@ -410,6 +418,10 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         fdk__deco_action act = FDK__DECO_ACT_NONE;
         if (fdk__deco_pointer(win, x, y, false, FDK_BUTTON_LEFT, &act)) {
+            /* the release clears the pressed pill (or closes the
+             * window, which needs no repaint) */
+            if (!win->should_close)
+                fdk_window_present(win);
             if (GetCapture() == hwnd)
                 ReleaseCapture(); /* the press's provisional capture */
             return 0;

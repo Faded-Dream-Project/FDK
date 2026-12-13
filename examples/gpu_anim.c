@@ -53,8 +53,6 @@ int main(int argc, char **argv)
     fdk_example_args args;
     if (!fdk_example_parse(&args, argc, argv))
         return 1;
-    if (args.frames <= 0)
-        args.frames = 120; /* ~2 s at 60 Hz */
 
     if (fdk_init(args.platform) != 0) {
         fprintf(stderr, "fdk: %s\n", fdk_last_error());
@@ -91,8 +89,11 @@ int main(int argc, char **argv)
     int deferred = 0;
     int cw = fdk_canvas_width(cv), ch = fdk_canvas_height(cv);
     double t0 = (double)fdk_time_ms() / 1000.0;
+    /* --frames is the benchmark/self-test limit; with no limit the
+     * window stays open and animates until the user closes it */
+    bool limited = args.frames > 0 && !args.wait_close;
     draw_frame(cv, true); /* first frame paints everything */
-    while (frames < args.frames && !fdk_window_should_close(win)) {
+    while ((!limited || frames < args.frames) && !fdk_window_should_close(win)) {
         fdk_window_present(win);
         frames++;
         unsigned long sent = fdk_window_last_present_pixels(win);
@@ -107,7 +108,7 @@ int main(int argc, char **argv)
         cw = nw;
         ch = nh;
         draw_frame(cv, resized);
-        int timeout = args.wait_close ? 16 : 0;
+        int timeout = limited ? 0 : 16;
         if (!fdk_wait_event(&ev, timeout))
             continue;
         if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&

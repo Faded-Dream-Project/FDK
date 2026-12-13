@@ -64,12 +64,15 @@ LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h src/fdk_font.h
 
 # Every .c file in examples/ is an app — that is the examples policy.
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%,$(wildcard examples/*.c))
+# data files an example loads at runtime: shipped next to the binaries
+# so a launch from the build directory (or Explorer) still finds them
+EXAMPLES_DATA := $(BUILD)/examples/messages-ru.fdkmo
 
 .PHONY: all examples check clean install
 
 all: $(LIB_A) $(LIB_SO) examples
 
-examples: $(EXAMPLES)
+examples: $(EXAMPLES) $(EXAMPLES_DATA)
 
 $(BUILD) $(BUILD)/examples:
 	mkdir -p $@
@@ -88,6 +91,9 @@ $(LIB_SO): $(OBJS)
 
 $(BUILD)/examples/%: examples/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/examples
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+
+$(BUILD)/examples/messages-ru.fdkmo: examples/messages-ru.fdkmo | $(BUILD)/examples
+	cp $< $@
 
 # header dependencies (a vtable or struct change once shipped a stale
 # mixed-ABI build: new objects wrote one layout, old ones read another)

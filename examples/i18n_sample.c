@@ -14,6 +14,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "args.h"
 #include "fdk/fdk_i18n.h"
@@ -32,6 +33,56 @@ static int g_offset;       /* added to every plural count */
 static void en_getn(int n, char *buf, size_t cap)
 {
     snprintf(buf, cap, "%d apple%s", n, n == 1 ? "" : "s");
+}
+
+static bool readable(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    fclose(f);
+    return true;
+}
+
+/* The catalog is a data file, so a double-click launch (cwd = the exe
+ * directory) must find it next to the executable, not only under the
+ * repository root. FDK_CATALOG still overrides everything. */
+static const char *catalog_path(const char *argv0, char *buf, size_t cap)
+{
+    const char *env = getenv("FDK_CATALOG");
+    if (env && *env)
+        return env;
+
+    static const char *relative[] = {
+        "examples/messages-ru.fdkmo",
+        "messages-ru.fdkmo",
+        NULL,
+    };
+    for (int i = 0; relative[i]; i++)
+        if (readable(relative[i]))
+            return relative[i];
+
+    if (argv0 && *argv0) {
+        const char *slash = strrchr(argv0, '/');
+        const char *bslash = strrchr(argv0, '\\');
+        if (bslash && (!slash || bslash > slash))
+            slash = bslash;
+        if (slash) {
+            size_t dir_len = (size_t)(slash - argv0);
+            if (dir_len < cap) {
+                snprintf(buf, cap, "%.*s/messages-ru.fdkmo", (int)dir_len,
+                         argv0);
+                if (readable(buf))
+                    return buf;
+                snprintf(buf, cap,
+                         "%.*s/../../../examples/messages-ru.fdkmo",
+                         (int)dir_len, argv0);
+                if (readable(buf))
+                    return buf;
+            }
+        }
+    }
+    return "examples/messages-ru.fdkmo";
 }
 
 static void draw(fdk_canvas *cv, fdk_font *font, fdk_catalog *ru)
@@ -87,9 +138,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "fdk: %s\n", fdk_last_error());
         return 1;
     }
-    const char *cat_path = getenv("FDK_CATALOG");
-    if (!cat_path || !*cat_path)
-        cat_path = "examples/messages-ru.fdkmo";
+    char cat_buf[1024];
+    const char *cat_path = catalog_path(argv[0], cat_buf, sizeof cat_buf);
     fdk_catalog *ru = fdk_catalog_load(cat_path);
     if (!ru) {
         fprintf(stderr, "fdk: %s (run from the repo root, or set "

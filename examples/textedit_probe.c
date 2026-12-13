@@ -111,12 +111,22 @@ int main(int argc, char **argv)
     fdk_widget_focus(edit);
 
     const char *dump = NULL;
+    bool interactive = true;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--do") == 0 && i + 1 < argc)
+        if (strcmp(argv[i], "--do") == 0 && i + 1 < argc) {
+            interactive = false; /* scripted self-test mode */
             do_action(argv[++i]);
-        else if (strcmp(argv[i], "--dump") == 0 && i + 1 < argc)
+        } else if (strcmp(argv[i], "--dump") == 0 && i + 1 < argc) {
+            interactive = false;
             dump = argv[++i];
+        }
     }
+    if (interactive)
+        fdk_widget_set_text(edit,
+                            "FDK text editor\n"
+                            "\n"
+                            "Type here. The command line drives the same "
+                            "widget with --do actions.");
 
     /* two presents: the first lays out and paints, the second sends
      * the damage */
@@ -136,6 +146,22 @@ int main(int argc, char **argv)
 
     if (dump)
         fdk_canvas_write_ppm(fdk_window_canvas(win), dump);
+
+    if (interactive) {
+        fdk_event ev;
+        while (!fdk_window_should_close(win)) {
+            fdk_widget_frame(win);
+            if (!fdk_wait_event(&ev, 16))
+                continue;
+            if (ev.type == FDK_EVENT_WINDOW_CLOSE)
+                break;
+            if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
+                ev.as.key.sym == FDK_KEY_ESCAPE)
+                break;
+            fdk_widget_dispatch(win, &ev);
+        }
+    }
+
     fdk_window_destroy(win);
     fdk_shutdown();
     return 0;

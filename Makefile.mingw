@@ -31,6 +31,9 @@ BUILD    := build/windows
 SRCS     := $(filter-out src/platform_x11.c src/platform_wayland.c,$(wildcard src/*.c))
 # dialog_probe drives the X11 chrome from a test; it has no Windows build
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%.exe,$(filter-out examples/dialog_probe.c,$(wildcard examples/*.c)))
+# runtime data shipped beside the binaries: double-clicking i18n_sample
+# from Explorer runs with the exe's directory as the working directory
+EXAMPLES_DATA := $(BUILD)/examples/messages-ru.fdkmo
 
 .PHONY: all examples clean
 
@@ -50,7 +53,10 @@ $(BUILD)/libfdk.a: $(SRCS:src/%.c=$(BUILD)/%.o)
 $(BUILD)/examples/%.exe: examples/%.c $(BUILD)/libfdk.a | $(BUILD)
 	$(CC) $(CFLAGS) $< $(BUILD)/libfdk.a $(LIBS) -mwindows -o $@
 
-examples: $(EXAMPLES)
+$(BUILD)/examples/messages-ru.fdkmo: examples/messages-ru.fdkmo | $(BUILD)
+	cp $< $@
+
+examples: $(EXAMPLES) $(EXAMPLES_DATA)
 
 clean:
 	rm -rf $(BUILD)

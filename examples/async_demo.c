@@ -66,7 +66,9 @@ static void count_primes(void *user) /* worker thread */
         if (sieve[i])
             continue;
         n++;
-        for (long j = (long)i * i; j < p->limit; j += i)
+        /* Windows' long is 32-bit: i*i overflows past ~46340 and the
+         * sign-extended sieve index walks far outside the allocation */
+        for (long long j = (long long)i * i; j < p->limit; j += i)
             sieve[j] = 1;
     }
     free(sieve);

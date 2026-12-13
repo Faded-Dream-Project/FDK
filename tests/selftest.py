@@ -461,8 +461,8 @@ def suite_x11():
         # --- Phase 7: the notification toast (no session bus here) and
         # the file dialog opening + cancelling deterministically
         notify = os.path.join(BUILD, "examples", "notify_probe")
-        nr = subprocess.run([notify], env=env, capture_output=True,
-                            text=True, timeout=60)
+        nr = subprocess.run([notify, "--timeout", "50"], env=env,
+                            capture_output=True, text=True, timeout=60)
         if not report("x11 notify: the toast fallback shows and closes",
                       nr.returncode == 0 and "toast: shown" in nr.stdout,
                       nr.stdout + nr.stderr):
