@@ -812,10 +812,22 @@ typedef enum {
     FDK_RENDER_GPU,      /* window creation fails when GL is unavailable */
 } fdk_render_backend;
 
-/* For windows created after the call (FDK_RENDER=auto|cpu|gpu overrides
- * it). Returns 0, or -1 on a bad value. */
+/* The one rule for which present path a NEW window gets:
+ *   FDK_RENDER_AUTO — try the GPU (GLX on X11, EGL on Wayland), keep
+ *                     the CPU path silently when no context comes up
+ *                     (this is what fdk_set_gpu(1) / FDK_GPU=1 asked
+ *                     for all along)
+ *   FDK_RENDER_CPU  — never GL (same as fdk_set_gpu(0))
+ *   FDK_RENDER_GPU  — like AUTO today: a missing context still falls
+ *                     back (window creation does not fail; the honest
+ *                     per-window answer is fdk_gpu_active(win))
+ * The environment FDK_RENDER=auto|cpu|gpu overrides any call, and
+ * wins over FDK_GPU=1 when both are set; while it is pinned, API
+ * calls are no-ops so a test's choice cannot be overridden by the app.
+ * fdk_set_gpu() remains as the legacy alias. Returns 0, -1 on a bad
+ * value. Applies to windows created after the call. */
 int fdk_set_render_backend(fdk_render_backend backend);
-/* "gpu" or "cpu": the path new windows get. */
+/* "gpu" or "cpu": the effective path for new windows. */
 const char *fdk_render_backend_name(void);
 
 /* ------------------------------------------------------- foundation (7) ---
@@ -1076,6 +1088,10 @@ void fdk_widget_tabs_set_page(fdk_widget *tabs, int index, fdk_widget *page);
  * '\n' line breaks, optional soft wrap (on by default), caret, selection
  * (Shift + arrows, Ctrl+A), typing, clipboard cut/copy/paste (Ctrl+X,
  * Ctrl+C, Ctrl+V), undo/redo (Ctrl+Z, Ctrl+Y) and wheel scrolling. */
+/* The document as one NUL-terminated UTF-8 string (a copy is NOT
+ * made: it points into the editor; valid until the next edit). NULL
+ * when the widget is not a textedit. */
+const char *fdk_widget_textedit_text(fdk_widget *edit);
 void fdk_widget_textedit_set_wrap(fdk_widget *edit, bool wrap);
 void fdk_widget_textedit_select(fdk_widget *edit, int start_byte, int end_byte);
 void fdk_widget_textedit_caret(fdk_widget *edit, int *byte_pos, int *line, int *column);

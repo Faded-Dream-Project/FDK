@@ -38,6 +38,60 @@ static bool fdk__gpu_default_value; /* fdk_set_gpu / FDK_GPU */
 static bool fdk__gpu_env_checked;
 static bool fdk__gpu_env_override;
 
+/* ---------------------------------------------------- render backend ---
+ * One rule for which present path a new window gets (the fdk.h block
+ * above fdk_set_render_backend documents it): the backend knob says
+ * auto / cpu / gpu; auto tries the GPU and silently keeps the CPU
+ * path when no context comes up. fdk_set_render_backend() is the
+ * full API; fdk_set_gpu(1/0) is the legacy alias for
+ * FDK_RENDER_GPU/FDK_RENDER_CPU. Environment precedence:
+ * FDK_RENDER=auto|cpu|gpu wins over FDK_GPU=1 (both set), and an
+ * env override disables the API's later calls until it is cleared —
+ * the tests pin a backend through the environment.
+ */
+static int fdk__render_backend = 0; /* FDK_RENDER_AUTO */
+static bool fdk__render_env_checked;
+static bool fdk__render_env_override;
+
+int fdk_set_render_backend(fdk_render_backend backend)
+{
+    if (backend < FDK_RENDER_AUTO || backend > FDK_RENDER_GPU)
+        return -1;
+    if (fdk__render_env_override)
+        return 0; /* the environment pinned it; calls are no-ops */
+    fdk__render_backend = backend;
+    /* keep the legacy knob in sync (fdk__gpu_requested reads it) */
+    fdk__gpu_env_override = false;
+    fdk__gpu_default_value = backend == FDK_RENDER_GPU;
+    return 0;
+}
+
+const char *fdk_render_backend_name(void)
+{
+    if (!fdk__render_env_checked) {
+        fdk__render_env_checked = true;
+        const char *r = getenv("FDK_RENDER");
+        if (r && *r) {
+            if (strcmp(r, "auto") == 0)
+                fdk__render_backend = FDK_RENDER_AUTO;
+            else if (strcmp(r, "cpu") == 0)
+                fdk__render_backend = FDK_RENDER_CPU;
+            else if (strcmp(r, "gpu") == 0)
+                fdk__render_backend = FDK_RENDER_GPU;
+            fdk__render_env_override = true;
+            fdk__gpu_default_value = fdk__render_backend == FDK_RENDER_GPU;
+            fdk__gpu_env_override = false;
+            fdk__gpu_env_checked = true; /* FDK_RENDER supersedes FDK_GPU */
+        }
+    }
+    if (fdk__render_backend == FDK_RENDER_CPU)
+        return "cpu";
+    if (fdk__render_backend == FDK_RENDER_GPU)
+        return "gpu";
+    /* auto: what a new window will actually try */
+    return fdk__gpu_requested() ? "gpu" : "cpu";
+}
+
 fdk_window *fdk_window_create(const fdk_window_desc *desc)
 {
     if (!fdk__backend) {
@@ -310,6 +364,11 @@ void fdk_set_gpu(int enable)
 {
     fdk__gpu_env_override = false;
     fdk__gpu_default_value = enable != 0;
+    /* the legacy alias moves the render-backend knob with it (unless
+     * the environment pinned FDK_RENDER, where calls are no-ops) */
+    if (fdk__render_env_override)
+        return;
+    fdk__render_backend = enable ? FDK_RENDER_GPU : FDK_RENDER_CPU;
 }
 
 bool fdk_gpu_active(const fdk_window *win)
