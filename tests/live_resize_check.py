@@ -198,10 +198,11 @@ def main():
         print("FAIL: Xvfb did not come up")
         return 1
 
+    _dbg = open(os.path.join(tmp, "csd_demo.err"), "w")
     proc = subprocess.Popen([os.path.join(BUILD, "examples", "csd_demo"),
                              "--backend", "x11", "--wait-close"],
                             env=env, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE, bufsize=1)
+                            stderr=_dbg, bufsize=1)
     time.sleep(1.5)
 
     helper = os.path.join(BUILD, "x11_helper")
@@ -229,10 +230,20 @@ def main():
         return 1
 
     subprocess.run([drive], env=env, capture_output=True)
-    time.sleep(2.0)  # the drag is HELD mid-gesture here
-
-    g_mid = geom()
+    # the drag is HELD mid-gesture; poll for the grown geometry rather
+    # than a fixed 2 s sleep — under CPU contention the client may be
+    # scheduled late, and the assertion (mid-gesture repaint) is about
+    # ORDER, not wall-clock speed. The polling is bounded (10 s).
+    want_w, want_h = 800, 639
+    deadline = time.time() + 10.0
+    g_mid = None
+    while time.time() < deadline:
+        g_mid = geom()
+        if g_mid and g_mid[2] >= want_w and g_mid[3] >= want_h:
+            break
+        time.sleep(0.2)
     print("mid-drag geometry:", g_mid)
+    time.sleep(0.5)  # let the repaint land after the geometry
     ppm = os.path.join(tmp, "mid.ppm")
     subprocess.run([shot, ppm], env=env, capture_output=True)
 
@@ -248,6 +259,10 @@ def main():
     except subprocess.TimeoutExpired:
         proc.kill()
     xvfb.terminate()
+    if os.environ.get("FDK_CSD_DEBUG"):
+        print("--- csd_demo stderr (tail) ---")
+        with open(os.path.join(tmp, "csd_demo.err")) as f:
+            print(f.read()[-1500:])
     if proc.stderr:
         print("--- app stderr (csd debug) ---")
         print(proc.stderr.read().decode(errors="replace")[-1500:])

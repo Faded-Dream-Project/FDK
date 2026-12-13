@@ -413,6 +413,9 @@ class Server:
                     mem = self.pools[pool_id][0]
                     snap = bytes(mem[off:off + w * h * 4])
                     self.cursor_images.append((w, h, snap))
+                    if not hasattr(self, "cursor_bufs"):
+                        self.cursor_bufs = []
+                    self.cursor_bufs.append(bid)
                     self.log(f"cursor surface {obj} attach {bid} {w}x{h}")
             elif opcode == WL_SURFACE_DAMAGE:
                 self.log(f"damage {struct.unpack_from('<iiii', payload, 0)}")
@@ -566,7 +569,13 @@ class Server:
 
     def on_commit(self, sid=None):
         if sid is not None and sid != self.surface:
+            # a real compositor releases a cursor buffer after latching
+            # it (weston does); the client double-buffers cursors and
+            # waits for this release before reusing a slot
             self.log(f"cursor surface {sid} commit")
+            for bid, (pool, off, w, h, stride) in self.buffers.items():
+                if bid in getattr(self, "cursor_bufs", ()):
+                    self.event_release(bid)
             return  # only window frames drive the scenarios
         if not getattr(self, "configured", False):
             # first commit: reply with configure, expect an ack

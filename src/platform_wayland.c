@@ -736,14 +736,20 @@ static struct {
     char *clip_text;                   /* owned copy of our offered text */
     struct wl_data_offer *paste_offer; /* current selection, or NULL */
     bool paste_offer_is_text;          /* the offer has a text/plain mime */
-    /* cursor role surface: one pool, one buffer, rewritten in place */
+    /* cursor role surface: TWO buffers in one pool — a buffer the
+     * compositor may still be sampling (attach in flight) is never
+     * rewritten; drawing flips to the free one (the in-place
+     * rewrite tore pixels under load: the mock caught a half-written
+     * crosshair) */
     struct wl_surface *cursor_surface;
     fdk_wl_pool *cursor_pool;
-    struct wl_buffer *cursor_buffer;
+    struct wl_buffer *cursor_buffers[2];
+    bool cursor_inflight[2]; /* attached, release not yet seen */
+    int cursor_front;
     uint32_t *cursor_mem;
     int cursor_w, cursor_h;
     fdk_cursor cursor_current;
-    bool cursor_ready; /* pool + buffer created */
+    bool cursor_ready; /* pool + buffers + surface created */
 } wl;
 
 enum { WL_POINTER_SET_CURSOR = 0 };
@@ -761,6 +767,26 @@ static wl_window *wl_state(fdk_window *win)
 {
     return win->backend;
 }
+/* ---------------------------------------------------- request flushing ---
+ * A bare wl_display_flush() can return -1/EAGAIN with the request
+ * STILL QUEUED (full socket buffer); ignoring the return value loses
+ * it. This helper treats EAGAIN properly: bounded poll(POLLOUT)
+ * until the socket accepts the queue again. */
+static void wl__flush_requests(void)
+{
+    int rc = wl_display_flush(wl.display);
+    if (rc != -1 || errno != EAGAIN)
+        return;
+    struct pollfd p = { .fd = wl_display_get_fd(wl.display),
+                        .events = POLLOUT, .revents = 0 };
+    for (int i = 0; i < 100; i++) { /* bounded: ~10 s worst case */
+        if (poll(&p, 1, 100) > 0 && (p.revents & POLLOUT)) {
+            if (wl_display_flush(wl.display) != -1 || errno != EAGAIN)
+                return;
+        }
+    }
+}
+
 
 static void wl_fatal(const char *fmt, ...)
 {
@@ -2078,26 +2104,56 @@ fail:
  * a NULL surface. FDK_CURSOR_NONE sends a NULL surface with the
  * pointer-leave-free convention: an empty (0x0) surface hides it.
  */
+
+/* the cursor buffers' release listener: data is the slot index */
+static void cursor_buffer_release(void *data, struct wl_buffer *proxy)
+{
+    (void)proxy;
+    int slot = (int)(size_t)data;
+    wl.cursor_inflight[slot] = false;
+}
+
+static const struct wl_cursor_buffer_listener {
+    void (*release)(void *data, struct wl_buffer *proxy);
+} cursor_buffer_listener_impl = { cursor_buffer_release };
+
 static bool cursor_pool_create(int w, int h)
 {
-    wl.cursor_pool = create_pool(w, h);
+    /* two buffers, buffer 1 at offset w*h*4: the attach in flight is
+     * never rewritten, the free one takes the next shape */
+    wl.cursor_pool = create_pool(w, h * 2);
     if (!wl.cursor_pool)
         return false;
-    wl.cursor_buffer = (struct wl_buffer *)wl_proxy_marshal_constructor(
-        (struct wl_proxy *)wl.cursor_pool->proxy, WL_SHM_POOL_CREATE_BUFFER,
-        &wl_buffer_interface, NULL, (int32_t)0, (int32_t)w, (int32_t)h,
-        (int32_t)(w * 4), WL_SHM_ARGB8888, NULL);
-    if (!wl.cursor_buffer) {
-        destroy_pool(wl.cursor_pool);
-        wl.cursor_pool = NULL;
-        return false;
+    for (int i = 0; i < 2; i++) {
+        wl.cursor_buffers[i] = (struct wl_buffer *)
+            wl_proxy_marshal_constructor(
+                (struct wl_proxy *)wl.cursor_pool->proxy,
+                WL_SHM_POOL_CREATE_BUFFER, &wl_buffer_interface, NULL,
+                (int32_t)(i * w * h * 4), (int32_t)w, (int32_t)h,
+                (int32_t)(w * 4), WL_SHM_ARGB8888, NULL);
+        wl_proxy_add_listener((struct wl_proxy *)wl.cursor_buffers[i],
+                              (void (**)(void))&cursor_buffer_listener_impl,
+                              (void *)(size_t)i);
+        if (!wl.cursor_buffers[i]) {
+            for (int j = 0; j < i; j++) {
+                wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffers[j]);
+                wl.cursor_buffers[j] = NULL;
+            }
+            destroy_pool(wl.cursor_pool);
+            wl.cursor_pool = NULL;
+            return false;
+        }
     }
+    wl.cursor_front = 0;
+    wl.cursor_inflight[0] = wl.cursor_inflight[1] = false;
     wl.cursor_surface = (struct wl_surface *)wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.compositor, WL_COMPOSITOR_CREATE_SURFACE,
         &wl_surface_interface, NULL);
     if (!wl.cursor_surface) {
-        wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffer);
-        wl.cursor_buffer = NULL;
+        for (int i = 0; i < 2; i++) {
+            wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffers[i]);
+            wl.cursor_buffers[i] = NULL;
+        }
         destroy_pool(wl.cursor_pool);
         wl.cursor_pool = NULL;
         return false;
@@ -2114,11 +2170,13 @@ static void cursor_pool_destroy(void)
         wl_proxy_destroy((struct wl_proxy *)wl.cursor_surface);
         wl.cursor_surface = NULL;
     }
-    if (wl.cursor_buffer) {
-        wl_proxy_marshal((struct wl_proxy *)wl.cursor_buffer,
-                         WL_BUFFER_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffer);
-        wl.cursor_buffer = NULL;
+    for (int i = 0; i < 2; i++) {
+        if (wl.cursor_buffers[i]) {
+            wl_proxy_marshal((struct wl_proxy *)wl.cursor_buffers[i],
+                             WL_BUFFER_DESTROY);
+            wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffers[i]);
+            wl.cursor_buffers[i] = NULL;
+        }
     }
     if (wl.cursor_pool) {
         destroy_pool(wl.cursor_pool);
@@ -2157,8 +2215,31 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
         if (!cursor_pool_create(img->width, img->height))
             return;
     }
-    /* premultiply the straight-ARGB theme pixels into the pool */
-    uint32_t *dst = (uint32_t *)wl.cursor_pool->mem;
+    /* pick the free buffer; when BOTH are with the compositor, drain
+     * events until one is released (bounded) — rewriting an
+     * in-flight buffer is what tore the cursor image under load */
+    int back;
+    if (!wl.cursor_inflight[0])
+        back = 0;
+    else if (!wl.cursor_inflight[1])
+        back = 1;
+    else {
+        for (int try = 0; try < 50; try++) {
+            if (wl_display_dispatch_pending(wl.display) == -1)
+                return;
+            wl__flush_requests();
+            if (wl_display_dispatch(wl.display) == -1)
+                return;
+            if (!wl.cursor_inflight[0] || !wl.cursor_inflight[1])
+                break;
+        }
+        if (wl.cursor_inflight[0] && wl.cursor_inflight[1])
+            return; /* compositor very slow: keep the old shape */
+        back = wl.cursor_inflight[0] ? 1 : 0;
+    }
+    /* premultiply the straight-ARGB theme pixels into the BACK buffer */
+    uint32_t *dst = (uint32_t *)wl.cursor_pool->mem
+                    + (size_t)back * img->width * img->height;
     for (int i = 0; i < img->width * img->height; i++) {
         uint32_t p = img->argb[i];
         uint32_t a = p >> 24;
@@ -2171,23 +2252,37 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
                      wl.last_serial, wl.cursor_surface,
                      (int32_t)img->xhot, (int32_t)img->yhot);
     wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
-                     WL_SURFACE_ATTACH, wl.cursor_buffer, (int32_t)0,
-                     (int32_t)0);
+                     WL_SURFACE_ATTACH, wl.cursor_buffers[back],
+                     (int32_t)0, (int32_t)0);
     wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
                      WL_SURFACE_DAMAGE, (int32_t)0, (int32_t)0,
                      (int32_t)img->width, (int32_t)img->height);
     wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
                      WL_SURFACE_COMMIT);
+    wl.cursor_inflight[back] = true;
+    wl.cursor_front = back;
     wl.cursor_current = shape;
+    wl__flush_requests();
 }
 
 static void wl_backend_shutdown(void)
 {
-    /* cursor_pool_destroy marshals destroy requests: before the
-     * display goes away, not after */
+    /* Order matters at shutdown: destroy requests go into the out
+     * queue (cursor_pool_destroy marshals them), the FLUSH must
+     * actually deliver them, and a ROUNDTRIP drains what the
+     * compositor still owes us. Closing with unread server data gets
+     * the client an RST that DISCARDS its own just-flushed requests
+     * from the server's receive queue — the "marshals never arrive"
+     * failure seen on the wire; a real user loses the last frame
+     * the same way. wl_pump's EAGAIN/POLLOUT path keeps the flush
+     * complete; the roundtrip keeps the close graceful. */
     cursor_pool_destroy();
-    if (wl.display)
+    if (wl.display) {
+        wl_display_flush(wl.display);
+        wl_display_roundtrip(wl.display);
+        wl_display_flush(wl.display);
         wl_display_disconnect(wl.display);
+    }
     fdk__keymap_free(wl_kbd.map);
     wl_kbd.map = NULL;
     free(wl.clip_text);
@@ -2347,7 +2442,7 @@ static void wl_window_set_title(fdk_window *win, const char *title)
     wl_window *st = wl_state(win);
     wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
                      title);
-    wl_display_flush(wl.display);
+    wl__flush_requests();
 }
 
 /* ------------------------------------------------------------ csd drags ---
@@ -2869,7 +2964,7 @@ int fdk__wl_window_fullscreen(fdk_window *win, bool on)
         wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                          XDG_TOPLEVEL_UNSET_FULLSCREEN);
     }
-    wl_display_flush(wl.display);
+    wl__flush_requests();
     return 0;
 }
 
@@ -2885,7 +2980,7 @@ int fdk__wl_window_min_size(fdk_window *win, int w, int h)
     wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_MIN_SIZE, w + 2 * edge,
                      h + FDK_DECO_TITLE_PX + edge);
-    wl_display_flush(wl.display);
+    wl__flush_requests();
     return 0;
 }
 
@@ -2901,7 +2996,7 @@ int fdk__wl_window_max_size(fdk_window *win, int w, int h)
     wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_MAX_SIZE, w + 2 * edge,
                      h + FDK_DECO_TITLE_PX + edge);
-    wl_display_flush(wl.display);
+    wl__flush_requests();
     return 0;
 }
 
@@ -2924,7 +3019,7 @@ int fdk__wl_window_transient(fdk_window *win, fdk_window *parent)
     void *parent_proxy = ((wl_window *)parent->backend)->toplevel;
     wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_PARENT, parent_proxy);
-    wl_display_flush(wl.display);
+    wl__flush_requests();
     return 0;
 }
 
