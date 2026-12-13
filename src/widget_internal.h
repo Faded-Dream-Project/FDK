@@ -108,6 +108,7 @@ struct fdk_widget {
     int selected_tab;
 
     int cursor;              /* fdk_cursor override, -1 = natural */
+    int radio_group_id;      /* B3: explicit radio group (0 = siblings) */
     fdk_widget_handlers handlers;
     void *user;               /* the handlers' context (set_handlers) */
     void *user_data;          /* the app's own pointer (set_user_data):

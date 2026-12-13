@@ -1425,24 +1425,40 @@ const char *fdk_widget_text(fdk_widget *w)
     return w ? w->text : "";
 }
 
+/* uncheck every radio in the window with this group id except 'keep' */
+void fdk_radio_uncheck_group(fdk_window *win, int id, fdk_widget *keep);
+
 void fdk_widget_set_checked(fdk_widget *w, bool checked)
 {
     if (!w || w->checked == checked)
         return;
     w->checked = checked;
-    if (checked && w->type == FDK_W_RADIO && w->parent) {
-        /* sibling radios form a group: uncheck the others */
-        for (int i = 0; i < w->parent->n_children; i++) {
-            fdk_widget *s = w->parent->children[i];
-            if (s != w && s->type == FDK_W_RADIO && s->checked) {
-                s->checked = false;
-                mark_dirty(s);
+    if (checked && w->type == FDK_W_RADIO) {
+        /* the group: an explicit id groups radios across containers;
+         * id 0 falls back to the sibling rule */
+        if (w->radio_group_id) {
+            fdk_radio_uncheck_group(w->win, w->radio_group_id, w);
+        } else if (w->parent) {
+            /* sibling radios form a group: uncheck the others */
+            for (int i = 0; i < w->parent->n_children; i++) {
+                fdk_widget *s = w->parent->children[i];
+                if (s != w && s->type == FDK_W_RADIO && s->checked) {
+                    s->checked = false;
+                    mark_dirty(s);
+                }
             }
         }
     }
     mark_dirty(w);
     if (w->handlers.on_change)
         w->handlers.on_change(w, w->user);
+}
+
+void fdk_radio_group(fdk_widget *radio, int id)
+{
+    if (!radio || radio->type != FDK_W_RADIO)
+        return;
+    radio->radio_group_id = id;
 }
 
 bool fdk_widget_checked(const fdk_widget *w)
@@ -3273,4 +3289,25 @@ void fdk__w_layout_assign(fdk_widget *w, int x, int y, int width,
 int w_grow_text_for_insert_public(fdk_widget *w, size_t n)
 {
     return w_grow_text_for_insert(w, n);
+}
+
+void fdk_radio_uncheck_group(fdk_window *win, int id, fdk_widget *keep)
+{
+    widget_win *ws = wstate(win);
+    if (!ws || !ws->root)
+        return;
+
+    void walk(fdk_widget * w)
+    {
+        for (int i = 0; i < w->n_children; i++)
+            walk(w->children[i]);
+        if (w != keep && w->type == FDK_W_RADIO
+            && w->radio_group_id == id && w->checked) {
+            w->checked = false;
+            mark_dirty(w);
+            if (w->handlers.on_change)
+                w->handlers.on_change(w, w->user);
+        }
+    }
+    walk(ws->root);
 }

@@ -583,6 +583,18 @@ def suite_x11():
                       not bad, "; ".join(bad)):
             return False
 
+        # --- B3: explicit radio groups
+        rp = os.path.join(BUILD, "examples", "radio_probe")
+        pr = subprocess.run([rp, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        ok = ("r1=1 r2=0 r3=0" in pr.stdout
+              and "r1=0 r3=1" in pr.stdout
+              and "r1=0 r2=1" in pr.stdout
+              and pr.returncode == 0)
+        if not report("B3 radio groups (explicit id across containers)",
+                      ok, pr.stdout + pr.stderr):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")

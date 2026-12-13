@@ -800,6 +800,13 @@ void fdk_widget_set_thumb(fdk_widget *w, double ratio);
 /* list rows (in order); returns the row index */
 int fdk_widget_list_add(fdk_widget *w, const char *utf8);
 /* the number of rows; the row's text (NULL on a bad index). */
+/* B3 — radio groups: by default sibling radios in one container form
+ * a group. fdk_radio_group makes the grouping explicit instead: give
+ * every member the same id (any int); a checked member unchecks the
+ * others with the same id regardless of their container. id 0 puts the
+ * radio back to the sibling rule. */
+void fdk_radio_group(fdk_widget *radio, int id);
+
 int fdk_widget_list_count(const fdk_widget *w);
 const char *fdk_widget_list_item(const fdk_widget *w, int index);
 
