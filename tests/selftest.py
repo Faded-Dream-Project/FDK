@@ -693,6 +693,21 @@ def suite_x11():
                       "; ".join(bad) or pr.stdout):
             return False
 
+        # --- the tab-strip overflow scrolling
+        tb = os.path.join(BUILD, "examples", "tab_overflow_probe")
+        pr = subprocess.run([tb, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        out = pr.stdout
+        checks = [
+            ("select scrolls into view", "after select 11: scroll=2"),
+            ("wheel scrolls", "after wheel down: scroll=2"),
+            ("arrow scrolls", "after right arrow: scroll=2"),
+        ]
+        bad = [n for n, s in checks if s not in out]
+        if not report("tab-strip overflow scrolling (into-view, wheel, "
+                      "arrows)", not bad, "; ".join(bad)):
+            return False
+
         # --- C rest: tree + table + calendar
         dp = os.path.join(BUILD, "examples", "data_probe")
         pr = subprocess.run([dp, "--backend", "x11"], env=env,

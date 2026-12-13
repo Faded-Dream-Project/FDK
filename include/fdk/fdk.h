@@ -1020,6 +1020,14 @@ void fdk_widget_table_get_sort(fdk_widget *table, int *column,
                                bool *descending);
 void fdk_widget_calendar_set(fdk_widget *cal, int year, int month);
 int fdk_widget_calendar_day(const fdk_widget *cal);
+
+/* tab-strip overflow scrolling: when the tabs do not fit, the strip
+ * scrolls — the wheel anywhere over the strip scrolls it, the
+ * scroll arrows at the strip's ends click-scroll it, and selecting a
+ * tab scrolls it into view. fdk_widget_tab_scroll reads the current
+ * offset. */
+int fdk_widget_tab_scroll(const fdk_widget *tabs);
+void fdk_widget_tab_scroll_by(fdk_widget *tabs, int pixels);
 void fdk_widget_calendar_get(const fdk_widget *cal, int *year,
                              int *month);
 /* the selected row of a list (-1 = none) */

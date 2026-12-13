@@ -106,6 +106,7 @@ struct fdk_widget {
     int n_pages, cap_pages;
     unsigned closable_mask; /* bit i: the tab's close box is shown */
     int selected_tab;
+    int tab_scroll;          /* the strip's left scroll offset (px) */
 
     int cursor;              /* fdk_cursor override, -1 = natural */
     int radio_group_id;      /* B3: explicit radio group (0 = siblings) */

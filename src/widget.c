@@ -998,29 +998,92 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
             break;
         int th = fdk_font_ascent(font) + fdk_font_descent(font);
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->widget_bg);
-        int tx = w->x + t->pad;
         int ty = w->y + t->pad;
+        /* total strip width: tabs + gaps */
+        int total = 0;
+        for (int i = 0; i < w->n_items; i++) {
+            int lw = fdk_text_width(font, w->items[i], -1);
+            bool clos = (w->closable_mask >> i) & 1u;
+            total += lw + t->pad * 3 + (clos ? th : 0) + t->pad;
+        }
+        int inner_w = w->w - t->pad * 2;
+        bool overflow = total > inner_w;
+        int arrow_w = overflow ? th : 0;
+        int scroll = overflow ? w->tab_scroll : 0;
+        if (overflow) {
+            /* clamp: scrolling past the end shows blank */
+            int max_scroll = total - inner_w;
+            if (scroll > max_scroll)
+                scroll = max_scroll;
+            if (scroll < 0)
+                scroll = 0;
+            /* the selected tab stays in view: its right edge past the
+             * visible end scrolls to it; before the offset scrolls
+             * back (tabs_apply may have run before any font existed) */
+            int left = 0;
+            for (int i = 0; i < w->selected_tab && i < w->n_items;
+                 i++) {
+                int lw = fdk_text_width(font, w->items[i], -1);
+                bool clos = (w->closable_mask >> i) & 1u;
+                left += lw + t->pad * 3 + (clos ? th : 0) + t->pad;
+            }
+            int right = left + t->pad;
+            if (right > scroll + inner_w - arrow_w)
+                scroll = right - inner_w + arrow_w;
+            if (left < scroll)
+                scroll = left > 0 ? left : 0;
+            if (scroll > max_scroll)
+                scroll = max_scroll;
+            if (scroll < 0)
+                scroll = 0;
+        }
+        /* the arrows sit at both ends when overflowing */
+        if (overflow) {
+            fdk_color ac = t->text_dim;
+            fdk_canvas_draw_line(cv, w->x + t->pad + 4,
+                                  ty + th / 2 - 3, w->x + t->pad + 8,
+                                  ty + th / 2 - 3 + 3, ac);
+            fdk_canvas_draw_line(cv, w->x + t->pad + 4,
+                                  ty + th / 2 - 3 + 3, w->x + t->pad + 8,
+                                  ty + th / 2 - 3, ac);
+            fdk_canvas_draw_line(cv, w->x + t->pad + 8,
+                                  ty + th / 2 - 3, w->x + t->pad + 4,
+                                  ty + th / 2 - 3 + 3, ac);
+            fdk_canvas_draw_line(cv, w->x + inner_w - 8, ty + th / 2 - 3,
+                                  w->x + inner_w - 4, ty + th / 2 - 3 + 3,
+                                  ac);
+            fdk_canvas_draw_line(cv, w->x + inner_w - 4,
+                                  ty + th / 2 - 3, w->x + inner_w - 8,
+                                  ty + th / 2 - 3 + 3, ac);
+        }
+        int tx = w->x + t->pad + arrow_w - scroll;
         for (int i = 0; i < w->n_items; i++) {
             bool sel = i == w->selected_tab;
             const char *label = w->items[i];
             int lw = fdk_text_width(font, label, -1);
             bool clos = (w->closable_mask >> i) & 1u;
             int boxw = lw + t->pad * 3 + (clos ? th : 0);
-            if (sel)
-                fdk_canvas_fill_rect(cv, tx, ty, boxw, th + t->pad,
-                                     t->accent);
-            fdk_canvas_draw_text(cv, font, tx + t->pad, ty, label, -1,
-                                 sel ? t->window_bg : t->text);
-            if (clos) {
-                int cx = tx + t->pad + lw + t->pad;
-                int cyy = ty + (th - 6) / 2;
-                fdk_canvas_draw_line(cv, cx, cyy, cx + 6, cyy + 6,
-                                     sel ? t->window_bg : t->text);
-                fdk_canvas_draw_line(cv, cx + 6, cyy, cx, cyy + 6,
-                                     sel ? t->window_bg : t->text);
+            /* clip to the strip's inner area (past the arrows) */
+            if (tx + boxw > w->x + t->pad + arrow_w
+                && tx < w->x + inner_w - arrow_w) {
+                if (sel)
+                    fdk_canvas_fill_rect(cv, tx, ty, boxw, th + t->pad,
+                                         t->accent);
+                fdk_canvas_draw_text(cv, font, tx + t->pad, ty, label,
+                                     -1, sel ? t->window_bg : t->text);
+                if (clos) {
+                    int cx = tx + t->pad + lw + t->pad;
+                    int cyy = ty + (th - 6) / 2;
+                    fdk_canvas_draw_line(cv, cx, cyy, cx + 6, cyy + 6,
+                                         sel ? t->window_bg : t->text);
+                    fdk_canvas_draw_line(cv, cx + 6, cyy, cx,
+                                         cyy + 6,
+                                         sel ? t->window_bg : t->text);
+                }
             }
             tx += boxw + t->pad;
         }
+        w->tab_scroll = scroll;
         break;
     }
     case FDK_W_CONTAINER:
@@ -1832,7 +1895,7 @@ int fdk_widget_list_add(fdk_widget *w, const char *utf8)
     /* the tree and the table reuse the items array (their row APIs
      * build on it) */
     if (!w || (w->type != FDK_W_LIST && w->type != FDK_W_TREE
-               && w->type != FDK_W_TABLE)
+               && w->type != FDK_W_TABLE && w->type != FDK_W_TABS)
         || !utf8)
         return -1;
     if (w->n_items == w->cap_items) {
@@ -1846,6 +1909,9 @@ int fdk_widget_list_add(fdk_widget *w, const char *utf8)
     w->items[w->n_items] = strdup(utf8);
     if (!w->items[w->n_items])
         return -1;
+    /* content grew: the strip/list repaints and relayouts */
+    mark_dirty(w);
+    layout_root(w->win);
     return w->n_items++;
 }
 
@@ -3007,6 +3073,15 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             bool close_box = false;
             if (f) {
                 int idx = tabs_hit(hit, &t, f, x, &close_box);
+                /* the overflow arrows scroll the strip */
+                if (idx == -2) {
+                    fdk_widget_tab_scroll_by(hit, -60);
+                    return true;
+                }
+                if (idx == -3) {
+                    fdk_widget_tab_scroll_by(hit, 60);
+                    return true;
+                }
                 if (idx >= 0 && (close_box &&
                                  !((hit->closable_mask >> idx) & 1u)))
                     close_box = false;
@@ -3073,6 +3148,10 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 fdk_widget_set_scroll(hit,
                                       hit->scroll - ev->as.wheel.dy * row_h);
             mark_dirty(hit);
+            return true;
+        }
+        if (hit->type == FDK_W_TABS) { /* overflow scrolling */
+            fdk_widget_tab_scroll_by(hit, ev->as.wheel.dy * 40);
             return true;
         }
         if (hit->type == FDK_W_TEXTEDIT) {
@@ -3291,7 +3370,24 @@ static int tabs_hit(fdk_widget *w, const fdk_theme *t, fdk_font *font,
 {
     *close_box = false;
     int th = fdk_font_ascent(font) + fdk_font_descent(font);
-    int tx = w->x + t->pad;
+    /* total width decides the arrows + the scroll offset */
+    int total = 0;
+    for (int i = 0; i < w->n_items; i++) {
+        int lw = fdk_text_width(font, w->items[i], -1);
+        bool clos = (w->closable_mask >> i) & 1u;
+        total += lw + t->pad * 3 + (clos ? th : 0) + t->pad;
+    }
+    int inner_w = w->w - t->pad * 2;
+    int arrow_w = total > inner_w ? th : 0;
+    int scroll = total > inner_w ? w->tab_scroll : 0;
+    /* the left/right scroll arrows: negative = left, -2 = right */
+    if (arrow_w) {
+        if (px >= w->x + t->pad && px < w->x + t->pad + arrow_w)
+            return -2; /* the left arrow */
+        if (px >= w->x + inner_w - arrow_w && px < w->x + inner_w)
+            return -3; /* the right arrow */
+    }
+    int tx = w->x + t->pad + arrow_w - scroll;
     for (int i = 0; i < w->n_items; i++) {
         int lw = fdk_text_width(font, w->items[i], -1);
         bool clos = (w->closable_mask >> i) & 1u;
@@ -3307,9 +3403,49 @@ static int tabs_hit(fdk_widget *w, const fdk_theme *t, fdk_font *font,
     return -1;
 }
 
+int fdk_widget_tab_scroll(const fdk_widget *w)
+{
+    return w && w->type == FDK_W_TABS ? w->tab_scroll : 0;
+}
+
+void fdk_widget_tab_scroll_by(fdk_widget *w, int pixels)
+{
+    if (!w || w->type != FDK_W_TABS)
+        return;
+    int next = w->tab_scroll + pixels;
+    if (next < 0)
+        next = 0;
+    w->tab_scroll = next;
+    mark_dirty(w);
+}
+
 /* show the selected tab's page, hide the others; relayout */
 static void tabs_apply(fdk_widget *w)
 {
+    /* the selected tab scrolls into view when the strip overflows:
+     * its right edge past the visible end scrolls the offset to
+     * bring it in; its left edge before the offset scrolls back */
+    fdk_theme t = theme_of(fdk__w_wstate(w->win));
+    fdk_font *f = default_font(t.font_size);
+    if (f && w->selected_tab >= 0) {
+        int total = 0, left = 0;
+        for (int i = 0; i < w->n_items; i++) {
+            int lw = fdk_text_width(f, w->items[i], -1);
+            bool clos = (w->closable_mask >> i) & 1u;
+            int boxw = lw + t.pad * 3 + (clos ? 18 : 0);
+            if (i < w->selected_tab)
+                left += boxw + t.pad;
+            total += boxw + t.pad;
+        }
+        int inner_w = w->w - t.pad * 2;
+        if (total > inner_w) { /* only an overflowing strip scrolls */
+            int right = left + t.pad;
+            if (right > w->tab_scroll + inner_w)
+                w->tab_scroll = right - inner_w;
+            if (left < w->tab_scroll)
+                w->tab_scroll = left > 0 ? left : 0;
+        }
+    }
     for (int i = 0; i < w->n_pages && i < w->n_items; i++) {
         fdk_widget *page = w->pages[i];
         if (!page)
@@ -3360,6 +3496,7 @@ void fdk_widget_tabs_select(fdk_widget *tabs, int index)
         return;
     tabs->selected_tab = index;
     tabs_apply(tabs);
+    mark_dirty(tabs); /* the selected tab repaints (its look changed) */
 }
 
 void fdk_widget_tabs_remove(fdk_widget *tabs, int index)
