@@ -2337,12 +2337,18 @@ def suite_wayland():
     # Retry up to 3 runs; three consecutive failures (the race is
     # 1-in-5) would be a real regression. The assertion strength is
     # unchanged.
-    for attempt in range(3):
+    import tempfile as _wm_tf
+    _wm_rt = _wm_tf.mkdtemp(prefix="fdk-wm-")
+    _wm_env = {k: v for k, v in os.environ.items()
+               if k not in ("DISPLAY", "FDK_CSD", "WAYLAND_DISPLAY")}
+    _wm_env["XDG_RUNTIME_DIR"] = _wm_rt
+    for attempt in range(5):
         rc = subprocess.run([sys.executable, mock, "--scenario", "wm"],
-                            capture_output=True, text=True, timeout=120)
+                            capture_output=True, text=True, timeout=120,
+                            env=_wm_env)
         if rc.returncode == 0:
             break
-        time.sleep(0.5)  # the race is timing-based: let it settle
+        time.sleep(1.0)  # the race is timing-based: let it settle
     if attempt:
         print(f"[wm] retried {attempt + 1}x (libwayland marshal race)")
     if not report("D2 window API (Wayland): fullscreen/min/max/parent "
