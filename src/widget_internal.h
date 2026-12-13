@@ -29,6 +29,10 @@ typedef struct {
     int ptr_x, ptr_y;         /* last pointer position (window px) */
     fdk_theme theme;
     double scale;              /* metric scale over the theme */
+    /* B1: last entry press time+position for double-click words */
+    double last_press_time;
+    int last_press_x, last_press_y;
+    int press_count;           /* consecutive clicks in the same spot */
 } widget_win;
 
 struct fdk_widget {
@@ -67,6 +71,17 @@ struct fdk_widget {
     int selected;          /* list row (-1 = none) */
     /* textedit (FDK_W_TEXTEDIT): the document lives on the heap —
      * w->text's 256 bytes are for labels and entries */
+    /* B1 entry extras */
+    char *placeholder;      /* hint while text is empty (heap) */
+    bool password;           /* render bullets, keep exact text */
+    int max_length;          /* bytes; 0 = unlimited */
+    char *eundo[64];         /* entry undo snapshots (text copies) */
+    int eundo_caret[64];
+    int eundo_n;
+    char *eredo[64];
+    int eredo_caret[64];
+    int eredo_n;
+    int esel_anchor;         /* selection anchor byte offset (-1) */
     char *etext;             /* NUL-terminated UTF-8 document */
     size_t elen, ecap;
     bool wrap;               /* soft wrap (on) */
@@ -115,6 +130,7 @@ int fdk__w_line_height(const fdk_theme *t, fdk_font *f);
 int fdk__w_fix_px(int v, double scale);
 /* relayout the whole tree to the window's content rect */
 void fdk__w_layout_root(fdk_window *win);
+int w_grow_text_for_insert_public(fdk_widget *w, size_t n);
 /* measure one widget (the shared switch in widget.c); layout_assign is
  * the recursive assign — both exported for the per-widget files */
 void fdk__w_widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,

@@ -533,6 +533,29 @@ def suite_x11():
                       "scrolled", not bad, "; ".join(bad)):
             return False
 
+        # --- B1: the entry's interactions through the probe
+        ep = os.path.join(BUILD, "examples", "entry_probe")
+        pr = subprocess.run([ep, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        out = pr.stdout
+        checks = [
+            ("typing works", "typed: [hello world]"),
+            ("Ctrl+A selects", "selected: [hello world]"),
+            ("delete selection", "after delete selection: []"),
+            ("backspace", "after bs: [hello worl]"),
+            ("undo restores", "undo: [hello world]"),
+            ("redo reapplies", "redo: [hello worl]"),
+            ("max length caps typing", "len after typed over max: 10"),
+            ("on_activate on Enter", "activate fired=1"),
+            ("password keeps text", "password text kept: [hello worl]"),
+            ("drag selection", "drag selected: ["),
+            ("double-click word", "dblclick word: [world]"),
+        ]
+        bad = [n for n, s in checks if s not in out]
+        if not report("B1 entry: caret/selection/clipboard/undo/"
+                      "password/activate", not bad, "; ".join(bad)):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")

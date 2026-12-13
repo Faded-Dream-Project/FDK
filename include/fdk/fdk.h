@@ -628,6 +628,10 @@ typedef struct {
     void (*on_edit)(fdk_widget *w, void *user);    /* entry text edit */
     void (*on_menu)(fdk_widget *w, int item, void *user);   /* menu item, tab */
     void (*on_close)(fdk_widget *w, int item, void *user);  /* a tab's close box */
+    /* B1: fires when the user presses Enter in an entry (the caret
+     * position does not matter) or activates a list row via double
+     * click or Enter. */
+    void (*on_activate)(fdk_widget *w, void *user);
 } fdk_widget_handlers;
 
 /* layout: a container stacks its children vertically or horizontally,
@@ -745,6 +749,21 @@ void fdk_widget_set_min_size(fdk_widget *w, int width, int height);
 void fdk_widget_set_max_size(fdk_widget *w, int width, int height);
 void fdk_widget_set_expand_weight(fdk_widget *w, int weight);
 void fdk_widget_set_scrolled(fdk_widget *container, bool scrolled);
+
+/* B1 — the entry's missing interactions (all through the widget loop,
+ * no app-side code): fdk_widget_set_placeholder draws the hint while
+ * the text is empty; set_password_mode renders bullets (the text
+ * itself stays exact — get it with fdk_widget_text); set_max_length
+ * caps typing/pasting (0 = unlimited, the default). Selection helpers
+ * mirror the textedit's: select(from..to in bytes), selected text,
+ * clear. Undo/redo, Ctrl+A/C/X/V, Shift+arrows, word moves
+ * (Ctrl+arrows) and caret placement by click are built in. */
+void fdk_widget_set_placeholder(fdk_widget *entry, const char *text);
+void fdk_widget_set_password_mode(fdk_widget *entry, bool password);
+void fdk_widget_set_max_length(fdk_widget *entry, int bytes);
+void fdk_widget_entry_select(fdk_widget *entry, int from, int to);
+const char *fdk_widget_entry_selected_text(fdk_widget *entry);
+void fdk_widget_entry_clear_selection(fdk_widget *entry);
 void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align,
                            int pad, int spacing);
 /* grid layout: cols cells per row, pad/spacing between cells; column

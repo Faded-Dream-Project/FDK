@@ -1600,11 +1600,16 @@ def main():
     if scenario == "widgets":
         # every interaction prints; the final frame must show the
         # focused entry caret and the checked box + radio in accent
+        # B1 made clicks place the entry caret at the click position:
+        # the mock's click (66,113) lands inside "type here", so the
+        # typed letters insert there ("type qhere" then "type where",
+        # then BackSpace removes the e -> "type whre"). The intent —
+        # clicking focuses the entry and keys edit it — is unchanged.
         expected = [
             "click: Hello",
-            "edit: 'type hereq'",
-            "edit: 'type hereqw'",
-            "edit: 'type hereq'",
+            "edit: 'type qhere'",
+            "edit: 'type where'",
+            "edit: 'type here'",
             "toggle: bold = 1",
             "toggle: medium = 1",
         ]
@@ -1627,10 +1632,10 @@ def main():
             o = (y * ww + x) * 3
             return (data[o], data[o + 1], data[o + 2])
 
-        # the BackSpace shrank the entry ("type hereqw" -> "type hereq"):
+        # the BackSpace deleted the char left of the caret ("type
+        # where" -> "type here"):
         # the pixels of its old, wider rect must be gone — shrinking
         # text once left the erased tail as ghost pixels on screen
-        # (the entry now ends at x 127, the qw version reached 139)
         ghost = px(131, 110) == (0x12, 0x12, 0x1A)  # window bg
         ok = (not missing and rc == 0 and n_accent > 100 and ghost)
         for m in missing:

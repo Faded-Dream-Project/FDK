@@ -17,8 +17,22 @@
 #include "fdk/fdk_unicode.h"
 
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* widget_entry.c: B1's entry interactions */
+bool fdk__entry_press(fdk_widget *e, fdk_font *f, int px, int py,
+                      int click_count);
+bool fdk__entry_drag(fdk_widget *e, fdk_font *f, int px);
+bool fdk__entry_key(fdk_widget *e, const fdk_event *ev,
+                      fdk_font *f);
+void fdk__entry_insert(fdk_widget *e, const char *utf8, size_t n);
+void fdk__entry_delete(fdk_widget *e, bool forward);
+bool fdk__entry_undo(fdk_widget *e);
+bool fdk__entry_redo(fdk_widget *e);
+void fdk__entry_forget_undo(fdk_widget *e);
+const char *fdk__entry_display(fdk_widget *e, char *buf, size_t cap);
 
 /* widget_layout.c: A3's overlay/flow containers and layout setters */
 void fdk__overlay_measure(fdk_widget *w, const fdk_theme *t, int *mw,
@@ -948,14 +962,57 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     case FDK_W_ENTRY: {
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, bg);
         fdk_color b = (wstate(w->win)->focus == w) ? t->accent : t->border;
-        fdk_canvas_draw_text(cv, font, w->x + t->pad,
+        /* B1 display text: password bullets; placeholder while empty */
+        char ebuf[4096];
+        const char *edisp = w->text;
+        if (w->password && w->text[0]) {
+            size_t n = 0;
+            for (int i = 0; w->text[i] && n + 3 < sizeof ebuf; i++) {
+                ebuf[n++] = '\xE2';
+                ebuf[n++] = '\x97';
+                ebuf[n++] = '\x8F';
+            }
+            ebuf[n] = '\0';
+            edisp = ebuf;
+        }
+        bool empty = !w->text[0];
+        const char *shown = edisp;
+        if (empty && w->placeholder) {
+            shown = w->placeholder;
+            fg = t->text_dim;
+        }
+        /* horizontal caret scroll (B1): keep the caret inside view */
+        int car_px = fdk_text_width(font, edisp, w->password
+                                    ? w->caret : w->caret);
+        int text_w = fdk_text_width(font, edisp, -1);
+        int view_w = w->w - t->pad * 2 - 2;
+        int hs = 0;
+        if (text_w > view_w) {
+            hs = car_px - view_w;
+            if (hs < 0)
+                hs = 0;
+            if (hs > text_w - view_w)
+                hs = text_w - view_w;
+        }
+        /* selection highlight behind the selected range */
+        if (w->esel_anchor >= 0) {
+            int s = w->esel_anchor < w->caret ? w->esel_anchor : w->caret;
+            int e2 = w->esel_anchor < w->caret ? w->caret : w->esel_anchor;
+            int sx = fdk_text_width(font, edisp, s) - hs;
+            int sw = fdk_text_width(font, edisp, e2)
+                     - fdk_text_width(font, edisp, s);
+            fdk_canvas_fill_rect(cv, w->x + t->pad + sx, w->y + 2,
+                                 sw > 0 ? sw : 0, w->h - 4,
+                                 t->widget_bg_active);
+        }
+        fdk_canvas_draw_text(cv, font, w->x + t->pad - hs,
                              w->y + t->pad + fdk_font_ascent(font),
-                             w->text, -1, fg);
+                             shown, -1, fg);
         /* caret: 1px line at the insertion point, focused only; the
          * IME preedit renders right after it, underlined */
-        if (wstate(w->win)->focus == w) {
-            int cw = fdk_text_width(font, w->text, w->caret);
-            fdk_canvas_fill_rect(cv, w->x + t->pad + cw, w->y + 4, 1,
+        if (wstate(w->win)->focus == w && !empty) {
+            int cw = fdk_text_width(font, edisp, w->caret);
+            fdk_canvas_fill_rect(cv, w->x + t->pad + cw - hs, w->y + 4, 1,
                                  w->h - 8, t->accent);
             if (w->preedit[0]) {
                 int pw = fdk_text_width(font, w->preedit, -1);
@@ -1231,6 +1288,7 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
     w->selected = -1;
     w->cursor = -1;
     w->text = g_empty_text;
+    w->esel_anchor = -1;
     if (type == FDK_W_CONTAINER) {
         w->dir = FDK_DIR_V;
         w->align = FDK_ALIGN_START;
@@ -2516,7 +2574,7 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         ws->ptr_x = ev->as.motion.x;
         ws->ptr_y = ev->as.motion.y;
         /* while a scrollbar is grabbed the drag goes to it alone */
-        if (ws->grab) {
+        if (ws->grab && ws->grab->type == FDK_W_SCROLLBAR) {
             fdk_widget *g = ws->grab;
             double v = (double)(ev->as.motion.y - g->y - 2)
                        / (double)(g->h - 4 > 1 ? g->h - 4 : 1);
@@ -2529,6 +2587,13 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             if (g->handlers.on_change)
                 g->handlers.on_change(g, g->user);
             return true;
+        }
+        /* B1: dragging over a pressed entry extends the selection */
+        if (ws->press && ws->press->type == FDK_W_ENTRY) {
+            fdk_theme t = theme_of(ws);
+            fdk_font *f = default_font(t.font_size);
+            fdk__entry_drag(ws->press, f,
+                            ev->as.motion.x - ws->press->x - t.pad);
         }
         fdk_widget *hit = hit_test(ws->root, ev->as.motion.x,
                                    ev->as.motion.y);
@@ -2582,6 +2647,10 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                     te_caret_at(p, &t, f, x, y);
                     mark_dirty(p);
                 }
+            } else if (p->type == FDK_W_ENTRY) {
+                /* B1: release keeps the caret; the grab ends */
+                ws->grab = NULL;
+                layout_root(win);
             } else if (p->type == FDK_W_LIST && hit == p && p->enabled) {
                 int row = list_row_at(p, y);
                 if (row >= 0) {
@@ -2616,6 +2685,33 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 if (fdk__menubar_dispatch(win, bar, ev))
                     return true;
             }
+        }
+        if (hit->type == FDK_W_ENTRY) {
+            /* B1: click places the caret (double-click selects the
+             * word); the drag that follows selects. The press is
+             * captured so motion during it drags the selection. The
+             * click still focuses the entry (keys flow into it). */
+            if (ws->focus != hit)
+                fdk_widget_focus(hit);
+            fdk_theme t = theme_of(ws);
+            fdk_font *f = default_font(t.font_size);
+            /* consecutive-press counting (D1's click count, kept
+             * here so the entry works today) */
+            double now = (double)clock() / CLOCKS_PER_SEC;
+            if (now - ws->last_press_time < 0.35
+                && abs(x - ws->last_press_x) < 6
+                && abs(y - ws->last_press_y) < 6)
+                ws->press_count++;
+            else
+                ws->press_count = 1;
+            ws->last_press_time = now;
+            ws->last_press_x = x;
+            ws->last_press_y = y;
+            fdk__entry_press(hit, f, x - hit->x - t.pad, y - hit->y,
+                             ws->press_count);
+            ws->press = hit;
+            ws->grab = hit;
+            return true;
         }
         if (hit->type == FDK_W_SCROLLBAR) {
             hit->pressed = true;
@@ -2817,68 +2913,21 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
             fdk_theme t = theme_of(ws);
             return te_key(e, ev, &t);
         }
+        if (e->type == FDK_W_ENTRY) {
+            /* B1: the full entry key handling (selection, clipboard,
+             * undo, word moves, on_activate) */
+            fdk_theme t = theme_of(ws);
+            fdk_font *f = default_font(t.font_size);
+            bool used = fdk__entry_key(e, ev, f);
+            if (used) {
+                mark_dirty(e);
+                layout_root(win);
+            }
+            return used;
+        }
         if (e->type != FDK_W_ENTRY)
             return false;
-        uint32_t cp = ev->as.key.codepoint;
-        int len = (int)strlen(e->text);
-        if (sym == FDK_KEY_BACKSPACE) {
-            if (e->caret > 0) {
-                int p = prev_utf8(e->text, e->caret);
-                memmove(e->text + p, e->text + e->caret,
-                        (size_t)(len - e->caret) + 1);
-                e->caret = p;
-            }
-        } else if (sym == FDK_KEY_DELETE) {
-            if (e->caret < len) {
-                int n = next_utf8(e->text, e->caret);
-                memmove(e->text + e->caret, e->text + n,
-                        (size_t)(len - n) + 1);
-            }
-        } else if (sym == FDK_KEY_LEFT) {
-            e->caret = prev_utf8(e->text, e->caret);
-        } else if (sym == FDK_KEY_RIGHT) {
-            e->caret = next_utf8(e->text, e->caret);
-        } else if (sym == FDK_KEY_HOME) {
-            e->caret = 0;
-        } else if (sym == FDK_KEY_END) {
-            e->caret = len;
-        } else if (cp >= 0x20 && cp != 0x7F) {
-            /* insert the UTF-8 encoding of the codepoint at the caret
-             * (heap text: the length is unbounded) */
-            char tmp[5];
-            int n = 0;
-            if (cp < 0x80) {
-                tmp[n++] = (char)cp;
-            } else if (cp < 0x800) {
-                tmp[n++] = (char)(0xC0 | cp >> 6);
-                tmp[n++] = (char)(0x80 | (cp & 0x3F));
-            } else if (cp < 0x10000) {
-                tmp[n++] = (char)(0xE0 | cp >> 12);
-                tmp[n++] = (char)(0x80 | (cp >> 6 & 0x3F));
-                tmp[n++] = (char)(0x80 | (cp & 0x3F));
-            } else {
-                tmp[n++] = (char)(0xF0 | cp >> 18);
-                tmp[n++] = (char)(0x80 | (cp >> 12 & 0x3F));
-                tmp[n++] = (char)(0x80 | (cp >> 6 & 0x3F));
-                tmp[n++] = (char)(0x80 | (cp & 0x3F));
-            }
-            /* grow the text, then shift the tail right */
-            if (w_grow_text_for_insert(e, (size_t)n) != 0) {
-                fdk__set_error("entry: out of memory");
-                return false;
-            }
-            memmove(e->text + e->caret + n, e->text + e->caret,
-                    (size_t)(len - e->caret) + 1);
-            memcpy(e->text + e->caret, tmp, (size_t)n);
-            e->caret += n;
-        } else {
-            return false;
-        }
-        mark_dirty(e);
-        layout_root(win);
-        if (e->handlers.on_edit)
-            e->handlers.on_edit(e, e->user);
-        return true;
+        return false;
     }
     default:
         return false;
@@ -3200,4 +3249,9 @@ void fdk__w_layout_assign(fdk_widget *w, int x, int y, int width,
                           int height)
 {
     layout_assign(w, x, y, width, height);
+}
+
+int w_grow_text_for_insert_public(fdk_widget *w, size_t n)
+{
+    return w_grow_text_for_insert(w, n);
 }
