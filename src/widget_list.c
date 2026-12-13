@@ -378,7 +378,10 @@ void fdk__list_sync_scrollbars(fdk_widget *w)
 
 int fdk_widget_list_count(const fdk_widget *w)
 {
-    return (w && w->type == FDK_W_LIST) ? w->n_items : 0;
+    return (w && (w->type == FDK_W_LIST || w->type == FDK_W_TREE
+                  || w->type == FDK_W_TABLE))
+               ? w->n_items
+               : 0;
 }
 
 const char *fdk_widget_list_item(const fdk_widget *w, int index)

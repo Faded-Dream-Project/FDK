@@ -995,6 +995,31 @@ void fdk_widget_set_label_wrap(fdk_widget *label, bool wrap);
 void fdk_widget_set_label_ellipsize(fdk_widget *label, bool ellipsize);
 void fdk_widget_set_label_align(fdk_widget *label, fdk_align align);
 void fdk_widget_set_label_selectable(fdk_widget *label, bool selectable);
+
+/* tree view: rows are added flat with tree_row_add(parent_row, text);
+ * a row of -1 is the root. expand/collapse on the selected row
+ * (double-click, +/-, Left/Right); fdk_widget_selected gives the
+ * visible row index; tree_row_text reads a row. table: columns with
+ * table_add_column(title), rows with table_add_row("cell", "cell",
+ * ..., NULL); header click sorts by that column (ascending, then
+ * descending); fdk_table_cell reads back a cell; table_sort_column
+ * reads the active sort (column + direction). calendar:
+ * calendar_set(year, month), calendar_day reads the chosen day
+ * (0 = none); arrows move the day, PageUp/PageDown the month. */
+int fdk_widget_tree_row_add(fdk_widget *tree, int parent_row,
+                            const char *text);
+const char *fdk_widget_tree_row_text(fdk_widget *tree, int row);
+bool fdk_widget_tree_row_expanded(fdk_widget *tree, int row);
+void fdk_widget_tree_set_expanded(fdk_widget *tree, int row, bool open);
+int fdk_widget_table_add_column(fdk_widget *table, const char *title);
+int fdk_widget_table_add_row(fdk_widget *table, ...);
+const char *fdk_widget_table_cell(fdk_widget *table, int row, int col);
+void fdk_widget_table_get_sort(fdk_widget *table, int *column,
+                               bool *descending);
+void fdk_widget_calendar_set(fdk_widget *cal, int year, int month);
+int fdk_widget_calendar_day(const fdk_widget *cal);
+void fdk_widget_calendar_get(const fdk_widget *cal, int *year,
+                             int *month);
 /* the selected row of a list (-1 = none) */
 int fdk_widget_selected(fdk_widget *w);
 

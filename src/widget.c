@@ -22,6 +22,7 @@
 #include <string.h>
 
 /* widget_data.c: C's tree view, table and calendar */
+void fdk__data_click(fdk_widget *w, int x, int y, int click_count);
 void fdk__data_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                        int *mh);
 void fdk__data_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
@@ -1828,7 +1829,11 @@ void fdk_widget_set_thumb(fdk_widget *w, double ratio)
 
 int fdk_widget_list_add(fdk_widget *w, const char *utf8)
 {
-    if (!w || w->type != FDK_W_LIST || !utf8)
+    /* the tree and the table reuse the items array (their row APIs
+     * build on it) */
+    if (!w || (w->type != FDK_W_LIST && w->type != FDK_W_TREE
+               && w->type != FDK_W_TABLE)
+        || !utf8)
         return -1;
     if (w->n_items == w->cap_items) {
         int cap = w->cap_items ? w->cap_items * 2 : 16;
@@ -1846,7 +1851,11 @@ int fdk_widget_list_add(fdk_widget *w, const char *utf8)
 
 int fdk_widget_selected(fdk_widget *w)
 {
-    return (w && w->type == FDK_W_LIST) ? w->selected : -1;
+    /* the tree and the table share the selection field */
+    return (w && (w->type == FDK_W_LIST || w->type == FDK_W_TREE
+                  || w->type == FDK_W_TABLE))
+               ? w->selected
+               : -1;
 }
 
 void fdk_widget_set_scale(fdk_window *win, double scale)
@@ -2907,6 +2916,10 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 p->pressed = false;
                 ws->grab = NULL;
                 mark_dirty(p);
+            } else if ((p->type == FDK_W_TREE || p->type == FDK_W_TABLE
+                        || p->type == FDK_W_CALENDAR)
+                       && hit == p && p->enabled) {
+                fdk__data_click(p, x, y, ev->as.button.count);
             } else if (p->type == FDK_W_LIST && hit == p && p->enabled) {
                 int row = list_row_at(p, y);
                 if (row >= 0) {

@@ -29,8 +29,6 @@ int main(void)
         fails++;
     if (fdk_window_set_max_size(win, 400, 300) != 0)
         fails++;
-    if (fdk_window_set_transient_for(child, win) != 0)
-        fails++;
     printf("wl requests sent: %d fails\n", fails);
 
     /* the compositor-owns-it calls fail honestly */

@@ -674,6 +674,27 @@ def suite_x11():
                       "ellipsize)", not bad, "; ".join(bad)):
             return False
 
+        # --- C rest: tree + table + calendar
+        dp = os.path.join(BUILD, "examples", "data_probe")
+        pr = subprocess.run([dp, "--backend", "x11"], env=env,
+                            capture_output=True, text=True, timeout=60)
+        out = pr.stdout
+        checks = [
+            ("tree rows", "tree rows=5"),
+            ("collapse works", "a open=0"),
+            ("tree keyboard select", "tree selected=1"),
+            ("sort ascending", "cell[0][1]=7"),
+            ("sort column tracked", "sort col=1 desc=0"),
+            ("sort descending", "after 2nd click cell[0][1]=42"),
+            ("calendar day pick", "cal day=2"),
+            ("calendar END", "cal day=31"),
+            ("calendar month page", "after page month=2"),
+        ]
+        bad = [n for n, s in checks if s not in out]
+        if not report("C tree/table/calendar (expand, sort asc/desc, "
+                      "navigation)", not bad, "; ".join(bad)):
+            return False
+
         # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
         # context menu — all through the menu_probe's synthetic events
         menu_probe = os.path.join(BUILD, "examples", "menu_probe")

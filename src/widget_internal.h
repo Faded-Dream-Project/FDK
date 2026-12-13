@@ -111,6 +111,22 @@ struct fdk_widget {
     int radio_group_id;      /* B3: explicit radio group (0 = siblings) */
     /* C-rest widget state */
     double split_frac;       /* FDK_W_SPLIT: first pane fraction */
+    /* tree rows: parent index + expansion; the flat array is the
+     * visible order after a rebuild */
+    int *tree_parent;        /* parent row of each row (-1 = root) */
+    bool *tree_open;         /* subtree expanded */
+    int tree_vis;            /* visible row count */
+    int *tree_map;           /* visible row -> flat row */
+    /* table */
+    char **cols;             /* column titles */
+    int n_cols, cap_cols, *col_w; /* widths (px) per column */
+    char ***cells;            /* rows of cell strings */
+    int n_rows, cap_rows;
+    int sort_col;            /* active sort column (-1 none) */
+    bool sort_desc;
+    int *row_order;          /* display order (sorted) */
+    /* calendar */
+    int cal_year, cal_month, cal_day; /* chosen day (0 = none) */
     bool label_wrap, ellipsize, label_selectable; /* label upgrades */
     fdk_align label_align;   /* label line alignment */
     /* C widgets */
