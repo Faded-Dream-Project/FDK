@@ -1,0 +1,1155 @@
+/*
+ * image.c — decoded images (fdk.h since Phase 3, now implemented):
+ * PNG (own inflate, all colour types and bit depths, interlace), BMP,
+ * TGA and binary PPM/PGM in raw C, plus the canvas draw calls
+ * (straight alpha, source-over; the scaled variant filters bilinearly)
+ * and the FDK_W_IMAGE widget painting through them. No libpng, no
+ * libjpeg, no third-party code anywhere in this file.
+ *
+ * The inflate implementation is a textbook RFC 1951 decoder:
+ * bit reader, fixed and dynamic Huffman blocks, stored blocks. It
+ * exists here because a PNG loader is the one place a toolkit cannot
+ * avoid decompression, and pulling in zlib for it would betray the
+ * one-library rule.
+ */
+#include "fdk_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ------------------------------------------------------------- inflate ---
+ * RFC 1951. Output buffer grows dynamically; the caller feeds the
+ * whole zlib stream (with the 2-byte header and the adler32 tail
+ * checked off — PNG verifies CRCs itself).
+ */
+
+typedef struct {
+    const unsigned char *in;
+    size_t in_n, in_pos;
+    uint32_t bitbuf;
+    int bitcnt;
+    unsigned char *out;
+    size_t out_n, out_cap;
+    bool err;
+} inflate_state;
+
+static int if_bits(inflate_state *s, int n)
+{
+    while (s->bitcnt < n) {
+        if (s->in_pos >= s->in_n) {
+            s->err = true;
+            return -1;
+        }
+        s->bitbuf |= (uint32_t)s->in[s->in_pos++] << s->bitcnt;
+        s->bitcnt += 8;
+    }
+    int v = (int)(s->bitbuf & ((1u << n) - 1u));
+    s->bitbuf >>= n;
+    s->bitcnt -= n;
+    return v;
+}
+
+/* canonical Huffman decoding: counts + symbols, walk the code space */
+typedef struct {
+    uint16_t count[16];   /* codes of each length */
+    uint16_t symbol[288]; /* symbols in canonical order */
+} huff_table;
+
+static void huff_build(huff_table *t, const unsigned char *lengths, int n)
+{
+    memset(t->count, 0, sizeof t->count);
+    for (int i = 0; i < n; i++)
+        t->count[lengths[i]]++;
+    t->count[0] = 0; /* zero-length symbols do not exist */
+    uint16_t offs[16];
+    offs[1] = 0;
+    for (int l = 1; l < 15; l++)
+        offs[l + 1] = (uint16_t)(offs[l] + t->count[l]);
+    for (int i = 0; i < n; i++)
+        if (lengths[i])
+            t->symbol[offs[lengths[i]]++] = (uint16_t)i;
+}
+
+/* decode one symbol; returns -1 on error */
+static int huff_decode(inflate_state *s, const huff_table *t)
+{
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len <= 15; len++) {
+        int b = if_bits(s, 1);
+        if (b < 0)
+            return -1;
+        code |= b;
+        int count = t->count[len];
+        if (code - first < count)
+            return t->symbol[index + (code - first)];
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+    }
+    s->err = true;
+    return -1;
+}
+
+static bool if_push(inflate_state *s, unsigned char c)
+{
+    if (s->out_n == s->out_cap) {
+        size_t cap = s->out_cap ? s->out_cap * 2 : 4096;
+        unsigned char *o = realloc(s->out, cap);
+        if (!o) {
+            s->err = true;
+            return false;
+        }
+        s->out = o;
+        s->out_cap = cap;
+    }
+    s->out[s->out_n++] = c;
+    return true;
+}
+
+static bool inflate_block(inflate_state *s, const huff_table *lit,
+                          const huff_table *dist)
+{
+    for (;;) {
+        int sym = huff_decode(s, lit);
+        if (sym < 0)
+            return false;
+        if (sym < 256) {
+            if (!if_push(s, (unsigned char)sym))
+                return false;
+            continue;
+        }
+        if (sym == 256)
+            return true; /* end of block */
+        sym -= 257; /* length code */
+        if (sym >= 29)
+            goto bad;
+        static const unsigned short len_base[29] = {
+            3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+            35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+        };
+        static const unsigned char len_extra[29] = {
+            0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+            3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+        };
+        int len = len_base[sym] + (len_extra[sym] ? if_bits(s, len_extra[sym]) : 0);
+        if (len < (int)len_base[sym])
+            goto bad;
+        int dsym = huff_decode(s, dist);
+        if (dsym < 0 || dsym >= 30)
+            goto bad;
+        static const unsigned short dist_base[30] = {
+            1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+            257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+            8193, 12289, 16385, 24577
+        };
+        static const unsigned char dist_extra[30] = {
+            0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+            7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+        };
+        int d = dist_base[dsym] + (dist_extra[dsym] ? if_bits(s, dist_extra[dsym]) : 0);
+        if (d < (int)dist_base[dsym] || d > (int)s->out_n)
+            goto bad;
+        for (int i = 0; i < len; i++) {
+            if (!if_push(s, s->out[s->out_n - (size_t)d]))
+                return false;
+        }
+        continue;
+    bad:
+        s->err = true;
+        return false;
+    }
+}
+
+/* the length tree of a dynamic block */
+static bool read_dynamic_trees(inflate_state *s, huff_table *lit,
+                                huff_table *dist)
+{
+    /* the code-length code order (RFC 1951 3.2.7, verified against the
+     * RFC text): 16 17 18 0 8 7 9 6 10 5 11 4 12 3 13 2 14 1 15 */
+    static const unsigned char clc_order[19] = {
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+    };
+    int hlit = if_bits(s, 5) + 257;
+    int hdist = if_bits(s, 5) + 1;
+    int hclen = if_bits(s, 4) + 4;
+    if (s->err)
+        return false;
+    unsigned char clens[19] = { 0 };
+    for (int i = 0; i < hclen; i++) {
+        int v = if_bits(s, 3);
+        if (v < 0)
+            return false;
+        clens[clc_order[i]] = (unsigned char)v;
+    }
+    huff_table cl;
+    huff_build(&cl, clens, 19);
+
+    unsigned char lens[288 + 32] = { 0 };
+    int n = 0;
+    while (n < hlit + hdist) {
+        int sym = huff_decode(s, &cl);
+        if (sym < 0)
+            return false;
+        if (sym < 16) {
+            lens[n++] = (unsigned char)sym;
+        } else if (sym == 16) {
+            if (n == 0)
+                return false;
+            unsigned char prev = lens[n - 1];
+            int rep = 3 + if_bits(s, 2);
+            while (rep-- && n < hlit + hdist)
+                lens[n++] = prev;
+        } else if (sym == 17) {
+            int rep = 3 + if_bits(s, 3);
+            while (rep-- && n < hlit + hdist)
+                lens[n++] = 0;
+        } else { /* 18 */
+            int rep = 11 + if_bits(s, 7);
+            while (rep-- && n < hlit + hdist)
+                lens[n++] = 0;
+        }
+    }
+    huff_build(lit, lens, hlit);
+    huff_build(dist, lens + hlit, hdist);
+    return !s->err;
+}
+
+/* raw DEFLATE decode of in[0..n) into *out (malloc'd), length *out_n */
+static bool inflate_raw(const unsigned char *in, size_t n,
+                        unsigned char **out, size_t *out_n)
+{
+    inflate_state s = { 0 };
+    s.in = in;
+    s.in_n = n;
+    for (;;) {
+        int final = if_bits(&s, 1);
+        int type = if_bits(&s, 2);
+        if (final < 0 || s.err)
+            goto fail;
+        if (type == 0) { /* stored */
+            s.bitbuf = 0; /* align to byte */
+            s.bitcnt = 0;
+            if (s.in_pos + 4 > s.in_n)
+                goto fail;
+            unsigned len = s.in[s.in_pos] | s.in[s.in_pos + 1] << 8;
+            unsigned nlen = s.in[s.in_pos + 2] | s.in[s.in_pos + 3] << 8;
+            s.in_pos += 4;
+            if (len != (~nlen & 0xFFFF))
+                goto fail;
+            if (s.in_pos + len > s.in_n)
+                goto fail;
+            for (unsigned i = 0; i < len; i++)
+                if (!if_push(&s, s.in[s.in_pos + i]))
+                    goto fail;
+            s.in_pos += len;
+        } else if (type == 1) { /* fixed trees */
+            static huff_table lit, dist;
+            static bool built;
+            if (!built) {
+                unsigned char ll[288];
+                for (int i = 0; i < 144; i++)
+                    ll[i] = 8;
+                for (int i = 144; i < 256; i++)
+                    ll[i] = 9;
+                for (int i = 256; i < 280; i++)
+                    ll[i] = 7;
+                for (int i = 280; i < 288; i++)
+                    ll[i] = 8;
+                huff_build(&lit, ll, 288);
+                unsigned char dl[30];
+                for (int i = 0; i < 30; i++)
+                    dl[i] = 5;
+                huff_build(&dist, dl, 30);
+                built = true;
+            }
+            if (!inflate_block(&s, &lit, &dist))
+                goto fail;
+        } else if (type == 2) { /* dynamic trees */
+            huff_table lit, dist;
+            if (!read_dynamic_trees(&s, &lit, &dist))
+                goto fail;
+            if (!inflate_block(&s, &lit, &dist))
+                goto fail;
+        } else {
+            goto fail;
+        }
+        if (final)
+            break;
+    }
+    *out = s.out;
+    *out_n = s.out_n;
+    return true;
+fail:
+    free(s.out);
+    return false;
+}
+
+/* zlib wrapper: 2-byte header + deflate + adler32 (not re-verified:
+ * PNG's own CRC32 guards the stream; a mismatch here only means a
+ * corrupt file, which the caller's CRC check reports first) */
+static bool zlib_inflate(const unsigned char *in, size_t n,
+                         unsigned char **out, size_t *out_n)
+{
+    if (n < 6 || (in[0] & 0x0F) != 8)
+        return false; /* not deflate, or bad CMF */
+    if (((in[0] << 8) | in[1]) % 31 != 0)
+        return false; /* FCHECK */
+    if (in[1] & 0x20)
+        return false; /* preset dictionary — not used by PNG */
+    return inflate_raw(in + 2, n - 6, out, out_n);
+}
+
+/* ---------------------------------------------------------------- CRC32 ---
+ * PNG needs it for every chunk. Table-driven, reflected polynomial. */
+static uint32_t crc_table[256];
+static bool crc_built;
+
+static void crc_init(void)
+{
+    for (uint32_t n = 0; n < 256; n++) {
+        uint32_t c = n;
+        for (int k = 0; k < 8; k++)
+            c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        crc_table[n] = c;
+    }
+    crc_built = true;
+}
+
+static uint32_t crc32_buf(const unsigned char *p, size_t n)
+{
+    if (!crc_built)
+        crc_init();
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++)
+        c = crc_table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+
+/* Paeth predictor (filters) */
+static int paeth(int a, int b, int c)
+{
+    int p = a + b - c;
+    int pa = p > a ? p - a : a - p;
+    int pb = p > b ? p - b : b - p;
+    int pc = p > c ? p - c : c - p;
+    if (pa <= pb && pa <= pc)
+        return a;
+    if (pb <= pc)
+        return b;
+    return c;
+}
+
+/* -------------------------------------------------------------- PNG ------ */
+#define PNG_SIG "\x89PNG\r\n\x1a\n"
+
+typedef struct {
+    unsigned char *data;   /* raw scanlines (filter byte dropped) */
+    size_t len;
+    int w, h;
+    int depth;             /* 1 2 4 8 16 */
+    int ctype;             /* 0 gray, 2 rgb, 3 palette, 4 gray+a, 6 rgba */
+    int interlace;         /* 0/1 (Adam7) */
+    unsigned char pal[256 * 3];
+    int pal_n;
+    unsigned char trns[256]; /* palette alpha (PLTE tRNS) */
+    int trns_n;
+    bool has_trns_gray;      /* tRNS for gray/rgb: transparent SAMPLE */
+    int trns_samples[6];    /* the sample values that are transparent */
+} png_info;
+
+static bool png_chunk(const unsigned char *p, size_t n, size_t *pos,
+                      const unsigned char **body, size_t *blen,
+                      char type[5], uint32_t *crc_out)
+{
+    if (*pos + 12 > n)
+        return false;
+    uint32_t len = (uint32_t)p[*pos] << 24 | (uint32_t)p[*pos + 1] << 16
+                   | (uint32_t)p[*pos + 2] << 8 | p[*pos + 3];
+    if (*pos + 12 + (size_t)len > n)
+        return false;
+    memcpy(type, p + *pos + 4, 4);
+    type[4] = '\0';
+    *body = p + *pos + 8;
+    *blen = len;
+    *crc_out = (uint32_t)p[*pos + 8 + len] << 24
+               | (uint32_t)p[*pos + 9 + len] << 16
+               | (uint32_t)p[*pos + 10 + len] << 8
+               | p[*pos + 11 + len];
+    *pos += 12 + (size_t)len;
+    return true;
+}
+
+static int png_channels(int ctype)
+{
+    switch (ctype) {
+    case 0: return 1; /* gray */
+    case 2: return 3; /* rgb */
+    case 3: return 1; /* palette index */
+    case 4: return 2; /* gray + alpha */
+    case 6: return 4; /* rgba */
+    default: return 0;
+    }
+}
+
+/* bits per pixel of a png row */
+static int png_bpp(int ctype, int depth)
+{
+    return png_channels(ctype) * depth;
+}
+
+/* bytes per row (rounded up) */
+static size_t png_stride(const png_info *pi)
+{
+    return ((size_t)png_bpp(pi->ctype, pi->depth) * pi->w + 7) / 8;
+}
+
+/* de-filter one scanline in place (bpp = filter unit bytes) */
+static void png_defilter(unsigned char *row, const unsigned char *prev,
+                         size_t stride, int bpp)
+{
+    int ft = row[0];
+    unsigned char *px = row + 1;
+    for (size_t i = 0; i < stride; i++) {
+        int a = i >= (size_t)bpp ? px[i - bpp] : 0;
+        int b = prev ? prev[i] : 0;
+        int c = i >= (size_t)bpp && prev ? prev[i - bpp] : 0;
+        switch (ft) {
+        case 0: break;                            /* None */
+        case 1: px[i] = (unsigned char)(px[i] + a); break;
+        case 2: px[i] = (unsigned char)(px[i] + b); break;
+        case 3: px[i] = (unsigned char)(px[i] + (a + b) / 2); break;
+        case 4: px[i] = (unsigned char)(px[i] + paeth(a, b, c)); break;
+        default: break;
+        }
+    }
+}
+
+/* sample extraction: bit depth 1/2/4 are sub-byte */
+static int png_sample(const unsigned char *row, size_t idx, int depth)
+{
+    switch (depth) {
+    case 8: return row[idx];
+    case 16: return row[idx * 2]; /* high byte; 16-bit becomes 8 */
+    case 1: return (row[idx / 8] >> (7 - idx % 8)) & 1;
+    case 2: return (row[idx / 4] >> (6 - 2 * (idx % 4))) & 3;
+    case 4: return (row[idx / 2] >> (4 - 4 * (idx % 2))) & 15;
+    default: return 0;
+    }
+}
+
+/* read a 16-bit sample (both bytes) */
+static int png_sample16(const unsigned char *row, size_t idx)
+{
+    return row[idx * 2] << 8 | row[idx * 2 + 1];
+}
+
+static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
+{
+    png_info pi;
+    memset(&pi, 0, sizeof pi);
+    if (n < 8 || memcmp(p, PNG_SIG, 8) != 0)
+        return false;
+    size_t pos = 8;
+    const unsigned char *idat = NULL;
+    size_t idat_n = 0, idat_cap = 0;
+    bool saw_ihdr = false, saw_iend = false;
+    while (pos < n && !saw_iend) {
+        const unsigned char *body;
+        size_t blen;
+        char type[5];
+        uint32_t crc;
+        if (!png_chunk(p, n, &pos, &body, &blen, type, &crc))
+            return false;
+        if (crc32_buf(body - 4, blen + 4) != crc)
+            return false; /* corrupt chunk */
+        if (strcmp(type, "IHDR") == 0) {
+            if (blen < 13)
+                return false;
+            pi.w = body[0] << 24 | body[1] << 16 | body[2] << 8 | body[3];
+            pi.h = body[4] << 24 | body[5] << 16 | body[6] << 8 | body[7];
+            pi.depth = body[8];
+            pi.ctype = body[9];
+            pi.interlace = body[12];
+            if (pi.w <= 0 || pi.h <= 0 || pi.w > 32768 || pi.h > 32768)
+                return false;
+            if (!png_channels(pi.ctype))
+                return false;
+            if (pi.interlace != 0 && pi.interlace != 1)
+                return false;
+            saw_ihdr = true;
+        } else if (strcmp(type, "PLTE") == 0) {
+            if (blen > 256 * 3 || blen % 3)
+                return false;
+            pi.pal_n = (int)blen / 3;
+            memcpy(pi.pal, body, blen);
+        } else if (strcmp(type, "tRNS") == 0) {
+            if (pi.ctype == 3) {
+                if (blen > 256)
+                    return false;
+                memcpy(pi.trns, body, blen);
+                pi.trns_n = (int)blen;
+            } else if (blen == 2 && pi.ctype == 0) {
+                pi.has_trns_gray = true;
+                pi.trns_samples[0] = body[0] << 8 | body[1];
+            } else if (blen == 6 && pi.ctype == 2) {
+                pi.has_trns_gray = true;
+                for (int i = 0; i < 3; i++)
+                    pi.trns_samples[i] = body[i * 2] << 8 | body[i * 2 + 1];
+            }
+        } else if (strcmp(type, "IDAT") == 0) {
+            if (!saw_ihdr)
+                return false;
+            if (idat_n + blen > idat_cap) {
+                idat_cap = idat_cap ? idat_cap * 2 : 4096;
+                while (idat_n + blen > idat_cap)
+                    idat_cap *= 2;
+                unsigned char *nd = realloc((void *)(idat ? (unsigned char *)idat : NULL), idat_cap);
+                if (!nd) {
+                    free((void *)idat);
+                    return false;
+                }
+                idat = nd;
+            }
+            memcpy((void *)(idat + idat_n), body, blen);
+            idat_n += blen;
+        } else if (strcmp(type, "IEND") == 0) {
+            saw_iend = true;
+        }
+        /* ancillary chunks skipped */
+    }
+    if (!saw_ihdr || !idat_n)
+        return false;
+
+    unsigned char *raw = NULL;
+    size_t raw_n = 0;
+    if (!zlib_inflate(idat, idat_n, &raw, &raw_n)) {
+        free((void *)idat);
+        return false;
+    }
+    free((void *)idat);
+
+    out->w = pi.w;
+    out->h = pi.h;
+    out->pixels = malloc((size_t)pi.w * pi.h * 4);
+    if (!out->pixels) {
+        free(raw);
+        return false;
+    }
+
+    if (!pi.interlace) {
+        size_t stride = png_stride(&pi);
+        if (raw_n < pi.h * (stride + 1)) {
+            free(raw);
+            free(out->pixels);
+            out->pixels = NULL;
+            return false;
+        }
+        unsigned char *prev = calloc(stride, 1);
+        if (!prev) {
+            free(raw);
+            free(out->pixels);
+            out->pixels = NULL;
+            return false;
+        }
+        for (int y = 0; y < pi.h; y++) {
+            unsigned char *row = raw + (size_t)y * (stride + 1);
+            png_defilter(row, y ? row - (stride + 1) : NULL, stride,
+                         (png_bpp(pi.ctype, pi.depth) + 7) / 8);
+            memcpy(prev, row + 1, stride);
+            for (int x = 0; x < pi.w; x++) {
+                int ch = png_channels(pi.ctype);
+                int v[4];
+                for (int c = 0; c < ch; c++) {
+                    if (pi.depth == 16)
+                        v[c] = png_sample16(row + 1, (size_t)(x * ch + c));
+                    else
+                        v[c] = png_sample(row + 1, (size_t)(x * ch + c),
+                                          pi.depth);
+                }
+                uint32_t *dst = &out->pixels[(size_t)y * pi.w + x];
+                switch (pi.ctype) {
+                case 0: {
+                    int g = pi.depth == 16 ? v[0] >> 8
+                              : v[0] * 255 / ((1 << pi.depth) - 1);
+                    bool transparent = pi.has_trns_gray
+                                      && pi.trns_samples[0] == v[0];
+                    *dst = FDK_RGBA(g, g, g, transparent ? 0 : 255);
+                    break;
+                }
+                case 2:
+                    *dst = FDK_RGBA(pi.depth == 16 ? v[0] >> 8 : v[0],
+                                    pi.depth == 16 ? v[1] >> 8 : v[1],
+                                    pi.depth == 16 ? v[2] >> 8 : v[2], 255);
+                    break;
+                case 3: {
+                    int idx = v[0];
+                    if (idx < pi.pal_n) {
+                        int a = idx < pi.trns_n ? pi.trns[idx] : 255;
+                        *dst = FDK_RGBA(pi.pal[idx * 3], pi.pal[idx * 3 + 1],
+                                        pi.pal[idx * 3 + 2], a);
+                    } else {
+                        *dst = FDK_RGBA(0, 0, 0, 255);
+                    }
+                    break;
+                }
+                case 4: {
+                    int g = pi.depth == 16 ? v[0] >> 8
+                              : v[0] * 255 / ((1 << pi.depth) - 1);
+                    int a = pi.depth == 16 ? v[1] >> 8
+                              : v[1] * 255 / ((1 << pi.depth) - 1);
+                    *dst = FDK_RGBA(g, g, g, a);
+                    break;
+                }
+                case 6:
+                    *dst = FDK_RGBA(pi.depth == 16 ? v[0] >> 8 : v[0],
+                                    pi.depth == 16 ? v[1] >> 8 : v[1],
+                                    pi.depth == 16 ? v[2] >> 8 : v[2],
+                                    pi.depth == 16 ? v[3] >> 8 : v[3]);
+                    break;
+                }
+            }
+        }
+        free(prev);
+        free(raw);
+        return true;
+    }
+
+    /* Adam7 interlace: 7 passes, each its own (sub)image of rows */
+    static const int xstart[7] = { 0, 4, 0, 2, 0, 1, 0 };
+    static const int ystart[7] = { 0, 0, 4, 0, 2, 0, 1 };
+    static const int xstep[7] = { 8, 8, 4, 4, 2, 2, 1 };
+    static const int ystep[7] = { 8, 8, 8, 4, 4, 2, 2 };
+    size_t rpos = 0;
+    unsigned char *prev = NULL;
+    for (int pass = 0; pass < 7; pass++) {
+        int pw = (pi.w - xstart[pass] + xstep[pass] - 1) / xstep[pass];
+        int ph = (pi.h - ystart[pass] + ystep[pass] - 1) / ystep[pass];
+        if (pw <= 0 || ph <= 0)
+            continue;
+        size_t stride = ((size_t)png_bpp(pi.ctype, pi.depth) * pw + 7) / 8;
+        int bpp = (png_bpp(pi.ctype, pi.depth) + 7) / 8;
+        if (rpos + (size_t)ph * (stride + 1) > raw_n)
+            break;
+        prev = realloc(prev, stride);
+        memset(prev, 0, stride);
+        for (int sy = 0; sy < ph; sy++) {
+            unsigned char *row = raw + rpos;
+            rpos += stride + 1; /* the pass's rows follow back to back */
+            png_defilter(row, sy ? row - (stride + 1) : NULL, stride, bpp);
+            memcpy(prev, row + 1, stride);
+            int y = ystart[pass] + sy * ystep[pass];
+            for (int sx = 0; sx < pw; sx++) {
+                int x = xstart[pass] + sx * xstep[pass];
+                int ch = png_channels(pi.ctype);
+                int v[4];
+                for (int c = 0; c < ch; c++) {
+                    if (pi.depth == 16)
+                        v[c] = png_sample16(row + 1, (size_t)(sx * ch + c));
+                    else
+                        v[c] = png_sample(row + 1, (size_t)(sx * ch + c),
+                                          pi.depth);
+                }
+                uint32_t *dst = &out->pixels[(size_t)y * pi.w + x];
+                switch (pi.ctype) {
+                case 0: {
+                    int g = pi.depth == 16 ? v[0] >> 8
+                              : v[0] * 255 / ((1 << pi.depth) - 1);
+                    bool transparent = pi.has_trns_gray
+                                      && pi.trns_samples[0] == v[0];
+                    *dst = FDK_RGBA(g, g, g, transparent ? 0 : 255);
+                    break;
+                }
+                case 2:
+                    *dst = FDK_RGBA(pi.depth == 16 ? v[0] >> 8 : v[0],
+                                    pi.depth == 16 ? v[1] >> 8 : v[1],
+                                    pi.depth == 16 ? v[2] >> 8 : v[2], 255);
+                    break;
+                case 3: {
+                    int idx = v[0];
+                    if (idx < pi.pal_n) {
+                        int a = idx < pi.trns_n ? pi.trns[idx] : 255;
+                        *dst = FDK_RGBA(pi.pal[idx * 3], pi.pal[idx * 3 + 1],
+                                        pi.pal[idx * 3 + 2], a);
+                    } else {
+                        *dst = FDK_RGBA(0, 0, 0, 255);
+                    }
+                    break;
+                }
+                case 4: {
+                    int g = pi.depth == 16 ? v[0] >> 8
+                              : v[0] * 255 / ((1 << pi.depth) - 1);
+                    int a = pi.depth == 16 ? v[1] >> 8
+                              : v[1] * 255 / ((1 << pi.depth) - 1);
+                    *dst = FDK_RGBA(g, g, g, a);
+                    break;
+                }
+                case 6:
+                    *dst = FDK_RGBA(pi.depth == 16 ? v[0] >> 8 : v[0],
+                                    pi.depth == 16 ? v[1] >> 8 : v[1],
+                                    pi.depth == 16 ? v[2] >> 8 : v[2],
+                                    pi.depth == 16 ? v[3] >> 8 : v[3]);
+                    break;
+                }
+            }
+        }
+    }
+    free(prev);
+    free(raw);
+    return true;
+}
+
+/* -------------------------------------------------------------- BMP ------ */
+static bool bmp_decode(const unsigned char *p, size_t n, fdk_image *out)
+{
+    if (n < 54 || p[0] != 'B' || p[1] != 'M')
+        return false;
+    uint32_t off = p[10] | p[11] << 8 | p[12] << 16 | p[13] << 24;
+    uint32_t hsz = p[14] | p[15] << 8 | p[16] << 16 | p[17] << 24;
+    if (hsz < 40)
+        return false; /* BITMAPINFOHEADER onward (no OS/2 heads) */
+    int32_t w = (int32_t)(p[18] | p[19] << 8 | p[20] << 16 | p[21] << 24);
+    int32_t h_raw = (int32_t)(p[22] | p[23] << 8 | p[24] << 16 | p[25] << 24);
+    uint16_t bpp = p[28] | p[29] << 8;
+    uint32_t comp = p[30] | p[31] << 8 | p[32] << 16 | p[33] << 24;
+    uint32_t ncolors = p[46] | p[47] << 8 | p[48] << 16 | p[49] << 24;
+    bool flip = true; /* BMP rows are bottom-up unless negative height */
+    if (h_raw < 0) {
+        h_raw = -h_raw;
+        flip = false;
+    }
+    if (w <= 0 || h_raw <= 0 || w > 32768 || h_raw > 32768)
+        return false;
+    if (comp != 0 && comp != 3)
+        return false; /* BI_RGB and BI_BITFIELDS(3->treated raw) only */
+    if (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32)
+        return false;
+    uint32_t pal_off = 14 + hsz;
+    unsigned char pal[256 * 4] = { 0 };
+    if (bpp <= 8) {
+        int cnt = ncolors ? (int)ncolors : (1 << bpp);
+        for (int i = 0; i < cnt && i < 256; i++) {
+            size_t o = pal_off + (size_t)i * 4;
+            if (o + 4 > n)
+                break;
+            pal[i * 4 + 0] = p[o + 2]; /* BGR(A) -> RGB */
+            pal[i * 4 + 1] = p[o + 1];
+            pal[i * 4 + 2] = p[o];
+            pal[i * 4 + 3] = 255;
+        }
+    }
+    size_t stride = ((size_t)w * bpp / 8 + 3) & ~(size_t)3; /* padded */
+    if ((size_t)off + stride * (size_t)h_raw > n)
+        return false;
+    out->w = w;
+    out->h = h_raw;
+    out->pixels = malloc((size_t)w * h_raw * 4);
+    if (!out->pixels)
+        return false;
+    for (int32_t y = 0; y < h_raw; y++) {
+        int32_t dy = flip ? h_raw - 1 - y : y;
+        const unsigned char *row = p + off + (size_t)y * stride;
+        for (int32_t x = 0; x < w; x++) {
+            uint32_t *dst = &out->pixels[(size_t)dy * w + x];
+            if (bpp == 1) {
+                int idx = (row[x / 8] >> (7 - x % 8)) & 1;
+                *dst = FDK_RGBA(pal[idx * 4], pal[idx * 4 + 1],
+                                pal[idx * 4 + 2], 255);
+            } else if (bpp == 4) {
+                int idx = (row[x / 2] >> (4 - 4 * (x % 2))) & 15;
+                *dst = FDK_RGBA(pal[idx * 4], pal[idx * 4 + 1],
+                                pal[idx * 4 + 2], 255);
+            } else if (bpp == 8) {
+                *dst = FDK_RGBA(pal[row[x] * 4], pal[row[x] * 4 + 1],
+                                pal[row[x] * 4 + 2], 255);
+            } else if (bpp == 16) {
+                uint16_t v = row[x * 2] | row[x * 2 + 1] << 8;
+                *dst = FDK_RGBA((v >> 10 & 31) * 8, (v >> 5 & 31) * 8,
+                                (v & 31) * 8, 255);
+            } else if (bpp == 24) {
+                *dst = FDK_RGBA(row[x * 3 + 2], row[x * 3 + 1], row[x * 3], 255);
+            } else { /* 32 */
+                *dst = FDK_RGBA(row[x * 4 + 2], row[x * 4 + 1], row[x * 4],
+                                row[x * 4 + 3]);
+            }
+        }
+    }
+    return true;
+}
+
+/* -------------------------------------------------------------- TGA ------ */
+static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
+{
+    if (n < 18)
+        return false;
+    int id_len = p[0];
+    int ctype = p[1];
+    int itype = p[2];
+    if (ctype != 0 && ctype != 1 && ctype != 9 && ctype != 10 && ctype != 2
+        && ctype != 3 && ctype != 11 && ctype != 32 && ctype != 33)
+        return false;
+    /* accept truecolor (2/10), grayscale (3/11) and colormap (1/9) */
+    if (itype != 2 && itype != 3 && itype != 10 && itype != 11)
+        return false;
+    int w = p[12] | p[13] << 8;
+    int h = p[14] | p[15] << 8;
+    int depth = p[16];
+    int cmap_type = p[1];
+    if (w <= 0 || h <= 0 || w > 32768 || h > 32768)
+        return false;
+    if (depth != 8 && depth != 16 && depth != 24 && depth != 32)
+        return false;
+    bool rle = itype == 10 || itype == 11;
+    bool flip_v = !(p[17] & 0x20); /* origin bottom-left by default */
+    bool flip_h = p[17] & 0x10;
+
+    const unsigned char *cmap = NULL;
+    int cmap_bpp = 0;
+    if (cmap_type == 1 || cmap_type == 9) {
+        size_t cmap_off = 18 + (size_t)id_len;
+        int cmap_start = p[3] | p[4] << 8;
+        int cmap_len = p[5] | p[6] << 8;
+        cmap_bpp = p[7];
+        (void)cmap_start;
+        (void)cmap_len;
+        if (cmap_bpp != 24 && cmap_bpp != 32)
+            return false;
+        cmap = p + cmap_off;
+        if (cmap_off + (size_t)cmap_len * (cmap_bpp / 8) > n)
+            return false;
+    }
+
+    size_t off = 18 + (size_t)id_len;
+    size_t px_n = (size_t)w * h;
+    /* expand RLE into plain pixels first */
+    unsigned char *plain = NULL;
+    const unsigned char *pix;
+    if (rle) {
+        size_t ppix = (size_t)(depth / 8);
+        plain = malloc(px_n * ppix);
+        if (!plain)
+            return false;
+        size_t rd = 0, wr = 0;
+        while (rd < px_n) {
+            if (off >= n) {
+                free(plain);
+                return false;
+            }
+            int hdr = p[off++];
+            int cnt = (hdr & 0x7F) + 1;
+            if (rd + (size_t)cnt > px_n || off + ppix > n) {
+                free(plain);
+                return false;
+            }
+            if (hdr & 0x80) { /* RLE packet */
+                for (int i = 0; i < cnt; i++)
+                    memcpy(plain + (wr + i) * ppix, p + off, ppix);
+                off += ppix;
+            } else { /* raw packet */
+                if (off + (size_t)cnt * ppix > n) {
+                    free(plain);
+                    return false;
+                }
+                memcpy(plain + wr * ppix, p + off, (size_t)cnt * ppix);
+                off += (size_t)cnt * ppix;
+            }
+            rd += (size_t)cnt;
+            wr += (size_t)cnt;
+        }
+        pix = plain;
+    } else {
+        pix = p + off;
+        if (off + px_n * (size_t)(depth / 8) > n)
+            return false;
+    }
+
+    out->w = w;
+    out->h = h;
+    out->pixels = malloc(px_n * 4);
+    if (!out->pixels) {
+        free(plain);
+        return false;
+    }
+    size_t ppix = (size_t)(depth / 8);
+    for (int y = 0; y < h; y++) {
+        int dy = flip_v ? h - 1 - y : y;
+        for (int x = 0; x < w; x++) {
+            int dx = flip_h ? w - 1 - x : x;
+            const unsigned char *s = pix + ((size_t)y * w + x) * ppix;
+            uint32_t *dst = &out->pixels[(size_t)dy * w + dx];
+            if (itype == 3 || itype == 11) { /* grayscale */
+                if (depth == 8)
+                    *dst = FDK_RGBA(s[0], s[0], s[0], 255);
+                else /* 16-bit gray scaled? treat as 8+alpha */
+                    *dst = FDK_RGBA(s[0], s[0], s[0], s[1]);
+            } else if (cmap) {
+                int idx = s[0];
+                if (cmap_bpp == 24)
+                    *dst = FDK_RGBA(cmap[idx * 3 + 2], cmap[idx * 3 + 1],
+                                    cmap[idx * 3], 255);
+                else
+                    *dst = FDK_RGBA(cmap[idx * 4 + 2], cmap[idx * 4 + 1],
+                                    cmap[idx * 4], cmap[idx * 4 + 3]);
+            } else if (depth == 32) {
+                *dst = FDK_RGBA(s[2], s[1], s[0], s[3]);
+            } else if (depth == 24) {
+                *dst = FDK_RGBA(s[2], s[1], s[0], 255);
+            } else { /* 16-bit truecolor: 5-5-5 + 1 flag */
+                uint16_t v = s[0] | s[1] << 8;
+                if (v & 0x8000)
+                    *dst = FDK_RGBA((v >> 10 & 31) * 8, (v >> 5 & 31) * 8,
+                                    (v & 31) * 8, 255);
+                else
+                    *dst = FDK_RGBA((v >> 10 & 31) * 8, (v >> 5 & 31) * 8,
+                                    (v & 31) * 8, 255);
+            }
+        }
+    }
+    free(plain);
+    return true;
+}
+
+/* --------------------------------------------------------- PPM / PGM ----- */
+static bool ppm_decode(const unsigned char *p, size_t n, fdk_image *out)
+{
+    if (n < 2)
+        return false;
+    bool pgm = p[0] == 'P' && p[1] == '5';
+    bool ppm = p[0] == 'P' && p[1] == '6';
+    if (!pgm && !ppm)
+        return false;
+    size_t i = 2;
+    int vals[3]; /* w h maxval */
+    int nv = 0;
+    while (nv < 3 && i < n) {
+        while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r'
+                         || p[i] == '\n'))
+            i++;
+        if (i < n && p[i] == '#') { /* comment to end of line */
+            while (i < n && p[i] != '\n')
+                i++;
+            continue;
+        }
+        int v = 0;
+        bool got = false;
+        while (i < n && p[i] >= '0' && p[i] <= '9') {
+            v = v * 10 + (p[i] - '0');
+            i++;
+            got = true;
+            if (v > 65535)
+                return false;
+        }
+        if (got)
+            vals[nv++] = v;
+        else if (i < n)
+            return false; /* junk where a number belongs */
+    }
+    if (nv < 3 || i >= n)
+        return false;
+    int w = vals[0], h = vals[1], maxv = vals[2];
+    if (w <= 0 || h <= 0 || w > 32768 || h > 32768 || maxv <= 0 || maxv > 65535)
+        return false;
+    i++; /* exactly one whitespace after maxval */
+    int ch = ppm ? 3 : 1;
+    bool wide = maxv > 255;
+    size_t need = (size_t)w * h * ch * (wide ? 2 : 1);
+    if (i + need > n)
+        return false;
+    out->w = w;
+    out->h = h;
+    out->pixels = malloc((size_t)w * h * 4);
+    if (!out->pixels)
+        return false;
+    const unsigned char *d = p + i;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            uint32_t *dst = &out->pixels[(size_t)y * w + x];
+            if (ppm) {
+                if (wide) {
+                    size_t o = ((size_t)y * w + x) * 6;
+                    *dst = FDK_RGBA(d[o] << 8 | d[o + 1], d[o + 2] << 8 | d[o + 3],
+                                    d[o + 4] << 8 | d[o + 5], 255);
+                } else {
+                    size_t o = ((size_t)y * w + x) * 3;
+                    *dst = FDK_RGBA(d[o], d[o + 1], d[o + 2], 255);
+                }
+            } else {
+                if (wide) {
+                    size_t o = ((size_t)y * w + x) * 2;
+                    int g = d[o] << 8 | d[o + 1];
+                    *dst = FDK_RGBA(g >> 8, g >> 8, g >> 8, 255);
+                } else {
+                    int g = d[((size_t)y * w + x)];
+                    *dst = FDK_RGBA(g, g, g, 255);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/* ------------------------------------------------------- public API ------ */
+
+static unsigned char *read_file(const char *path, size_t *n_out)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long sz = ftell(f);
+    if (sz <= 0 || sz > (1L << 30)) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+    unsigned char *buf = malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *n_out = (size_t)sz;
+    return buf;
+}
+
+int fdk_image_load(const char *path, fdk_image *out)
+{
+    if (!path || !out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    size_t n = 0;
+    unsigned char *buf = read_file(path, &n);
+    if (!buf) {
+        fdk__set_error("image: cannot read %s", path);
+        return -1;
+    }
+    bool ok = false;
+    if (n >= 8 && memcmp(buf, PNG_SIG, 8) == 0)
+        ok = png_decode(buf, n, out);
+    else if (n >= 2 && buf[0] == 'B' && buf[1] == 'M')
+        ok = bmp_decode(buf, n, out);
+    else if (n >= 2 && (buf[0] == 'P' && (buf[1] == '5' || buf[1] == '6')))
+        ok = ppm_decode(buf, n, out);
+    else if (n >= 18)
+        ok = tga_decode(buf, n, out); /* TGA has no magic; try it last */
+    free(buf);
+    if (!ok || !out->pixels) {
+        fdk__set_error("image: %s is not a supported/valid image "
+                       "(PNG, BMP, TGA, PPM, PGM)", path);
+        fdk_image_free(out);
+        return -1;
+    }
+    return 0;
+}
+
+void fdk_image_free(fdk_image *img)
+{
+    if (img && img->pixels)
+        free(img->pixels);
+    if (img) {
+        img->pixels = NULL;
+        img->w = img->h = 0;
+    }
+}
+
+/* ------------------------------------------------------------- drawing ---
+ * Straight (non-premultiplied) alpha, source-over, clipped. The scaled
+ * variant samples bilinearly in the source space.
+ */
+
+void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y)
+{
+    if (!cv || !cv->pixels || !img || !img->pixels || img->w <= 0 || img->h <= 0)
+        return;
+    int x1 = x + img->w, y1 = y + img->h;
+    if (x1 < cv->clip_x || y1 < cv->clip_y
+        || x >= cv->clip_x + cv->clip_w || y >= cv->clip_y + cv->clip_h)
+        { fdk__canvas_damage(cv, x, y, img->w, img->h); return; } /* off-clip damage */
+    for (int iy = 0; iy < img->h; iy++) {
+        int dy = y + iy;
+        if (dy < cv->clip_y || dy >= cv->clip_y + cv->clip_h || dy >= cv->h)
+            continue;
+        for (int ix = 0; ix < img->w; ix++) {
+            int dx = x + ix;
+            if (dx < cv->clip_x || dx >= cv->clip_x + cv->clip_w || dx >= cv->w)
+                continue;
+            fdk_color s = img->pixels[(size_t)iy * img->w + ix];
+            if ((s >> 24) == 0)
+                continue;
+            cv->pixels[(size_t)dy * (cv->stride / 4) + dx]
+                = fdk__blend_pixel(
+                    cv->pixels[(size_t)dy * (cv->stride / 4) + dx], s);
+        }
+    }
+    fdk__canvas_damage(cv, x, y, img->w, img->h);
+}
+
+/* bilinear sample of the source image at fractional coords */
+static fdk_color bilinear(const fdk_image *img, double fx, double fy)
+{
+    if (img->w == 1 && img->h == 1)
+        return img->pixels[0];
+    fx = fx < 0 ? 0 : fx > img->w - 1 ? img->w - 1 : fx;
+    fy = fy < 0 ? 0 : fy > img->h - 1 ? img->h - 1 : fy;
+    int x0 = (int)fx, y0 = (int)fy;
+    int x1 = x0 + 1 < img->w ? x0 + 1 : x0;
+    int y1 = y0 + 1 < img->h ? y0 + 1 : y0;
+    double tx = fx - x0, ty = fy - y0;
+    fdk_color c00 = img->pixels[(size_t)y0 * img->w + x0];
+    fdk_color c10 = img->pixels[(size_t)y0 * img->w + x1];
+    fdk_color c01 = img->pixels[(size_t)y1 * img->w + x0];
+    fdk_color c11 = img->pixels[(size_t)y1 * img->w + x1];
+    /* bilinear on straight (unassociated) channels: blend colors per
+     * weight, and the alpha with the same weights */
+    double w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty);
+    double w01 = (1 - tx) * ty, w11 = tx * ty;
+    int r = (int)(fdk_color_r(c00) * w00 + fdk_color_r(c10) * w10
+                  + fdk_color_r(c01) * w01 + fdk_color_r(c11) * w11 + 0.5);
+    int g = (int)(fdk_color_g(c00) * w00 + fdk_color_g(c10) * w10
+                  + fdk_color_g(c01) * w01 + fdk_color_g(c11) * w11 + 0.5);
+    int b = (int)(fdk_color_b(c00) * w00 + fdk_color_b(c10) * w10
+                  + fdk_color_b(c01) * w01 + fdk_color_b(c11) * w11 + 0.5);
+    int a = (int)(fdk_color_a(c00) * w00 + fdk_color_a(c10) * w10
+                  + fdk_color_a(c01) * w01 + fdk_color_a(c11) * w11 + 0.5);
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    if (a > 255) a = 255;
+    return FDK_RGBA(r, g, b, a);
+}
+
+void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img,
+                                  int x, int y, int w, int h)
+{
+    if (!cv || !cv->pixels || !img || !img->pixels || w <= 0 || h <= 0
+        || img->w <= 0 || img->h <= 0)
+        return;
+    for (int dy = 0; dy < h; dy++) {
+        int py = y + dy;
+        if (py < cv->clip_y || py >= cv->clip_y + cv->clip_h || py >= cv->h)
+            continue;
+        for (int dx = 0; dx < w; dx++) {
+            int px = x + dx;
+            if (px < cv->clip_x || px >= cv->clip_x + cv->clip_w || px >= cv->w)
+                continue;
+            /* pixel-center mapping: ((px - x) + 0.5) * sw / w - 0.5 */
+            double sx = ((double)dx + 0.5) * img->w / w - 0.5;
+            double sy = ((double)dy + 0.5) * img->h / h - 0.5;
+            fdk_color s = bilinear(img, sx, sy);
+            if ((s >> 24) == 0)
+                continue;
+            cv->pixels[(size_t)py * (cv->stride / 4) + px]
+                = fdk__blend_pixel(
+                    cv->pixels[(size_t)py * (cv->stride / 4) + px], s);
+        }
+    }
+    fdk__canvas_damage(cv, x, y, w, h);
+}

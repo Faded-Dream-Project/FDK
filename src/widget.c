@@ -20,6 +20,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* widget_image.c: the FDK_W_IMAGE widget */
+void fdk__image_measure(fdk_widget *w, const fdk_theme *t, int *mw,
+                         int *mh);
+void fdk__image_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
+                      fdk_font *f);
+void fdk__image_destroy(fdk_widget *w);
+
 /* widget_menu.c: the menu system on FDK_W_MENUBAR */
 void fdk__menubar_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                           int *mh);
@@ -338,6 +345,9 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         break;
     case FDK_W_MENUBAR:
         fdk__menubar_measure(w, t, mw, mh);
+        break;
+    case FDK_W_IMAGE:
+        fdk__image_measure(w, t, mw, mh);
         break;
     case FDK_W_TABS: /* the strip: one tab row; pages are siblings */
         text_size(t, "X", &tw, &th);
@@ -713,6 +723,9 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     case FDK_W_MENUBAR:
         fdk__menubar_paint(cv, w, t, font);
         break;
+    case FDK_W_IMAGE:
+        fdk__image_paint(cv, w, t, font);
+        break;
     case FDK_W_TABS: {
         if (!font)
             break;
@@ -1049,6 +1062,8 @@ void fdk_widget_destroy(fdk_widget *w)
         return;
     if (w->type == FDK_W_MENUBAR)
         fdk__menu_destroy(w);
+    if (w->type == FDK_W_IMAGE)
+        fdk__image_destroy(w);
     for (int i = 0; i < w->n_children; i++)
         fdk_widget_destroy(w->children[i]);
     for (int i = 0; i < w->n_items; i++)

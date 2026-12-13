@@ -596,6 +596,7 @@ typedef enum {
     FDK_W_SCROLLBAR, /* vertical scrollbar (drag with grab)      */
     FDK_W_TEXTEDIT,  /* multi-line text editor (see Phase 7)      */
     FDK_W_MENUBAR,   /* a row of menus (fdk_widget_menu_add)      */
+    FDK_W_IMAGE,     /* shows an fdk_image (fdk_widget_set_image)  */
     FDK_W_TABS,      /* a row of tabs (fdk_widget_tabs_add)       */
 } fdk_widget_type;
 
@@ -1016,6 +1017,15 @@ void fdk_tray_icon_destroy(fdk_tray_icon *tray);
 /* ------------------------------------------------------- application widgets
  * Menus, tabs and the multi-line editor the example applications are
  * built from. */
+
+/* Image widget (FDK_W_IMAGE): shows an image loaded with fdk_image_load.
+ * The widget keeps its own copy (fdk_widget_set_image copies; the
+ * caller's fdk_image may be freed right after). set_image_scaled
+ * stretches it to the widget's assigned rect; by default the natural
+ * size is used. Returns 0, or -1 on a copy failure. */
+int fdk_widget_set_image(fdk_widget *w, const fdk_image *img);
+void fdk_widget_set_image_scaled(fdk_widget *w, bool scaled);
+const fdk_image *fdk_widget_image(const fdk_widget *w);
 
 /* Menu bar: a horizontal bar of menus. fdk_widget_menu_add(bar, "File")
  * adds one and returns it; fdk_widget_menu_item(menu, "&Open…", "Ctrl+O")

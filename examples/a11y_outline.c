@@ -23,6 +23,7 @@ static const char *role_name(fdk_widget_type t)
     case FDK_W_SCROLLBAR: return "scrollbar";
     case FDK_W_TEXTEDIT: return "textedit";
     case FDK_W_MENUBAR: return "menubar";
+    case FDK_W_IMAGE: return "image";
     case FDK_W_TABS: return "tabs";
     }
     return "widget";
