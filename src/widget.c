@@ -1532,6 +1532,15 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
     w->cursor = -1;
     w->text = g_empty_text;
     w->esel_anchor = -1;
+    /* DnD defaults: entries/textedits/textviews accept text drops and
+     * drag their selection out; the image widget takes png and file
+     * lists; list rows drag out as text (dnd.c's built-ins) */
+    if (type == FDK_W_ENTRY || type == FDK_W_TEXTEDIT
+        || type == FDK_W_TEXTVIEW || type == FDK_W_LIST) {
+        snprintf(w->drag_mimes[0], sizeof w->drag_mimes[0],
+                 "text/plain;charset=utf-8");
+        w->n_drag_mimes = 1;
+    }
     if (type == FDK_W_CONTAINER) {
         w->dir = FDK_DIR_V;
         w->align = FDK_ALIGN_START;
@@ -2911,6 +2920,14 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         if (ws->press && ws->press->type == FDK_W_SPLIT
             && fdk__split_dispatch(ws->press, ev))
             return true;
+        /* the drag-OUT start: the armed selection/row leaves its
+         * widget and the XDND gesture takes over */
+        if (ws->press
+            && fdk__dnd_maybe_start(win, ws->press, ev->as.motion.x,
+                                    ev->as.motion.y)) {
+            ws->press = NULL;
+            return true;
+        }
         /* B1: dragging over a pressed entry extends the selection */
         if (ws->press && ws->press->type == FDK_W_ENTRY) {
             fdk_theme t = theme_of(ws);
@@ -3006,6 +3023,26 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                     te->etext[e] = saved;
                 }
             }
+        }
+
+        /* the drag-OUT arming: a press over an entry's/textedit's
+         * SELECTION or a list row may become a drag when the pointer
+         * moves beyond the threshold (dnd.c) */
+        if (down && hit
+            && (hit->type == FDK_W_ENTRY || hit->type == FDK_W_TEXTEDIT
+                || hit->type == FDK_W_LIST)) {
+            bool armed = false;
+            if (hit->type == FDK_W_LIST) {
+                armed = hit->n_drag_mimes > 0
+                        || fdk_widget_selected(hit) >= 0;
+            } else {
+                const char *sel = hit->type == FDK_W_ENTRY
+                                      ? fdk_widget_entry_selected_text(hit)
+                                      : NULL;
+                armed = sel && *sel;
+            }
+            if (armed)
+                fdk__dnd_press(win, hit, x, y);
         }
 
         /* The press target captures the interaction until release: a

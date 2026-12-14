@@ -110,6 +110,14 @@ struct fdk_widget {
     char drop_mimes[8][40];
     int n_drop_mimes;
     fdk_drop_cb on_drop;
+    /* the drag-OUT side (a press that drags a selection/row out) */
+    char drag_mimes[4][40];
+    int n_drag_mimes;
+    fdk_clipboard_provider drag_payload;
+    void *drag_user;
+    bool drag_pending; /* the press that may become a drag */
+    int drag_press_x, drag_press_y;
+    char drag_sel[256]; /* the selection text at press time */
     void *drop_user;
     int tab_scroll;          /* the strip's left scroll offset (px) */
 

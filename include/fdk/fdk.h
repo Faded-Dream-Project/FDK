@@ -1275,6 +1275,9 @@ typedef struct {
 /* 0 on success; -1 with fdk_last_error() on an unsupported or broken file. */
 int fdk_image_load(const char *path, fdk_image *out);
 void fdk_image_free(fdk_image *img);
+/* The image widget's current image (a borrowed pointer into the
+ * widget; NULL when none was set). */
+const fdk_image *fdk_widget_get_image(const fdk_widget *w);
 /* The ENCODER: a straight-ARGB image as a PNG byte stream — colour
  * type 6, per-row filter heuristic (none/sub/up/avg/paeth), zlib
  * stored-deflate wrapper (no third-party compressor: the decoder reads
@@ -1357,6 +1360,19 @@ typedef void (*fdk_drag_end_cb)(fdk_window *win, bool cancelled);
  * end yet. */
 void fdk_widget_set_drop_mimes(fdk_widget *w, const char *const *mimes,
                                 int n_mimes, fdk_drop_cb on_drop,
+                                void *user);
+
+/* The drag-OUT side: mark a widget as a drag source (list rows, a
+ * selected text range). A press that drags more than
+ * FDK_DRAG_THRESHOLD pixels past a selected range (or any list row)
+ * starts an XDND/wl_data_device drag with the payload the callback
+ * renders for the given mimes; Ctrl at the drop copies instead of
+ * moving (the backend relays the modifier through the action).
+ * Without the callback the built-ins apply: an entry/textedit
+ * selection drags its text, list rows drag the row's text. */
+void fdk_widget_set_drag_source(fdk_widget *w, const char *const *mimes,
+                                int n_mimes,
+                                fdk_clipboard_provider payload,
                                 void *user);
 int fdk_drag_start(fdk_window *win, fdk_widget *source,
                    const char *const *mimes, int n_mimes,

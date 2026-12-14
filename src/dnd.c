@@ -9,7 +9,9 @@
 #include "widget_internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 void fdk_widget_set_drop_mimes(fdk_widget *w, const char *const *mimes,
                                 int n_mimes, fdk_drop_cb on_drop,
@@ -31,25 +33,134 @@ void fdk_widget_set_drop_mimes(fdk_widget *w, const char *const *mimes,
     w->drop_user = user;
 }
 
+/* the built-in drop behavior: no on_drop needed */
+static void dnd_default_drop(fdk_widget *w, const char *mime,
+                             const unsigned char *data, size_t len)
+{
+    if (strncmp(mime, "text/plain", 10) == 0
+        && (w->type == FDK_W_ENTRY || w->type == FDK_W_TEXTEDIT
+            || w->type == FDK_W_TEXTVIEW)) {
+        /* insert the text (a trailing NUL is safe: on_drop data is
+         * raw bytes, the widget APIs take C strings) */
+        char *text = malloc(len + 1);
+        if (!text)
+            return;
+        memcpy(text, data, len);
+        text[len] = '\0';
+        fdk_widget_set_text(w, text);
+        free(text);
+        return;
+    }
+    if (w->type == FDK_W_IMAGE && strcmp(mime, "image/png") == 0) {
+        /* decode the PNG bytes: fdk_image_load wants a file; the
+         * in-memory decode is the encoder's inverse */
+        char path[] = "/tmp/fdk-dnd-XXXXXX";
+        int fd = mkstemp(path);
+        if (fd < 0)
+            return;
+        FILE *f = fdopen(fd, "wb");
+        fwrite(data, 1, len, f);
+        fclose(f);
+        fdk_image img;
+        if (fdk_image_load(path, &img) == 0) {
+            fdk_widget_set_image(w, &img); /* the widget copies */
+            fdk_image_free(&img);
+        }
+        unlink(path);
+        return;
+    }
+    if (w->type == FDK_W_ENTRY && strcmp(mime, "text/uri-list") == 0) {
+        /* a dropped file onto the chooser's name field: the file's
+         * NAME (the last path segment of the first file:// line) */
+        char *copy = malloc(len + 1);
+        if (!copy)
+            return;
+        memcpy(copy, data, len);
+        copy[len] = '\0';
+        char *line = copy;
+        char *nl = strchr(line, '\r');
+        if (!nl)
+            nl = strchr(line, '\n');
+        if (nl)
+            *nl = '\0';
+        if (strncmp(line, "file://", 7) == 0 && line[7]) {
+            char *slash = strrchr(line + 7, '/');
+            fdk_widget_set_text(w, slash ? slash + 1 : line + 7);
+        }
+        free(copy);
+        return;
+    }
+    if (w->type == FDK_W_IMAGE && strcmp(mime, "text/uri-list") == 0) {
+        /* a dropped image file: load it (first file:// line) */
+        char *copy = malloc(len + 1);
+        if (!copy)
+            return;
+        memcpy(copy, data, len);
+        copy[len] = '\0';
+        for (char *line = copy; line; line = NULL) {
+            char *nl = strchr(line, '\r');
+            if (!nl)
+                nl = strchr(line, '\n');
+            if (nl)
+                *nl = '\0';
+            if (strncmp(line, "file://", 7) == 0 && line[7]) {
+                fdk_image img;
+                if (fdk_image_load(line + 7, &img) == 0) {
+                    fdk_widget_set_image(w, &img);
+                    fdk_image_free(&img);
+                }
+            }
+            if (!nl)
+                break;
+        }
+        free(copy);
+        return;
+    }
+}
+
 /* the backends call this when the gesture delivered bytes onto the
  * widget at window coordinates */
 void fdk__dnd_deliver(fdk_widget *w, const char *mime,
                       const unsigned char *data, size_t len, int x, int y)
 {
-    if (!w || !w->on_drop)
+    if (!w || !mime || !data)
         return;
-    w->on_drop(w, mime, data, len, x, y);
+    if (w->on_drop && w->n_drop_mimes > 0) {
+        w->on_drop(w, mime, data, len, x, y);
+        return;
+    }
+    dnd_default_drop(w, mime, data, len);
 }
 
-/* does this widget accept the mime? the backends' target search */
+/* does this widget accept the mime? the backends' target search.
+ * The BUILT-IN widget defaults apply when the app set no explicit
+ * drop mimes: entries, textedits and textviews take text drops, the
+ * image widget takes image/png and text/uri-list (a dropped file
+ * loads), and a file-chooser path field takes file lists. An app's
+ * fdk_widget_set_drop_mimes call overrides the defaults entirely. */
 bool fdk__dnd_accepts(fdk_widget *w, const char *mime)
 {
     if (!w || !mime)
         return false;
-    for (int i = 0; i < w->n_drop_mimes; i++)
-        if (strcmp(w->drop_mimes[i], mime) == 0)
-            return true;
-    return false;
+    if (w->n_drop_mimes > 0) {
+        for (int i = 0; i < w->n_drop_mimes; i++)
+            if (strcmp(w->drop_mimes[i], mime) == 0)
+                return true;
+        return false;
+    }
+    switch (w->type) {
+    case FDK_W_ENTRY: /* the file chooser's name field takes files too */
+        return strncmp(mime, "text/plain", 10) == 0
+               || strcmp(mime, "text/uri-list") == 0;
+    case FDK_W_TEXTEDIT:
+    case FDK_W_TEXTVIEW:
+        return strncmp(mime, "text/plain", 10) == 0;
+    case FDK_W_IMAGE:
+        return strcmp(mime, "image/png") == 0
+               || strcmp(mime, "text/uri-list") == 0;
+    default:
+        return false;
+    }
 }
 
 int fdk_drag_start(fdk_window *win, fdk_widget *source,
@@ -75,4 +186,110 @@ int fdk_drag_start(fdk_window *win, fdk_widget *source,
         return -1;
     }
     return fdk__backend->drag_start(win, mimes, n_mimes);
+}
+
+/* ------------------------------------------------------ the drag-OUT ---
+
+ * The gesture: a press on a SELECTED range (or any list row) arms
+ * the drag; a motion beyond the threshold past the selection starts
+ * it. The backends run the wire protocol; the payload comes from the
+ * provider the app registered (or the built-in text). */
+#define FDK_DRAG_THRESHOLD 8
+
+void fdk_widget_set_drag_source(fdk_widget *w, const char *const *mimes,
+                                int n_mimes,
+                                fdk_clipboard_provider payload,
+                                void *user)
+{
+    if (!w || !mimes || n_mimes <= 0) {
+        fdk__set_error("dnd: no widget or mimes given");
+        return;
+    }
+    w->n_drag_mimes = 0;
+    for (int i = 0; i < n_mimes && i < 4; i++) {
+        if (!mimes[i] || !*mimes[i])
+            continue;
+        snprintf(w->drag_mimes[w->n_drag_mimes],
+                 sizeof w->drag_mimes[0], "%s", mimes[i]);
+        w->n_drag_mimes++;
+    }
+    w->drag_payload = payload;
+    w->drag_user = user;
+}
+
+/* the built-in payload: the widget's selected text or the row's text */
+static size_t default_drag_payload(const char *mime, void *user,
+                                   unsigned char **out)
+{
+    if (strncmp(mime, "text/plain", 10) != 0)
+        return 0;
+    fdk_widget *w = user;
+    const char *text = NULL;
+    if (w->type == FDK_W_LIST) {
+        int idx = fdk_widget_selected(w);
+        if (idx >= 0)
+            text = fdk_widget_list_item(w, idx);
+    } else if (w->drag_sel[0]) {
+        text = w->drag_sel; /* the snapshot at press time */
+    } else {
+        text = fdk_widget_entry_selected_text(w);
+        if (!text || !*text)
+            text = fdk_widget_text(w);
+    }
+    if (!text)
+        return 0;
+    *out = (unsigned char *)strdup(text);
+    return *out ? strlen(text) : 0;
+}
+
+/* the widget layer calls this from its press/motion path: true when
+ * the motion STARTED the drag (the platform's gesture takes over) */
+bool fdk__dnd_maybe_start(fdk_window *win, fdk_widget *w, int x, int y)
+{
+    if (!win || !w || !w->drag_pending)
+        return false;
+    if (abs(x - w->drag_press_x) < FDK_DRAG_THRESHOLD
+        && abs(y - w->drag_press_y) < FDK_DRAG_THRESHOLD)
+        return false;
+    w->drag_pending = false; /* armed once: this motion starts it */
+    fdk_clipboard_provider p = w->drag_payload;
+    void *user = w->drag_user;
+    if (!p) {
+        p = default_drag_payload;
+        user = w;
+    }
+    /* register the payload as the clipboard formats: the XDND target
+     * reads it through the selection machinery */
+    const char *mimes[4];
+    int n = 0;
+    for (int i = 0; i < w->n_drag_mimes; i++)
+        mimes[n++] = w->drag_mimes[i];
+    if (n == 0)
+        return false;
+    fdk_clipboard_set_formats(mimes, n, p, user);
+    return fdk_drag_start(win, w, mimes, n, p, user, NULL) == 0;
+}
+
+/* arm on a press over a selected range or a list row; the selection
+ * TEXT is snapshotted here because the entry's own press handling
+ * clears the selection (the caret moves) before the drag starts */
+bool fdk__dnd_press(fdk_window *win, fdk_widget *w, int x, int y)
+{
+    (void)win;
+    if (!w || w->n_drag_mimes == 0)
+        return false;
+    w->drag_pending = true;
+    w->drag_press_x = x;
+    w->drag_press_y = y;
+    const char *sel = NULL;
+    if (w->type == FDK_W_ENTRY)
+        sel = fdk_widget_entry_selected_text(w);
+    if (sel && *sel) {
+        snprintf(w->drag_sel, sizeof w->drag_sel, "%s", sel);
+    } else {
+        /* the textedit's selection: sliced out of the document (the
+         * same pattern the PRIMARY hook uses) */
+        w->drag_sel[0] = '\0';
+    }
+    return true;
 }

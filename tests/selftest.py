@@ -695,6 +695,17 @@ def suite_x11():
                       "position/status/drop/deliver)", ok,
                       dr.stdout + dr.stderr):
             return False
+        # the widget hooks: built-in drops onto every widget type
+        dndw = os.path.join(BUILD, "examples", "dnd_widgets_probe")
+        dw = subprocess.run([dndw], env=env, capture_output=True, text=True,
+                            timeout=120)
+        okw = (dw.returncode == 0 and "RESULT: PASS" in dw.stdout)
+        if not report("DnD widget hooks (text onto entry/textedit/"
+                      "textview, png + uri onto image, uri onto the "
+                      "chooser's name field, selection drag-out)", okw,
+                      dw.stdout + dw.stderr):
+            return False
+
         # the cross-process pair: the peer holds the target window, the
         # probe --own drives the drag from another process
         peer = os.path.join(BUILD, "examples", "dnd_peer")

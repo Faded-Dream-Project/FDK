@@ -362,6 +362,8 @@ void fdk__dnd_deliver(fdk_widget *w, const char *mime,
                       const unsigned char *data, size_t len, int x, int y);
 bool fdk__dnd_accepts(fdk_widget *w, const char *mime);
 fdk_widget *fdk__widget_at(fdk_window *win, int x, int y);
+bool fdk__dnd_maybe_start(fdk_window *win, fdk_widget *w, int x, int y);
+bool fdk__dnd_press(fdk_window *win, fdk_widget *w, int x, int y);
 
 /* Empty a non-blocking wake fd (the self-pipe core hands to the
  * backends): reads until EAGAIN, so one wake costs one poll return. */

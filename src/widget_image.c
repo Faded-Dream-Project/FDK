@@ -18,6 +18,11 @@ static fdk_image *img_of(const fdk_widget *w)
     return (fdk_image *)w->pages;
 }
 
+const fdk_image *fdk_widget_get_image(const fdk_widget *w)
+{
+    return img_of(w);
+}
+
 void fdk__image_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                         int *mh);
 void fdk__image_measure(fdk_widget *w, const fdk_theme *t, int *mw,
