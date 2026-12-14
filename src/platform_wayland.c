@@ -127,6 +127,7 @@ enum {
 };
 enum {
     DATA_DEVICE_SET_SELECTION = 1,
+    DATA_DEVICE_START_DRAG = 2,
     DATA_DEVICE_EVENT_DATA_OFFER = 0,
     DATA_DEVICE_EVENT_SELECTION = 1,
 };
@@ -1319,6 +1320,95 @@ static void pointer_motion(void *data, struct wl_pointer *proxy,
     }
 }
 
+/* the DnD TARGET side: a button release while a data offer is
+ * pending (no selection event claimed it) is the drop — read the
+ * offer's bytes through the pipe and deliver them to the widget under
+ * the pointer. This is how simple compositors surface a drag to basic
+ * clients (v3's wl_data_device motion/drop events carry it in full,
+ * but the release works on every version). */
+static bool wl_dnd_maybe_drop(void)
+{
+    if (!wl.paste_offer || wl.paste_offer_n_mimes == 0)
+        return false;
+    /* read the first mime the widget under the pointer accepts */
+    if (!wl.ptr_focus)
+        return false;
+    fdk_widget *hit = fdk__widget_at(wl.ptr_focus, wl.ptr_x, wl.ptr_y);
+    if (!hit)
+        return false;
+    for (int i = 0; i < wl.paste_offer_n_mimes; i++) {
+        if (!fdk__dnd_accepts(hit, wl.paste_offer_mimes[i])) {
+            /* also accept through the explicit app mimes */
+            continue;
+        }
+        int fds[2];
+        if (pipe(fds) != 0)
+            return false;
+        int fl = fcntl(fds[0], F_GETFL);
+        fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
+        wl_proxy_marshal((struct wl_proxy *)wl.paste_offer,
+                         DATA_OFFER_RECEIVE, wl.paste_offer_mimes[i],
+                         fds[1]);
+        wl__flush_requests();
+        close(fds[1]);
+        uint64_t deadline = fdk_time_ms() + 1000;
+        size_t cap = 4096, len = 0;
+        unsigned char *buf = malloc(cap);
+        if (!buf) {
+            close(fds[0]);
+            return false;
+        }
+        for (;;) {
+            struct pollfd p = { .fd = fds[0], .events = POLLIN };
+            uint64_t now = fdk_time_ms();
+            if (now >= deadline)
+                break;
+            int rc = poll(&p, 1, (int)(deadline - now));
+            if (rc <= 0)
+                break;
+            if (p.revents & POLLIN) {
+                if (len + 4096 > cap) {
+                    cap *= 2;
+                    unsigned char *grown = realloc(buf, cap);
+                    if (!grown) {
+                        free(buf);
+                        close(fds[0]);
+                        return false;
+                    }
+                    buf = grown;
+                }
+                ssize_t n = read(fds[0], buf + len, cap - len);
+                if (n > 0)
+                    len += (size_t)n;
+                else if (n == 0)
+                    break;
+                else if (errno != EAGAIN)
+                    break;
+            }
+            if (p.revents & (POLLHUP | POLLERR)) {
+                if (!(p.revents & POLLIN))
+                    break;
+            }
+        }
+        close(fds[0]);
+        if (len) {
+            fdk__dnd_deliver(hit, wl.paste_offer_mimes[i], buf, len,
+                             wl.ptr_x, wl.ptr_y);
+            free(buf);
+            /* retire the offer: the drop consumed it */
+            wl_proxy_marshal((struct wl_proxy *)wl.paste_offer,
+                             DATA_OFFER_DESTROY);
+            wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
+            wl.paste_offer = NULL;
+            wl.paste_offer_is_text = false;
+            wl.paste_offer_n_mimes = 0;
+            return true;
+        }
+        free(buf);
+    }
+    return false;
+}
+
 static void pointer_button(void *data, struct wl_pointer *proxy,
                            uint32_t serial, uint32_t time, uint32_t button,
                            uint32_t state)
@@ -1327,6 +1417,11 @@ static void pointer_button(void *data, struct wl_pointer *proxy,
     (void)proxy;
     (void)time;
     wl.last_serial = serial;
+    if (state == 0 && wl_dnd_maybe_drop()) {
+        /* the drag's release: the drop consumed it (the app sees the
+         * delivery; no ordinary click follows) */
+        return;
+    }
     if (wl.ptr_focus) {
         /* the chrome takes its buttons first */
         fdk__deco_action act = FDK__DECO_ACT_NONE;
@@ -1920,6 +2015,10 @@ static void data_source_send(void *data, struct wl_data_source *proxy,
 }
 
 static void data_source_cancelled(void *data, struct wl_data_source *proxy);
+static void data_source_dnd_drop_performed(void *data,
+                                           struct wl_data_source *proxy);
+static void data_source_dnd_finished(void *data,
+                                     struct wl_data_source *proxy);
 
 static const struct wl_data_source_listener {
     void (*target)(void *data, struct wl_data_source *proxy, const char *mime);
@@ -1930,11 +2029,34 @@ static const struct wl_data_source_listener {
     void (*dnd_finished)(void *data, struct wl_data_source *proxy);
     void (*action)(void *data, struct wl_data_source *proxy, uint32_t action);
 } data_source_listener_impl = {
-    data_source_target, data_source_send, data_source_cancelled, NULL, NULL,
-    NULL,
+    data_source_target, data_source_send, data_source_cancelled,
+    data_source_dnd_drop_performed, data_source_dnd_finished, NULL,
 };
 
 static void data_source_cancelled(void *data, struct wl_data_source *proxy)
+{
+    (void)data;
+    if (wl.clip_source == proxy) {
+        wl_proxy_destroy((struct wl_proxy *)proxy);
+        wl.clip_source = NULL;
+    }
+}
+
+/* the drag landed: the target read our payload (the compositor
+ * already delivered it through the pipe we wrote on 'send') */
+static void data_source_dnd_drop_performed(void *data,
+                                           struct wl_data_source *proxy)
+{
+    (void)data;
+    (void)proxy;
+    fdk__push_event(&(fdk_event){
+        .type = FDK_EVENT_DRAG_END, .window = wl.kbd_focus,
+        .as = { .drag = { .cancelled = false } },
+    });
+}
+
+static void data_source_dnd_finished(void *data,
+                                     struct wl_data_source *proxy)
 {
     (void)data;
     if (wl.clip_source == proxy) {
@@ -2294,6 +2416,43 @@ static int wl_primary_get(char *buf, size_t cap, int timeout_ms)
                          selection event; the mock test covers set + our
                          own get; a real peer's primary read lands with
                          the DnD session */
+    return 0;
+}
+
+/* D3 drag and drop: the source side. The mimes come through the same
+ * data_source machinery as the clipboard; the gesture starts with the
+ * triggering serial and the compositor takes the pointer from there
+ * (the icon surface is optional — NULL for the plain pointer). */
+static int wl_drag_start(fdk_window *win, const char *const *mimes,
+                         int n_mimes)
+{
+    (void)win; /* the drag is surface-less; the compositor tracks it */
+    if (!wl.ddm || !wl.seat || !wl.data_device)
+        return -1;
+    if (wl.clip_source) {
+        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+                         DATA_SOURCE_DESTROY);
+        wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
+        wl.clip_source = NULL;
+    }
+    free(wl.clip_text);
+    wl.clip_text = NULL;
+    wl.clip_source = (struct wl_data_source *)wl_proxy_marshal_constructor(
+        (struct wl_proxy *)wl.ddm, DDM_CREATE_DATA_SOURCE,
+        &wl_data_source_interface, NULL);
+    if (!wl.clip_source)
+        return -1;
+    wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
+                          (void (**)(void))&data_source_listener_impl, NULL);
+    for (int i = 0; i < n_mimes && mimes && mimes[i]; i++)
+        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+                         DATA_SOURCE_OFFER, mimes[i]);
+    /* the source's payload comes from the clipboard formats state
+     * (fdk_drag_start's callers registered it) */
+    wl_proxy_marshal((struct wl_proxy *)wl.data_device,
+                     DATA_DEVICE_START_DRAG, wl.clip_source, NULL,
+                     wl.last_serial);
+    wl__flush_requests();
     return 0;
 }
 
@@ -3249,6 +3408,7 @@ static const fdk_backend wayland_backend = {
     .clipboard_get_format = wl_clipboard_get_format,
     .primary_set = wl_primary_set,
     .primary_get = wl_primary_get,
+    .drag_start = wl_drag_start,
     .subpixel = wl_subpixel,
 };
 

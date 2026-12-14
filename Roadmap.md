@@ -683,3 +683,46 @@ Not done, and why:
   portal): no budget left — the clipboard work took the session.
 - Item 4 gaps (clipboard watch, cursor confine, request attention,
   IME state exposure): untouched.
+
+
+## Session 5 status (final: 132 passed, 0 failed)
+
+Done and test-verified:
+- Item 1 (12b0ae8): the XDND crash root-caused from the core dump
+  (x11_clipboard_set_formats ignored n_mimes and read mimes[1] past
+  the caller's array -> XInternAtom strlen'd stack garbage). The full
+  protocol fixed and verified by wire trace: XdndAware on every
+  window, the Enter 3-type flag + zero-slot guard, Position's root
+  coords translated to window-local (and remembered for the drop,
+  which carries none), the source's target search as a manual
+  XQueryTree walk, the drop requesting the first offered type,
+  ButtonRelease ending the gesture (FDK_EVENT_DRAG_END + as.drag,
+  added to the public event enum). Two probes in the suite:
+  dnd_probe (two windows, one process) and dnd_probe --own +
+  dnd_peer (cross-process — the probe's own same-titled window had
+  to be destroyed first; it shadowed the peer in the by-title
+  lookup).
+- Item 2 (b7b558b): the widget hooks — built-in drops (text onto
+  entry/textedit/textview; image/png + text/uri-list onto the image
+  widget; text/uri-list onto any entry = the file chooser's name
+  field) and the drag-out (selection snapshotted at press because the
+  entry's own press clears it; list rows too). fdk_widget_get_image
+  added (public, additive). dnd_widgets_probe: 7/7 PASS in the suite.
+
+Partly done (item 3): wl_drag_start (the wl_data_source + start_drag
+source half, dnd events wired) and wl_dnd_maybe_drop (the target
+half: release-with-pending-offer = drop, pipe read, widget delivery)
+are committed, but the mock 'dnd' scenario shows the client never
+sends receive — the drop path stalls before the pipe. NOT in the
+selftest. KNOWN-ISSUES.md #3 has the repro + suspects. The weston
+run was not reached.
+
+Not done, and why:
+- Item 4 (PNG fixtures): no budget left after DnD.
+- Item 5 (E: dbus-daemon, tray, portals): not started; the tray stubs
+  from session 4 remain the honest state.
+- Item 6 gaps: not started.
+
+Suite runs this session: three full runs — 131/0 (after item 1; the
+cross-process test failed once on the window-shadowing bug, fixed and
+re-run), 132/0 (item 2), 132/0 (final with the committed tree).

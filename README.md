@@ -25,6 +25,16 @@ server and the Wayland compositor directly over the socket
 
 ## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow, clipboard formats + primary (0.3.0); Windows backend pending a real machine
 
+Session 5: XDND v5 finished end to end (the KNOWN-ISSUES #1 crash
+root-caused: set_formats read past the caller's mime array; plus the
+full protocol: XdndAware, the Enter flags, root->local translation,
+the tree-walk target search, the first-type selection request) with
+one-process and CROSS-PROCESS probes in the suite, and the widget
+hooks (built-in drops for entry/textedit/textview/image/chooser +
+the selection drag-out) — 132 passed, 0 failed. The Wayland DnD
+source is wired; its target side stalls before the pipe read
+(KNOWN-ISSUES.md #3).
+
 Session 4: the PNG ENCODER (round-trip exact through FDK's own
 decoder — it exposed and fixed a real off-by-one in the decoder's
 inter-row filters), the multi-format clipboard (images as PNG, file

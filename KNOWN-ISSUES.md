@@ -15,6 +15,27 @@
    Status: XDND atoms/state/helpers/route code IS committed (x11 half);
    the wl_data_device drag source/target is NOT yet implemented.
 
-2. fdk_drag_start's public surface is in fdk.h (set_drop_mimes +
-   drag_start + fdk_drop_cb); the widget hooks (entry accepts text
-   drops, image accepts png, list rows drag out) are NOT wired yet.
+2. RESOLVED (session 5, commit b7b558b): the widget hooks ARE wired
+   (text onto entry/textedit/textview, png + uri onto the image
+   widget, uri onto the chooser's name field, the selection drag-out);
+   examples/dnd_widgets_probe.c covers all of them, in the selftest.
+
+3. Wayland DnD target side stalls before the pipe read (session 5,
+   partly-done work)
+   What: src/platform_wayland.c gained wl_drag_start (the SOURCE half:
+   wl_data_source with the mimes + wl_data_device.start_drag with the
+   triggering serial; the dnd_drop_performed/dnd_finished events push
+   FDK_EVENT_DRAG_END) and wl_dnd_maybe_drop (the TARGET half: a
+   pointer release while a data offer is pending reads it through the
+   pipe and delivers to the widget under the pointer — the v1 way,
+   since wl_data_device has no drop event before v3). The mock's
+   'dnd' scenario (tests/mock_compositor.py + examples/wl_dnd_demo.c)
+   announces the drag offer and sends the release, but the client
+   never sends wl_data_offer.receive: wl_dnd_maybe_drop returns false
+   before the pipe (suspect: the release arrives before the offer
+   event is dispatched — the mock sends enter + offer + motion +
+   release in one burst and the client's pointer_button handler runs
+   before its data_offer listener collected the mimes; or
+   wl.ptr_focus is not set yet at that point). The scenario is NOT in
+   the selftest (it fails); the wl_dnd_demo is committed for the next
+   session's debugging. The X11 side is fully green (item 1).

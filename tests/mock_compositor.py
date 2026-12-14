@@ -459,6 +459,16 @@ class Server:
             elif opcode == XDG_SURFACE_ACK_CONFIGURE:
                 self.acks.append(u32(payload, 0))
                 self.log(f"ack_configure {self.acks[-1]}")
+                if getattr(self, "dnd_armed", False):
+                    # the surface exists and is configured: run the
+                    # drag gesture now (the demo commits nothing further
+                    # until the drop arrives)
+                    self.dnd_armed = False
+                    self.event_pointer_enter(150, 15)
+                    self.drag_takeover()
+                    self.event_pointer_motion(150, 15)
+                    self.event_pointer_button(False)
+                    self.log("-> drag offered + released over the entry")
             elif opcode == XDG_SURFACE_DESTROY:
                 self.log("xdg_surface destroy")
         elif role == "xdg_toplevel":
@@ -531,6 +541,10 @@ class Server:
                 self.data_device = u32(payload, 0)
                 self.roles[self.data_device] = "wl_data_device"
                 self.log("get_data_device")
+                if self.scenario == "dnd":
+                    # the surface may not exist yet; the script runs at
+                    # the first commit (see on_commit's dnd arm)
+                    self.dnd_armed = True
         elif role == "wl_data_source":
             if opcode == DATA_SOURCE_OFFER:
                 slen = u32(payload, 0)
@@ -673,6 +687,21 @@ class Server:
             self.settle_armed = True
             self.settle_scenario = "scroll"
             self.conn.settimeout(0.8)
+
+    def drag_takeover(self):
+        """Announce a DRAG offer: data_offer(new_id, [mimes]) but NO
+        selection event — the clipboard takeover announces its own;
+        a drag offer stays pending until the target reads it at the
+        release (wl_data_device v1 has no drop event)."""
+        if not self.data_device:
+            raise ProtocolError("no data device")
+        offer_id = 0xfffffff0
+        mimes = b"text/plain;charset=utf-8\0"
+        arr = struct.pack("<I", len(mimes)) + mimes + b"\0" * (-len(mimes) % 4)
+        self.send(self.data_device, 0,
+                  struct.pack("<I", offer_id) + arr)
+        self.roles[offer_id] = "wl_data_offer"
+        self.log("drag offer announced")
 
     def clipboard_takeover(self):
         """The client set a selection; the mock announces its own so the
@@ -1263,6 +1292,9 @@ def main():
     elif scenario == "clipfmt":
         example = os.path.join(root, "build", "examples",
                                "wl_clipfmt_demo")
+    elif scenario == "dnd":
+        example = os.path.join(root, "build", "examples",
+                               "wl_dnd_demo")
     elif scenario in ("text", "text_lcd"):
         example = os.path.join(root, "build", "examples", "text_hello")
     elif scenario == "scroll":
@@ -1315,7 +1347,7 @@ def main():
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
                                           "text_lcd", "csd", "wm",
-                                          "clipfmt") else None
+                                          "clipfmt", "dnd") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -1454,6 +1486,10 @@ def main():
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
+
+    if scenario == "dnd":
+        check("wl dnd: the entry received the drop",
+              "RESULT: PASS" in client_out)
 
     if scenario == "clipfmt":
         check("wl formats: the four mimes offered",
