@@ -91,6 +91,7 @@ static Atom xdnd_source_types[3];
 static int xdnd_n_source_types;
 static bool xdnd_drop_pending;
 static Window xdnd_drop_win;
+static int xdnd_drop_x, xdnd_drop_y; /* the LAST Position's root point */
 static Atom clip_target_atoms[16]; /* TARGETS we advertise to peers */
 static int clip_n_target_atoms;
 static char *primary_text; /* our PRIMARY selection, when set through
@@ -404,6 +405,12 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
                            XNClientWindow, st->xid, XNFocusWindow, st->xid, NULL);
 
     XStoreName(dpy, st->xid, win->title);
+    /* XdndAware (XDND v5): peers may drag onto this window */
+    {
+        long v = XDND_VERSION;
+        XChangeProperty(dpy, st->xid, atom_xdnd_aware, XA_ATOM, 32,
+                        PropModeReplace, (unsigned char *)&v, 1);
+    }
     XClassHint class;
     class.res_name = (char *)(desc->app_id ? desc->app_id : "fdk");
     class.res_class = (char *)"FDK";
@@ -697,31 +704,80 @@ static void xdnd_send(Window w, Atom type, long l0, long l1, long l2,
     XFlush(dpy);
 }
 
+/* the deepest visible child of 'w' containing the parent-relative
+ * point (recursively — the drop target under the drag's position);
+ * a manual tree walk because a synthetic gesture has no real
+ * pointer for XQueryPointer */
+static Window xdnd_window_at(Window w, int px, int py)
+{
+    Window root_ret, parent, *kids = NULL;
+    unsigned nkids = 0;
+    if (!XQueryTree(dpy, w, &root_ret, &parent, &kids, &nkids))
+        return w;
+    /* the children list is bottom-to-top in stacking order: scan from
+     * the END so the topmost window at the point wins */
+    for (int i = (int)nkids - 1; i >= 0; i--) {
+        Window child = kids[i];
+        Window cret;
+        int cx, cy;
+        unsigned int cw, ch, bw, depth;
+        if (XGetGeometry(dpy, child, &cret, &cx, &cy, &cw, &ch, &bw,
+                         &depth) == False)
+            continue;
+        if (px >= cx && py >= cy && px < cx + (int)cw && py < cy + (int)ch) {
+            Window deep = xdnd_window_at(child, px - cx, py - cy);
+            if (kids)
+                XFree(kids);
+            return deep;
+        }
+    }
+    if (kids)
+        XFree(kids);
+    return w;
+}
+
 static void xdnd_source_motion(fdk_window *win, int root_x, int root_y)
 {
-    Window child = None;
-    int wx, wy;
     Window root = RootWindow(dpy, scr);
-    Window target = None;
-    if (XTranslateCoordinates(dpy, ((x11_window *)win->backend)->xid,
-                              root, root_x, root_y, &wx, &wy, &child)
-        && child != None)
-        target = child;
+    Window target = xdnd_window_at(root, root_x, root_y);
+    if (target == root)
+        target = None; /* nobody under the pointer */
     if (target != xdnd_target_win) {
         if (xdnd_target_win != None)
             xdnd_send(xdnd_target_win, atom_xdnd_leave,
                       (long)((x11_window *)win->backend)->xid, 0, 0, 0, 0);
         xdnd_target_win = target;
         if (target != None)
+            /* l1 bit 0: three types follow in l2..l4; else ONE in
+             * l2 and the rest are zero (the target must not read them) */
             xdnd_send(target, atom_xdnd_enter,
                       (long)((x11_window *)win->backend)->xid,
-                      (long)XDND_VERSION << 24,
-                      (long)xdnd_source_types[0], 0, 0);
+                      ((long)XDND_VERSION << 24)
+                          | (xdnd_n_source_types >= 3 ? 1 : 0),
+                      (long)xdnd_source_types[0],
+                      xdnd_n_source_types > 1
+                          ? (long)xdnd_source_types[1] : 0,
+                      xdnd_n_source_types > 2
+                          ? (long)xdnd_source_types[2] : 0);
     }
     if (target != None)
         xdnd_send(target, atom_xdnd_position,
                   (long)((x11_window *)win->backend)->xid, 0,
                   root_x, root_y, CurrentTime);
+}
+
+/* the release: tell the target the data is coming (XdndDrop) and
+ * mark the gesture done; the target answers Finished after reading
+ * the selection */
+static void xdnd_source_drop(fdk_window *win)
+{
+    if (xdnd_target_win != None) {
+        xdnd_send(xdnd_target_win, atom_xdnd_drop,
+                  (long)((x11_window *)win->backend)->xid, 0, CurrentTime,
+                  0, 0);
+    }
+    xdnd_source_active = false;
+    xdnd_target_win = None;
 }
 
 /* the backend hook: fdk_drag_start registered the mimes; the motion
@@ -1070,19 +1126,48 @@ static void handle_event(XEvent *ev)
         if (win && ev->xclient.message_type == atom_wm_protocols &&
             (Atom)ev->xclient.data.l[0] == atom_wm_delete)
             push_close(win);
+        if (getenv("FDK_DEBUG_XDND") && ev->xclient.message_type
+            != atom_wm_protocols) {
+            char *nm = XGetAtomName(dpy, ev->xclient.message_type);
+            fprintf(stderr, "[xdnd] %s win=%lu l0=%lx l2=%lx l3=%lx\n",
+                    nm ? nm : "?", (unsigned long)ev->xclient.window,
+                    ev->xclient.data.l[0], ev->xclient.data.l[2],
+                    ev->xclient.data.l[3]);
+            if (nm)
+                XFree(nm);
+        }
         if (ev->xclient.message_type == atom_xdnd_enter && win) {
+            long flags = ev->xclient.data.l[1];
             xdnd_source_types[0] = (Atom)ev->xclient.data.l[2];
-            xdnd_source_types[1] = (Atom)ev->xclient.data.l[3];
-            xdnd_source_types[2] = (Atom)ev->xclient.data.l[4];
-            xdnd_n_source_types = 3;
+            if (flags & 1) {
+                xdnd_source_types[1] = (Atom)ev->xclient.data.l[3];
+                xdnd_source_types[2] = (Atom)ev->xclient.data.l[4];
+                xdnd_n_source_types = 3;
+            } else {
+                xdnd_n_source_types = 1;
+            }
             break;
         }
         if (ev->xclient.message_type == atom_xdnd_position && win) {
-            fdk_widget *hit = fdk__widget_at(
-                win, (int)ev->xclient.data.l[2] & 0xFFFF,
-                (int)ev->xclient.data.l[3] & 0xFFFF);
+            /* l2/l3 are ROOT coordinates (XDND v5): remember the
+             * point (the Drop message carries none) and translate into
+             * the window's local coordinates for the widget search */
+            xdnd_drop_x = (int)ev->xclient.data.l[2];
+            xdnd_drop_y = (int)ev->xclient.data.l[3];
+            int wx = 0, wy = 0;
+            {
+                Window child;
+                XTranslateCoordinates(
+                    dpy, RootWindow(dpy, scr),
+                    ((x11_window *)win->backend)->xid,
+                    (int)ev->xclient.data.l[2], (int)ev->xclient.data.l[3],
+                    &wx, &wy, &child);
+            }
+            fdk_widget *hit = fdk__widget_at(win, wx, wy);
             bool accepts = false;
             for (int i = 0; i < xdnd_n_source_types && i < 3; i++) {
+                if (xdnd_source_types[i] == None)
+                    continue;
                 char *nm = XGetAtomName(dpy, xdnd_source_types[i]);
                 if (nm) {
                     accepts = accepts || fdk__dnd_accepts(hit, nm);
@@ -1093,12 +1178,26 @@ static void handle_event(XEvent *ev)
             break;
         }
         if (ev->xclient.message_type == atom_xdnd_drop && win) {
-            /* the drop: request the source's selection bytes; the
-             * answer arrives as SelectionNotify and delivers below */
+            /* the drop: request the source's selection in the first
+             * type it offered (Enter's list); the answer arrives as
+             * SelectionNotify and delivers below */
             xdnd_drop_pending = true;
             xdnd_drop_win = ((x11_window *)win->backend)->xid;
+            {
+                Window child;
+                int lx = 0, ly = 0;
+                XTranslateCoordinates(
+                    dpy, RootWindow(dpy, scr),
+                    ((x11_window *)win->backend)->xid,
+                    xdnd_drop_x, xdnd_drop_y, &lx, &ly, &child);
+                xdnd_drop_x = lx;
+                xdnd_drop_y = ly;
+            }
             clip_got = false;
-            XConvertSelection(dpy, atom_clipboard, AnyPropertyType,
+            Atom drop_target = xdnd_source_types[0] != None
+                                   ? xdnd_source_types[0]
+                                   : atom_utf8;
+            XConvertSelection(dpy, atom_clipboard, drop_target,
                               atom_sel_prop, clip_window(), CurrentTime);
             XFlush(dpy);
             xdnd_send((Window)ev->xclient.data.l[0], atom_xdnd_finished,
@@ -1113,6 +1212,14 @@ static void handle_event(XEvent *ev)
          * any format we offered (the provider renders it), with INCR
          * for sizes that do not fit one property reply */
         const XSelectionRequestEvent *req = &ev->xselectionrequest;
+        if (getenv("FDK_DEBUG_XDND"))
+            fprintf(stderr,
+                    "[xdnd] SelectionRequest req=%lu sel=%lu target=%lu "
+                    "prop=%lu\n",
+                    (unsigned long)req->requestor,
+                    (unsigned long)req->selection,
+                    (unsigned long)req->target,
+                    (unsigned long)req->property);
         XEvent reply;
         memset(&reply, 0, sizeof(reply));
         reply.xselection.type = SelectionNotify;
@@ -1228,11 +1335,18 @@ static void handle_event(XEvent *ev)
         if (ev->xselection.selection == atom_clipboard
             || ev->xselection.selection == XA_PRIMARY)
             clip_got = true;
+        if (getenv("FDK_DEBUG_XDND"))
+            fprintf(stderr, "[xdnd] SelectionNotify sel=%lu target=%lu\n",
+                    (unsigned long)ev->xselection.selection,
+                    (unsigned long)ev->xselection.target);
         if (xdnd_drop_pending
             && ev->xselection.selection == atom_clipboard) {
             /* the dropped data: deliver to the widget under the drop */
             xdnd_drop_pending = false;
             fdk_window *dwin = find_by_xid(xdnd_drop_win);
+            if (getenv("FDK_DEBUG_XDND"))
+                fprintf(stderr, "[xdnd] drop pending: dwin=%s\n",
+                        dwin ? "found" : "NULL");
             if (dwin) {
                 Atom type;
                 int fmt;
@@ -1243,10 +1357,16 @@ static void handle_event(XEvent *ev)
                                        AnyPropertyType, &type, &fmt,
                                        &nitems, &left, &data)
                     == Success && data) {
+                    if (getenv("FDK_DEBUG_XDND"))
+                        fprintf(stderr,
+                                "[xdnd] drop property: %lu bytes type=%lu\n",
+                                nitems, (unsigned long)type);
                     char *nm = type ? XGetAtomName(dpy, type) : NULL;
-                    fdk_widget *hit = fdk__widget_at(dwin, 0, 0);
-                    if (nm) {
-                        fdk__dnd_deliver(hit, nm, data, (size_t)nitems, 0, 0);
+                    fdk_widget *hit = fdk__widget_at(dwin, xdnd_drop_x,
+                                                     xdnd_drop_y);
+                    if (nm && hit) {
+                        fdk__dnd_deliver(hit, nm, data, (size_t)nitems,
+                                         xdnd_drop_x, xdnd_drop_y);
                         XFree(nm);
                     }
                     XFree(data);
@@ -1290,6 +1410,15 @@ static void handle_event(XEvent *ev)
     case ButtonPress:
     case ButtonRelease:
         win = find_by_xid(ev->xbutton.window);
+        if (xdnd_source_active && ev->type == ButtonRelease) {
+            /* the drag's release: the drop lands on the target window
+             * under the pointer, our own or foreign */
+            xdnd_source_drop(win);
+            fdk_event e = { .type = FDK_EVENT_DRAG_END, .window = win };
+            e.as.drag.cancelled = false;
+            fdk__push_event(&e);
+            break;
+        }
         if (win) {
             unsigned btn = ev->xbutton.button;
             if (btn >= 4 && btn <= 7) {
@@ -1337,6 +1466,10 @@ static void handle_event(XEvent *ev)
         break;
     case MotionNotify:
         win = find_by_xid(ev->xmotion.window);
+        if (getenv("FDK_DEBUG_XDND"))
+            fprintf(stderr, "[xdnd] motion win=%lu root=%d,%d active=%d\n",
+                    (unsigned long)ev->xmotion.window, ev->xmotion.x_root,
+                    ev->xmotion.y_root, xdnd_source_active);
         if (xdnd_source_active && win)
             xdnd_source_motion(win, ev->xmotion.x_root, ev->xmotion.y_root);
         if (win) {
@@ -1611,11 +1744,15 @@ static int x11_clipboard_get(char *buf, size_t cap, int timeout_ms)
  */
 static int x11_clipboard_set_formats(const char *const *mimes, int n_mimes)
 {
-    (void)n_mimes;
     clip_n_target_atoms = 0;
-    for (int i = 0; mimes && mimes[i] && i < 16; i++) {
+    /* n_mimes bounds the loop: reading past the caller's array (the
+     * old unbounded scan fed stack garbage to XInternAtom and crashed
+     * the whole process — KNOWN-ISSUES #1) */
+    for (int i = 0; mimes && i < n_mimes && i < 16; i++) {
+        if (!mimes[i] || !*mimes[i])
+            continue;
         Atom a = XInternAtom(dpy, mimes[i], False);
-        if (a != None)
+        if (a != None && clip_n_target_atoms < 16)
             clip_target_atoms[clip_n_target_atoms++] = a;
     }
     Window w = clip_window();

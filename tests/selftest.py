@@ -685,6 +685,34 @@ def suite_x11():
                       pr.stdout + pr.stderr):
             return False
 
+        # --- D3 drag and drop: XDND v5, one process (two windows) and
+        # --- cross-process (the pair catches atom/window-id mistakes)
+        dnd = os.path.join(BUILD, "examples", "dnd_probe")
+        dr = subprocess.run([dnd], env=env, capture_output=True,
+                            text=True, timeout=60)
+        ok = (dr.returncode == 0 and "RESULT: PASS" in dr.stdout)
+        if not report("DnD XDND v5 (two windows, one process: enter/"
+                      "position/status/drop/deliver)", ok,
+                      dr.stdout + dr.stderr):
+            return False
+        # the cross-process pair: the peer holds the target window, the
+        # probe --own drives the drag from another process
+        peer = os.path.join(BUILD, "examples", "dnd_peer")
+        peer_proc = subprocess.Popen([peer], env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True)
+        time.sleep(1.5)
+        dr2 = subprocess.run([dnd, "--own"], env=env, capture_output=True,
+                             text=True, timeout=60)
+        try:
+            peer_out, _ = peer_proc.communicate(timeout=50)
+        except Exception:
+            peer_proc.kill()
+            peer_out = ""
+        ok2 = (dr2.returncode == 0 and "RESULT: PASS" in peer_out)
+        if not report("DnD XDND v5 cross-process (source/target in two "
+                      "processes)", ok2, peer_out + dr2.stdout):
+            return False
+
         # --- the standard dialogs (message/confirm/about/colour/font)
         dg = os.path.join(BUILD, "examples", "dialog_probe")
         pr = subprocess.run([dg, "--backend", "x11"], env=env,

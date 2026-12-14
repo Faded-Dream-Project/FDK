@@ -300,6 +300,9 @@ typedef enum {
     FDK_EVENT_WINDOW_FOCUS_OUT,
     FDK_EVENT_POINTER_ENTER,
     FDK_EVENT_POINTER_LEAVE,
+    /* D3: a drag-and-drop gesture ended (as.drag.cancelled: the user
+     * dropped on nothing that accepts, or cancelled with Escape) */
+    FDK_EVENT_DRAG_END,
 } fdk_event_type;
 
 /* Normalized pointer buttons (X11 buttons and Wayland evdev codes map here). */
@@ -370,6 +373,7 @@ typedef struct {
         struct { int dx, dy; } wheel; /* notches; dy > 0 = wheel up */
         struct { uint8_t kind; /* FDK_IME_PREEDIT / FDK_IME_COMMIT */
                  char utf8[64]; } ime; /* NUL-terminated */
+        struct { bool cancelled; } drag; /* FDK_EVENT_DRAG_END */
     } as;
 } fdk_event;
 
