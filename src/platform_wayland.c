@@ -3483,7 +3483,12 @@ const fdk_backend *fdk__wayland_backend(void)
 
 #else
 typedef int fdk_wayland_backend_disabled; /* backend compiled out */
-#endif /* FDK_HAVE_WAYLAND */
+#endif /* FDK_HAVE_WAYLAND (the backend body) */
+
+/* the D2 window_ext helpers share the backend's own guard: without
+ * Wayland there is no wl state to reach and window_ext.c compiles its
+ * FDK_HAVE_WAYLAND dispatches out anyway */
+#ifdef FDK_HAVE_WAYLAND
 
 /* ------------------------------------------------- D2 (window_ext.c) ---
  * The Wayland half of the window-management API: fullscreen/min/max/
@@ -3692,3 +3697,4 @@ int fdk__wl_output_at(int index, fdk_output *out)
     out->scale = 1;
     return 0;
 }
+#endif /* FDK_HAVE_WAYLAND (D2 helpers) */

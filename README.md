@@ -25,6 +25,21 @@ server and the Wayland compositor directly over the socket
 
 ## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow, clipboard formats + primary, Wayland DnD target, SNI tray (0.3.0); Windows backend pending a real machine
 
+Session 9: the Windows backend's window_ext surface is implemented
+(fullscreen, min/max size, transient, opacity, outputs, set_icon,
+position, always-on-top — the Win32-native routes: WM_GETMINMAXINFO,
+GWLP_HWNDPARENT, SetLayeredWindowAttributes, EnumDisplayMonitors,
+CreateIconIndirect/WM_SETICON), and the entire library now
+cross-compiles clean under mingw-w64 `-Wall -Wextra -Werror`
+(tests/check_win32.sh, wired into `make check` and CI). Three real
+cross-compile bugs fell out of the first sweep: tray.c's unix-only
+includes, and the D2 helper tails of platform_x11.c and
+platform_wayland.c sitting outside their backend guards. What is NOT
+claimed: Windows runtime behaviour — no Windows machine exists in
+this sandbox, so the implementation follows the documented Win32
+semantics and is compile-verified only; the KNOWN.md gap list says
+so explicitly.
+
 Session 8: three more KNOWN.md gaps closed. CFF (OTF) fonts load
 and rasterise — the Type 2 charstring decoder had two bugs: the
 ok-flag gating the run loop was never set true (no charstring ever

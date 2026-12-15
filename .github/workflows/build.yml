@@ -16,6 +16,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libx11-dev xvfb
 
+      - name: Win32 cross-compile check (mingw-w64)
+        run: tests/check_win32.sh
+
       - name: Build (strict, both backends)
         run: make
 

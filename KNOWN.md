@@ -8,7 +8,10 @@ an app needs, that is a BUG, not a limitation.** The first release
 must be 100% working, so every gap below is a to-do, never a "won't
 do".
 
-Last full `make check`: **140 passed, 0 failed**.
+Last full `make check`: **140 passed, 0 failed** (plus the Win32
+cross-compile gate: every src/*.c builds clean under mingw-w64
+`-Wall -Wextra -Werror` — tests/check_win32.sh, run by `make check`
+when a toolchain is present, and by CI).
 
 ## The dependency rule (the project's law)
 
@@ -128,17 +131,18 @@ overlay. Layout engine + themes + a11y outline traversal
 
 Priority order for the next sessions:
 
-1. **Windows completeness** — the biggest slice, by line count
-   roughly a third of platform_x11.c's surface is missing:
-   window_ext coverage (fullscreen, set_icon, min/max size,
-   transient, opacity, outputs — window_ext.c's fallbacks answer
-   "not supported on this backend"), drag-and-drop (no
-   drag_start hook: fdk_drag_start returns -1), the tray (no session
-   bus on Windows — the honest stub returns NULL; StatusNotifierItem
-   over a named pipe could serve, or the Shell_NotifyIcon bridge),
-   and the formats side of the clipboard (text only today). Needs a
-   mingw toolchain in the sandbox to even compile — none installed
-   (check `which x86_64-w64-mingw32-gcc` before planning work).
+1. **Windows runtime verification + the remaining surface** —
+   the D2 window_ext surface (fullscreen, set_icon, min/max size,
+   transient, opacity, outputs, position, always_on_top) is now
+   implemented in platform_win32.c and compile-verified under
+   mingw-w64 `-Werror` (tests/check_win32.sh), but nothing RUNS it:
+   no Windows machine exists here, so the behaviour is per the
+   documented Win32 semantics, not test-observed. Still missing
+   entirely: drag-and-drop (no drag_start hook: fdk_drag_start
+   returns -1), the tray (no session bus on Windows — the honest
+   stub returns NULL; StatusNotifierItem over a named pipe could
+   serve, or the Shell_NotifyIcon bridge), and the formats side of
+   the clipboard (text only today).
 2. **macOS backend** — platform_darwin.c is a 65-line skeleton by
    design (Phase 9, last): every function returns a failure with
    fdk_last_error(). The header comment contains the full plan
@@ -154,6 +158,18 @@ Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get
 (X11 _NET_WM_COLOR_SCHEME), and Wayland set_icon (xdg_toplevel_icon_v1
 with the honest fallback). All three are in the DONE inventory above
 and suite-covered.
+
+Session 9: the Windows backend's window_ext surface implemented
+(fullscreen via the monitor's rcMonitor + WS_POPUP, min/max size
+through WM_GETMINMAXINFO with the chrome-inflated limits, transient
+through GWLP_HWNDPARENT, opacity through SetLayeredWindowAttributes
+LWA_ALPHA, outputs through EnumDisplayMonitors, set_icon through
+CreateIconIndirect + WM_SETICON ICON_BIG/SMALL with ownership
+tracking, position/on-top through SetWindowPos) — and the whole
+library now cross-compiles clean under mingw-w64 -Werror
+(tests/check_win32.sh; three real cross-compile bugs fixed on the
+way: tray.c's unix includes, and the D2 helper tails of
+platform_x11.c/platform_wayland.c sitting outside their guards).
 
 Nothing else is stubbed: the sweep (TODO/FIXME/not-implemented/\
 honest-failure greps over src/ and include/) is clean apart from the

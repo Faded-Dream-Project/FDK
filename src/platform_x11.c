@@ -2141,11 +2141,12 @@ const fdk_backend *fdk__x11_backend(void)
     return &x11_backend;
 }
 
-#else
-typedef int fdk_x11_backend_disabled; /* backend compiled out */
-#endif /* FDK_HAVE_X11 */
+/* window_ext.c (D2) needs the raw X11 plumbing — same guard as the
+ * backend itself: without X11 there is no dpy/scr/atom to expose and
+ * window_ext.c compiles its own FDK_HAVE_X11 out anyway */
+#endif /* FDK_HAVE_X11 (the backend body) */
 
-/* window_ext.c (D2) needs the raw X11 plumbing */
+#ifdef FDK_HAVE_X11
 Display *fdk__x11_display(void) { return dpy; }
 int fdk__x11_screen(void) { return scr; }
 Atom fdk__x11_atom_netwm_state(void) { return atom_netwm_state; }
@@ -2159,3 +2160,6 @@ Window fdk__x11_xid(const fdk_window *win)
     return ((const x11_window *)win->backend)->xid;
 }
 void fdk__x11_flush(void) { XFlush(dpy); }
+#else
+typedef int fdk_x11_backend_disabled; /* backend compiled out */
+#endif /* FDK_HAVE_X11 */

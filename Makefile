@@ -101,6 +101,7 @@ $(BUILD)/examples/messages-ru.fdkmo: examples/messages-ru.fdkmo | $(BUILD)/examp
 
 # the suite tests what is in build/: never run it on stale objects
 check: all
+	@tests/check_win32.sh
 	@python3 tests/selftest.py
 
 clean:
