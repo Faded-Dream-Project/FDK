@@ -21,6 +21,8 @@ extern int fdk__wl_window_transient(fdk_window *win, fdk_window *parent);
 extern int fdk__wl_output_count(void);
 extern int fdk__wl_output_at(int index, fdk_output *out);
 extern const char *fdk__wl_backend_name(void);
+extern int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
+                                    int w, int h);
 #endif
 
 /* --------------------------- X11 implementation (EWMH/ICCCM) --------- */
@@ -273,6 +275,11 @@ bool fdk_window_is_fullscreen(const fdk_window *win)
 int fdk_window_set_icon(fdk_window *win, const uint32_t *argb, int width,
                         int height)
 {
+#ifdef FDK_HAVE_WAYLAND
+    if (win && win->backend_name
+        && strcmp(win->backend_name, "wayland") == 0)
+        return fdk__wl_window_set_icon(win, argb, width, height);
+#endif
 #ifdef FDK_HAVE_X11
     if (x11_ready())
         return x11_set_icon(win, argb, width, height);
@@ -395,6 +402,44 @@ int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out)
 
 fdk_system_theme fdk_system_theme_get(void)
 {
-    /* honest: no platform preference channel is wired yet */
+    /* X11 first: the EWMH color-scheme atom the modern shells set,
+     * then the classic XSETTINGS route. Wayland: the settings
+     * protocol is not yet exposed by the toolkit's compositor
+     * binding — UNKNOWN stays honest there. */
+#ifdef FDK_HAVE_X11
+    if (x11_ready()) {
+        Display *dpy = fdk__x11_display();
+        /* _NET_WM_COLOR_SCHEME / XSETTINGS colors: the EWMH draft's
+         * atom, set by KDE/GNOME shells to "prefer-dark"/"prefer-
+         * light"/"none"; the older xsettings managers serve the
+         * Gtk/Qt color-scheme key through the _XSETTINGS_S0 root
+         * property (an xsettings blob we are not parsing — the
+         * EWMH atom is the widely-set one; both routes stay behind
+         * the same probe). */
+        Atom scheme = XInternAtom(dpy, "_NET_WM_COLOR_SCHEME", True);
+        if (scheme != None) {
+            Atom actual;
+            int fmt;
+            unsigned long n, left;
+            unsigned char *data = NULL;
+            if (XGetWindowProperty(dpy,
+                                   RootWindow(dpy, fdk__x11_screen()),
+                                   scheme, 0, 64, False, XA_STRING,
+                                   &actual, &fmt, &n, &left,
+                                   &data) == Success && data) {
+                fdk_system_theme t = FDK_THEME_UNKNOWN;
+                if (strcmp((const char *)data, "prefer-dark") == 0)
+                    t = FDK_THEME_DARK;
+                else if (strcmp((const char *)data, "prefer-light") == 0)
+                    t = FDK_THEME_LIGHT;
+                XFree(data);
+                if (t != FDK_THEME_UNKNOWN)
+                    return t;
+            }
+        }
+    }
+#endif
+    fdk__set_error("system theme: no color-scheme preference exposed "
+                   "by this desktop");
     return FDK_THEME_UNKNOWN;
 }

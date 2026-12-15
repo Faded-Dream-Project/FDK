@@ -342,6 +342,10 @@ typedef struct {
     int depth;
     int steps;
     bool ok;
+    bool width_seen; /* the width allowance was consumed; subrs inherit
+                     * this so a subroutine never re-eats a width
+                     * operand (the allowance belongs to the top-level
+                     * charstring alone) */
 } cs_ctx;
 
 #define CS_STACK 96
@@ -428,9 +432,11 @@ static uint16_t sid_to_gid(const cff_t *cff, int sid)
     return 0;
 }
 
-static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len);
+static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len,
+                           double *st, int *np);
 
-static bool call_subr(cs_ctx *c, const cff_index *ix, double arg)
+static bool call_subr(cs_ctx *c, const cff_index *ix, double arg,
+                      double *st, int *np)
 {
     int idx = (int)arg + subr_bias(ix->count);
     const uint8_t *sp;
@@ -440,7 +446,7 @@ static bool call_subr(cs_ctx *c, const cff_index *ix, double arg)
     if (c->depth >= 10)
         return false;
     c->depth++;
-    bool ok = run_charstring(c, sp, sl);
+    bool ok = run_charstring(c, sp, sl, st, np);
     c->depth--;
     return ok;
 }
@@ -587,17 +593,23 @@ static bool cs_arith(int op, double *st, int *n, double *regs)
     }
 }
 
-static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
+/* The operand stack is SHARED with subroutines: callsubr hands the
+ * caller's stack to the subr and the subr's results stay on it when
+ * it returns (Type2 semantics — a per-call empty stack would starve
+ * subrs of their arguments and lose their results). The transients
+ * (regs) stay per program. */
+static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len,
+                           double *st, int *np)
 {
-    double st[CS_STACK];
     double regs[32] = {0};
-    int n = 0;
-    bool width_seen = false;
+    int n = *np; /* current depth; written back at every exit */
+    bool width_seen = c->width_seen;
     unsigned hints = 0; /* stem hints so far: hintmask bit count */
     uint32_t i = 0;
+#define CS_RET(v) do { *np = n; return (v); } while (0)
     while (i < len && c->ok) {
         if (++c->steps > 400000)
-            return false;
+            CS_RET(false);
         uint8_t b = p[i++];
         if (b >= 32) {
             /* number */
@@ -606,32 +618,32 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
                 v = (double)(b - 139);
             } else if (b <= 250) {
                 if (i >= len)
-                    return false;
+                    CS_RET(false);
                 v = (double)((b - 247) * 256 + p[i++] + 108);
             } else if (b <= 254) {
                 if (i >= len)
-                    return false;
+                    CS_RET(false);
                 v = (double)(-(b - 251) * 256 - p[i++] - 108);
             } else { /* 255: 16.16 fixed */
                 if (i + 4 > len)
-                    return false;
+                    CS_RET(false);
                 v = (double)(int32_t)fdk__be_u32(p + i) / 65536.0;
                 i += 4;
             }
             if (n >= CS_STACK)
-                return false;
+                CS_RET(false);
             st[n++] = v;
             continue;
         }
         if (b == 12) {
             if (i >= len)
-                return false;
+                CS_RET(false);
             uint8_t op = p[i++];
             double x0 = c->x, y0 = c->y;
             switch (op) {
             case 35: { /* flex: dx1 dy1 ... dx6 dy6 fd, two curves */
                 if (n < 13)
-                    return false;
+                    CS_RET(false);
                 double px = x0, py = y0;
                 for (int k = 0; k < 6; k++) {
                     px += st[k * 2];
@@ -643,7 +655,7 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
             }
             case 34: { /* hflex: dx1 dx2 dy2 dx3 dx4 dx5 dx6 */
                 if (n < 7)
-                    return false;
+                    CS_RET(false);
                 double px = x0 + st[0];
                 emit_pt(c, px, y0, false);
                 px += st[1];
@@ -661,7 +673,7 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
             }
             case 36: { /* hflex1: dx1 dy1 dx2 dy2 dx3 dx4 dx5 dy5 dx6 */
                 if (n < 9)
-                    return false;
+                    CS_RET(false);
                 double px = x0 + st[0], py = y0 + st[1];
                 emit_pt(c, px, py, false);
                 px += st[2];
@@ -681,7 +693,7 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
             }
             case 37: { /* flex1: dx1 dy1 ... dx5 dy5 d6 */
                 if (n < 11)
-                    return false;
+                    CS_RET(false);
                 double px = x0, py = y0, sumx = 0, sumy = 0;
                 for (int k = 0; k < 5; k++) {
                     px += st[k * 2];
@@ -707,21 +719,22 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
                 break;
             default:
                 if (!cs_arith(op, st, &n, regs))
-                    return false;
+                    CS_RET(false);
                 break;
             }
             continue;
         }
         if (b == 10 || b == 29) { /* callsubr / callgsubr */
             if (n < 1)
-                return false;
+                CS_RET(false);
             double arg = st[--n];
-            if (!call_subr(c, b == 10 ? &c->lsubrs : &c->cff->gsubrs, arg))
-                return false;
+            if (!call_subr(c, b == 10 ? &c->lsubrs : &c->cff->gsubrs,
+                           arg, st, &n))
+                CS_RET(false);
             continue;
         }
         if (b == 11) { /* return */
-            return true;
+            CS_RET(true);
         }
         if (b == 14) { /* endchar */
             if (n >= 5) { /* width adx ady bchar achar */
@@ -740,20 +753,24 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
                 n = 0;
                 if (base && cff_index_entry(&c->cff->charstrings, base, &sp, &sl)) {
                     cs_ctx sub = *c;
+                    double sst[CS_STACK];
+                    int sn = 0;
                     sub.depth = c->depth + 1;
                     sub.x = 0;
                     sub.y = 0;
-                    run_charstring(&sub, sp, sl);
+                    run_charstring(&sub, sp, sl, sst, &sn);
                 }
                 if (accent && cff_index_entry(&c->cff->charstrings, accent, &sp, &sl)) {
                     cs_ctx sub = *c;
+                    double sst[CS_STACK];
+                    int sn = 0;
                     sub.depth = c->depth + 1;
                     sub.x = adx; /* movetos are relative: shift the pen */
                     sub.y = ady;
-                    run_charstring(&sub, sp, sl);
+                    run_charstring(&sub, sp, sl, sst, &sn);
                 }
             }
-            return c->ok;
+            CS_RET(c->ok);
         }
         /* The first stack-clearing operator may carry a width as its
          * first operand: stems and rmoveto take pairs, hmoveto and
@@ -765,6 +782,7 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
             n--;
         }
         width_seen = true;
+        c->width_seen = true;
         switch (b) {
         case 1: case 3: case 18: case 23: /* hstem vstem hstemhm vstemhm */
             hints += (unsigned)(n / 2);
@@ -777,19 +795,19 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
             break;
         case 21: /* rmoveto */
             if (n < 2)
-                return false;
+                CS_RET(false);
             emit_move(c, c->x + st[0], c->y + st[1]);
             n = 0;
             break;
         case 22: /* hmoveto */
             if (n < 1)
-                return false;
+                CS_RET(false);
             emit_move(c, c->x + st[0], c->y);
             n = 0;
             break;
         case 4: /* vmoveto */
             if (n < 1)
-                return false;
+                CS_RET(false);
             emit_move(c, c->x, c->y + st[0]);
             n = 0;
             break;
@@ -824,7 +842,7 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
             int k = 0;
             if (b == 25) {
                 if (n < 8)
-                    return false;
+                    CS_RET(false);
                 double px = c->x, py = c->y;
                 emit_pt(c, px + st[0], py + st[1], false);
                 emit_pt(c, px + st[0] + st[2], py + st[1] + st[3], false);
@@ -836,7 +854,7 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
                 emit_pt(c, c->x + st[k], c->y + st[k + 1], true);
             if (b == 24) {
                 if (n - k < 6)
-                    return false;
+                    CS_RET(false);
                 double px = c->x, py = c->y;
                 emit_pt(c, px + st[k], py + st[k + 1], false);
                 emit_pt(c, px + st[k] + st[k + 2], py + st[k + 1] + st[k + 3],
@@ -877,7 +895,7 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
             bool horiz = b == 31;
             while (k < n) {
                 if (k + 4 > n)
-                    return false;
+                    CS_RET(false);
                 double px = c->x, py = c->y;
                 double last = k + 4 < n ? st[k + 4] : 0;
                 if (horiz) {
@@ -900,10 +918,10 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len)
             break;
         }
         default:
-            return false;
+            CS_RET(false);
         }
     }
-    return c->ok;
+    CS_RET(c->ok);
 }
 
 /* the font DICT index of a glyph in a CID-keyed font */
@@ -958,7 +976,13 @@ bool fdk__cff_outline(const fdk_sfnt *sf, uint16_t gid, fdk_outline *o)
     c.o = o;
     c.unit = cff->unit;
     c.lsubrs = cff->lsubrs[glyph_fd(cff, gid)];
-    run_charstring(&c, cs, len);
+    /* ok gates the run loop — it must start TRUE; the memset above
+     * leaves it false and the charstring never executes (the bug
+     * behind every CFF glyph coming out empty) */
+    c.ok = true;
+    double st[CS_STACK];
+    int n = 0;
+    run_charstring(&c, cs, len, st, &n);
     /* drop degenerate contours (single points from malformed data) */
     for (int i = 0; i < o->n; i++) {
         if (o->c[i].n < 2) {

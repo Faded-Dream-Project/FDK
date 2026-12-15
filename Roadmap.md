@@ -811,3 +811,40 @@ Not done, and why (honest):
   font loading, system theme, Wayland set_icon, the two
   protocol-owned Wayland ops) — none touched this session; Windows
   and darwin need toolchains/machines the sandbox lacks.
+
+
+## Session 8 status (CFF fonts + system theme + Wayland icons)
+
+Done and test-verified (140 passed, 0 failed):
+- CFF (OTF) fonts load and rasterise. The Type 2 charstring decoder
+  (cff.c) had two real bugs: (1) cs_ctx.ok gates the run loop and the
+  memset in fdk__cff_outline left it false — no charstring ever
+  executed, every glyph came out empty; (2) the operand stack was
+  per-call, so callsubr never saw the caller's arguments (Type2
+  semantics: the stack is shared across subroutines; the width
+  allowance is consumed once by the top-level charstring only — a
+  subr re-eating it desyncs every following operator). The suite runs
+  examples/cff_probe over all 35 urw-base35 .otf faces and asserts
+  non-empty rasterisation.
+- fdk_system_theme_get: the X11 route reads the root window's
+  _NET_WM_COLOR_SCHEME ("prefer-dark"/"prefer-light" → FDK_THEME_DARK/
+  LIGHT, else the honest UNKNOWN with fdk_last_error). E2E in
+  suite_x11 plants the atom through Xlib (the sandbox has no xprop)
+  and asserts dark/light/unknown.
+- Wayland fdk_window_set_icon: xdg_toplevel_icon_v1 (manager bound
+  from the registry, create_icon, a one-shot shm pool per icon — the
+  buffer must outlive the icon and stay unmodified — add_buffer with
+  scale, set_icon on the manager with the toplevel + icon). The
+  mock grew the protocol (icon manager + icon object + the pixel
+  verification) and two scenarios: "icon" (the full round trip, all
+  four quadrant pixels checked) and "icon-none" (no manager
+  advertised → the honest failure names the protocol). Both in the
+  suite.
+
+Not done, and why (honest): Windows completeness and the darwin
+backend still need toolchains/machines this sandbox lacks (gap 1
+and 2 in KNOWN.md — unchanged). The D-Bus appearance-portal fallback
+for the theme (for desktops that set no X11 atom) was left out: the
+XSETTINGS blob parser and the portal call are real work for a
+desktop that the sandbox cannot verify — the honest UNKNOWN stands
+until a live desktop can drive it.

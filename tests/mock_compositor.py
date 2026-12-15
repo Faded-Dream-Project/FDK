@@ -142,6 +142,10 @@ class Server:
         self.clip_offered = False
         # client-side decorations (xdg-decoration + toplevel actions)
         self.deco_mgr = None
+        self.icon_mgr = None
+        self.icon_obj = None
+        self.icon_attach = None
+        self.icon_buffer = None
         self.decoration = None
         self.deco_mode = None       # the client's set_mode request
         self.deco_confirmed = None  # the mode the mock answered with
@@ -254,6 +258,11 @@ class Server:
                                   "zwp_text_input_manager_v3", 1)
                 self.event_global(self.registry, 8,
                                   "zxdg_decoration_manager_v1", 1)
+                if self.scenario == "icon":
+                    # the toplevel-icon protocol: the manager must be
+                    # bound and used to attach an icon to the toplevel
+                    self.event_global(self.registry, 9,
+                                      "xdg_toplevel_icon_manager_v1", 1)
                 if self.scenario in ("scale", "text_lcd", "wm"):
                     # per-monitor scale: the client must bind v2 and
                     # grow its buffers before the first configure; the
@@ -300,9 +309,48 @@ class Server:
                 self.ti_manager = new_id
             elif iface == "zxdg_decoration_manager_v1":
                 self.deco_mgr = new_id
+            elif iface == "xdg_toplevel_icon_manager_v1":
+                self.icon_mgr = new_id
+                # the preferred sizes handshake, then done: the client
+                # may set its icon any size; the events are advisory
+                self.send(new_id, 0, struct.pack("<i", 32))
+                self.send(new_id, 1)
+                self.log("-> icon_size 32, done")
             elif iface == "wl_seat":
                 self.seat = new_id
                 self.event_seat_caps(new_id, 3)  # pointer + keyboard
+        elif role == "xdg_toplevel_icon_manager_v1":
+            # create_icon(1) -> new xdg_toplevel_icon_v1;
+            # set_icon(2, toplevel, icon?) attaches it
+            if opcode == 1:
+                iid = u32(payload, 0)
+                self.icon_obj = iid
+                self.roles[iid] = "xdg_toplevel_icon_v1"
+                self.log(f"create_icon -> id {iid}")
+            elif opcode == 2:
+                tl, ic = struct.unpack_from("<II", payload, 0)
+                self.icon_attach = (tl, ic)
+                self.log(f"set_icon toplevel {tl} icon {ic}")
+        elif role == "xdg_toplevel_icon_v1":
+            # destroy(0), set_name(1, s), add_buffer(2, buffer, scale)
+            if opcode == 0:
+                self.log("toplevel icon destroy")
+            elif opcode == 1:
+                self.log("toplevel icon set_name (unused here)")
+            elif opcode == 2:
+                bid, scale = struct.unpack_from("<II", payload, 0)
+                buf = self.buffers.get(bid)
+                if buf is None:
+                    raise ProtocolError("add_buffer with unknown buffer")
+                pool, off, w, h, stride = buf
+                import mmap as _mmap
+                mem = self.pools[pool][0]
+                # ARGB8888 in the pool at offset; verify the pixels
+                npx = w * h
+                pixels = struct.unpack_from(f"<{npx}I", mem, off)
+                self.icon_buffer = (bid, w, h, scale, pixels)
+                self.log(f"toplevel icon add_buffer {w}x{h} "
+                         f"scale {scale} first px {pixels[0]:#010x}")
         elif role == "zwp_text_input_manager_v3":
             # get_text_input (1): new_id, seat
             if opcode != 1:
@@ -643,7 +691,8 @@ class Server:
                 self.log("-> close")
         elif self.scenario == "keys" and self.buf_frames == 1:
             self.run_keyboard_script()
-        elif self.scenario == "clipboard" and self.buf_frames == 1:
+        elif self.scenario in ("clipboard", "icon-none") \
+                and self.buf_frames == 1:
             self.event_toplevel_close(self.toplevel)
             self.log("-> close")
         elif self.scenario == "ime" and self.buf_frames == 1:
@@ -1322,6 +1371,12 @@ def main():
         example = os.path.join(root, "build", "examples", "async_demo")
     elif scenario == "csd":
         example = os.path.join(root, "build", "examples", "csd_demo")
+    elif scenario == "icon":
+        example = os.path.join(root, "build", "examples", "wl_icon_demo")
+    elif scenario == "icon-none":
+        # same demo, but the mock never advertises the icon manager:
+        # the honest failure must come back through fdk_last_error()
+        example = os.path.join(root, "build", "examples", "wl_icon_demo")
     elif scenario == "wm":
         example = os.path.join(root, "build", "examples", "wm_probe")
 
@@ -1354,7 +1409,8 @@ def main():
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
                                           "text_lcd", "csd", "wm",
-                                          "clipfmt", "dnd") else None
+                                          "clipfmt", "dnd",
+                                          "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -1445,6 +1501,38 @@ def main():
         idx = data.index(b"255\n") + 4
         w, h = map(int, data[3:idx].split(b"\n")[0].split())
         return w, h, data[idx:]
+
+    if scenario == "icon-none":
+        check("no icon manager advertised", server.icon_mgr is None)
+        check("honest failure reported",
+              "the compositor has no xdg_toplevel_icon_manager_v1"
+              in client_out)
+        check("demo still passes", "PASS (honest failure" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "icon":
+        check("icon manager bound", server.icon_mgr is not None)
+        check("icon object created", server.icon_obj is not None)
+        check("set_icon attached the icon to the toplevel",
+              getattr(server, "icon_attach", None) is not None
+              and server.icon_attach[0] == server.toplevel
+              and server.icon_attach[1] == server.icon_obj)
+        ib = getattr(server, "icon_buffer", None)
+        check("icon buffer 4x4 scale 1", ib is not None
+              and ib[1] == 4 and ib[2] == 4 and ib[3] == 1)
+        check("icon pixels: red quadrant", ib is not None
+              and (ib[4][0] & 0xFFFFFF) == 0xFF0000)
+        check("icon pixels: green quadrant", ib is not None
+              and (ib[4][8] & 0xFFFFFF) == 0xFF00)
+        check("icon pixels: blue quadrant", ib is not None
+              and (ib[4][2] & 0xFFFFFF) == 0xFF)
+        check("icon pixels: white quadrant", ib is not None
+              and (ib[4][10] & 0xFFFFFF) == 0xFFFFFF)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
 
     if scenario == "csd":
         check("decoration manager bound", server.deco_mgr is not None)

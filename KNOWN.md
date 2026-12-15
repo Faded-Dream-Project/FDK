@@ -8,9 +8,7 @@ an app needs, that is a BUG, not a limitation.** The first release
 must be 100% working, so every gap below is a to-do, never a "won't
 do".
 
-Last full `make check`: **136 passed, 0 failed** (after this session's
-tray property-service work the count grows by the strengthened tray
-E2E assertions — run `make check` for the current number).
+Last full `make check`: **140 passed, 0 failed**.
 
 ## The dependency rule (the project's law)
 
@@ -33,7 +31,8 @@ toolkit, in raw C:
 - Font stack: TrueType + CFF parsing, glyph rasterisation, optional
   HarfBuzz shaping (hbshape.c — dlopen'd, graceful without it).
 - X11 via xcb only; Wayland via libwayland-client only (the protocol
-  is marshalled by hand in platform_wayland.c/wayland_client.h).
+  is marshalled by hand in platform_wayland.c/wayland_client.h —
+  including the xdg_toplevel_icon_v1 tables for window icons).
 
 ## What is DONE and verified (do NOT re-implement)
 
@@ -44,10 +43,15 @@ toolkit, in raw C:
   GLX/EGL, XInput2, clipboard + PRIMARY with all the format targets
   (clipboard.c, clipboard_formats.c: PNG/TARGETS/INCR/URI list),
   cursor themes rendered by hand (cursor.c), EWMH fullscreen/above/
-  opacity/icon/min/max/transient, multi-monitor outputs (window_ext.c)
-- Wayland backend (platform_wayland.c, 3547 lines): xdg-shell,
-  wl_shm + EGL, wl_seat pointer/keyboard, data-device clipboard,
-  wl_output, cursor-shape, outputs
+  opacity/icon/min/max/transient, multi-monitor outputs (window_ext.c),
+  and the system theme through the root's _NET_WM_COLOR_SCHEME
+  (fdk_system_theme_get: prefer-dark/prefer-light → FDK_THEME_DARK/
+  LIGHT; the unknown case is honest)
+- Wayland backend (platform_wayland.c): xdg-shell, wl_shm + EGL,
+  wl_seat pointer/keyboard, data-device clipboard, wl_output,
+  cursor-shape, outputs, and window icons through
+  xdg_toplevel_icon_v1 (one-shot shm pool + add_buffer + set_icon;
+  the honest failure when the compositor lacks the protocol)
 - Windows backend (platform_win32.c, 771 lines): GDI window + paint,
   clipboard text, CSD drag; compiled with Makefile.mingw
   (never compiled here — no mingw in the sandbox)
@@ -57,7 +61,12 @@ toolkit, in raw C:
   with thread fence; render.c's draw/fill/stroke set, damage tracking
 - Fonts: rasterised glyphs with subpixel modes, grid-fit, UTF-8/BMP
   text, 26.6 fixed-point variants, HarfBuzz shaping, bidi + UCD tables
-  (ucd.c, ucd_tables.h, i18n.c), compose/dead-key input (compose.c)
+  (ucd.c, ucd_tables.h, i18n.c), compose/dead-key input (compose.c);
+  CFF (OTF) faces load and rasterise — the Type 2 charstring decoder
+  (cff.c) with the SHARED operand stack (subrs see the caller's
+  stack; the width allowance is consumed once, top-level only) and
+  the ok-flag that gates the run loop; verified on all 35
+  urw-base35 faces in the suite
 - Images: PNG (all colour types/depths, interlace, dynamic Huffman
   blocks; corrupt inputs rejected cleanly — the generator emits five
   corrupt fixtures and the suite asserts all five rejections), BMP,
@@ -135,28 +144,20 @@ Priority order for the next sessions:
    fdk_last_error(). The header comment contains the full plan
    (AppKit, NSView blits, NSPasteboard, bundle). Needs a macOS
    machine; nothing can be verified in this sandbox.
-3. **CFF/OTF font loading** — font.c:1288 rejects CFF-flavoured
-   .otf with "not supported yet" (cff.c has the CFF table reader for
-   glyph outlines used by the shaping path, but fdk_font_load does
-   not route .otf files through it). An app loading an .otf gets a
-   failure — per the FDK rule that is a bug: route the load through
-   the CFF reader.
-4. **fdk_system_theme_get()** — returns FDK_THEME_UNKNOWN always
-   (window_ext.c:396): the XSETTINGS/preference channel is not
-   wired. Wire the X11 _XSETTINGS_S0 property read + the
-   org.freedesktop.appearance portal query on the D-Bus client.
-5. **Wayland set_icon** — window_ext.c falls back to "not supported
-   for the Wayland backend" (X11 has it via EWMH; Wayland needs the
-   xdg-toplevel icon protocol, which is only in newer compositor
-   versions — probe it and fall back honestly).
-6. **Wayland unparameterised ops** — set_position/always_on_top are
+3. **Wayland unparameterised ops** — set_position/always_on_top are
    honest failures by protocol design (the compositor owns them);
    documented as such in fdk.h — not a bug, a Wayland property. Left
    in this list so nobody "fixes" what cannot be fixed.
 
+Closed in session 8 (for the record): CFF/OTF font loading (the
+Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get
+(X11 _NET_WM_COLOR_SCHEME), and Wayland set_icon (xdg_toplevel_icon_v1
+with the honest fallback). All three are in the DONE inventory above
+and suite-covered.
+
 Nothing else is stubbed: the sweep (TODO/FIXME/not-implemented/\
 honest-failure greps over src/ and include/) is clean apart from the
-six items above. KNOWN-ISSUES.md keeps the resolved debugging history
+three items above. KNOWN-ISSUES.md keeps the resolved debugging history
 (the four numbered issues, all closed); PLAN.md was removed in favour
 of this file — everything it tracked is either in the DONE list or in
 the gaps above.

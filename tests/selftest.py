@@ -1599,6 +1599,28 @@ def suite_x11():
                       ok, detail):
             return False
 
+        # --- system theme: the EWMH color-scheme property on the root
+        # (planted through Xlib directly — the sandbox has no xprop)
+        theme_dbg = os.path.join(BUILD, "theme_dbg")
+        if not os.path.exists(theme_dbg):
+            fcc = subprocess.run(
+                ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+                 os.path.join(ROOT, "scripts", "theme_dbg.c"),
+                 os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm",
+                 "-o", theme_dbg], capture_output=True, text=True)
+            if fcc.returncode != 0:
+                return report("theme probe (compile)", False, fcc.stderr)
+        r1 = subprocess.run([theme_dbg, "", "unknown"], env=env,
+                            capture_output=True, text=True).stdout
+        r2 = subprocess.run([theme_dbg, "set-dark", "dark"], env=env,
+                            capture_output=True, text=True).stdout
+        r3 = subprocess.run([theme_dbg, "set-light", "light"], env=env,
+                            capture_output=True, text=True).stdout
+        ok = all("theme check: PASS" in r for r in (r1, r2, r3))
+        if not report("x11 system theme (root _NET_WM_COLOR_SCHEME "
+                      "-> dark/light/unknown)", ok, r1 + r2 + r3):
+            return False
+
         # --- text: deterministic glyphs from the generated test font
         return suite_x11_text(env, tmp)
     finally:
@@ -2064,6 +2086,29 @@ def suite_i18n():
 
 # ------------------------------------------------------------ font speed
 
+
+
+def suite_cff_fonts():
+    """CFF (OTF) fonts load and rasterise: the Type 2 charstring
+    decoder with the shared operand stack (subrs see the caller's
+    stack; the width allowance is consumed once, top-level only)."""
+    probe = os.path.join(BUILD, "examples", "cff_probe")
+    urw = "/usr/share/fonts/opentype/urw-base35"
+    if not os.path.isdir(urw):
+        return report("cff fonts (skip: no urw-base35 in this "
+                      "environment)", True, "")
+    faces = sorted(f for f in os.listdir(urw) if f.endswith(".otf"))
+    if not faces:
+        return report("cff fonts (skip: empty urw dir)", True, "")
+    rc = subprocess.run([probe] + [os.path.join(urw, f) for f in faces],
+                        capture_output=True, text=True, timeout=300)
+    ok = (rc.returncode == 0
+          and "cff: PASS" in rc.stdout
+          and "FAIL" not in rc.stdout)
+    return report(f"cff/otf fonts: {len(faces)} urw-base35 faces load "
+                  "and rasterise non-empty glyphs", ok,
+                  rc.stdout + rc.stderr)
+
 def suite_font_speed(tmp):
     # The default-font fast path: thousands of fonts must not cost a
     # full enumeration parse on startup (apps once took seconds to
@@ -2514,6 +2559,16 @@ def suite_wayland():
     ok &= report("wayland DnD target (drag offer + release -> receive, "
                  "pipe read, widget delivery)", rc.returncode == 0,
                  rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "icon"],
+                        capture_output=True, text=True, timeout=120)
+    ok &= report("wayland window icon (xdg_toplevel_icon_v1: create_icon, "
+                 "add_buffer 4x4, set_icon on the toplevel, pixels "
+                 "verified)", rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "icon-none"],
+                        capture_output=True, text=True, timeout=120)
+    ok &= report("wayland window icon honest failure (no icon manager -> "
+                 "fdk_last_error names the protocol)", rc.returncode == 0,
+                 rc.stdout + rc.stderr)
 
     import tempfile as _wm_tf
     _wm_rt = _wm_tf.mkdtemp(prefix="fdk-wm-")
@@ -2559,6 +2614,7 @@ def main():
     tmp = os.path.join(ROOT, "build", "selftest-tmp")
     os.makedirs(tmp, exist_ok=True)
     ok &= suite_font_speed(tmp)
+    ok &= suite_cff_fonts()
     ok &= suite_wayland()
 
     print(f"\n{len(passed)} passed, {len(failed)} failed")
