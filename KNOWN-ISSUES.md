@@ -1,6 +1,8 @@
-# KNOWN-ISSUES.md — session 6 state: items 1–3 RESOLVED, and the tray's
-# bus path (#4, added this session) is resolved too. The list below
-# keeps the history for the next session.
+# KNOWN-ISSUES.md — the resolved debugging history (items 1–4 all
+# closed). The CURRENT state of the toolkit — what is done, what is
+# honestly missing, and the rules — lives in KNOWN.md at the repo root;
+# read that file first. This file keeps the stories so the same bugs
+# are never re-debugged.
 
 1. XDND drop delivery crashes in the two-window X11 probe
    What: examples/dnd_probe.c (REMOVED from this commit — it core

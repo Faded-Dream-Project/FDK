@@ -84,7 +84,7 @@ class Bus:
         msg, self.buf = self.buf[:total], self.buf[total:]
         return msg
 
-    def wait_for(self, test, seconds):
+    def wait_for(self, test, seconds, label=None):
         """Read messages until test(m) is true; return the message."""
         deadline = time.time() + seconds
         while time.time() < deadline:
@@ -165,6 +165,36 @@ def main():
     i = register.find(b":1.")
     item = register[i:register.find(b"\0", i)].decode()
     print(f"[watcher] RegisterItem from {item}", flush=True)
+
+    # the property service: shells query GetAll right after the
+    # registration; the item must answer with its marshalled a{sv} set
+    iface = wstr("org.kde.StatusNotifierItem")
+    bus.send(msg=1, member="GetAll", body=iface,
+             path="/StatusNotifierItem",
+             iface="org.freedesktop.DBus.Properties", dest=item, sig="s")
+    reply = bus.wait_for(lambda m: b"GetAll" not in m
+                          and b"Category" in m, 4.0, "gall")
+    if reply is None:
+        print("[watcher] GetAll was NOT answered", flush=True)
+        return 1
+    props_ok = (b"ApplicationStatus" in reply and b"fdk-tray" in reply
+                and b"Active" in reply)
+    print(f"[watcher] GetAll answered: props_ok={props_ok}", flush=True)
+    if not props_ok:
+        return 1
+
+    # a single-property Get (Status) must come back as a variant 's'
+    s1 = wstr("org.kde.StatusNotifierItem")
+    body = s1 + b"\0" * ((4 - len(s1) % 4) % 4) + wstr("Status")
+    bus.send(msg=1, member="Get", body=body,
+             path="/StatusNotifierItem",
+             iface="org.freedesktop.DBus.Properties", dest=item, sig="ss")
+    get_reply = bus.wait_for(lambda m: b"Get" not in m[:40]
+                             and b"Active" in m, 4.0, "get1")
+    if get_reply is None:
+        print("[watcher] single Get was NOT answered", flush=True)
+        return 1
+    print("[watcher] Get(Status) answered", flush=True)
 
     # the harness's trigger: send Activate to the item
     if TRIGGER:

@@ -778,3 +778,36 @@ Not done, and why (honest):
   answers everywhere, as the header states plainly.
 - A weston run of the whole suite: not reached (Xvfb + the mock
   compositor remain the wired harnesses).
+
+
+## Session 7 status (the tray property service + KNOWN.md)
+
+Done and test-verified:
+- The tray's property service is complete: GetAll answers the full
+  a{sv} set (Category/Id/Title/ToolTip/Status/IconName + the
+  IconPixmap a(iiay) big-endian ARGB), a single Get answers the
+  variant, and the shells that poll properties at registration now
+  see a real icon. The two final wire bugs, both found by replaying
+  captured bytes against a live dbus-daemon: (1) variants built in
+  a detached buffer lose their absolute alignment — the string u32
+  lands misaligned and the daemon kills the connection (marshal
+  everything inline into the caller's buffer); (2) this
+  dbus-daemon does NOT auto-route a reply from reply_serial alone —
+  the reply needs an explicit DESTINATION field, whose value is the
+  call's SENDER (field code 7, not 6) recovered by walking the
+  incoming call's header fields. The E2E (watcher queries GetAll +
+  a single Get, then Activate fires on_activate) is in the suite.
+- KNOWN.md created at the repo root as the permanent state file:
+  the full done-inventory (every subsystem, the dependency rule,
+  the wire rules, the test harness) and the honest gap list for the
+  FDK "a missing API is a bug, not a limitation" release rule.
+  PLAN.md removed (fully superseded).
+- The stale "PARTIALLY IMPLEMENTED" DnD comment in fdk.h corrected
+  to the real state: both Linux backends done and suite-covered,
+  Windows pending.
+
+Not done, and why (honest):
+- The six gaps in KNOWN.md (Windows completeness, darwin, CFF-OTF
+  font loading, system theme, Wayland set_icon, the two
+  protocol-owned Wayland ops) — none touched this session; Windows
+  and darwin need toolchains/machines the sandbox lacks.

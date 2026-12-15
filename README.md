@@ -25,6 +25,17 @@ server and the Wayland compositor directly over the socket
 
 ## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow, clipboard formats + primary, Wayland DnD target, SNI tray (0.3.0); Windows backend pending a real machine
 
+Session 7: the tray's property service is real (GetAll answers
+a{sv} with the marshalled IconPixmap a(iiay); single Get answers a
+variant) — the shells that poll properties instead of trusting the
+New* signals now see a working icon. The reply's DESTINATION field
+routing and the queued-message walk were the last two wire bugs
+(both found against a live dbus-daemon with the test-side watcher).
+KNOWN.md added at the repo root as the permanent state file (the
+done-inventory + the honest gaps for the 1.0 rule); PLAN.md retired.
+The stale "PARTIALLY IMPLEMENTED" DnD comment in fdk.h corrected —
+both Linux backends are done and suite-covered.
+
 Session 6: the Wayland DnD TARGET side landed (KNOWN-ISSUES #3
 root-caused: the test mock announced its drag offer with a server
 object id outside libwayland's map rules — the connection died

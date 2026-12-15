@@ -424,11 +424,299 @@ static bool tray_signal(fdk_tray_icon *t, const char *name)
     return ok;
 }
 
-/* answer the shell's method calls: Activate(x,y) is the click, and
- * SecondaryActivate / Scroll / property Get land in the same read.
- * Property Get/GetAll is answered with the marshalled values so the
- * shell never spins on errors. The reply must echo the call's
- * REPLY_SERIAL — recovered from the scanned header. */
+/* One property the shell can ask about: the SNI set FDK serves. A
+ * string property marshals as variant 's'; the pixmap is the struct
+ * array a(iiay). */
+static const char *tray_prop_string(fdk_tray_icon *t, const char *key)
+{
+    if (strcmp(key, "Category") == 0)
+        return "ApplicationStatus";
+    if (strcmp(key, "Id") == 0)
+        return "fdk-tray";
+    if (strcmp(key, "Title") == 0)
+        return t->tooltip[0] ? t->tooltip : "fdk";
+    if (strcmp(key, "ToolTip") == 0)
+        return t->tooltip;    /* the spec's (s(ii)ay) rich form degrades
+                               * to the plain string; shells accept both */
+    if (strcmp(key, "Status") == 0)
+        return "Active";
+    if (strcmp(key, "IconName") == 0)
+        return "";            /* we serve the pixmap instead */
+    if (strcmp(key, "AttentionIconName") == 0 ||
+        strcmp(key, "OverlayIconName") == 0)
+        return "";
+    return NULL;
+}
+
+/* a variant holding one STRING: 'g' sig "s" + the padded string.
+ * This MUST be appended to the caller's buffer directly (the entries
+ * array), never built detached: the string's u32 alignment counts
+ * from the message start, and a detached buffer would silently
+ * rebase it — the daemon kills the connection over the resulting
+ * misaligned length field. */
+static bool wb_variant_s(wbuf *b, const char *s)
+{
+    return wb_signature(b, "s") && wb_string(b, s);
+}
+
+/* a variant holding the pixmap: sig "a(iiay)", value = the array of
+ * ONE struct { i32 w, i32 h, array-of-byte }. Everything appends to
+ * the caller's buffer (the entries array) so every alignment is
+ * measured from the message start — a detached build would misplace
+ * the inner u32s the same way the string variant did. The inner byte
+ * array's content is marshalled into a scratch buffer only because its
+ * length must be known before the u32, and it holds no alignment-
+ * sensitive fields (bytes only). */
+static bool wb_variant_pixmap(wbuf *b, const fdk_tray_icon *t)
+{
+    if (!(t->pw > 0 && t->ph > 0 && t->pixels))
+        return false;
+    bool ok = wb_signature(b, "a(iiay)");
+    /* the array value aligns 8 */
+    ok = ok && wb_align(b, 8);
+    /* the array content (one struct) length must be known first:
+     * struct = i32 w + i32 h + (ay: u32 len + w*h*4 bytes) */
+    size_t nbytes = (size_t)t->pw * t->ph * 4;
+    uint32_t content_len = (uint32_t)(8 + 4 + nbytes);
+    ok = ok && wb_u32(b, content_len);
+    /* the array content begins right after the u32 — 8-aligned
+     * because the array aligned 8 and the u32 is 4 bytes: pad 4 */
+    ok = ok && wb_align(b, 4);
+    /* the struct (w, h, ay) — starts 8-aligned */
+    ok = ok && wb_align(b, 8);
+    ok = ok && wb_put(b, &t->pw, 4) && wb_put(b, &t->ph, 4);
+    ok = ok && wb_u32(b, (uint32_t)nbytes);
+    for (int y = 0; ok && y < t->ph; y++) {
+        for (int x = 0; ok && x < t->pw; x++) {
+            uint32_t px = t->pixels[(size_t)y * t->pw + x];
+            /* SNI pixmaps are big-endian ARGB */
+            unsigned char argb[4] = {
+                (unsigned char)(px >> 16), (unsigned char)(px >> 8),
+                (unsigned char)px, (unsigned char)(px >> 24)
+            };
+            ok = wb_put(b, argb, 4);
+        }
+    }
+    return ok;
+}
+
+/* append one dict entry { key : variant-string } to an a{sv} body
+ * being built: the entry is a struct (aligns 8) and the variant is
+ * written inline so its string u32 lands 4-aligned from the message
+ * start (the whole point — see wb_variant_s) */
+static bool wb_dict_entry_s(wbuf *entries, const char *key,
+                             const char *value)
+{
+    return wb_align(entries, 8) && wb_string(entries, key)
+           && wb_variant_s(entries, value);
+}
+
+/* the whole a{sv} body FDK answers GetAll with (and the same entry
+ * set serves the single-property Get). Layout verified against a
+ * gdbus/DBus daemon capture: u32 content length, pad 4 to the array's
+ * 8-alignment, then the entries. */
+static bool tray_props_body(wbuf *out, fdk_tray_icon *t)
+{
+    static const char *keys[] = {
+        "Category", "Id", "Title", "ToolTip", "Status", "IconName"
+    };
+    wbuf entries = { 0 };
+    bool ok = true;
+    for (size_t i = 0; ok && i < sizeof(keys) / sizeof(keys[0]); i++) {
+        const char *v = tray_prop_string(t, keys[i]);
+        ok = wb_dict_entry_s(&entries, keys[i], v ? v : "");
+    }
+    /* the pixmap entry — the shells read it on first paint */
+    if (ok && t->pw > 0 && t->ph > 0 && t->pixels) {
+        ok = wb_align(&entries, 8) && wb_string(&entries, "IconPixmap")
+             && wb_variant_pixmap(&entries, t);
+    }
+    if (!ok) {
+        free(entries.p);
+        return false;
+    }
+    /* the array content starts 8-aligned (the elements are structs):
+     * u32 length, then pad 4 — NOT 0 — to the 8 boundary */
+    ok = wb_align(out, 4) && wb_u32(out, (uint32_t)entries.n)
+         && wb_align(out, 8) && wb_put(out, entries.p, entries.n);
+    free(entries.p);
+    return ok;
+}
+
+/* one property as a Get reply: a variant (the same marshalling the
+ * dict entry carries, without the key). */
+static bool tray_prop_variant(wbuf *out, fdk_tray_icon *t, const char *key)
+{
+    if (strcmp(key, "IconPixmap") == 0 && t->pw > 0 && t->ph > 0
+        && t->pixels)
+        return wb_variant_pixmap(out, t);
+    const char *v = tray_prop_string(t, key);
+    return wb_variant_s(out, v ? v : "");
+}
+
+/* the SECOND string in a Get call's body is the property name (the
+ * first is the interface). Strings in the body are u32-length +
+ * bytes + NUL, each 4-aligned. Return a pointer into buf (NUL-
+ * terminated in place) or NULL. */
+static const char *second_body_string(const unsigned char *buf,
+                                      size_t got)
+{
+    /* the body starts at the first 8-boundary after the fields; walk
+     * the two body strings generically by scanning for the first two
+     * 4-aligned u32 lengths followed by printable bytes is fragile —
+     * instead walk the fields array to find where the body begins */
+    if (got < 16)
+        return NULL;
+    size_t fields_len = (size_t)buf[12] | ((size_t)buf[13] << 8)
+                        | ((size_t)buf[14] << 16)
+                        | ((size_t)buf[15] << 24);
+    size_t body_at = 16 + fields_len;
+    body_at = (body_at + 7) & ~(size_t)7;
+    /* first string: interface */
+    size_t p = body_at;
+    for (int str = 0; str < 2; str++) {
+        if (p + 4 > got)
+            return NULL;
+        uint32_t n;
+        memcpy(&n, buf + p, 4);
+        if (n > got || p + 4 + n + 1 > got)
+            return NULL;
+        if (str == 1) {
+            /* the property name — return it NUL-terminated in place */
+            return (const char *)(buf + p + 4);
+        }
+        p += 4 + n + 1;
+        p = (p + 3) & ~(size_t)3;
+    }
+    return NULL;
+}
+
+/* the SENDER field (code 6, 's') of an incoming call: the caller's
+ * unique bus name, needed to route our reply — this dbus-daemon does
+ * not auto-route a reply from reply_serial alone (verified against a
+ * live daemon: the same reply with an explicit DESTINATION field is
+ * delivered, without it is dropped silently). */
+static const char *call_sender(const unsigned char *msg, size_t len)
+{
+    if (len < 16)
+        return NULL;
+    size_t fields_len = (size_t)msg[12] | ((size_t)msg[13] << 8)
+                        | ((size_t)msg[14] << 16)
+                        | ((size_t)msg[15] << 24);
+    /* walk the fields properly: every field is an 8-aligned struct of
+     * (code, 'g' signature, value); the value must be SKIPPED with
+     * its own alignment before the next field starts */
+    size_t i = 16;
+    while (i + 4 < 16 + fields_len && i + 4 < len) {
+        i = (i + 7) & ~(size_t)7;
+        if (i >= 16 + fields_len || i + 2 > len)
+            break;
+        unsigned code = msg[i];
+        size_t slen = msg[i + 1];
+        if (i + 2 + slen + 1 > len)
+            break;
+        const unsigned char *sig = msg + i + 2;
+        size_t after = i + 2 + slen + 1; /* past the sig + NUL */
+        if (slen == 1 && (sig[0] == 's' || sig[0] == 'o')) {
+            /* a string value: align 4, u32 length, bytes, NUL */
+            size_t at = (after + 3) & ~(size_t)3;
+            if (at + 4 > len)
+                return NULL;
+            uint32_t n;
+            memcpy(&n, msg + at, 4);
+            if (at + 4 + n + 1 > len)
+                return NULL;
+            if (code == 7)  /* SENDER — the caller's unique name */
+                return (const char *)(msg + at + 4);
+            i = at + 4 + n + 1;
+        } else if (slen == 1 && sig[0] == 'u') {
+            size_t at = (after + 3) & ~(size_t)3;
+            if (at + 4 > len)
+                return NULL;
+            i = at + 4;
+        } else {
+            /* 'g' signature values (and anything else) are 1-aligned
+             * byte strings: len + chars + NUL */
+            i = after;
+        }
+    }
+    return NULL;
+}
+
+/* answer the shell's method calls:
+ *   Activate(x,y) / SecondaryActivate / Scroll — the click gestures
+ *   org.freedesktop.DBus.Properties.Get / GetAll on /StatusNotifierItem
+ *     — the property service the shells poll before trusting the
+ *       New* signals (some shells ask once at registration and never
+ *       again: without these answers the icon shows up blank).
+ *
+ * One read() can deliver SEVERAL queued messages at once (the New*
+ * signals we emitted plus the shell's call). Each is handled on its
+ * own boundaries — reading the caller's serial from the first bytes
+ * of the buffer would echo the WRONG serial (ours, not the caller's),
+ * and the daemon silently discards such a reply; found by watching a
+ * live daemon drop the reply while the bytes were individually valid.
+ */
+static void tray_answer_call(fdk_tray_icon *t, const unsigned char *msg,
+                             size_t len)
+{
+    /* the caller's serial: fixed header, offset 8 */
+    uint32_t call_serial = 0;
+    if (len >= 12)
+        memcpy(&call_serial, msg + 8, 4);
+    if (!call_serial)
+        return;
+
+    bool is_getall = memmem(msg, len, "GetAll", 6) != NULL;
+    bool is_get = !is_getall && memmem(msg, len, "Get", 3) != NULL;
+    if (!is_getall && !is_get)
+        return; /* not a property call — nothing to answer */
+
+    wbuf body = { 0 };
+    bool ok;
+    if (is_getall) {
+        /* GetAll: the a{sv} body */
+        ok = tray_props_body(&body, t);
+    } else {
+        /* Get: find the property name (the SECOND string in the body)
+         * and answer with its variant */
+        const char *key = second_body_string(msg, len);
+        ok = key ? tray_prop_variant(&body, t, key) : false;
+    }
+    if (!ok) {
+        free(body.p);
+        return;
+    }
+
+    /* the METHOD_RETURN: REPLY_SERIAL(5,'u') echoes the call's serial,
+     * DESTINATION(6,'s') names the caller (this daemon drops a reply
+     * without it), and the signature names the reply body's shape */
+    const char *caller = call_sender(msg, len);
+    wbuf f = { 0 };
+    ok = wb_field_u32(&f, 5, call_serial);
+    if (ok && caller)
+        ok = wb_field_str(&f, 6, caller);
+    if (ok)
+        ok = wb_field_sig(&f, 8, is_getall ? "a{sv}" : "v");
+    wbuf m = { 0 };
+    if (ok) {
+        ok = wb_put(&m, "l", 1) && wb_put(&m, "\x02", 1)
+             && wb_put(&m, "\x00", 1) && wb_put(&m, "\x01", 1)
+             && wb_u32(&m, (uint32_t)body.n) && wb_u32(&m, ++t->serial)
+             && wb_u32(&m, (uint32_t)f.n) && wb_put(&m, f.p, f.n);
+        if (ok) {
+            static const char zero[8] = { 0 };
+            size_t pad = (8 - (m.n & 7)) & 7;
+            ok = wb_put(&m, zero, pad) && wb_put(&m, body.p, body.n);
+        }
+    }
+    free(body.p);
+    free(f.p);
+    if (ok && m.n)
+        write(t->fd, m.p, m.n);
+    free(m.p);
+}
+
 static void tray_handle_read(fdk_tray_icon *t)
 {
     unsigned char buf[4096];
@@ -437,94 +725,26 @@ static void tray_handle_read(fdk_tray_icon *t)
         return;
     buf[got] = 0;
 
-    if (memmem(buf, (size_t)got, "Activate", 8)) {
-        if (t->on_activate)
-            t->on_activate(t->user);
-        return;
-    }
+    /* walk the queued messages on their real boundaries */
+    size_t pos = 0;
+    while (pos + 16 <= (size_t)got) {
+        uint32_t body_len, fields_len;
+        memcpy(&body_len, buf + pos + 4, 4);
+        memcpy(&fields_len, buf + pos + 12, 4);
+        size_t head = 16 + (size_t)fields_len;
+        size_t total = head + ((8 - head % 8) % 8) + body_len;
+        if (pos + total > (size_t)got)
+            break; /* truncated tail — wait for the next read */
+        const unsigned char *msg = buf + pos;
 
-    /* a property Get for IconName / ToolTip / Status / Category etc.:
-     * answer with a STRING value. The call's serial sits in the fixed
-     * header at offset 8 (after endianness, type, flags, version and
-     * body length) — REPLY_SERIAL(5) is in the fields; scan for it. */
-    uint32_t reply_to = 0;
-    unsigned char *hit = memmem(buf, (size_t)got, "\x05\x01\x00\x00", 4);
-    if (hit && hit + 8 <= buf + got) {
-        uint32_t v;
-        memcpy(&v, hit + 4, 4); /* field: byte code 5, sig 'g'(1)… the
-                                  * value follows the signature string;
-                                  * REPLY_SERIAL is a u32 right after the
-                                  * 1-byte signature 'u' + pad to 4 */
-        (void)v;
-        /* the layout is: 05 'g' NUL pad u32; simpler: the u32 right
-         * after the 4-byte prefix above IS the code+sig, so re-scan */
-    }
-    /* find the REPLY_SERIAL value: field code 5, signature "u" */
-    for (size_t i = 0; i + 8 <= (size_t)got; i++) {
-        if (buf[i] == 5 && buf[i + 1] == 'u') {
-            /* alignment: the u32 value is padded to 4 after the 2
-             * bytes we just matched */
-            size_t at = (i + 2 + 3) & ~(size_t)3;
-            if (at + 4 <= (size_t)got) {
-                memcpy(&reply_to, buf + at, 4);
-                break;
-            }
+        if (memmem(msg, total, "Activate", 8)) {
+            if (t->on_activate)
+                t->on_activate(t->user);
+        } else {
+            tray_answer_call(t, msg, total);
         }
+        pos += total;
     }
-    if (!reply_to)
-        return; /* not something we must answer */
-
-    const char *value = "";
-    if (memmem(buf, (size_t)got, "IconName", 8))
-        value = "";
-    else if (memmem(buf, (size_t)got, "ToolTip", 7))
-        value = t->tooltip;
-    else if (memmem(buf, (size_t)got, "Status", 6))
-        value = "Active";
-    else if (memmem(buf, (size_t)got, "Category", 8))
-        value = "ApplicationStatus";
-    else if (memmem(buf, (size_t)got, "Id", 2))
-        value = "fdk-tray";
-
-    /* a METHOD_RETURN: type 2, REPLY_SERIAL field 5, one STRING body */
-    wbuf body = { 0 };
-    bool ok = wb_string(&body, value);
-    wbuf m = { 0 };
-    if (ok)
-        ok = dbus_msg(&m, 2 /* METHOD_RETURN */, ++t->serial, NULL,
-                      NULL, NULL, NULL, "s", body.p, body.n);
-    free(body.p);
-    if (ok && m.n) {
-        /* patch the REPLY_SERIAL field in: dbus_msg did not take it */
-        ok = false; /* rebuilt below with the field in place */
-    }
-    free(m.p);
-    /* rebuild with the REPLY_SERIAL field: a fresh message that
-     * includes field 5 before the signature field */
-    wbuf f = { 0 };
-    ok = wb_field_u32(&f, 5, reply_to);
-    if (ok)
-        ok = wb_field_sig(&f, 8, "s");
-    wbuf body2 = { 0 };
-    if (ok)
-        ok = wb_string(&body2, value);
-    wbuf m2 = { 0 };
-    if (ok) {
-        ok = wb_put(&m2, "l", 1) && wb_put(&m2, "\x02", 1)
-             && wb_put(&m2, "\x00", 1) && wb_put(&m2, "\x01", 1)
-             && wb_u32(&m2, (uint32_t)body2.n) && wb_u32(&m2, ++t->serial)
-             && wb_u32(&m2, (uint32_t)f.n) && wb_put(&m2, f.p, f.n);
-        if (ok) {
-            static const char zero[8] = { 0 };
-            size_t pad = (8 - (m2.n & 7)) & 7;
-            ok = wb_put(&m2, zero, pad) && wb_put(&m2, body2.p, body2.n);
-        }
-    }
-    free(body2.p);
-    free(f.p);
-    if (ok && m2.n)
-        write(t->fd, m2.p, m2.n);
-    free(m2.p);
 }
 
 /* the app-facing pump: core.c's pump calls this every iteration so

@@ -1350,14 +1350,14 @@ typedef void (*fdk_drop_cb)(fdk_widget *w, const char *mime,
                             int x, int y);
 typedef void (*fdk_drag_end_cb)(fdk_window *win, bool cancelled);
 
-/* PARTIALLY IMPLEMENTED (see KNOWN-ISSUES.md): the widget-level state
- * (set_drop_mimes) and the X11 XDND v5 wire protocol (enter/position/
- * status/drop/finished, both sides' code paths) are in; the drop
- * delivery path crashes in the probe and the Wayland wl_data_device
- * drag source/target is not implemented — fdk_drag_start returns -1
- * with fdk_last_error() saying the backend has no drag support on
- * Wayland until that lands. Do not rely on the pair working end to
- * end yet. */
+/* IMPLEMENTED (both Linux backends, selftest-covered): the widget-level
+ * state (set_drop_mimes) with built-in drops for the standard widgets,
+ * the X11 XDND v5 wire protocol (enter/position/status/drop/finished,
+ * both sides, verified one-process AND cross-process), and the Wayland
+ * wl_data_device drag source + target (the mock-compositor 'dnd'
+ * scenario is in the suite). Windows has no drag support yet —
+ * fdk_drag_start returns -1 with fdk_last_error() naming the backend
+ * there. */
 void fdk_widget_set_drop_mimes(fdk_widget *w, const char *const *mimes,
                                 int n_mimes, fdk_drop_cb on_drop,
                                 void *user);

@@ -945,9 +945,12 @@ def suite_x11():
                       and "tray: activated=1" in _tr_pr.stdout
                       and "tray: PASS" in _tr_pr.stdout
                       and "RegisterItem from" in _tr_wout
+                      and "GetAll answered: props_ok=True" in _tr_wout
+                      and "Get(Status) answered" in _tr_wout
                       and "Activate sent" in _tr_wout)
-                if not report("tray E2E: register + Activate -> on_activate "
-                              "fires (real dbus-daemon + watcher)",
+                if not report("tray E2E: register + property service "
+                              "(GetAll a{sv} + single Get) + Activate -> "
+                              "on_activate fires (real dbus-daemon + watcher)",
                               ok, _tr_pr.stdout + _tr_pr.stderr + _tr_wout):
                     return False
             finally:
