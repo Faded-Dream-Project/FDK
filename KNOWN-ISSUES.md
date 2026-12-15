@@ -1,4 +1,6 @@
-# KNOWN-ISSUES.md — seen during session 4, for the next session to fix
+# KNOWN-ISSUES.md — session 6 state: items 1–3 RESOLVED, and the tray's
+# bus path (#4, added this session) is resolved too. The list below
+# keeps the history for the next session.
 
 1. XDND drop delivery crashes in the two-window X11 probe
    What: examples/dnd_probe.c (REMOVED from this commit — it core
@@ -39,3 +41,19 @@
    wl.ptr_focus is not set yet at that point). The scenario is NOT in
    the selftest (it fails); the wl_dnd_demo is committed for the next
    session's debugging. The X11 side is fully green (item 1).
+
+
+4. RESOLVED (session 6): the tray's StatusNotifierItem bus path. The
+   register + Activate round-trip is verified end to end against a
+   live dbus-daemon (tests/fake_sni_watcher.py + examples/
+   tray_probe.c, both in the suite). What it took, for the record:
+   the EXTERNAL uid cookie must be two hex digits per byte (one-char
+   "hex" is rejected as non-ASCII — notify.c carried the same latent
+   bug, fixed); header fields are 8-aligned STRUCTs; variant
+   signatures marshal as type 'g'; the SASL negotiation reply must
+   be consumed before BEGIN; the write length of the negotiation
+   line was off by one (19 bytes, not 18) so the trailing \n was
+   truncated and the daemon killed the connection on the first
+   binary message. The remaining tray slice is the property service
+   (GetAll with the pixmap/tooltip) — the New* signal pushes carry
+   the shell today.

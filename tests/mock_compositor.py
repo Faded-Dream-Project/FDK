@@ -130,6 +130,11 @@ class Server:
         self.cursor_requests = []  # (serial, surface id, hx, hy)
         self.cursor_images = []     # snapshot per set_cursor: (w, h, bytes)
         self.next_serial = 100
+        # server-allocated object ids, sequential from 0xff000000:
+        # libwayland's client map reserves server ids strictly in
+        # order (wl_map_reserve_new requires count == i or a free
+        # slot) — a skipped id is rejected, a past-cap id is ENOSPC
+        self.server_next = 0xff000000
         self.keymap_fd = None
         self.ddm = None
         self.data_device = None
@@ -695,7 +700,8 @@ class Server:
         release (wl_data_device v1 has no drop event)."""
         if not self.data_device:
             raise ProtocolError("no data device")
-        offer_id = 0xfffffff0
+        offer_id = self.server_next
+        self.server_next += 1
         mimes = b"text/plain;charset=utf-8\0"
         arr = struct.pack("<I", len(mimes)) + mimes + b"\0" * (-len(mimes) % 4)
         self.send(self.data_device, 0,
@@ -710,7 +716,8 @@ class Server:
         if not self.data_device:
             raise ProtocolError("no data device")
         # data_offer(new_id, [mimes]) then selection(offer)
-        offer_id = 0xff000000
+        offer_id = self.server_next
+        self.server_next += 1
         mimes = (b"text/plain;charset=utf-8\0image/png\0"
                  b"text/uri-list\0application/x-fdk-probe\0")
         arr = struct.pack("<I", len(mimes)) + mimes + b"\0" * (-len(mimes) % 4)
@@ -1395,10 +1402,13 @@ def main():
         env = dict(env, FDK_FONT_PATH=fdir)
     dump_arg = (dump if scenario not in ("text", "text_lcd")
                 else "/tmp/fdk-mock-text-client.ppm")
+    errf = open(os.environ.get("FDK_MOCK_CLIENT_ERR", "/dev/null"), "wb")
+    if os.environ.get("FDK_MOCK_PRELOAD"):
+        env["LD_PRELOAD"] = os.environ["FDK_MOCK_PRELOAD"]
     proc = subprocess.Popen(
         [example, "--backend", "wayland", "--wait-close", "--dump", dump_arg]
         + extra,
-        env=env, cwd=root, stdout=out, text=out is not None)
+        env=env, cwd=root, stdout=out, stderr=errf, text=out is not None)
 
     srv.settimeout(30.0)
     conn, _ = srv.accept()
@@ -1490,6 +1500,14 @@ def main():
     if scenario == "dnd":
         check("wl dnd: the entry received the drop",
               "RESULT: PASS" in client_out)
+        check("wl dnd: the receive request reached the compositor",
+              "receive -> mock wrote its text" in "\n".join(log_lines))
+        check("wl dnd: the client did not die on the connection",
+              "connection error" not in client_out
+              and "connection error" not in "\n".join(log_lines))
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
 
     if scenario == "clipfmt":
         check("wl formats: the four mimes offered",

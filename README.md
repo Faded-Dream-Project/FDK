@@ -23,7 +23,24 @@ GTK/Qt". If FDK can do it itself, FDK does it itself. And at the
 server and the Wayland compositor directly over the socket
 ([Roadmap.md](Roadmap.md), "Version strategy").
 
-## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow, clipboard formats + primary (0.3.0); Windows backend pending a real machine
+## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow, clipboard formats + primary, Wayland DnD target, SNI tray (0.3.0); Windows backend pending a real machine
+
+Session 6: the Wayland DnD TARGET side landed (KNOWN-ISSUES #3
+root-caused: the test mock announced its drag offer with a server
+object id outside libwayland's map rules — the connection died
+mid-dispatch before any FDK code ran; with a spec-legal id FDK's
+drop path works as written: receive, pipe read, widget delivery —
+the dnd scenario is in the suite). The tray's StatusNotifierItem
+client is REAL now (src/tray.c: the toolkit's own raw-C D-Bus —
+Hello, RegisterItem, the New* signals, Activate dispatched on the
+app's main thread), verified end to end against a live dbus-daemon
+by a test-side fake watcher; the wire rules it now encodes (fields
+are 8-aligned structs, 'g' signatures, the SASL reply must be
+consumed before BEGIN, Hello precedes every other call) also fixed
+the same latent bugs in notify.c's client. Corrupt-PNG fixtures
+(bad signature, truncated IDAT, wrong CRC, missing IEND, unknown
+critical chunk) assert the decoder rejects them cleanly — 136
+passed, 0 failed.
 
 Session 5: XDND v5 finished end to end (the KNOWN-ISSUES #1 crash
 root-caused: set_formats read past the caller's mime array; plus the
@@ -31,9 +48,7 @@ full protocol: XdndAware, the Enter flags, root->local translation,
 the tree-walk target search, the first-type selection request) with
 one-process and CROSS-PROCESS probes in the suite, and the widget
 hooks (built-in drops for entry/textedit/textview/image/chooser +
-the selection drag-out) — 132 passed, 0 failed. The Wayland DnD
-source is wired; its target side stalls before the pipe read
-(KNOWN-ISSUES.md #3).
+the selection drag-out) — 132 passed, 0 failed.
 
 Session 4: the PNG ENCODER (round-trip exact through FDK's own
 decoder — it exposed and fixed a real off-by-one in the decoder's

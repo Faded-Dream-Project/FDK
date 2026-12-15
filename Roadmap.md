@@ -726,3 +726,55 @@ Not done, and why:
 Suite runs this session: three full runs — 131/0 (after item 1; the
 cross-process test failed once on the window-shadowing bug, fixed and
 re-run), 132/0 (item 2), 132/0 (final with the committed tree).
+
+
+## Session 6 status (final: 136 passed, 0 failed)
+
+Done and test-verified:
+- KNOWN-ISSUES #3 closed — the Wayland DnD TARGET side. Root cause was
+  never in FDK: the mock compositor announced its drag data_offer
+  with server object id 0xfffffff0, which violates libwayland's
+  client object-map rules (wl_map_reserve_new -> ENOSPC, the
+  connection dies mid-dispatch — proven by an LD_PRELOAD syscall
+  trace and libwayland's own disassembly). The mock now allocates
+  server ids sequentially from 0xff000000 as the spec requires.
+  With a legal id FDK's drop path works as written: the release
+  reads the offer through the pipe and delivers to the widget. The
+  'dnd' mock scenario passes and is IN the suite.
+- The tray's StatusNotifierItem client is real (src/tray.c): the
+  toolkit's own raw-C D-Bus session client — connect, EXTERNAL auth
+  (the uid cookie was one-char-per-byte "hex", rejected as
+  non-ASCII; two digits per byte, the same latent bug fixed in
+  notify.c), Hello, unique name, RegisterItem, the NewIcon/
+  NewToolTip/NewStatus pushes, and Activate dispatched to the app's
+  on_activate on the main thread through fdk__tray_pump (core.c's
+  pump calls it). Three wire rules found the hard way against a live
+  dbus-daemon: header fields are STRUCTs (each starts 8-aligned);
+  variant signatures marshal as type 'g' (byte length, never a u32
+  string); the SASL NEGOTIATE_UNIX_FD reply must be CONSUMED before
+  BEGIN (the write length was off by one, truncating the \n — the
+  daemon then answered the first binary message with an SASL error
+  and killed the connection). Tests: a no-bus honest-failure probe
+  AND a full E2E (a test-side fake watcher, tests/
+  fake_sni_watcher.py, on a real dbus-daemon: register, then the
+  watcher's Activate fires on_activate) — both in the suite.
+- Corrupt-PNG fixtures (session 5's item 4): bad signature,
+  truncated IDAT, wrong CRC, missing IEND, unknown critical chunk —
+  the decoder must reject each cleanly (tests/gen_test_images.py
+  generates them; the suite asserts 5/5 rejections).
+- PLAN.md added at the repo root: the dependency rule (xcb/wayland/
+  mesa-nvidia only, everything else in-toolkit) and the session plan.
+
+Not done, and why (honest):
+- The X11 XEmbed tray protocol: deliberately not implemented — every
+  modern desktop runs a StatusNotifierWatcher (the plasma XEmbed
+  bridge serves both), one protocol in the toolkit is enough.
+- The property SERVICE half of StatusNotifierItem (GetAll answers
+  with the marshalled pixmap/tooltip values): the click path is done
+  and verified; the shell's property polling is served through the
+  New* signal pushes; a full property marshalling slice is future
+  work.
+- The file-chooser portal (E2): untouched; the FDK-drawn chooser
+  answers everywhere, as the header states plainly.
+- A weston run of the whole suite: not reached (Xvfb + the mock
+  compositor remain the wired harnesses).

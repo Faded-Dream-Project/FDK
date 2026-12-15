@@ -463,6 +463,23 @@ def suite_x11():
                       "interlace, dynamic blocks)", not bad, "; ".join(bad)):
             return False
 
+        # the corrupt fixtures: every one must be REJECTED cleanly
+        # (fdk_image_load fails with an error, no crash, no hang — the
+        # probe exits non-zero because every load failed, which is the
+        # expected outcome here)
+        pr = subprocess.run([probe] + [
+                os.path.join(imgdir, f + ".png")
+                for f in ("bad_sig", "trunc_idat", "bad_crc", "no_end",
+                          "crit_unknown")],
+                            env=env, capture_output=True, text=True)
+        rejected = sum(1 for line in pr.stdout.splitlines()
+                       if line.startswith("load") and ": FAIL " in line)
+        if not report("image: corrupt PNGs rejected cleanly "
+                      "(bad sig, truncated IDAT, wrong CRC, missing IEND, "
+                      "unknown critical chunk)",
+                      rejected == 5, pr.stdout + pr.stderr):
+            return False
+
         # BMP / PPM / TGA through the same probe
         pr = subprocess.run([probe, os.path.join(imgdir, "t.bmp"),
                              os.path.join(imgdir, "t.ppm"),
@@ -873,6 +890,72 @@ def suite_x11():
                       nr.returncode == 0 and "toast: shown" in nr.stdout,
                       nr.stdout + nr.stderr):
             return False
+        tray = os.path.join(BUILD, "examples", "tray_probe")
+        tenv = dict(env)
+        tenv.pop("DBUS_SESSION_BUS_ADDRESS", None)
+        tr = subprocess.run([tray, "--no-bus"], env=tenv,
+                            capture_output=True, text=True, timeout=60)
+        if not report("x11 tray: no bus -> honest NULL + fdk_last_error",
+                      tr.returncode == 0
+                      and "tray: PASS (no bus, honest failure)" in tr.stdout,
+                      tr.stdout + tr.stderr):
+            return False
+
+        # --- the tray's full StatusNotifierItem round-trip against a real
+        # session bus: a dbus-daemon, the fake watcher (a test-side
+        # org.kde.StatusNotifierWatcher), and the probe; the watcher's
+        # Activate must fire the app's on_activate on the main thread.
+        if shutil.which("dbus-daemon") and os.environ.get("FDK_TRAY_E2E", "1") != "0":
+            import tempfile as _tr_tf
+            _tr_rt = _tr_tf.mkdtemp(prefix="fdk-tray-")
+            _tr_bus = os.path.join(_tr_rt, "bus.sock")
+            _tr_trig = os.path.join(_tr_rt, "go")
+            _tr_daemon = subprocess.Popen(
+                ["dbus-daemon", "--session",
+                 f"--address=unix:path={_tr_bus}"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                _tr_wenv = dict(env,
+                                FDK_TRAY_BUS_SOCKET=_tr_bus,
+                                FDK_TRAY_TRIGGER=_tr_trig)
+                os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
+                _tr_w = subprocess.Popen(
+                    [sys.executable,
+                     os.path.join(ROOT, "tests", "fake_sni_watcher.py")],
+                    env=_tr_wenv, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True)
+                touch = None
+                for _ in range(100):  # wait for the watcher to own the name
+                    if _tr_w.poll() is not None:
+                        break
+                    time.sleep(0.1)
+                open(_tr_trig, "w").close()  # arm Activate immediately
+                _tr_penv = dict(env, DBUS_SESSION_BUS_ADDRESS=
+                                f"unix:path={_tr_bus}")
+                _tr_pr = subprocess.run(
+                    [tray, "--bus-ok", "--activate"], env=_tr_penv,
+                    capture_output=True, text=True, timeout=90)
+                _tr_wout = ""
+                try:
+                    _tr_w.wait(timeout=5)
+                    _tr_wout = _tr_w.stdout.read()
+                except Exception:
+                    _tr_w.kill()
+                ok = (_tr_pr.returncode == 0
+                      and "tray: activated=1" in _tr_pr.stdout
+                      and "tray: PASS" in _tr_pr.stdout
+                      and "RegisterItem from" in _tr_wout
+                      and "Activate sent" in _tr_wout)
+                if not report("tray E2E: register + Activate -> on_activate "
+                              "fires (real dbus-daemon + watcher)",
+                              ok, _tr_pr.stdout + _tr_pr.stderr + _tr_wout):
+                    return False
+            finally:
+                _tr_daemon.terminate()
+                try:
+                    _tr_daemon.wait(timeout=5)
+                except Exception:
+                    _tr_daemon.kill()
         dialog = os.path.join(BUILD, "examples", "stdlib_dialog_probe")
         dr = subprocess.run([dialog, "--dir", str(ROOT), "--cancel"],
                             env=env, capture_output=True, text=True,
@@ -2422,6 +2505,11 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland multi-format clipboard (4 mimes, png/uri/custom "
                  "bytes through the pipe)", rc.returncode == 0,
+                 rc.stdout + rc.stderr)
+    rc = subprocess.run([sys.executable, mock, "--scenario", "dnd"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland DnD target (drag offer + release -> receive, "
+                 "pipe read, widget delivery)", rc.returncode == 0,
                  rc.stdout + rc.stderr)
 
     import tempfile as _wm_tf

@@ -108,6 +108,31 @@ def main():
         f.write(bytes([24, 0x20]))          # bpp, descriptor: top-left
         f.write(bytes([0, 0, 255, 0, 255, 0]))  # BGR: red, green
 
+    # --- corrupt / truncated inputs: the decoder's error paths (bad
+    # signature, truncated IDAT, bad CRC, unknown-but-critical chunk,
+    # truncated file) — each must be REJECTED cleanly, not crash
+    with open(d + "/g8.png", "rb") as f:
+        good = f.read()
+    with open(d + "/bad_sig.png", "wb") as f:
+        f.write(b"\x89PNG\r\n\x1b\n" + good[8:])  # wrong byte 8
+    with open(d + "/trunc_idat.png", "wb") as f:
+        i = good.find(b"IDAT")
+        f.write(good[:i + 8 + 5])  # header + a 5-byte IDAT stub
+    with open(d + "/bad_crc.png", "wb") as f:
+        i = good.find(b"IDAT")
+        f.write(good[:i] + b"IDAT" + good[i + 8:i + 12]
+                + b"\x00\x00\x00\x00"      # a wrong CRC
+                + good[good.find(b"IEND") - 4:])
+    with open(d + "/no_end.png", "wb") as f:
+        i = good.find(b"IEND")
+        f.write(good[:i])  # everything but the IEND chunk
+    with open(d + "/crit_unknown.png", "wb") as f:
+        # an unknown CRITICAL chunk (uppercase, outside the spec's set):
+        # a conforming decoder must reject the file
+        ihdr_end = good.find(b"IDAT")
+        f.write(good[:ihdr_end] + chunk(b"ZZZZ", b"payload")
+                + good[ihdr_end:])
+
     # the viewer test image: 400x300, left half red, right half green
     w, h = 400, 300
     rows_out = []

@@ -60,9 +60,14 @@ static int wait_timeout(int timeout_ms)
  * After callbacks ran it never blocks — a callback may have queued an
  * event — and when none did, a tick is queued in its place: that is what
  * gives a loop which waits before it draws control back at all (without
- * it, a timer's effect would stay invisible until the next input). */
+ * it, a timer's effect would stay invisible until the next input).
+ * The tray socket is serviced here too (tray.c's StatusNotifierItem
+ * connection) so its traffic also runs on the app's main thread. */
+void fdk__tray_pump(void);
+
 static void async_pump(int timeout_ms)
 {
+    fdk__tray_pump();
     if (fdk_async_poll() > 0) {
         platform->pump(0);
         if (!fdk__events_pending()) {

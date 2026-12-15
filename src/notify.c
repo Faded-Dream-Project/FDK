@@ -24,9 +24,12 @@
  * method call, one reply read. Marshaling is little-endian ("l"),
  * the body is the Notify signature with an empty hints dict. */
 
-static int hex(unsigned char b)
+/* two hex digits per byte — one char per byte is not hex (rejected) */
+static void hex2(char *out, unsigned char b)
 {
-    return b < 10 ? '0' + b : 'a' + b - 10;
+    static const char digits[] = "0123456789abcdef";
+    out[0] = digits[b >> 4];
+    out[1] = digits[b & 15];
 }
 
 /* growable byte buffer for marshaling */
@@ -115,7 +118,8 @@ static int bus_connect(void)
     char raw[8];
     int rn = snprintf(raw, sizeof(raw), "%u", uid);
     for (int i = 0; i < rn; i++) {
-        hexuid[hn++] = (char)hex((unsigned char)raw[i]);
+        hex2(hexuid + hn, (unsigned char)raw[i]);
+        hn += 2;
     }
     int n = 0;
     hello[n++] = '\0';
