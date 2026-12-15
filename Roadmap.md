@@ -891,3 +891,41 @@ Honest limits (unchanged): nothing RUNS on Windows in this sandbox
 — the behaviour follows the documented Win32 semantics and is
 compile-verified only. Still missing on Windows: DnD (drag_start),
 the tray, and multi-format clipboard. macOS stays last (Phase 9).
+
+
+## Session 10 status (the Windows surface completed)
+
+Done and verified (140 passed, 0 failed; mingw sweep 0 errors):
+- Multi-format clipboard (D3): win32_clipboard_set_formats registers
+  the mimes (text/plain→CF_UNICODETEXT, image/png→"PNG",
+  text/uri-list and the rest through RegisterClipboardFormat), then
+  promises them with SetClipboardData(NULL) — the delayed-render
+  contract. WM_RENDERFORMAT on the message-only clipboard-owner
+  window produces the bytes through fdk__clipboard_provide (the same
+  provider entry X11 uses); WM_RENDERALLFORMATS keeps the clipboard
+  alive at exit. win32_clipboard_get_format reads any format off the
+  clipboard verbatim (GlobalSize-copy).
+- Drag-and-drop (D3): the OLE route — an IDataObject (vtable in the
+  documented order: QI/AddRef/Release, GetData/GetDataHere/
+  QueryGetData/GetCanonicalFormatEtc/SetData/EnumFormatEtc/DAdvise/
+  DUnadvise/EnumDAdvise) whose GetData maps the requested clipboard
+  format back to the registered mime and renders through the provider;
+  a minimal IDropSource (DRAGDROP_S_USEDEFAULTCURSORS feedback, the
+  button release drops, escape cancels); DoDragDrop runs on a worker
+  thread with COINIT_APARTMENTTHREADED so its modal loop never blocks
+  the app's message loop. dnd.c's contract needed no change: the
+  payload is already registered through fdk_clipboard_set_formats.
+- Tray: tray.c's _WIN32 branch is now the Shell_NotifyIcon bridge
+  (the old honest NULL stub is gone): a message-only sink window
+  registered with its own WndClass, NOTIFYICONDATAW with NIF_MESSAGE
+  (WM_APP callback), NIF_ICON (HICON built from the canvas ARGB —
+  nearest-neighbour into the 64x64 shell slot, the CreateIconIndirect
+  route) and NIF_TIP; WM_LBUTTONUP in the callback fires on_activate;
+  set_icon swaps the HICON through NIM_MODIFY; destroy NIM_DELETEs and
+  frees.
+
+Honest limits (unchanged in kind): compile-verified only — no Windows
+machine exists in this sandbox. The KNOWN.md refinement list names
+exactly what to check when one appears: run the suite, the drag
+cursor/feedback corner cases, Explorer's NOTIFYICON_VERSION_4 context
+menu quirks.

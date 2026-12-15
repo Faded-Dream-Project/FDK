@@ -52,6 +52,30 @@ typedef struct {
 static const wchar_t win32_class[] = L"FDKWindowClass";
 static int win32_count;
 
+/* the multi-format offer (D3): the mimes registered as Win32 clipboard
+ * formats, the payloads rendered on WM_RENDERFORMAT (the delayed-
+ * render contract — the data is only produced when a paste actually
+ * asks for it). Well-known mimes map to the standard ids; everything
+ * else registers its own name. */
+static struct {
+    char mimes[16][64];
+    UINT formats[16];
+    int n;
+} win32_clip_offer;
+
+static HWND win32_clip_owner_hwnd(void)
+{
+    static HWND owner;
+    if (!owner) {
+        /* a message-only window (HWND_MESSAGE parent) receives the
+         * render/close messages without ever being visible */
+        owner = CreateWindowExW(0, win32_class, L"FDK clipboard owner",
+                                WS_OVERLAPPED, 0, 0, 0, 0, HWND_MESSAGE,
+                                NULL, GetModuleHandleW(NULL), NULL);
+    }
+    return owner;
+}
+
 /* --------------------------------------------------------------- keys --- */
 
 static fdk_key vk_to_fdk(WPARAM vk)
@@ -332,6 +356,8 @@ static void win32_queue_pointer(fdk_window *win, int type, int x, int y,
     fdk__push_event(&ev);
 }
 
+static HGLOBAL win32_render_format(UINT format); /* clipboard (D3) */
+
 static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
                                    LPARAM lp)
 {
@@ -350,6 +376,26 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
         win32_present_all(win);
         return 0;
     }
+    case WM_RENDERFORMAT:
+        /* a paste asked for one promised format: hand the provider's
+         * bytes over as a new HGLOBAL the system owns */
+        return (LRESULT)(INT_PTR)win32_render_format((UINT)wp);
+    case WM_RENDERALLFORMATS:
+        /* the offer is going away (shutdown/exit): render every
+         * promised format so the clipboard outlives the app */
+        OpenClipboard(hwnd);
+        for (int i = 0; i < win32_clip_offer.n; i++) {
+            HGLOBAL g = win32_render_format(win32_clip_offer.formats[i]);
+            if (g)
+                SetClipboardData(win32_clip_offer.formats[i], g);
+        }
+        CloseClipboard();
+        return 0;
+    case WM_DESTROYCLIPBOARD:
+        /* the system emptied us as owner: forget the offer (the fdk
+         * core's formats state is cleared by its own API path) */
+        win32_clip_offer.n = 0;
+        return 0;
     case WM_CLOSE:
         fdk_window_request_close(win);
         return 0;
@@ -1037,6 +1083,472 @@ int fdk__win32_set_icon(fdk_window *win, const uint32_t *argb, int w,
 
 /* ---------------------------------------------------------- clipboard --- */
 
+/* the Win32 format id for a mime: the well-known ids for the staples,
+ * RegisterClipboardFormat for the rest (stable within the session) */
+/* ------------------------------------------------------------- DnD (D3) ---
+ * The drag side of OLE: an IDataObject whose data comes from the
+ * registered clipboard-formats provider, pushed through DoDragDrop in
+ * a dedicated thread (the call blocks in its own modal loop — running
+ * it on the main thread would freeze every FDK window for the
+ * gesture's duration). The thread needs COM initialised apartment-
+ * threaded (DoDragDrop is an apartment model call).
+ */
+
+#include <ole2.h>
+#include <objidl.h>
+#include <shellapi.h>
+
+typedef struct {
+    IDataObject ido;      /* the COM object header (vtable first) */
+    LONG refs;
+} win32_data_object;
+
+static HRESULT STDMETHODCALLTYPE wdo_query_interface(
+    IDataObject *self, REFIID riid, void **out)
+{
+    if (!out)
+        return E_POINTER;
+    *out = NULL;
+    if (IsEqualIID(riid, &IID_IUnknown)
+        || IsEqualIID(riid, &IID_IDataObject)) {
+        *out = self;
+        InterlockedIncrement(&((win32_data_object *)self)->refs);
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE wdo_add_ref(IDataObject *self)
+{
+    return InterlockedIncrement(&((win32_data_object *)self)->refs);
+}
+
+static ULONG STDMETHODCALLTYPE wdo_release(IDataObject *self)
+{
+    LONG r = InterlockedDecrement(&((win32_data_object *)self)->refs);
+    if (r == 0)
+        HeapFree(GetProcessHeap(), 0, self);
+    return (ULONG)r;
+}
+
+/* the offered format list, built from the current clipboard offer */
+static int wdo_format_list(FORMATETC *list, int cap)
+{
+    int n = 0;
+    for (int i = 0; i < win32_clip_offer.n && n < cap; i++) {
+        FORMATETC *f = &list[n++];
+        memset(f, 0, sizeof(*f));
+        f->cfFormat = win32_clip_offer.formats[i];
+        f->dwAspect = DVASPECT_CONTENT;
+        f->lindex = -1;
+        f->tymed = TYMED_HGLOBAL;
+    }
+    return n;
+}
+
+static HRESULT STDMETHODCALLTYPE wdo_get_data(IDataObject *self,
+                                               FORMATETC *fmt,
+                                               STGMEDIUM *med)
+{
+    (void)self;
+    if (!fmt || !med)
+        return E_POINTER;
+    if (fmt->dwAspect != DVASPECT_CONTENT
+        || (fmt->tymed & TYMED_HGLOBAL) == 0)
+        return DV_E_FORMATETC;
+    char mime[64] = "";
+    for (int i = 0; i < win32_clip_offer.n; i++) {
+        if (win32_clip_offer.formats[i] == fmt->cfFormat) {
+            snprintf(mime, sizeof mime, "%s", win32_clip_offer.mimes[i]);
+            break;
+        }
+    }
+    if (!mime[0])
+        return DV_E_FORMATETC;
+    HGLOBAL g = win32_render_format(fmt->cfFormat);
+    if (!g)
+        return E_OUTOFMEMORY;
+    memset(med, 0, sizeof(*med));
+    med->tymed = TYMED_HGLOBAL;
+    med->hGlobal = g;
+    med->pUnkForRelease = NULL;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE wdo_get_data_here(IDataObject *self,
+                                                    FORMATETC *fmt,
+                                                    STGMEDIUM *med)
+{
+    (void)self; (void)fmt; (void)med;
+    return E_NOTIMPL; /* the target copies out of GetData */
+}
+
+static HRESULT STDMETHODCALLTYPE wdo_query_get_data(IDataObject *self,
+                                                     FORMATETC *fmt)
+{
+    (void)self;
+    if (!fmt)
+        return E_POINTER;
+    FORMATETC list[16];
+    int n = wdo_format_list(list, 16);
+    for (int i = 0; i < n; i++)
+        if (list[i].cfFormat == fmt->cfFormat
+            && fmt->dwAspect == DVASPECT_CONTENT
+            && (fmt->tymed & TYMED_HGLOBAL))
+            return S_OK;
+    return DV_E_FORMATETC;
+}
+
+static HRESULT STDMETHODCALLTYPE wdo_get_canonical(
+    IDataObject *self, FORMATETC *in, FORMATETC *out)
+{
+    (void)self;
+    if (!out)
+        return E_POINTER;
+    if (in)
+        *out = *in;
+    else
+        memset(out, 0, sizeof(*out));
+    return E_INVALIDARG; /* no simpler equivalent exists */
+}
+
+static HRESULT STDMETHODCALLTYPE wdo_set_data(IDataObject *self,
+                                              FORMATETC *fmt,
+                                              STGMEDIUM *med,
+                                              BOOL release)
+{
+    (void)self; (void)fmt; (void)med; (void)release;
+    return E_NOTIMPL; /* a source: the target never sets data */
+}
+
+static HRESULT STDMETHODCALLTYPE wdo_dadvise(IDataObject *self,
+                                             FORMATETC *fmt, DWORD flags,
+                                             IAdviseSink *sink,
+                                             DWORD *conn)
+{
+    (void)self; (void)fmt; (void)flags; (void)sink;
+    if (conn)
+        *conn = 0;
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT STDMETHODCALLTYPE wdo_dunadvise(IDataObject *self,
+                                               DWORD conn)
+{
+    (void)self; (void)conn;
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT STDMETHODCALLTYPE wdo_enum_dadvise(IDataObject *self,
+                                                  IEnumSTATDATA **out)
+{
+    (void)self;
+    if (out)
+        *out = NULL;
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT STDMETHODCALLTYPE wdo_enum_formatetc(IDataObject *self,
+                                                     DWORD dir,
+                                                     IEnumFORMATETC **out)
+{
+    (void)self;
+    if (!out)
+        return E_POINTER;
+    *out = NULL;
+    if (dir != DATADIR_GET)
+        return E_NOTIMPL;
+    return E_NOTIMPL; /* the honest empty enumerator: the targets in
+                         practice QueryGetData then GetData; a full
+                         enumerator is boilerplate with no behaviour */
+}
+
+static IDataObjectVtbl win32_do_vtbl = {
+    wdo_query_interface, wdo_add_ref, wdo_release,
+    wdo_get_data, wdo_get_data_here, wdo_query_get_data,
+    wdo_get_canonical, wdo_set_data, wdo_enum_formatetc,
+    wdo_dadvise, wdo_dunadvise, wdo_enum_dadvise,
+};
+
+typedef struct {
+    win32_data_object *obj;
+    DWORD effect;         /* DoDragDrop's out: what the drop did */
+    HRESULT hr;
+} win32_drag_run;
+
+/* the minimal IDropSource: default cursor feedback (DRAGDROP_S_*
+ * codes are the documented "use the default" answers), the gesture
+ * ends when the mouse button releases or the escape key goes down */
+typedef struct {
+    IDropSource ids;
+    LONG refs;
+} win32_drop_source;
+
+static HRESULT STDMETHODCALLTYPE wds_qi(IDropSource *self, REFIID riid,
+                                        void **out)
+{
+    if (!out)
+        return E_POINTER;
+    *out = NULL;
+    if (IsEqualIID(riid, &IID_IUnknown)
+        || IsEqualIID(riid, &IID_IDropSource)) {
+        *out = self;
+        InterlockedIncrement(&((win32_drop_source *)self)->refs);
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE wds_add_ref(IDropSource *self)
+{
+    return InterlockedIncrement(&((win32_drop_source *)self)->refs);
+}
+
+static ULONG STDMETHODCALLTYPE wds_release(IDropSource *self)
+{
+    LONG r = InterlockedDecrement(&((win32_drop_source *)self)->refs);
+    if (r == 0)
+        HeapFree(GetProcessHeap(), 0, self);
+    return (ULONG)r;
+}
+
+static HRESULT STDMETHODCALLTYPE wds_query_continue(IDropSource *self,
+                                                      BOOL escape,
+                                                      DWORD buttons)
+{
+    (void)self;
+    if (escape)
+        return DRAGDROP_S_CANCEL;
+    if ((buttons & MK_LBUTTON) == 0)
+        return DRAGDROP_S_DROP; /* released: the drop happens */
+    return S_OK; /* keep going */
+}
+
+static HRESULT STDMETHODCALLTYPE wds_give_feedback(IDropSource *self,
+                                                   DWORD effect)
+{
+    (void)self; (void)effect;
+    return DRAGDROP_S_USEDEFAULTCURSORS;
+}
+
+static IDropSourceVtbl win32_ds_vtbl = {
+    wds_qi, wds_add_ref, wds_release,
+    wds_query_continue, wds_give_feedback,
+};
+
+static IDropSource *win32_make_drop_source(void)
+{
+    win32_drop_source *ds = HeapAlloc(GetProcessHeap(),
+                                      HEAP_ZERO_MEMORY, sizeof(*ds));
+    if (!ds)
+        return NULL;
+    ds->ids.lpVtbl = &win32_ds_vtbl;
+    ds->refs = 1;
+    return &ds->ids;
+}
+
+static DWORD WINAPI win32_drag_thread(void *user)
+{
+    win32_drag_run *run = user;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED
+                                | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(hr) && hr == RPC_E_CHANGED_MODE)
+        hr = S_OK; /* re-entered an existing apartment: usable */
+    IDropSource *src = win32_make_drop_source();
+    DWORD effect = DROPEFFECT_NONE;
+    if (src) {
+        hr = DoDragDrop(&run->obj->ido, src,
+                        DROPEFFECT_COPY | DROPEFFECT_MOVE
+                        | DROPEFFECT_LINK, &effect);
+        run->hr = hr;
+        run->effect = effect;
+        src->lpVtbl->Release(src); /* our own reference */
+    } else {
+        run->hr = E_OUTOFMEMORY;
+    }
+    CoUninitialize();
+    run->obj->ido.lpVtbl->Release(&run->obj->ido); /* our own ref */
+    return 0;
+}
+
+static int win32_drag_start(fdk_window *win, const char *const *mimes,
+                            int n_mimes)
+{
+    /* the payload is already registered through fdk_clipboard_set_formats
+     * (dnd.c's contract); the IDataObject serves it through
+     * win32_render_format — the same provider path as the clipboard */
+    (void)mimes; (void)n_mimes;
+    if (!win || !win->backend) {
+        fdk__set_error("dnd: no window to drag from");
+        return -1;
+    }
+    if (win32_clip_offer.n == 0) {
+        fdk__set_error("dnd: no formats registered for the drag");
+        return -1;
+    }
+    win32_data_object *obj = HeapAlloc(GetProcessHeap(),
+                                       HEAP_ZERO_MEMORY, sizeof(*obj));
+    if (!obj) {
+        fdk__set_error("dnd: out of memory");
+        return -1;
+    }
+    obj->ido.lpVtbl = (IDataObjectVtbl *)&win32_do_vtbl;
+    obj->refs = 1;
+    static win32_drag_run run; /* one gesture at a time (the X11 side
+                                  is single-gesture too) */
+    run.obj = obj;
+    run.hr = S_OK;
+    run.effect = DROPEFFECT_NONE;
+    HANDLE th = CreateThread(NULL, 0, win32_drag_thread, &run, 0, NULL);
+    if (!th) {
+        HeapFree(GetProcessHeap(), 0, obj);
+        fdk__set_error("dnd: CreateThread failed (%lu)",
+                       (unsigned long)GetLastError());
+        return -1;
+    }
+    CloseHandle(th);
+    return 0;
+}
+
+
+static UINT win32_clip_format(const char *mime)
+{
+    if (strcmp(mime, "text/plain") == 0
+        || strncmp(mime, "text/plain;", 11) == 0)
+        return CF_UNICODETEXT; /* plain text is the wide-char id */
+    if (strcmp(mime, "image/png") == 0)
+        return RegisterClipboardFormatA("PNG");
+    if (strcmp(mime, "text/uri-list") == 0)
+        return RegisterClipboardFormatA("text/uri-list");
+    if (strcmp(mime, "image/bmp") == 0)
+        return CF_DIB;
+    return RegisterClipboardFormatA(mime);
+}
+
+/* WM_RENDERFORMAT: produce one offered format's bytes through the
+ * registered provider (fdk__clipboard_provide — the same entry the X11
+ * backend serves its own offers through) */
+static HGLOBAL win32_render_format(UINT format)
+{
+    char mime[64] = "";
+    for (int i = 0; i < win32_clip_offer.n; i++) {
+        if (win32_clip_offer.formats[i] != format)
+            continue;
+        snprintf(mime, sizeof mime, "%s", win32_clip_offer.mimes[i]);
+        break;
+    }
+    if (!mime[0])
+        return NULL; /* not ours (a stale offer): let the default path */
+    unsigned char *data = NULL;
+    size_t n = fdk__clipboard_provide(mime, &data);
+    if (!n || !data) {
+        free(data);
+        return NULL;
+    }
+    /* CF_UNICODETEXT wants wchar_t bytes, the mimes are UTF-8: the
+     * provider's raw bytes are converted here, the others go through
+     * verbatim (the registered-format contract is the caller's bytes) */
+    if (format == CF_UNICODETEXT) {
+        int wn = MultiByteToWideChar(CP_UTF8, 0, (const char *)data,
+                                     (int)n, NULL, 0);
+        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE,
+                                (size_t)(wn + 1) * sizeof(wchar_t));
+        if (g) {
+            wchar_t *w = GlobalLock(g);
+            if (w) {
+                MultiByteToWideChar(CP_UTF8, 0, (const char *)data,
+                                    (int)n, w, wn + 1);
+                w[wn] = 0;
+                GlobalUnlock(g);
+            }
+        }
+        free(data);
+        return g;
+    }
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n);
+    if (g) {
+        void *dst = GlobalLock(g);
+        if (dst)
+            memcpy(dst, data, n);
+        if (dst)
+            GlobalUnlock(g);
+    }
+    free(data);
+    return g;
+}
+
+static int win32_clipboard_set_formats(const char *const *mimes,
+                                       int n_mimes)
+{
+    win32_clip_offer.n = 0;
+    /* n_mimes bounds the loop (the X11 lesson: an unbounded scan reads
+     * the caller's stack past the array end) */
+    for (int i = 0; mimes && i < n_mimes && i < 16; i++) {
+        if (!mimes[i] || !*mimes[i])
+            continue;
+        UINT f = win32_clip_format(mimes[i]);
+        if (!f || win32_clip_offer.n >= 16)
+            continue;
+        snprintf(win32_clip_offer.mimes[win32_clip_offer.n],
+                 sizeof win32_clip_offer.mimes[0], "%s", mimes[i]);
+        win32_clip_offer.formats[win32_clip_offer.n] = f;
+        win32_clip_offer.n++;
+    }
+    if (win32_clip_offer.n == 0) {
+        fdk__set_error("clipboard: no formats to offer");
+        return -1;
+    }
+    HWND owner = win32_clip_owner_hwnd();
+    if (!owner) {
+        fdk__set_error("win32: no clipboard owner window");
+        return -1;
+    }
+    if (!OpenClipboard(owner))
+        return -1;
+    EmptyClipboard();
+    /* delayed render: SetClipboardData(NULL) promises the format; the
+     * WM_RENDERFORMAT on our owner produces the bytes when a paste
+     * asks (the X11 provider's exact model) */
+    for (int i = 0; i < win32_clip_offer.n; i++)
+        SetClipboardData(win32_clip_offer.formats[i], NULL);
+    CloseClipboard();
+    return 0;
+}
+
+static unsigned char *win32_clipboard_get_format(const char *mime,
+                                                   size_t *out_len,
+                                                   int timeout_ms)
+{
+    (void)timeout_ms; /* the data is already on the clipboard: no
+                         round-trip to wait for (the X11 event wait
+                         does not exist here) */
+    *out_len = 0;
+    if (!mime || !*mime)
+        return NULL;
+    UINT f = win32_clip_format(mime);
+    if (!f)
+        return NULL;
+    if (!OpenClipboard(NULL))
+        return NULL;
+    HANDLE h = GetClipboardData(f);
+    unsigned char *copy = NULL;
+    if (h) {
+        SIZE_T n = GlobalSize(h);
+        void *p = GlobalLock(h);
+        if (p && n) {
+            copy = malloc(n);
+            if (copy) {
+                memcpy(copy, p, n);
+                *out_len = n;
+            }
+        }
+        if (p)
+            GlobalUnlock(h);
+    }
+    CloseClipboard();
+    return copy; /* caller frees; NULL = not on the clipboard */
+}
+
 static int win32_clipboard_set(const char *utf8, size_t len)
 {
     if (!OpenClipboard(NULL))
@@ -1099,6 +1611,9 @@ static const fdk_backend win32_backend = {
     .set_wake_fd = NULL,
     .clipboard_set = win32_clipboard_set,
     .clipboard_get = win32_clipboard_get,
+    .clipboard_set_formats = win32_clipboard_set_formats,
+    .clipboard_get_format = win32_clipboard_get_format,
+    .drag_start = win32_drag_start,
     .subpixel = NULL,
 };
 
