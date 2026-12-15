@@ -1281,14 +1281,6 @@ fdk_font *fdk_font_load_px(const char *path, int face_index, double px)
         return NULL;
     }
     f->data = data;
-    if (f->sf.is_cff) {
-        /* The Type 2 charstring decoder is not right yet (glyphs come
-         * out empty). Refuse the font instead of drawing nothing, so a
-         * caller looking for a usable face moves on to a TrueType one. */
-        fdk__set_error("font: %s is a CFF (OTF) font, not supported yet", path);
-        fdk_font_destroy(f);
-        return NULL;
-    }
     {
         char family[96] = "", style[32] = "";
         uint32_t len = 0;

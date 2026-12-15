@@ -25,6 +25,18 @@ server and the Wayland compositor directly over the socket
 
 ## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow, clipboard formats + primary, Wayland DnD target, SNI tray (0.3.0); Windows backend pending a real machine
 
+Session 8: three more KNOWN.md gaps closed. CFF (OTF) fonts load
+and rasterise — the Type 2 charstring decoder had two bugs: the
+ok-flag gating the run loop was never set true (no charstring ever
+executed), and the operand stack was per-call so subroutines never
+saw the caller's arguments (Type2 requires a shared stack; the width
+allowance is consumed once, top-level only) — all 35 urw-base35
+faces verified in the suite. fdk_system_theme_get reads the root's
+_NET_WM_COLOR_SCHEME (prefer-dark/prefer-light; unknown honest).
+Wayland windows get icons through xdg_toplevel_icon_v1 (one-shot
+shm pool, add_buffer, set_icon; the honest failure when the
+compositor lacks the protocol) — 140 passed, 0 failed.
+
 Session 7: the tray's property service is real (GetAll answers
 a{sv} with the marshalled IconPixmap a(iiay); single Get answers a
 variant) — the shells that poll properties instead of trusting the

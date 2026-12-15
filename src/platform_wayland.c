@@ -96,6 +96,16 @@ enum {
     XDG_SURFACE_ACK_CONFIGURE = 4,
 };
 enum {
+    ICON_MGR_DESTROY = 0,
+    ICON_MGR_CREATE_ICON = 1,
+    ICON_MGR_SET_ICON = 2,
+};
+enum {
+    ICON_REQ_DESTROY = 0,
+    ICON_REQ_SET_NAME = 1,
+    ICON_REQ_ADD_BUFFER = 2,
+};
+enum {
     XDG_TOPLEVEL_DESTROY = 0,
     XDG_TOPLEVEL_SET_TITLE = 2,
     XDG_TOPLEVEL_SET_APP_ID = 3,
@@ -590,6 +600,50 @@ static const struct wl_interface zxdg_toplevel_decoration_v1_interface = {
     decoration_events,
 };
 
+/* xdg_toplevel_icon_manager_v1 / xdg_toplevel_icon_v1 — the
+ * toplevel-icon protocol (the wire shape per the published spec):
+ * manager requests destroy(0), create_icon(1) -> new icon, set_icon(2,
+ * toplevel, icon?); events icon_size(0, i), done(1). Icon requests:
+ * destroy(0), set_name(1, s), add_buffer(2, buffer, scale i). */
+static const struct wl_interface xdg_toplevel_icon_v1_interface;
+static const struct wl_interface *t_icon_create[] = { NULL };
+static const struct wl_interface *t_icon_set[] = {
+    &xdg_toplevel_interface, &xdg_toplevel_icon_v1_interface
+};
+static const struct wl_message icon_mgr_requests[] = {
+    { "destroy", "", NULL },
+    { "create_icon", "n", t_icon_create },
+    { "set_icon", "oo?", t_icon_set },
+};
+static const struct wl_message icon_mgr_events[] = {
+    { "icon_size", "i", NULL },
+    { "done", "", NULL },
+};
+static const struct wl_interface xdg_toplevel_icon_manager_v1_interface = {
+    "xdg_toplevel_icon_manager_v1", 1, 3, icon_mgr_requests,
+    2, icon_mgr_events,
+};
+static const struct wl_interface *t_icon_add_buffer[] = {
+    &wl_buffer_interface
+};
+static const struct wl_message icon_requests[] = {
+    { "destroy", "", NULL },
+    { "set_name", "s", NULL },
+    { "add_buffer", "oi", t_icon_add_buffer },
+};
+/* the completed icon interface (defined after its requests) */
+static const struct wl_interface xdg_toplevel_icon_v1_if_final = {
+    "xdg_toplevel_icon_v1", 1, 3, icon_requests, 0, NULL,
+};
+/* the manager's set_icon types array must point at the FINAL icon
+ * interface (the forward declaration above is incomplete for
+ * libwayland's type checks) — patched here once both exist */
+static void icon_types_fixup(void)
+{
+    t_icon_set[1] = &xdg_toplevel_icon_v1_if_final;
+}
+
+
 /* decoration modes (xdg-decoration) */
 #define ZXDG_DECORATION_MODE_SERVER 1u
 #define ZXDG_DECORATION_MODE_CLIENT 2u
@@ -753,6 +807,7 @@ typedef struct wl_window {
     int pending_w, pending_h;
     int scale;              /* wl_surface buffer scale (>= 1) */
     int logical_w, logical_h; /* surface size in logical px */
+    struct xdg_toplevel_icon_v1 *icon; /* set once; NULL until then */
 } wl_window;
 
 static struct {
@@ -781,6 +836,7 @@ static struct {
     struct wl_data_device_manager *ddm;
     struct zwp_text_input_manager_v3 *ti_manager; /* input methods */
     struct zxdg_decoration_manager_v1 *deco_mgr;  /* CSD mode requests */
+    struct xdg_toplevel_icon_manager_v1 *icon_mgr; /* window icons */
     struct zwp_text_input_v3 *text_input;
     bool ime_enabled;
     fdk_window *ime_win; /* the window that enabled text input */
@@ -1818,6 +1874,14 @@ static void registry_global(void *data, struct wl_registry *proxy,
             wl_proxy_add_listener((struct wl_proxy *)wl.output,
                                   (void (**)(void))&wl_output_listener_impl,
                                   NULL);
+    } else if (strcmp(interface, "xdg_toplevel_icon_manager_v1") == 0
+               && !wl.icon_mgr) {
+        icon_types_fixup();
+        wl.icon_mgr = (struct xdg_toplevel_icon_manager_v1 *)
+            wl_proxy_marshal_constructor(
+                (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+                &xdg_toplevel_icon_manager_v1_interface, name,
+                "xdg_toplevel_icon_manager_v1", 1u, NULL);
     } else if (strcmp(interface, "zxdg_decoration_manager_v1") == 0
                && !wl.deco_mgr) {
         wl.deco_mgr = (struct zxdg_decoration_manager_v1 *)
@@ -3475,6 +3539,89 @@ int fdk__wl_window_min_size(fdk_window *win, int w, int h)
                      XDG_TOPLEVEL_SET_MIN_SIZE, w + 2 * edge,
                      h + FDK_DECO_TITLE_PX + edge);
     wl__flush_requests();
+    return 0;
+}
+
+/* set the toplevel icon: a one-shot shm pool with the ARGB pixels,
+ * add_buffer on a fresh xdg_toplevel_icon_v1, set_icon on the manager
+ * (the toplevel + the icon). The pool and buffer deliberately leak
+ * for the window's lifetime — the protocol requires the buffer to
+ * outlive the icon and its contents to stay unmodified. Returns -1
+ * with fdk_last_error() when the compositor did not expose the
+ * toplevel-icon protocol (the honest failure, never a pretend one). */
+int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
+                             int w, int h);
+int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
+                             int w, int h)
+{
+    if (!win || !win->backend || !argb || w <= 0 || h <= 0) {
+        fdk__set_error("set_icon: bad window or image");
+        return -1;
+    }
+    if (!wl.icon_mgr) {
+        fdk__set_error("set_icon: the compositor has no "
+                       "xdg_toplevel_icon_manager_v1 (the protocol is "
+                       "not exposed)");
+        return -1;
+    }
+    wl_window *st = win->backend;
+    /* a fresh icon per set call; a previous one is destroyed after the
+     * replacement is in place (the protocol allows re-setting) */
+    struct xdg_toplevel_icon_v1 *icon =
+        (struct xdg_toplevel_icon_v1 *)wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.icon_mgr, ICON_MGR_CREATE_ICON,
+            &xdg_toplevel_icon_v1_if_final, NULL);
+    if (!icon) {
+        fdk__set_error("set_icon: create_icon failed");
+        return -1;
+    }
+    /* the buffer: one-shot pool (the icon is set once, never redrawn;
+     * the pixels must stay unmodified, so no reuse pool) */
+    size_t bufbytes = (size_t)w * 4u * (size_t)h;
+    int fd = memfd_create("fdk-icon", MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, (off_t)bufbytes) != 0) {
+        if (fd >= 0)
+            close(fd);
+        fdk__set_error("set_icon: shared memory setup failed");
+        return -1;
+    }
+    void *mem = mmap(NULL, bufbytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                     fd, 0);
+    if (mem == MAP_FAILED) {
+        close(fd);
+        fdk__set_error("set_icon: mmap failed");
+        return -1;
+    }
+    memcpy(mem, argb, bufbytes);
+    struct wl_shm_pool *pool =
+        (struct wl_shm_pool *)wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.shm, WL_SHM_CREATE_POOL,
+            &wl_shm_pool_interface, NULL, fd, (int32_t)bufbytes, NULL);
+    close(fd); /* the pool holds its own reference */
+    munmap(mem, bufbytes);
+    if (!pool) {
+        fdk__set_error("set_icon: create_pool failed");
+        return -1;
+    }
+    struct wl_buffer *buf =
+        (struct wl_buffer *)wl_proxy_marshal_constructor(
+            (struct wl_proxy *)pool, WL_SHM_POOL_CREATE_BUFFER,
+            &wl_buffer_interface, NULL, 0, (int32_t)w, (int32_t)h,
+            (int32_t)(w * 4), WL_SHM_ARGB8888, NULL);
+    if (!buf) {
+        wl_proxy_marshal((struct wl_proxy *)pool, WL_SHM_POOL_DESTROY);
+        wl_proxy_destroy((struct wl_proxy *)pool);
+        fdk__set_error("set_icon: buffer creation failed");
+        return -1;
+    }
+    wl_proxy_marshal((struct wl_proxy *)icon, ICON_REQ_ADD_BUFFER, buf, 1);
+    wl_proxy_marshal((struct wl_proxy *)wl.icon_mgr, ICON_MGR_SET_ICON,
+                     st->toplevel, icon);
+    wl__flush_requests();
+    /* swap: destroy the previous icon now that the new one is set */
+    if (st->icon)
+        wl_proxy_destroy((struct wl_proxy *)st->icon);
+    st->icon = icon;
     return 0;
 }
 
