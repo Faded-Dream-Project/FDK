@@ -848,3 +848,46 @@ for the theme (for desktops that set no X11 atom) was left out: the
 XSETTINGS blob parser and the portal call are real work for a
 desktop that the sandbox cannot verify — the honest UNKNOWN stands
 until a live desktop can drive it.
+
+
+## Session 9 status (Windows window_ext + the cross-compile gate)
+
+Done and verified (140 passed, 0 failed locally + the new gate):
+- The whole library cross-compiles clean under mingw-w64
+  `-Wall -Wextra -Werror` for `_WIN32`. tests/check_win32.sh is the
+  gate: it syntax-checks every src/*.c with the mingw toolchain when
+  one is present (skips honestly otherwise), runs as part of
+  `make check`, and has its own CI step. The sandbox got the
+  toolchain without root: `apt-get download` + `dpkg-deb -x` into a
+  user-local prefix (/home/z/mingw-root) — a trick worth keeping for
+  future sandboxes.
+- Three real cross-compile bugs found by the first sweep, all fixed:
+  tray.c included <poll.h>/sys/*.h unconditionally (now inside
+  #ifndef _WIN32 with the implementation); platform_x11.c's and
+  platform_wayland.c's D2 window_ext helper functions sat AFTER
+  their backend guards' #else, referencing state that does not exist
+  when the backend is compiled out — they compiled on Linux only
+  because FDK_HAVE_X11/WAYLAND was always set.
+- The Win32 window_ext surface (the D2 dispatch now reaches a real
+  implementation instead of the honest fallback):
+  * fullscreen: the monitor's rcMonitor frame + WS_POPUP style,
+    restore frame remembered
+  * min/max size: WM_GETMINMAXINFO answered from stored hints with
+    the non-CSD frame chrome inflated into the limits; an
+    already-violating window is pulled in immediately
+  * transient: GWLP_HWNDPARENT (owner), NULL detaches
+  * opacity: SetLayeredWindowAttributes LWA_ALPHA; 1.0 clears the
+    layered style again
+  * outputs: EnumDisplayMonitors in index order, one fdk_output per
+    monitor (scale 1 — the per-monitor-DPI-aware route is future work)
+  * set_icon: CreateIconIndirect (32-bpp ARGB color plane + mask),
+    WM_SETICON ICON_BIG/ICON_SMALL, previous icons destroyed
+  * set_position/get_position/always_on_top: SetWindowPos /
+    GetWindowRect / HWND_TOPMOST
+- window_ext.c dispatches all of these under #ifdef _WIN32 by
+  backend_name "win32" — same pattern as the Wayland branches.
+
+Honest limits (unchanged): nothing RUNS on Windows in this sandbox
+— the behaviour follows the documented Win32 semantics and is
+compile-verified only. Still missing on Windows: DnD (drag_start),
+the tray, and multi-format clipboard. macOS stays last (Phase 9).

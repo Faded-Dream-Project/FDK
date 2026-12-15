@@ -40,6 +40,13 @@ typedef struct {
     bool cursor_set;      /* cursor is meaningful (NULL = hidden) */
     RECT restore_rect;   /* pre-maximize geometry (FDK-drawn chrome) */
     bool restore_valid;
+    RECT fs_restore;     /* pre-fullscreen frame (fullscreen toggles) */
+    bool fs_valid;
+    bool fullscreen;
+    HICON icon;          /* the WM_SETICON image (owned; NULL = none) */
+    HICON icon_sm;
+    MINMAXINFO mmi;      /* answered to WM_GETMINMAXINFO (size hints) */
+    bool mmi_valid;
 } win32_window;
 
 static const wchar_t win32_class[] = L"FDKWindowClass";
@@ -95,6 +102,11 @@ static uint32_t win32_mods(void)
 }
 
 static win32_window *win32_of(fdk_window *win)
+{
+    return win ? (win32_window *)win->backend : NULL;
+}
+/* the read-only helpers (get_position) take a const window */
+static win32_window *win32_of_c(const fdk_window *win)
 {
     return win ? (win32_window *)win->backend : NULL;
 }
@@ -504,6 +516,12 @@ static LRESULT CALLBACK win32_proc(HWND hwnd, UINT msg, WPARAM wp,
         }
         return 0;
     }
+    case WM_GETMINMAXINFO: {
+        /* the size hints: the stored copy wins over the defaults */
+        if (st->mmi_valid)
+            memcpy((void *)lp, &st->mmi, sizeof(MINMAXINFO));
+        return 0;
+    }
     case WM_ERASEBKGND:
         return 1; /* FDK paints everything; no flicker */
     case WM_DESTROY:
@@ -603,6 +621,10 @@ static void win32_window_destroy(fdk_window *win)
         DeleteDC(st->mem_dc);
     if (st->mem_bm)
         DeleteObject(st->mem_bm);
+    if (st->icon)
+        DestroyIcon(st->icon);
+    if (st->icon_sm && st->icon_sm != st->icon)
+        DestroyIcon(st->icon_sm);
     if (--win32_count == 0)
         UnregisterClassW(win32_class, GetModuleHandleW(NULL));
     free(st);
@@ -694,6 +716,323 @@ static void win32_pump(int timeout_ms)
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+}
+
+/* EnumDisplayMonitors callback: fills out for the wanted index. */
+static BOOL CALLBACK monitor_enum_cb(HMONITOR mon, HDC dc, LPRECT r,
+                                      LPARAM user)
+{
+    (void)dc;
+    struct {
+        int want;
+        int idx;
+        bool hit;
+        fdk_output *out;
+    } *ctx = (void *)user;
+    if (ctx->idx == ctx->want) {
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize = sizeof(mi);
+        GetMonitorInfoW(mon, &mi);
+        ctx->out->x = r ? r->left : mi.rcMonitor.left;
+        ctx->out->y = r ? r->top : mi.rcMonitor.top;
+        ctx->out->width = (r ? r->right : mi.rcMonitor.right)
+                          - ctx->out->x;
+        ctx->out->height = (r ? r->bottom : mi.rcMonitor.bottom)
+                           - ctx->out->y;
+        ctx->out->scale = 1; /* Win32 is per-monitor-DPI-unaware here:
+                                 GetDpiForMonitor is the aware route */
+        ctx->hit = true;
+    }
+    ctx->idx++;
+    return TRUE; /* keep enumerating: indices count every monitor */
+}
+
+/* ---------------------------------------------------- window_ext (D2) -- */
+
+int fdk__win32_fullscreen(fdk_window *win, bool fullscreen)
+{
+    win32_window *st = win32_of(win);
+    if (!st || !st->hwnd) {
+        fdk__set_error("fullscreen: no window");
+        return -1;
+    }
+    if (fullscreen == st->fullscreen)
+        return 0; /* already there; the request is satisfied */
+    if (fullscreen) {
+        GetWindowRect(st->hwnd, &st->fs_restore);
+        st->fs_valid = true;
+        /* the monitor the window is on: the fullscreen frame is that
+         * monitor's whole area (not the work area — no taskbar) */
+        HMONITOR mon = MonitorFromWindow(st->hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize = sizeof(mi);
+        RECT r = st->fs_restore;
+        if (mon && GetMonitorInfoW(mon, &mi))
+            r = mi.rcMonitor;
+        SetWindowLongPtrW(st->hwnd, GWL_STYLE, WS_POPUP);
+        SetWindowPos(st->hwnd, HWND_TOP, r.left, r.top,
+                     r.right - r.left, r.bottom - r.top,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        st->fullscreen = true;
+    } else {
+        RECT r = st->fs_valid ? st->fs_restore : st->restore_rect;
+        SetWindowLongPtrW(st->hwnd, GWL_STYLE,
+                          win->csd ? WS_POPUP : WS_OVERLAPPEDWINDOW);
+        SetWindowPos(st->hwnd, HWND_TOP, r.left, r.top,
+                     r.right - r.left, r.bottom - r.top,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        st->fullscreen = false;
+    }
+    return 0;
+}
+
+int fdk__win32_size_hints(fdk_window *win, int min_w, int min_h,
+                           int max_w, int max_h)
+{
+    win32_window *st = win32_of(win);
+    if (!st || !st->hwnd) {
+        fdk__set_error("min/max size: no window");
+        return -1;
+    }
+    MINMAXINFO mmi;
+    /* start from the defaults so unbounded dimensions stay that way */
+    mmi.ptMaxTrackSize.x = GetSystemMetrics(SM_CXSCREEN);
+    mmi.ptMaxTrackSize.y = GetSystemMetrics(SM_CYSCREEN);
+    RECT wa;
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+        mmi.ptMaxPosition.x = wa.left;
+        mmi.ptMaxPosition.y = wa.top;
+    }
+    /* the hints are canvas pixels; the non-CSD frame adds chrome, so
+     * inflate by the current decoration size for the WM's limit */
+    DWORD style = (DWORD)GetWindowLongPtrW(st->hwnd, GWL_STYLE);
+    RECT r = { 0, 0, 1, 1 };
+    int chrome_x = 0, chrome_y = 0;
+    if (AdjustWindowRect(&r, style, FALSE)) {
+        chrome_x = (r.right - r.left) - 1;
+        chrome_y = (r.bottom - r.top) - 1;
+    }
+    if (min_w > 0)
+        mmi.ptMinTrackSize.x = min_w + chrome_x;
+    if (min_h > 0)
+        mmi.ptMinTrackSize.y = min_h + chrome_y;
+    if (max_w > 0)
+        mmi.ptMaxTrackSize.x = max_w + chrome_x;
+    if (max_h > 0)
+        mmi.ptMaxTrackSize.y = max_h + chrome_y;
+    memcpy(&st->mmi, &mmi, sizeof(mmi));
+    st->mmi_valid = true;
+    /* the WM only asks through WM_GETMINMAXINFO at the next size
+     * negotiation; the stored copy answers there. A window already
+     * smaller/larger than a new limit is pulled in now. */
+    if (min_w > 0 || min_h > 0 || max_w > 0 || max_h > 0) {
+        RECT wr;
+        GetWindowRect(st->hwnd, &wr);
+        int w = wr.right - wr.left - chrome_x;
+        int h = wr.bottom - wr.top - chrome_y;
+        int nw = w, nh = h;
+        if (min_w > 0 && w < min_w)
+            nw = min_w;
+        if (min_h > 0 && h < min_h)
+            nh = min_h;
+        if (max_w > 0 && w > max_w)
+            nw = max_w;
+        if (max_h > 0 && h > max_h)
+            nh = max_h;
+        if (nw != w || nh != h)
+            win32_window_resize(win, nw, nh);
+    }
+    return 0;
+}
+
+int fdk__win32_transient(fdk_window *win, fdk_window *parent)
+{
+    win32_window *st = win32_of(win);
+    if (!st || !st->hwnd) {
+        fdk__set_error("transient: no window");
+        return -1;
+    }
+    if (!parent) {
+        /* NULL detaches: an owned window is un-owned by changing the
+         * owner through the gpQ style swap */
+        SetWindowLongPtrW(st->hwnd, GWLP_HWNDPARENT, 0);
+        return 0;
+    }
+    win32_window *pst = win32_of(parent);
+    if (!pst || !pst->hwnd) {
+        fdk__set_error("transient: the parent has no window");
+        return -1;
+    }
+    SetWindowLongPtrW(st->hwnd, GWLP_HWNDPARENT, (LONG_PTR)pst->hwnd);
+    return 0;
+}
+
+int fdk__win32_opacity(fdk_window *win, double opacity)
+{
+    win32_window *st = win32_of(win);
+    if (!st || !st->hwnd) {
+        fdk__set_error("opacity: no window");
+        return -1;
+    }
+    if (opacity < 0.0 || opacity > 1.0) {
+        fdk__set_error("opacity: out of range (0..1)");
+        return -1;
+    }
+    /* SetLayeredWindowAttributes (the 32-bit alpha route) needs the
+     * layered style; it works without composition on 8+ and is the
+     * documented per-window opacity channel. Opaque 1.0 clears the
+     * style again — a window kept layered has a small DWM cost. */
+    if (opacity >= 1.0) {
+        LONG ex = (LONG)GetWindowLongPtrW(st->hwnd, GWL_EXSTYLE);
+        if (ex & WS_EX_LAYERED) {
+            SetWindowLongPtrW(st->hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+            SetWindowPos(st->hwnd, NULL, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
+                         | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        return 0;
+    }
+    SetWindowLongPtrW(st->hwnd, GWL_EXSTYLE,
+                      GetWindowLongPtrW(st->hwnd, GWL_EXSTYLE)
+                      | WS_EX_LAYERED);
+    BYTE alpha = (BYTE)(opacity * 255.0 + 0.5);
+    if (!SetLayeredWindowAttributes(st->hwnd, 0, alpha, LWA_ALPHA)) {
+        fdk__set_error("win32: SetLayeredWindowAttributes failed (%lu)",
+                       (unsigned long)GetLastError());
+        return -1;
+    }
+    return 0;
+}
+
+int fdk__win32_output_count(void)
+{
+    return GetSystemMetrics(SM_CMONITORS);
+}
+
+int fdk__win32_output_at(fdk_window *win, int index, fdk_output *out)
+{
+    win32_window *st = win32_of(win);
+    if (!st || !st->hwnd) {
+        fdk__set_error("outputs: no window");
+        return -1;
+    }
+    if (!out || index < 0) {
+        fdk__set_error("outputs: bad index or out pointer");
+        return -1;
+    }
+    if (index >= GetSystemMetrics(SM_CMONITORS))
+        return -1;
+    /* EnumDisplayMonitors in index order: the monitor list is small and
+     * the order is stable within a session; the alternative
+     * (MonitorFromWindow + neighbour walking) cannot name "index 2".
+     * Cb carries the wanted index and a hit flag. */
+    struct {
+        int want;
+        int idx;
+        bool hit;
+        fdk_output *out;
+    } ctx = { index, 0, false, out };
+    EnumDisplayMonitors(NULL, NULL, monitor_enum_cb, (LPARAM)&ctx);
+    if (!ctx.hit) {
+        fdk__set_error("outputs: monitor %d vanished", index);
+        return -1;
+    }
+    return 0;
+}
+
+int fdk__win32_set_position(fdk_window *win, int x, int y)
+{
+    win32_window *st = win32_of(win);
+    if (!st || !st->hwnd) {
+        fdk__set_error("set_position: no window");
+        return -1;
+    }
+    SetWindowPos(st->hwnd, NULL, x, y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return 0;
+}
+
+int fdk__win32_get_position(const fdk_window *win, int *x, int *y)
+{
+    win32_window *st = win32_of_c(win);
+    if (!st || !st->hwnd) {
+        fdk__set_error("get_position: no window");
+        return -1;
+    }
+    RECT r;
+    GetWindowRect(st->hwnd, &r);
+    if (x)
+        *x = r.left;
+    if (y)
+        *y = r.top;
+    return 0;
+}
+
+int fdk__win32_on_top(fdk_window *win, bool on_top)
+{
+    win32_window *st = win32_of(win);
+    if (!st || !st->hwnd) {
+        fdk__set_error("always_on_top: no window");
+        return -1;
+    }
+    SetWindowPos(st->hwnd, on_top ? HWND_TOPMOST : HWND_NOTOPMOST,
+                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return 0;
+}
+
+int fdk__win32_set_icon(fdk_window *win, const uint32_t *argb, int w,
+                        int h)
+{
+    win32_window *st = win32_of(win);
+    if (!st || !st->hwnd || !argb || w <= 0 || h <= 0) {
+        fdk__set_error("set_icon: bad window or image");
+        return -1;
+    }
+    /* build a 32-bpp top-down HICON: an ICONINFO wrapping a
+     * CreateBitmap color plane plus an all-opaque mask. The ARGB alpha
+     * channel drives per-pixel transparency; Windows blends it over
+     * the shell's backdrop (the DIB route through CreateIcon handles
+     * it too but the mask form is the one that always worked for
+     * WM_SETICON in the docs' own example). */
+    HBITMAP color = CreateBitmap(w, h, 1, 32, argb);
+    HBITMAP mask = CreateBitmap(w, h, 1, 1, NULL);
+    if (!color || !mask) {
+        if (color)
+            DeleteObject(color);
+        if (mask)
+            DeleteObject(mask);
+        fdk__set_error("set_icon: icon bitmap creation failed");
+        return -1;
+    }
+    ICONINFO ii = { 0 };
+    ii.fIcon = TRUE;
+    ii.hbmColor = color;
+    ii.hbmMask = mask;
+    HICON icon = CreateIconIndirect(&ii);
+    /* the ICONINFO does not own the bitmaps once the icon exists */
+    DeleteObject(color);
+    DeleteObject(mask);
+    if (!icon) {
+        fdk__set_error("set_icon: CreateIconIndirect failed (%lu)",
+                       (unsigned long)GetLastError());
+        return -1;
+    }
+    HICON icon_sm = CopyIcon(icon);
+    SendMessageW(st->hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
+    SendMessageW(st->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)(icon_sm
+                                                            ? icon_sm
+                                                            : icon));
+    /* replace the previously set icons (WM_SETICON does not destroy
+     * the old ones; the ownership moves to the caller) */
+    if (st->icon)
+        DestroyIcon(st->icon);
+    if (st->icon_sm && st->icon_sm != st->icon)
+        DestroyIcon(st->icon_sm);
+    st->icon = icon;
+    st->icon_sm = icon_sm;
+    return 0;
 }
 
 /* ---------------------------------------------------------- clipboard --- */

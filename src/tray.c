@@ -24,17 +24,17 @@
  */
 #include "fdk_internal.h"
 
-#include <errno.h>
-#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef _WIN32
+#include <errno.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
-
-#ifndef _WIN32
 
 /* ------------------------------------------------------------ marshal ---
  * A growable little-endian byte buffer (notify.c's wbuf, restated
