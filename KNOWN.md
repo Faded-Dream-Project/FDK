@@ -131,18 +131,20 @@ overlay. Layout engine + themes + a11y outline traversal
 
 Priority order for the next sessions:
 
-1. **Windows runtime verification + the remaining surface** —
-   the D2 window_ext surface (fullscreen, set_icon, min/max size,
-   transient, opacity, outputs, position, always_on_top) is now
-   implemented in platform_win32.c and compile-verified under
-   mingw-w64 `-Werror` (tests/check_win32.sh), but nothing RUNS it:
-   no Windows machine exists here, so the behaviour is per the
-   documented Win32 semantics, not test-observed. Still missing
-   entirely: drag-and-drop (no drag_start hook: fdk_drag_start
-   returns -1), the tray (no session bus on Windows — the honest
-   stub returns NULL; StatusNotifierItem over a named pipe could
-   serve, or the Shell_NotifyIcon bridge), and the formats side of
-   the clipboard (text only today).
+1. **Windows runtime verification** — everything is now
+   implemented and compile-verified under mingw-w64 `-Werror`
+   (tests/check_win32.sh): the D2 window_ext surface (session 9),
+   and as of session 10 the multi-format clipboard (registered
+   formats + WM_RENDERFORMAT delayed render), drag-and-drop (an
+   IDataObject served from the clipboard provider through
+   DoDragDrop on a dedicated COM thread), and the tray
+   (Shell_NotifyIcon with a message-only sink window; the click
+   fires on_activate). Nothing RUNS on Windows here: no machine
+   exists in this sandbox, so the behaviour is per the documented
+   Win32/OLE semantics, not test-observed. The remaining honest
+   refinement list for a Windows machine: run the suite, check the
+   drag cursor/feedback corner cases, and the tray's Explorer
+   quirks (NIM_SETVERSION's NOTIFYICON_VERSION_4 context menus).
 2. **macOS backend** — platform_darwin.c is a 65-line skeleton by
    design (Phase 9, last): every function returns a failure with
    fdk_last_error(). The header comment contains the full plan
@@ -158,6 +160,18 @@ Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get
 (X11 _NET_WM_COLOR_SCHEME), and Wayland set_icon (xdg_toplevel_icon_v1
 with the honest fallback). All three are in the DONE inventory above
 and suite-covered.
+
+Session 10: the last three Windows surface gaps closed in code —
+the multi-format clipboard (well-known mimes map to CF ids, the rest
+RegisterClipboardFormat; the payloads render on WM_RENDERFORMAT/
+WM_RENDERALLFORMATS through fdk__clipboard_provide, the same
+provider path the X11 backend serves its own offers through),
+drag-and-drop (the OLE route: an IDataObject whose GetData calls the
+provider, a minimal IDropSource, DoDragDrop on a worker thread so the
+modal loop never freezes the app's windows), and the tray (the
+Shell_NotifyIcon bridge in tray.c's _WIN32 branch replacing the old
+NULL stub). All compile-verified: the mingw sweep is 0 errors over
+src/, and `make check` stays 140/0.
 
 Session 9: the Windows backend's window_ext surface implemented
 (fullscreen via the monitor's rcMonitor + WS_POPUP, min/max size

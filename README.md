@@ -25,6 +25,19 @@ server and the Wayland compositor directly over the socket
 
 ## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow, clipboard formats + primary, Wayland DnD target, SNI tray (0.3.0); Windows backend pending a real machine
 
+Session 10: the last three Windows surface gaps are implemented and
+compile-verified — the multi-format clipboard (registered formats with
+WM_RENDERFORMAT delayed rendering through the app's provider),
+drag-and-drop (OLE: an IDataObject served from the clipboard-formats
+provider, a minimal IDropSource, DoDragDrop on a dedicated COM thread
+so the modal loop cannot freeze the app), and the tray (the
+Shell_NotifyIcon bridge: a message-only sink window, NIF_MESSAGE
+callback, the click fires on_activate). With session 9's window_ext
+surface this completes the Windows API surface; what remains is
+runtime verification on an actual Windows machine (documented honestly
+in KNOWN.md — nothing runs Windows here). The mingw gate is now
+0 errors over all of src/ and the suite stays 140 passed, 0 failed.
+
 Session 9: the Windows backend's window_ext surface is implemented
 (fullscreen, min/max size, transient, opacity, outputs, set_icon,
 position, always-on-top — the Win32-native routes: WM_GETMINMAXINFO,

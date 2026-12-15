@@ -857,30 +857,175 @@ void fdk_tray_icon_destroy(fdk_tray_icon *tray)
     free(tray);
 }
 
-#else /* _WIN32: no session bus — the stub stays honest */
+#else /* _WIN32: the Shell_NotifyIcon bridge (the native tray) */
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+
+struct fdk_tray_icon {
+    NOTIFYICONDATAW nid;
+    HWND sink;            /* the hidden callback window */
+    void (*on_activate)(void *user);
+    void *user;
+    HICON icon;
+};
+
+static unsigned tray_ids; /* one callback message id per icon */
+
+static LRESULT CALLBACK tray_proc(HWND hwnd, UINT msg, WPARAM wp,
+                                  LPARAM lp)
+{
+    if (msg == WM_APP) {
+        /* the Shell_NotifyIcon convention: wp = the id, lp = the
+         * mouse message the shell reports over the icon */
+        fdk_tray_icon *t = (fdk_tray_icon *)GetWindowLongPtrW(
+            hwnd, GWLP_USERDATA);
+        if (t && wp == t->nid.uID) {
+            if (lp == WM_LBUTTONUP && t->on_activate)
+                t->on_activate(t->user);
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void tray_to_wide(const char *utf8, wchar_t *out, int cap)
+{
+    int n = 0;
+    if (utf8 && *utf8)
+        n = MultiByteToWideChar(CP_UTF8, 0, utf8, (int)strlen(utf8),
+                                out, cap - 1);
+    out[n > 0 ? n : 0] = 0;
+}
+
+static HICON tray_icon_from_canvas(const fdk_canvas *icon)
+{
+    if (!icon || !icon->w || !icon->h)
+        return NULL;
+    /* ARGB straight into a 32-bpp bitmap: the same HICON route as
+     * fdk__win32_set_icon in platform_win32.c (the icon owns its
+     * copies of the planes) */
+    int w = icon->w > 64 ? 64 : icon->w; /* the shell's largest slot */
+    int h = icon->h > 64 ? 64 : icon->h;
+    /* row-major RGBA source, scaled nearest-neighbour to w x h if the
+     * canvas exceeded the slot */
+    uint32_t *scaled = malloc((size_t)w * h * 4);
+    if (!scaled)
+        return NULL;
+    for (int y = 0; y < h; y++) {
+        int sy = (int)((int64_t)y * icon->h / h);
+        for (int x = 0; x < w; x++) {
+            int sx = (int)((int64_t)x * icon->w / w);
+            uint32_t px = icon->pixels[sy * icon->w + sx];
+            scaled[y * w + x] = px;
+        }
+    }
+    HBITMAP color = CreateBitmap(w, h, 1, 32, scaled);
+    free(scaled);
+    HBITMAP mask = CreateBitmap(w, h, 1, 1, NULL);
+    if (!color || !mask) {
+        if (color)
+            DeleteObject(color);
+        if (mask)
+            DeleteObject(mask);
+        return NULL;
+    }
+    ICONINFO ii = { 0 };
+    ii.fIcon = TRUE;
+    ii.hbmColor = color;
+    ii.hbmMask = mask;
+    HICON hicon = CreateIconIndirect(&ii);
+    DeleteObject(color);
+    DeleteObject(mask);
+    return hicon;
+}
 
 fdk_tray_icon *fdk_tray_icon_create(const fdk_canvas *icon,
                                      const char *tooltip,
                                      void (*on_activate)(void *user),
                                      void *user)
 {
-    (void)icon;
-    (void)tooltip;
-    (void)on_activate;
-    (void)user;
-    fdk__set_error("tray: no system tray on Windows (not implemented)");
-    return NULL;
+    /* the sink window: the class is registered by the win32 backend's
+     * init (a tray without a window is fine — the class is ours) */
+    static const wchar_t cls[] = L"FDKTraySink";
+    static bool registered;
+    if (!registered) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = tray_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = cls;
+        if (!RegisterClassW(&wc)) {
+            fdk__set_error("tray: RegisterClass failed (%lu)",
+                           (unsigned long)GetLastError());
+            return NULL;
+        }
+        registered = true;
+    }
+    fdk_tray_icon *t = calloc(1, sizeof(*t));
+    if (!t) {
+        fdk__set_error("tray: out of memory");
+        return NULL;
+    }
+    t->sink = CreateWindowExW(0, cls, L"", WS_OVERLAPPED, 0, 0, 0, 0,
+                               HWND_MESSAGE, NULL,
+                               GetModuleHandleW(NULL), NULL);
+    if (!t->sink) {
+        fdk__set_error("tray: no sink window (%lu)",
+                       (unsigned long)GetLastError());
+        free(t);
+        return NULL;
+    }
+    SetWindowLongPtrW(t->sink, GWLP_USERDATA, (LONG_PTR)t);
+    t->on_activate = on_activate;
+    t->user = user;
+    t->icon = tray_icon_from_canvas(icon);
+    memset(&t->nid, 0, sizeof(t->nid));
+    t->nid.cbSize = sizeof(t->nid);
+    t->nid.hWnd = t->sink;
+    t->nid.uID = ++tray_ids;
+    t->nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    t->nid.uCallbackMessage = WM_APP;
+    t->nid.hIcon = t->icon;
+    tray_to_wide(tooltip, t->nid.szTip, (int)(sizeof(t->nid.szTip)
+                                              / sizeof(wchar_t)));
+    if (!Shell_NotifyIconW(NIM_ADD, &t->nid)) {
+        fdk__set_error("tray: Shell_NotifyIcon failed (%lu)",
+                       (unsigned long)GetLastError());
+        if (t->icon)
+            DestroyIcon(t->icon);
+        DestroyWindow(t->sink);
+        free(t);
+        return NULL;
+    }
+    return t;
 }
 
 void fdk_tray_icon_set_icon(fdk_tray_icon *tray, const fdk_canvas *icon)
 {
-    (void)tray;
-    (void)icon;
+    if (!tray)
+        return;
+    HICON ni = tray_icon_from_canvas(icon);
+    if (!ni)
+        return;
+    if (tray->icon)
+        DestroyIcon(tray->icon);
+    tray->icon = ni;
+    tray->nid.hIcon = ni;
+    Shell_NotifyIconW(NIM_MODIFY, &tray->nid);
 }
 
 void fdk_tray_icon_destroy(fdk_tray_icon *tray)
 {
-    (void)tray;
+    if (!tray)
+        return;
+    Shell_NotifyIconW(NIM_DELETE, &tray->nid);
+    if (tray->icon)
+        DestroyIcon(tray->icon);
+    if (tray->sink)
+        DestroyWindow(tray->sink);
+    free(tray);
 }
 
 #endif
