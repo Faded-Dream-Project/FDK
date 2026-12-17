@@ -335,7 +335,7 @@ void fdk__entry_insert(fdk_widget *e, const char *utf8, size_t n)
         }
         n = (size_t)(e->max_length - len);
     }
-    if (w_grow_text_for_insert_public(e, n) != 0)
+    if (fdk__w_grow_text_for_insert(e, n) != 0)
         return;
     memmove(e->text + e->caret + (int)n, e->text + e->caret,
             strlen(e->text) - (size_t)e->caret + 1);

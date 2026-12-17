@@ -160,23 +160,23 @@ enum {
 
 static void *fdk_libwayland;
 
-struct wl_display *(*wl_display_connect)(const char *name);
-void (*wl_display_disconnect)(struct wl_display *display);
-int (*wl_display_get_fd)(struct wl_display *display);
-int (*wl_display_dispatch)(struct wl_display *display);
-int (*wl_display_dispatch_pending)(struct wl_display *display);
-int (*wl_display_flush)(struct wl_display *display);
-int (*wl_display_roundtrip)(struct wl_display *display);
-int (*wl_display_get_error)(struct wl_display *display);
-struct wl_proxy *(*wl_proxy_marshal_constructor)(
+struct wl_display *(*fdk__wl_display_connect)(const char *name);
+void (*fdk__wl_display_disconnect)(struct wl_display *display);
+int (*fdk__wl_display_get_fd)(struct wl_display *display);
+int (*fdk__wl_display_dispatch)(struct wl_display *display);
+int (*fdk__wl_display_dispatch_pending)(struct wl_display *display);
+int (*fdk__wl_display_flush)(struct wl_display *display);
+int (*fdk__wl_display_roundtrip)(struct wl_display *display);
+int (*fdk__wl_display_get_error)(struct wl_display *display);
+struct wl_proxy *(*fdk__wl_proxy_marshal_constructor)(
     struct wl_proxy *proxy, uint32_t opcode,
     const struct wl_interface *interface, ...);
-void (*wl_proxy_marshal)(struct wl_proxy *proxy, uint32_t opcode, ...);
-int (*wl_proxy_add_listener)(struct wl_proxy *proxy,
+void (*fdk__wl_proxy_marshal)(struct wl_proxy *proxy, uint32_t opcode, ...);
+int (*fdk__wl_proxy_add_listener)(struct wl_proxy *proxy,
                              void (**implementation)(void), void *data);
-void (*wl_proxy_set_user_data)(struct wl_proxy *proxy, void *data);
-void *(*wl_proxy_get_user_data)(struct wl_proxy *proxy);
-void (*wl_proxy_destroy)(struct wl_proxy *proxy);
+void (*fdk__wl_proxy_set_user_data)(struct wl_proxy *proxy, void *data);
+void *(*fdk__wl_proxy_get_user_data)(struct wl_proxy *proxy);
+void (*fdk__wl_proxy_destroy)(struct wl_proxy *proxy);
 
 int fdk__wayland_client_load(void)
 {
@@ -189,10 +189,14 @@ int fdk__wayland_client_load(void)
                        e ? e : "not installed");
         return -1;
     }
-#define FDK_WL_SYM(name)                                                     \
+/* ptr: the fdk__wl_-prefixed variable (the prefix keeps the name out
+ * of libfdk.so's dynamic symbol table — the bare wl_ names once
+ * interposed the real libwayland-client in every process that linked
+ * both); name: the real symbol inside libwayland. */
+#define FDK_WL_SYM(ptr, name)                                                \
     do {                                                                     \
-        *(void **)&(name) = dlsym(fdk_libwayland, #name);                    \
-        if (!(name)) {                                                       \
+        *(void **)&(ptr) = dlsym(fdk_libwayland, #name);                      \
+        if (!(ptr)) {                                                        \
             fdk__set_error(                                                  \
                 "wayland: libwayland-client is missing %s", #name);          \
             dlclose(fdk_libwayland);                                         \
@@ -200,20 +204,20 @@ int fdk__wayland_client_load(void)
             return -1;                                                       \
         }                                                                    \
     } while (0)
-    FDK_WL_SYM(wl_display_connect);
-    FDK_WL_SYM(wl_display_disconnect);
-    FDK_WL_SYM(wl_display_get_fd);
-    FDK_WL_SYM(wl_display_dispatch);
-    FDK_WL_SYM(wl_display_dispatch_pending);
-    FDK_WL_SYM(wl_display_flush);
-    FDK_WL_SYM(wl_display_roundtrip);
-    FDK_WL_SYM(wl_display_get_error);
-    FDK_WL_SYM(wl_proxy_marshal_constructor);
-    FDK_WL_SYM(wl_proxy_marshal);
-    FDK_WL_SYM(wl_proxy_add_listener);
-    FDK_WL_SYM(wl_proxy_set_user_data);
-    FDK_WL_SYM(wl_proxy_get_user_data);
-    FDK_WL_SYM(wl_proxy_destroy);
+    FDK_WL_SYM(fdk__wl_display_connect, wl_display_connect);
+    FDK_WL_SYM(fdk__wl_display_disconnect, wl_display_disconnect);
+    FDK_WL_SYM(fdk__wl_display_get_fd, wl_display_get_fd);
+    FDK_WL_SYM(fdk__wl_display_dispatch, wl_display_dispatch);
+    FDK_WL_SYM(fdk__wl_display_dispatch_pending, wl_display_dispatch_pending);
+    FDK_WL_SYM(fdk__wl_display_flush, wl_display_flush);
+    FDK_WL_SYM(fdk__wl_display_roundtrip, wl_display_roundtrip);
+    FDK_WL_SYM(fdk__wl_display_get_error, wl_display_get_error);
+    FDK_WL_SYM(fdk__wl_proxy_marshal_constructor, wl_proxy_marshal_constructor);
+    FDK_WL_SYM(fdk__wl_proxy_marshal, wl_proxy_marshal);
+    FDK_WL_SYM(fdk__wl_proxy_add_listener, wl_proxy_add_listener);
+    FDK_WL_SYM(fdk__wl_proxy_set_user_data, wl_proxy_set_user_data);
+    FDK_WL_SYM(fdk__wl_proxy_get_user_data, wl_proxy_get_user_data);
+    FDK_WL_SYM(fdk__wl_proxy_destroy, wl_proxy_destroy);
 #undef FDK_WL_SYM
     return 0;
 }
@@ -237,7 +241,7 @@ static const struct wl_interface wl_registry_interface,
     zxdg_toplevel_decoration_v1_interface;
 
 /* Note: wl_display needs no interface definition here — the display proxy
- * is created inside wl_display_connect and carries libwayland's own one;
+ * is created inside fdk__wl_display_connect and carries libwayland's own one;
  * FDK's get_registry/sync requests marshal through that. */
 
 /* wl_registry */
@@ -886,20 +890,20 @@ static wl_window *wl_state(fdk_window *win)
     return win->backend;
 }
 /* ---------------------------------------------------- request flushing ---
- * A bare wl_display_flush() can return -1/EAGAIN with the request
+ * A bare fdk__wl_display_flush() can return -1/EAGAIN with the request
  * STILL QUEUED (full socket buffer); ignoring the return value loses
  * it. This helper treats EAGAIN properly: bounded poll(POLLOUT)
  * until the socket accepts the queue again. */
 static void wl__flush_requests(void)
 {
-    int rc = wl_display_flush(wl.display);
+    int rc = fdk__wl_display_flush(wl.display);
     if (rc != -1 || errno != EAGAIN)
         return;
-    struct pollfd p = { .fd = wl_display_get_fd(wl.display),
+    struct pollfd p = { .fd = fdk__wl_display_get_fd(wl.display),
                         .events = POLLOUT, .revents = 0 };
     for (int i = 0; i < 100; i++) { /* bounded: ~10 s worst case */
         if (poll(&p, 1, 100) > 0 && (p.revents & POLLOUT)) {
-            if (wl_display_flush(wl.display) != -1 || errno != EAGAIN)
+            if (fdk__wl_display_flush(wl.display) != -1 || errno != EAGAIN)
                 return;
         }
     }
@@ -942,8 +946,8 @@ static void buffer_release(void *data, struct wl_buffer *proxy)
     (void)proxy;
     fdk_wl_buffer *buf = data;
     if (buf->retired) {
-        wl_proxy_marshal((struct wl_proxy *)buf->proxy, WL_BUFFER_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)buf->proxy);
+        fdk__wl_proxy_marshal((struct wl_proxy *)buf->proxy, WL_BUFFER_DESTROY);
+        fdk__wl_proxy_destroy((struct wl_proxy *)buf->proxy);
         free(buf);
         return;
     }
@@ -952,8 +956,8 @@ static void buffer_release(void *data, struct wl_buffer *proxy)
 
 static void destroy_buffer_now(fdk_wl_buffer *buf)
 {
-    wl_proxy_marshal((struct wl_proxy *)buf->proxy, WL_BUFFER_DESTROY);
-    wl_proxy_destroy((struct wl_proxy *)buf->proxy);
+    fdk__wl_proxy_marshal((struct wl_proxy *)buf->proxy, WL_BUFFER_DESTROY);
+    fdk__wl_proxy_destroy((struct wl_proxy *)buf->proxy);
     free(buf);
 }
 
@@ -989,10 +993,10 @@ static fdk_wl_pool *create_pool(int w, int h)
     pool->fd = fd;
     pool->mem = mem;
     pool->size = size;
-    /* wl_proxy_marshal_constructor takes one vararg per signature argument,
+    /* fdk__wl_proxy_marshal_constructor takes one vararg per signature argument,
      * including a dummy NULL for the new_id ('n') — verified against the
      * reference implementation with tools/wire_check2.py */
-    pool->proxy = (struct wl_shm_pool *)wl_proxy_marshal_constructor(
+    pool->proxy = (struct wl_shm_pool *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.shm, WL_SHM_CREATE_POOL, &wl_shm_pool_interface,
         NULL, fd, (int32_t)size, NULL);
     if (!pool->proxy) {
@@ -1013,7 +1017,7 @@ static bool create_buffers(wl_window *st, int w, int h)
         fdk_wl_buffer *buf = calloc(1, sizeof(*buf));
         if (!buf)
             goto fail;
-        buf->proxy = (struct wl_buffer *)wl_proxy_marshal_constructor(
+        buf->proxy = (struct wl_buffer *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)st->pool->proxy, WL_SHM_POOL_CREATE_BUFFER,
             &wl_buffer_interface, NULL, (int32_t)(bufbytes * (size_t)i),
             (int32_t)w, (int32_t)h, (int32_t)(w * 4), WL_SHM_ARGB8888, NULL);
@@ -1021,7 +1025,7 @@ static bool create_buffers(wl_window *st, int w, int h)
             free(buf);
             goto fail;
         }
-        wl_proxy_add_listener((struct wl_proxy *)buf->proxy,
+        fdk__wl_proxy_add_listener((struct wl_proxy *)buf->proxy,
                               (void (**)(void))&buffer_listener_impl, buf);
         st->bufs[i] = buf;
     }
@@ -1035,8 +1039,8 @@ static void destroy_pool(fdk_wl_pool *pool)
 {
     if (!pool)
         return;
-    wl_proxy_marshal((struct wl_proxy *)pool->proxy, WL_SHM_POOL_DESTROY);
-    wl_proxy_destroy((struct wl_proxy *)pool->proxy);
+    fdk__wl_proxy_marshal((struct wl_proxy *)pool->proxy, WL_SHM_POOL_DESTROY);
+    fdk__wl_proxy_destroy((struct wl_proxy *)pool->proxy);
     munmap(pool->mem, pool->size);
     close(pool->fd);
     free(pool);
@@ -1076,7 +1080,7 @@ static void apply_configure(fdk_window *win, uint32_t serial)
     wl_window *st = wl_state(win);
 
     /* ack before the next commit, per xdg_surface rules */
-    wl_proxy_marshal((struct wl_proxy *)st->xdg_surface,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->xdg_surface,
                      XDG_SURFACE_ACK_CONFIGURE, serial);
 
     if (st->pending_w > 0)
@@ -1186,7 +1190,7 @@ static void wm_base_ping(void *data, struct xdg_wm_base *proxy,
                          uint32_t serial)
 {
     (void)data;
-    wl_proxy_marshal((struct wl_proxy *)proxy, XDG_WM_BASE_PONG, serial);
+    fdk__wl_proxy_marshal((struct wl_proxy *)proxy, XDG_WM_BASE_PONG, serial);
 }
 
 static const struct xdg_wm_base_listener {
@@ -1218,7 +1222,7 @@ static void frame_done(void *data, struct wl_callback *proxy, uint32_t time)
     wl_window *st = wl_state(win);
     if (st->frame_cb == proxy) {
         st->frame_cb = NULL;
-        wl_proxy_destroy((struct wl_proxy *)proxy);
+        fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
     }
     /* a present made while this frame was still on its way runs now:
      * the queued frame goes out once (presents in between collapsed) */
@@ -1316,7 +1320,7 @@ static void pointer_enter(void *data, struct wl_pointer *proxy,
     (void)data;
     (void)proxy;
     wl.last_serial = serial;
-    fdk_window *win = wl_proxy_get_user_data((struct wl_proxy *)surface);
+    fdk_window *win = fdk__wl_proxy_get_user_data((struct wl_proxy *)surface);
     wl.ptr_focus = win;
     if (win) {
         int s = wl_state(win) ? wl_state(win)->scale : 1;
@@ -1402,7 +1406,7 @@ static bool wl_dnd_maybe_drop(void)
             return false;
         int fl = fcntl(fds[0], F_GETFL);
         fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
-        wl_proxy_marshal((struct wl_proxy *)wl.paste_offer,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.paste_offer,
                          DATA_OFFER_RECEIVE, wl.paste_offer_mimes[i],
                          fds[1]);
         wl__flush_requests();
@@ -1452,9 +1456,9 @@ static bool wl_dnd_maybe_drop(void)
                              wl.ptr_x, wl.ptr_y);
             free(buf);
             /* retire the offer: the drop consumed it */
-            wl_proxy_marshal((struct wl_proxy *)wl.paste_offer,
+            fdk__wl_proxy_marshal((struct wl_proxy *)wl.paste_offer,
                              DATA_OFFER_DESTROY);
-            wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
+            fdk__wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
             wl.paste_offer = NULL;
             wl.paste_offer_is_text = false;
             wl.paste_offer_n_mimes = 0;
@@ -1588,7 +1592,7 @@ static void keyboard_enter(void *data, struct wl_keyboard *proxy,
     (void)proxy;
     (void)keys;
     wl.last_serial = serial;
-    wl.kbd_focus = wl_proxy_get_user_data((struct wl_proxy *)surface);
+    wl.kbd_focus = fdk__wl_proxy_get_user_data((struct wl_proxy *)surface);
     if (wl.kbd_focus) {
         fdk_event ev = { .type = FDK_EVENT_WINDOW_FOCUS_IN,
                           .window = wl.kbd_focus };
@@ -1729,20 +1733,20 @@ static void seat_capabilities(void *data, struct wl_seat *proxy,
 {
     (void)data;
     if ((caps & 1u) && !wl.pointer) {
-        wl.pointer = (struct wl_pointer *)wl_proxy_marshal_constructor(
+        wl.pointer = (struct wl_pointer *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)proxy, WL_SEAT_GET_POINTER,
             &wl_pointer_interface, NULL);
         if (wl.pointer)
-            wl_proxy_add_listener((struct wl_proxy *)wl.pointer,
+            fdk__wl_proxy_add_listener((struct wl_proxy *)wl.pointer,
                                   (void (**)(void))&pointer_listener_impl,
                                   NULL);
     }
     if ((caps & 2u) && !wl.keyboard) {
-        wl.keyboard = (struct wl_keyboard *)wl_proxy_marshal_constructor(
+        wl.keyboard = (struct wl_keyboard *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)proxy, WL_SEAT_GET_KEYBOARD,
             &wl_keyboard_interface, NULL);
         if (wl.keyboard)
-            wl_proxy_add_listener((struct wl_proxy *)wl.keyboard,
+            fdk__wl_proxy_add_listener((struct wl_proxy *)wl.keyboard,
                                   (void (**)(void))&keyboard_listener_impl,
                                   NULL);
     }
@@ -1840,52 +1844,52 @@ static void registry_global(void *data, struct wl_registry *proxy,
     (void)data;
     (void)proxy;
     if (strcmp(interface, "wl_compositor") == 0 && !wl.compositor) {
-        wl.compositor = (struct wl_compositor *)wl_proxy_marshal_constructor(
+        wl.compositor = (struct wl_compositor *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
             &wl_compositor_interface, name, "wl_compositor",
             version < 4 ? version : 4, NULL);
         wl.have_compositor = !!wl.compositor;
     } else if (strcmp(interface, "wl_shm") == 0 && !wl.shm) {
-        wl.shm = (struct wl_shm *)wl_proxy_marshal_constructor(
+        wl.shm = (struct wl_shm *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
             &wl_shm_interface, name, "wl_shm", 1u, NULL);
         wl.have_shm = !!wl.shm;
     } else if (strcmp(interface, "xdg_wm_base") == 0 && !wl.wm_base) {
-        wl.wm_base = (struct xdg_wm_base *)wl_proxy_marshal_constructor(
+        wl.wm_base = (struct xdg_wm_base *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
             &xdg_wm_base_interface, name, "xdg_wm_base", 1u, NULL);
         wl.have_wm_base = !!wl.wm_base;
         if (wl.wm_base)
-            wl_proxy_add_listener((struct wl_proxy *)wl.wm_base,
+            fdk__wl_proxy_add_listener((struct wl_proxy *)wl.wm_base,
                                   (void (**)(void))&wm_base_listener_impl,
                                   NULL);
     } else if (strcmp(interface, "wl_data_device_manager") == 0 && !wl.ddm) {
         wl.ddm = (struct wl_data_device_manager *)
-            wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
+            fdk__wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
                                         WL_REGISTRY_BIND,
                                         &wl_data_device_manager_interface,
                                         name, "wl_data_device_manager", 1u,
                                         NULL);
     } else if (strcmp(interface, "wl_output") == 0 && !wl.output) {
-        wl.output = (struct wl_output *)wl_proxy_marshal_constructor(
+        wl.output = (struct wl_output *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
             &wl_output_interface, name, "wl_output", 2u, NULL);
         if (wl.output)
-            wl_proxy_add_listener((struct wl_proxy *)wl.output,
+            fdk__wl_proxy_add_listener((struct wl_proxy *)wl.output,
                                   (void (**)(void))&wl_output_listener_impl,
                                   NULL);
     } else if (strcmp(interface, "xdg_toplevel_icon_manager_v1") == 0
                && !wl.icon_mgr) {
         icon_types_fixup();
         wl.icon_mgr = (struct xdg_toplevel_icon_manager_v1 *)
-            wl_proxy_marshal_constructor(
+            fdk__wl_proxy_marshal_constructor(
                 (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
                 &xdg_toplevel_icon_manager_v1_interface, name,
                 "xdg_toplevel_icon_manager_v1", 1u, NULL);
     } else if (strcmp(interface, "zxdg_decoration_manager_v1") == 0
                && !wl.deco_mgr) {
         wl.deco_mgr = (struct zxdg_decoration_manager_v1 *)
-            wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
+            fdk__wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
                                         WL_REGISTRY_BIND,
                                         &zxdg_decoration_manager_v1_interface,
                                         name, "zxdg_decoration_manager_v1",
@@ -1893,7 +1897,7 @@ static void registry_global(void *data, struct wl_registry *proxy,
     } else if (strcmp(interface, "zwp_text_input_manager_v3") == 0
                && !wl.ti_manager) {
         wl.ti_manager = (struct zwp_text_input_manager_v3 *)
-            wl_proxy_marshal_constructor(
+            fdk__wl_proxy_marshal_constructor(
                 (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
                 &zwp_text_input_manager_v3_interface, name,
                 "zwp_text_input_manager_v3", 1u, NULL);
@@ -1902,7 +1906,7 @@ static void registry_global(void *data, struct wl_registry *proxy,
                !wl.primary_mgr) {
         wl.primary_mgr = (struct
             zwp_primary_selection_device_manager_v1 *)
-            wl_proxy_marshal_constructor(
+            fdk__wl_proxy_marshal_constructor(
                 (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
                 &zwp_primary_selection_device_manager_v1_interface, name,
                 "zwp_primary_selection_device_manager_v1", 1u, NULL);
@@ -1911,17 +1915,17 @@ static void registry_global(void *data, struct wl_registry *proxy,
                !wl.primary_mgr) {
         wl.primary_mgr = (struct
             zwp_primary_selection_device_manager_v1 *)
-            wl_proxy_marshal_constructor(
+            fdk__wl_proxy_marshal_constructor(
                 (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
                 &zwp_primary_selection_device_manager_v1_interface, name,
                 "zwp_primary_selection_device_manager_v1", 1u, NULL);
     } else if (strcmp(interface, "wl_seat") == 0 && !wl.seat) {
-        wl.seat = (struct wl_seat *)wl_proxy_marshal_constructor(
+        wl.seat = (struct wl_seat *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
             &wl_seat_interface, name, "wl_seat", 1u, NULL);
         wl.have_seat = !!wl.seat;
         if (wl.seat)
-            wl_proxy_add_listener((struct wl_proxy *)wl.seat,
+            fdk__wl_proxy_add_listener((struct wl_proxy *)wl.seat,
                                   (void (**)(void))&seat_listener_impl, NULL);
     }
 }
@@ -1987,12 +1991,12 @@ void fdk__ime_notify(fdk_window *win, bool enable)
         return;
     if (!wl.text_input) {
         wl.text_input = (struct zwp_text_input_v3 *)
-            wl_proxy_marshal_constructor((struct wl_proxy *)wl.ti_manager,
+            fdk__wl_proxy_marshal_constructor((struct wl_proxy *)wl.ti_manager,
                                          1 /* get_text_input */,
                                          &zwp_text_input_v3_interface, NULL,
                                          wl.seat);
         if (wl.text_input)
-            wl_proxy_add_listener((struct wl_proxy *)wl.text_input,
+            fdk__wl_proxy_add_listener((struct wl_proxy *)wl.text_input,
                                   (void (**)(void))&ti_listener_impl, NULL);
     }
     if (!wl.text_input || wl.ime_enabled == enable)
@@ -2000,16 +2004,16 @@ void fdk__ime_notify(fdk_window *win, bool enable)
     wl.ime_win = win;
     /* v3 is stateful: requests batch until commit */
     if (enable) {
-        wl_proxy_marshal((struct wl_proxy *)wl.text_input,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
                          1 /* enable */);
-        wl_proxy_marshal((struct wl_proxy *)wl.text_input,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
                          3 /* set_surrounding_text */, "", 0, 0);
-        wl_proxy_marshal((struct wl_proxy *)wl.text_input, 7 /* commit */);
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input, 7 /* commit */);
         wl.ime_enabled = true;
     } else {
-        wl_proxy_marshal((struct wl_proxy *)wl.text_input,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
                          2 /* disable */);
-        wl_proxy_marshal((struct wl_proxy *)wl.text_input, 7 /* commit */);
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input, 7 /* commit */);
         wl.ime_enabled = false;
     }
 }
@@ -2030,7 +2034,7 @@ static const struct wl_registry_listener {
 } registry_listener_impl = { registry_global, registry_global_remove };
 
 /* note: no listener on the wl_display proxy — libwayland keeps its own
- * internal one there; protocol errors surface through wl_display_get_error()
+ * internal one there; protocol errors surface through fdk__wl_display_get_error()
  * in wl_pump() */
 
 /* -------------------------------------------------------------- clipboard */
@@ -2101,7 +2105,7 @@ static void data_source_cancelled(void *data, struct wl_data_source *proxy)
 {
     (void)data;
     if (wl.clip_source == proxy) {
-        wl_proxy_destroy((struct wl_proxy *)proxy);
+        fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
         wl.clip_source = NULL;
     }
 }
@@ -2124,7 +2128,7 @@ static void data_source_dnd_finished(void *data,
 {
     (void)data;
     if (wl.clip_source == proxy) {
-        wl_proxy_destroy((struct wl_proxy *)proxy);
+        fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
         wl.clip_source = NULL;
     }
 }
@@ -2172,13 +2176,13 @@ static void data_device_data_offer(void *data, struct wl_data_device *proxy,
         return;
     /* the new selection: drop the previous offer and watch this one */
     if (wl.paste_offer && wl.paste_offer != offer) {
-        wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_DESTROY);
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
     }
     wl.paste_offer = offer;
     wl.paste_offer_is_text = false;
     wl.paste_offer_n_mimes = 0;
-    wl_proxy_add_listener((struct wl_proxy *)offer,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)offer,
                           (void (**)(void))&data_offer_listener_impl, NULL);
     /* mime types from the array, NUL separated — collect every one
      * (the format getter matches them by name) and mark any text */
@@ -2220,29 +2224,29 @@ static int wl_clipboard_set(const char *utf8, size_t len)
     wl.clip_text = copy;
 
     if (wl.clip_source) {
-        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
                          DATA_SOURCE_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
     }
-    wl.clip_source = (struct wl_data_source *)wl_proxy_marshal_constructor(
+    wl.clip_source = (struct wl_data_source *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.ddm, DDM_CREATE_DATA_SOURCE,
         &wl_data_source_interface, NULL);
     if (!wl.clip_source)
         return -1;
-    wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
                           (void (**)(void))&data_source_listener_impl, NULL);
-    wl_proxy_marshal((struct wl_proxy *)wl.clip_source, DATA_SOURCE_OFFER,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.clip_source, DATA_SOURCE_OFFER,
                      "text/plain;charset=utf-8");
     if (!wl.data_device)
-        wl.data_device = (struct wl_data_device *)wl_proxy_marshal_constructor(
+        wl.data_device = (struct wl_data_device *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.ddm, DDM_GET_DATA_DEVICE,
             &wl_data_device_interface, NULL, wl.seat);
     if (!wl.data_device)
         return -1;
-    wl_proxy_marshal((struct wl_proxy *)wl.data_device,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.data_device,
                      DATA_DEVICE_SET_SELECTION, wl.clip_source,
                      wl.last_serial);
-    wl_display_flush(wl.display);
+    fdk__wl_display_flush(wl.display);
     return 0;
 }
 
@@ -2253,34 +2257,34 @@ static int wl_clipboard_set_formats(const char *const *mimes, int n_mimes)
     if (!wl.ddm || !wl.seat)
         return -1;
     if (wl.clip_source) {
-        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
                          DATA_SOURCE_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
         wl.clip_source = NULL;
     }
     free(wl.clip_text);
     wl.clip_text = NULL;
     free(wl.primary_text);
     wl.primary_text = NULL;
-    wl.clip_source = (struct wl_data_source *)wl_proxy_marshal_constructor(
+    wl.clip_source = (struct wl_data_source *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.ddm, DDM_CREATE_DATA_SOURCE,
         &wl_data_source_interface, NULL);
     if (!wl.clip_source)
         return -1;
-    wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
                           (void (**)(void))&data_source_listener_impl, NULL);
     for (int i = 0; i < n_mimes && mimes && mimes[i]; i++)
-        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
                          DATA_SOURCE_OFFER, mimes[i]);
     if (!wl.data_device)
-        wl.data_device = (struct wl_data_device *)wl_proxy_marshal_constructor(
+        wl.data_device = (struct wl_data_device *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.ddm, DDM_GET_DATA_DEVICE,
             &wl_data_device_interface, NULL, wl.seat);
     if (!wl.data_device)
         return -1;
-    wl_proxy_add_listener((struct wl_proxy *)wl.data_device,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)wl.data_device,
                           (void (**)(void))&data_device_listener_impl, NULL);
-    wl_proxy_marshal((struct wl_proxy *)wl.data_device,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.data_device,
                      DATA_DEVICE_SET_SELECTION, wl.clip_source,
                      wl.last_serial);
     wl__flush_requests();
@@ -2318,7 +2322,7 @@ static unsigned char *wl_clipboard_get_format(const char *mime,
         return NULL;
     int fl = fcntl(fds[0], F_GETFL);
     fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
-    wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_RECEIVE,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_RECEIVE,
                      mime, fds[1]);
     wl__flush_requests();
     close(fds[1]);
@@ -2408,7 +2412,7 @@ static void primary_source_cancelled(void *data,
 {
     (void)data;
     if (wl.primary_source == proxy) {
-        wl_proxy_destroy((struct wl_proxy *)proxy);
+        fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
         wl.primary_source = NULL;
     }
 }
@@ -2433,29 +2437,29 @@ static int wl_primary_set(const char *utf8, size_t len)
     free(wl.primary_text);
     wl.primary_text = copy;
     if (wl.primary_source) {
-        wl_proxy_marshal((struct wl_proxy *)wl.primary_source,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.primary_source,
                          PSOURCE_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)wl.primary_source);
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.primary_source);
     }
     wl.primary_source = (struct zwp_primary_selection_source_v1 *)
-        wl_proxy_marshal_constructor(
+        fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.primary_mgr, PSM_CREATE_SOURCE,
             &zwp_primary_selection_source_v1_interface, NULL);
     if (!wl.primary_source)
         return -1;
-    wl_proxy_add_listener((struct wl_proxy *)wl.primary_source,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)wl.primary_source,
                           (void (**)(void))&primary_source_listener_impl,
                           NULL);
-    wl_proxy_marshal((struct wl_proxy *)wl.primary_source, PSOURCE_OFFER,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.primary_source, PSOURCE_OFFER,
                      "text/plain;charset=utf-8");
     if (!wl.primary_device)
         wl.primary_device = (struct zwp_primary_selection_device_v1 *)
-            wl_proxy_marshal_constructor(
+            fdk__wl_proxy_marshal_constructor(
                 (struct wl_proxy *)wl.primary_mgr, PSM_GET_DEVICE,
                 &zwp_primary_selection_device_v1_interface, NULL, wl.seat);
     if (!wl.primary_device)
         return -1;
-    wl_proxy_marshal((struct wl_proxy *)wl.primary_device,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.primary_device,
                      PDEVICE_SET_SELECTION, wl.primary_source,
                      wl.last_serial);
     wl__flush_requests();
@@ -2494,26 +2498,26 @@ static int wl_drag_start(fdk_window *win, const char *const *mimes,
     if (!wl.ddm || !wl.seat || !wl.data_device)
         return -1;
     if (wl.clip_source) {
-        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
                          DATA_SOURCE_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
         wl.clip_source = NULL;
     }
     free(wl.clip_text);
     wl.clip_text = NULL;
-    wl.clip_source = (struct wl_data_source *)wl_proxy_marshal_constructor(
+    wl.clip_source = (struct wl_data_source *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.ddm, DDM_CREATE_DATA_SOURCE,
         &wl_data_source_interface, NULL);
     if (!wl.clip_source)
         return -1;
-    wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
                           (void (**)(void))&data_source_listener_impl, NULL);
     for (int i = 0; i < n_mimes && mimes && mimes[i]; i++)
-        wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
                          DATA_SOURCE_OFFER, mimes[i]);
     /* the source's payload comes from the clipboard formats state
      * (fdk_drag_start's callers registered it) */
-    wl_proxy_marshal((struct wl_proxy *)wl.data_device,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.data_device,
                      DATA_DEVICE_START_DRAG, wl.clip_source, NULL,
                      wl.last_serial);
     wl__flush_requests();
@@ -2549,9 +2553,9 @@ static int wl_clipboard_get(char *buf, size_t cap, int timeout_ms)
         return 0;
     int fl = fcntl(fds[0], F_GETFL);
     fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
-    wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_RECEIVE,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_RECEIVE,
                      "text/plain;charset=utf-8", fds[1]);
-    wl_display_flush(wl.display);
+    fdk__wl_display_flush(wl.display);
     close(fds[1]);
 
     size_t total = 0;
@@ -2586,7 +2590,7 @@ static int wl_backend_init(void)
     if (fdk__wayland_client_load() != 0)
         return -1; /* error already recorded */
 
-    wl.display = wl_display_connect(NULL);
+    wl.display = fdk__wl_display_connect(NULL);
     if (!wl.display) {
         fdk__set_error("wayland: cannot connect to a compositor "
                        "(WAYLAND_DISPLAY=%s)",
@@ -2595,19 +2599,19 @@ static int wl_backend_init(void)
         return -1;
     }
 
-    wl.registry = (struct wl_registry *)wl_proxy_marshal_constructor(
+    wl.registry = (struct wl_registry *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.display, WL_DISPLAY_GET_REGISTRY,
         &wl_registry_interface, NULL);
     if (!wl.registry) {
         fdk__set_error("wayland: wl_display.get_registry failed");
         goto fail;
     }
-    wl_proxy_add_listener((struct wl_proxy *)wl.registry,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)wl.registry,
                           (void (**)(void))&registry_listener_impl, NULL);
 
     /* two roundtrips: globals sometimes arrive in waves */
     for (int i = 0; i < 2; i++) {
-        if (wl_display_roundtrip(wl.display) < 0)
+        if (fdk__wl_display_roundtrip(wl.display) < 0)
             goto fail;
         if (wl.have_compositor && wl.have_shm && wl.have_wm_base)
             break;
@@ -2621,29 +2625,29 @@ static int wl_backend_init(void)
      * one more roundtrip collects their events (seat caps, wl_output
      * scale) before any window exists — the scale must be known at
      * window creation, not after */
-    wl_display_flush(wl.display);
-    if (wl_display_roundtrip(wl.display) < 0)
+    fdk__wl_display_flush(wl.display);
+    if (fdk__wl_display_roundtrip(wl.display) < 0)
         goto fail;
     if (wl.ddm && wl.seat) {
         wl.data_device =
-            (struct wl_data_device *)wl_proxy_marshal_constructor(
+            (struct wl_data_device *)fdk__wl_proxy_marshal_constructor(
                 (struct wl_proxy *)wl.ddm, DDM_GET_DATA_DEVICE,
                 &wl_data_device_interface, NULL, wl.seat);
         if (wl.data_device)
-            wl_proxy_add_listener((struct wl_proxy *)wl.data_device,
+            fdk__wl_proxy_add_listener((struct wl_proxy *)wl.data_device,
                                   (void (**)(void))&data_device_listener_impl,
                                   NULL);
     }
-    wl_display_flush(wl.display);
+    fdk__wl_display_flush(wl.display);
     return 0;
 
 fail:
     if (!fdk_last_error()[0]) {
-        int err = wl_display_get_error(wl.display);
+        int err = fdk__wl_display_get_error(wl.display);
         fdk__set_error("wayland: handshake failed%s%s", err ? ": " : "",
                        err ? strerror(err) : " (compositor rejected FDK)");
     }
-    wl_display_disconnect(wl.display);
+    fdk__wl_display_disconnect(wl.display);
     memset(&wl, 0, sizeof(wl));
     return -1;
 }
@@ -2677,17 +2681,17 @@ static bool cursor_pool_create(int w, int h)
         return false;
     for (int i = 0; i < 2; i++) {
         wl.cursor_buffers[i] = (struct wl_buffer *)
-            wl_proxy_marshal_constructor(
+            fdk__wl_proxy_marshal_constructor(
                 (struct wl_proxy *)wl.cursor_pool->proxy,
                 WL_SHM_POOL_CREATE_BUFFER, &wl_buffer_interface, NULL,
                 (int32_t)(i * w * h * 4), (int32_t)w, (int32_t)h,
                 (int32_t)(w * 4), WL_SHM_ARGB8888, NULL);
-        wl_proxy_add_listener((struct wl_proxy *)wl.cursor_buffers[i],
+        fdk__wl_proxy_add_listener((struct wl_proxy *)wl.cursor_buffers[i],
                               (void (**)(void))&cursor_buffer_listener_impl,
                               (void *)(size_t)i);
         if (!wl.cursor_buffers[i]) {
             for (int j = 0; j < i; j++) {
-                wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffers[j]);
+                fdk__wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffers[j]);
                 wl.cursor_buffers[j] = NULL;
             }
             destroy_pool(wl.cursor_pool);
@@ -2697,12 +2701,12 @@ static bool cursor_pool_create(int w, int h)
     }
     wl.cursor_front = 0;
     wl.cursor_inflight[0] = wl.cursor_inflight[1] = false;
-    wl.cursor_surface = (struct wl_surface *)wl_proxy_marshal_constructor(
+    wl.cursor_surface = (struct wl_surface *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.compositor, WL_COMPOSITOR_CREATE_SURFACE,
         &wl_surface_interface, NULL);
     if (!wl.cursor_surface) {
         for (int i = 0; i < 2; i++) {
-            wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffers[i]);
+            fdk__wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffers[i]);
             wl.cursor_buffers[i] = NULL;
         }
         destroy_pool(wl.cursor_pool);
@@ -2718,14 +2722,14 @@ static bool cursor_pool_create(int w, int h)
 static void cursor_pool_destroy(void)
 {
     if (wl.cursor_surface) {
-        wl_proxy_destroy((struct wl_proxy *)wl.cursor_surface);
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.cursor_surface);
         wl.cursor_surface = NULL;
     }
     for (int i = 0; i < 2; i++) {
         if (wl.cursor_buffers[i]) {
-            wl_proxy_marshal((struct wl_proxy *)wl.cursor_buffers[i],
+            fdk__wl_proxy_marshal((struct wl_proxy *)wl.cursor_buffers[i],
                              WL_BUFFER_DESTROY);
-            wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffers[i]);
+            fdk__wl_proxy_destroy((struct wl_proxy *)wl.cursor_buffers[i]);
             wl.cursor_buffers[i] = NULL;
         }
     }
@@ -2742,7 +2746,7 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
     if (!wl.pointer || wl.last_serial == 0)
         return; /* no pointer enter yet: nothing to restyle */
     if (shape == FDK_CURSOR_NONE) {
-        wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
                          wl.last_serial, (struct wl_surface *)NULL,
                          (int32_t)0, (int32_t)0);
         wl.cursor_current = shape;
@@ -2754,7 +2758,7 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
     const fdk_cursor_image *img = fdk__cursor_load(shape);
     if (!img) {
         /* no theme image: compositor default */
-        wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
                          wl.last_serial, (struct wl_surface *)NULL,
                          (int32_t)0, (int32_t)0);
         wl.cursor_current = shape;
@@ -2776,10 +2780,10 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
         back = 1;
     else {
         for (int try = 0; try < 50; try++) {
-            if (wl_display_dispatch_pending(wl.display) == -1)
+            if (fdk__wl_display_dispatch_pending(wl.display) == -1)
                 return;
             wl__flush_requests();
-            if (wl_display_dispatch(wl.display) == -1)
+            if (fdk__wl_display_dispatch(wl.display) == -1)
                 return;
             if (!wl.cursor_inflight[0] || !wl.cursor_inflight[1])
                 break;
@@ -2799,16 +2803,16 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
         uint32_t b = (p & 0xFF) * a / 255;
         dst[i] = a << 24 | r << 16 | g << 8 | b;
     }
-    wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
                      wl.last_serial, wl.cursor_surface,
                      (int32_t)img->xhot, (int32_t)img->yhot);
-    wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
                      WL_SURFACE_ATTACH, wl.cursor_buffers[back],
                      (int32_t)0, (int32_t)0);
-    wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
                      WL_SURFACE_DAMAGE, (int32_t)0, (int32_t)0,
                      (int32_t)img->width, (int32_t)img->height);
-    wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.cursor_surface,
                      WL_SURFACE_COMMIT);
     wl.cursor_inflight[back] = true;
     wl.cursor_front = back;
@@ -2829,10 +2833,10 @@ static void wl_backend_shutdown(void)
      * complete; the roundtrip keeps the close graceful. */
     cursor_pool_destroy();
     if (wl.display) {
-        wl_display_flush(wl.display);
-        wl_display_roundtrip(wl.display);
-        wl_display_flush(wl.display);
-        wl_display_disconnect(wl.display);
+        fdk__wl_display_flush(wl.display);
+        fdk__wl_display_roundtrip(wl.display);
+        fdk__wl_display_flush(wl.display);
+        fdk__wl_display_disconnect(wl.display);
     }
     fdk__keymap_free(wl_kbd.map);
     wl_kbd.map = NULL;
@@ -2853,12 +2857,12 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     }
     win->backend = st;
 
-    st->surface = (struct wl_surface *)wl_proxy_marshal_constructor(
+    st->surface = (struct wl_surface *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.compositor, WL_COMPOSITOR_CREATE_SURFACE,
         &wl_surface_interface, NULL);
     if (!st->surface)
         goto fail;
-    wl_proxy_set_user_data((struct wl_proxy *)st->surface, win);
+    fdk__wl_proxy_set_user_data((struct wl_proxy *)st->surface, win);
     /* Phase 6: when the GPU is requested, EGL takes the surface now —
      * the CPU path stays as the fallback whenever no context comes up
      * (the mock compositor, headless machines, missing libEGL) */
@@ -2870,20 +2874,20 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
      * get_xdg_surface". The varargs follow libwayland's generated
      * protocol code: a NULL placeholder for the new_id slot, then the
      * surface. */
-    st->xdg_surface = (struct xdg_surface *)wl_proxy_marshal_constructor(
+    st->xdg_surface = (struct xdg_surface *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.wm_base, XDG_WM_BASE_GET_XDG_SURFACE,
         &xdg_surface_interface, NULL, st->surface);
     if (!st->xdg_surface)
         goto fail;
-    wl_proxy_add_listener((struct wl_proxy *)st->xdg_surface,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)st->xdg_surface,
                           (void (**)(void))&xdg_surface_listener_impl, win);
 
-    st->toplevel = (struct xdg_toplevel *)wl_proxy_marshal_constructor(
+    st->toplevel = (struct xdg_toplevel *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)st->xdg_surface, XDG_SURFACE_GET_TOPLEVEL,
         &xdg_toplevel_interface, NULL);
     if (!st->toplevel)
         goto fail;
-    wl_proxy_add_listener((struct wl_proxy *)st->toplevel,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)st->toplevel,
                           (void (**)(void))&xdg_toplevel_listener_impl, win);
 
     /* CSD: request client-side decorations so the compositor leaves
@@ -2891,14 +2895,14 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
      * decoration.configure; FDK paints its chrome regardless) */
     if (win->csd && wl.deco_mgr) {
         st->decoration = (struct zxdg_toplevel_decoration_v1 *)
-            wl_proxy_marshal_constructor(
+            fdk__wl_proxy_marshal_constructor(
                 (struct wl_proxy *)wl.deco_mgr, 1 /* get_toplevel_decoration */,
                 &zxdg_toplevel_decoration_v1_interface, NULL, st->toplevel);
         if (st->decoration) {
-            wl_proxy_add_listener((struct wl_proxy *)st->decoration,
+            fdk__wl_proxy_add_listener((struct wl_proxy *)st->decoration,
                                   (void (**)(void))&decoration_listener_impl,
                                   win);
-            wl_proxy_marshal((struct wl_proxy *)st->decoration,
+            fdk__wl_proxy_marshal((struct wl_proxy *)st->decoration,
                              ZXDG_TOPLEVEL_DECORATION_SET_MODE,
                              ZXDG_DECORATION_MODE_CLIENT);
         }
@@ -2918,19 +2922,19 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     st->logical_w = win->canvas.w;
     st->logical_h = win->canvas.h;
     win->buffer_scale = st->scale; /* the widget layer reads it */
-    wl_proxy_marshal((struct wl_proxy *)st->surface,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->surface,
                      WL_SURFACE_SET_BUFFER_SCALE, st->scale);
 
-    wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
                      win->title);
     if (desc->app_id && *desc->app_id)
-        wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                          XDG_TOPLEVEL_SET_APP_ID, desc->app_id);
     if (win->min_w > 0 && win->min_h > 0) {
         /* the app's minimum is content pixels; the chrome adds to it
          * (set_min_size is in logical surface pixels, unscaled) */
         int edge = win->resizable ? FDK_DECO_EDGE_PX : FDK_DECO_EDGE_FIXED_PX;
-        wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                          XDG_TOPLEVEL_SET_MIN_SIZE,
                          win->min_w + 2 * edge,
                          win->min_h + FDK_DECO_TITLE_PX + edge);
@@ -2938,16 +2942,16 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
 
     /* initial commit with no buffer; the surface maps after configure +
      * ack + the first present() */
-    wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_COMMIT);
-    wl_display_flush(wl.display);
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_COMMIT);
+    fdk__wl_display_flush(wl.display);
     return 0;
 
 fail:
     wl_fatal("wayland: window creation failed");
     if (st->xdg_surface)
-        wl_proxy_destroy((struct wl_proxy *)st->xdg_surface);
+        fdk__wl_proxy_destroy((struct wl_proxy *)st->xdg_surface);
     if (st->surface)
-        wl_proxy_destroy((struct wl_proxy *)st->surface);
+        fdk__wl_proxy_destroy((struct wl_proxy *)st->surface);
     free(st);
     return -1;
 }
@@ -2964,27 +2968,27 @@ static void wl_window_destroy(fdk_window *win)
     if (wl.display) {
         /* reap releases quickly so retirement can complete; a staged
          * copy for this window commits before its pool goes away */
-        wl_display_dispatch_pending(wl.display);
+        fdk__wl_display_dispatch_pending(wl.display);
         copy_retire();
         retire_buffers(st);
         if (st->decoration) {
-            wl_proxy_marshal((struct wl_proxy *)st->decoration,
+            fdk__wl_proxy_marshal((struct wl_proxy *)st->decoration,
                              0 /* destroy */);
-            wl_proxy_destroy((struct wl_proxy *)st->decoration);
+            fdk__wl_proxy_destroy((struct wl_proxy *)st->decoration);
         }
-        wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                          XDG_TOPLEVEL_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)st->toplevel);
-        wl_proxy_marshal((struct wl_proxy *)st->xdg_surface,
+        fdk__wl_proxy_destroy((struct wl_proxy *)st->toplevel);
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->xdg_surface,
                          XDG_SURFACE_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)st->xdg_surface);
+        fdk__wl_proxy_destroy((struct wl_proxy *)st->xdg_surface);
         if (st->frame_cb)
-            wl_proxy_destroy((struct wl_proxy *)st->frame_cb);
+            fdk__wl_proxy_destroy((struct wl_proxy *)st->frame_cb);
         if (win->gl_ctx)
             fdk_gl_teardown(win); /* EGL surfaces outlive nothing */
-        wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)st->surface);
-        wl_display_flush(wl.display);
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_DESTROY);
+        fdk__wl_proxy_destroy((struct wl_proxy *)st->surface);
+        fdk__wl_display_flush(wl.display);
     }
     free(st);
     win->backend = NULL;
@@ -2993,7 +2997,7 @@ static void wl_window_destroy(fdk_window *win)
 static void wl_window_set_title(fdk_window *win, const char *title)
 {
     wl_window *st = wl_state(win);
-    wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
                      title);
     wl__flush_requests();
 }
@@ -3016,7 +3020,7 @@ static void wl_deco_start(fdk_window *win, fdk__deco_action act)
     uint32_t edges = 0;
     switch (act) {
     case FDK__DECO_ACT_MOVE:
-        wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_MOVE,
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_MOVE,
                          wl.seat, serial);
         break;
     case FDK__DECO_ACT_RESIZE_NW:
@@ -3047,10 +3051,10 @@ static void wl_deco_start(fdk_window *win, fdk__deco_action act)
         return;
     }
     if (edges)
-        wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_RESIZE,
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_RESIZE,
                          wl.seat, serial, edges);
     fdk__deco_drag_done(win); /* the compositor owns the pointer now */
-    wl_display_flush(wl.display);
+    fdk__wl_display_flush(wl.display);
 }
 
 static void wl_minimize(fdk_window *win)
@@ -3058,9 +3062,9 @@ static void wl_minimize(fdk_window *win)
     wl_window *st = wl_state(win);
     if (!st->toplevel)
         return;
-    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_MINIMIZED);
-    wl_display_flush(wl.display);
+    fdk__wl_display_flush(wl.display);
 }
 
 static void wl_maximize(fdk_window *win, bool maximize)
@@ -3069,10 +3073,10 @@ static void wl_maximize(fdk_window *win, bool maximize)
     if (!st->toplevel || win->maximized == maximize)
         return;
     win->maximized = maximize; /* the next configure confirms it */
-    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      maximize ? XDG_TOPLEVEL_SET_MAXIMIZED
                               : XDG_TOPLEVEL_UNSET_MAXIMIZED);
-    wl_display_flush(wl.display);
+    fdk__wl_display_flush(wl.display);
 }
 
 /* copy the damaged rectangles of the canvas into the pool buffer
@@ -3191,7 +3195,7 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
     int idx = st->bufs[0]->busy ? 1 : 0;
     if (st->bufs[idx]->busy) {
         /* both busy: reap releases, then reuse buffer 0 as a fallback */
-        wl_display_dispatch_pending(wl.display);
+        fdk__wl_display_dispatch_pending(wl.display);
         idx = !st->bufs[0]->busy ? 0 : (!st->bufs[1]->busy ? 1 : 0);
     }
 
@@ -3350,26 +3354,26 @@ static void commit_staged(fdk_window *win, int idx, const fdk_rect *rects,
     wl_window *st = wl_state(win);
     if (!st->configured || !st->pool || wl.fatal)
         return;
-    wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_ATTACH,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_ATTACH,
                      st->bufs[idx]->proxy, 0, 0);
     for (int i = 0; i < n; i++) {
-        wl_proxy_marshal((struct wl_proxy *)st->surface,
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->surface,
                          WL_SURFACE_DAMAGE_BUFFER, rects[i].x, rects[i].y,
                          rects[i].w, rects[i].h);
     }
     if (!st->frame_cb) {
-        st->frame_cb = (struct wl_callback *)wl_proxy_marshal_constructor(
+        st->frame_cb = (struct wl_callback *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)st->surface, WL_SURFACE_FRAME,
             &wl_callback_interface, NULL);
         if (st->frame_cb)
-            wl_proxy_add_listener((struct wl_proxy *)st->frame_cb,
+            fdk__wl_proxy_add_listener((struct wl_proxy *)st->frame_cb,
                                   (void (**)(void))&callback_listener_impl,
                                   win);
     }
-    wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_COMMIT);
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_COMMIT);
     st->bufs[idx]->busy = true;
     st->frames_committed++;
-    wl_display_flush(wl.display);
+    fdk__wl_display_flush(wl.display);
 }
 
 static void wl_pump(int timeout_ms)
@@ -3383,22 +3387,22 @@ static void wl_pump(int timeout_ms)
 
     /* dispatch events libwayland already read; if listeners fired, return
      * so the application can drain the FDK queue before blocking */
-    int n = wl_display_dispatch_pending(wl.display);
+    int n = fdk__wl_display_dispatch_pending(wl.display);
     if (n == -1)
         goto err;
     if (n > 0) {
-        wl_display_flush(wl.display);
+        fdk__wl_display_flush(wl.display);
         return;
     }
 
     /* flush our requests; EAGAIN means poll must include POLLOUT */
-    int rc = wl_display_flush(wl.display);
+    int rc = fdk__wl_display_flush(wl.display);
     if (rc == -1 && errno != EAGAIN)
         goto err;
 
     struct pollfd pfds[2];
     nfds_t nfds = 1;
-    pfds[0].fd = wl_display_get_fd(wl.display);
+    pfds[0].fd = fdk__wl_display_get_fd(wl.display);
     pfds[0].events = POLLIN;
     pfds[0].revents = 0;
     if (rc == -1)
@@ -3422,18 +3426,18 @@ static void wl_pump(int timeout_ms)
     /* only the display fd may send us into libwayland: its dispatch
      * blocks when nothing was read, and a wake byte is not protocol */
     if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-        if (wl_display_dispatch(wl.display) == -1)
+        if (fdk__wl_display_dispatch(wl.display) == -1)
             goto err;
     }
     if (pfds[0].revents & POLLOUT) {
-        if (wl_display_flush(wl.display) == -1 && errno != EAGAIN)
+        if (fdk__wl_display_flush(wl.display) == -1 && errno != EAGAIN)
             goto err;
     }
     return;
 
 err:
     {
-        int err = wl_display_get_error(wl.display);
+        int err = fdk__wl_display_get_error(wl.display);
         wl_fatal("wayland: connection error (%s)",
                  err ? strerror(err) : "compositor closed the connection");
     }
@@ -3520,11 +3524,11 @@ int fdk__wl_window_fullscreen(fdk_window *win, bool on)
                            "libwayland refuses a NULL output argument)");
             return -1;
         }
-        wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                          XDG_TOPLEVEL_SET_FULLSCREEN,
                          (struct wl_output *)wl.output);
     } else {
-        wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                          XDG_TOPLEVEL_UNSET_FULLSCREEN);
     }
     wl__flush_requests();
@@ -3540,7 +3544,7 @@ int fdk__wl_window_min_size(fdk_window *win, int w, int h)
     }
     wl_window *st = win->backend;
     int edge = win->resizable ? FDK_DECO_EDGE_PX : FDK_DECO_EDGE_FIXED_PX;
-    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_MIN_SIZE, w + 2 * edge,
                      h + FDK_DECO_TITLE_PX + edge);
     wl__flush_requests();
@@ -3573,7 +3577,7 @@ int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
     /* a fresh icon per set call; a previous one is destroyed after the
      * replacement is in place (the protocol allows re-setting) */
     struct xdg_toplevel_icon_v1 *icon =
-        (struct xdg_toplevel_icon_v1 *)wl_proxy_marshal_constructor(
+        (struct xdg_toplevel_icon_v1 *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.icon_mgr, ICON_MGR_CREATE_ICON,
             &xdg_toplevel_icon_v1_if_final, NULL);
     if (!icon) {
@@ -3599,7 +3603,7 @@ int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
     }
     memcpy(mem, argb, bufbytes);
     struct wl_shm_pool *pool =
-        (struct wl_shm_pool *)wl_proxy_marshal_constructor(
+        (struct wl_shm_pool *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.shm, WL_SHM_CREATE_POOL,
             &wl_shm_pool_interface, NULL, fd, (int32_t)bufbytes, NULL);
     close(fd); /* the pool holds its own reference */
@@ -3609,23 +3613,23 @@ int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
         return -1;
     }
     struct wl_buffer *buf =
-        (struct wl_buffer *)wl_proxy_marshal_constructor(
+        (struct wl_buffer *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)pool, WL_SHM_POOL_CREATE_BUFFER,
             &wl_buffer_interface, NULL, 0, (int32_t)w, (int32_t)h,
             (int32_t)(w * 4), WL_SHM_ARGB8888, NULL);
     if (!buf) {
-        wl_proxy_marshal((struct wl_proxy *)pool, WL_SHM_POOL_DESTROY);
-        wl_proxy_destroy((struct wl_proxy *)pool);
+        fdk__wl_proxy_marshal((struct wl_proxy *)pool, WL_SHM_POOL_DESTROY);
+        fdk__wl_proxy_destroy((struct wl_proxy *)pool);
         fdk__set_error("set_icon: buffer creation failed");
         return -1;
     }
-    wl_proxy_marshal((struct wl_proxy *)icon, ICON_REQ_ADD_BUFFER, buf, 1);
-    wl_proxy_marshal((struct wl_proxy *)wl.icon_mgr, ICON_MGR_SET_ICON,
+    fdk__wl_proxy_marshal((struct wl_proxy *)icon, ICON_REQ_ADD_BUFFER, buf, 1);
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.icon_mgr, ICON_MGR_SET_ICON,
                      st->toplevel, icon);
     wl__flush_requests();
     /* swap: destroy the previous icon now that the new one is set */
     if (st->icon)
-        wl_proxy_destroy((struct wl_proxy *)st->icon);
+        fdk__wl_proxy_destroy((struct wl_proxy *)st->icon);
     st->icon = icon;
     return 0;
 }
@@ -3639,7 +3643,7 @@ int fdk__wl_window_max_size(fdk_window *win, int w, int h)
     }
     wl_window *st = win->backend;
     int edge = win->resizable ? FDK_DECO_EDGE_PX : FDK_DECO_EDGE_FIXED_PX;
-    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_MAX_SIZE, w + 2 * edge,
                      h + FDK_DECO_TITLE_PX + edge);
     wl__flush_requests();
@@ -3663,7 +3667,7 @@ int fdk__wl_window_transient(fdk_window *win, fdk_window *parent)
         return -1;
     }
     void *parent_proxy = ((wl_window *)parent->backend)->toplevel;
-    wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_PARENT, parent_proxy);
     wl__flush_requests();
     return 0;

@@ -179,7 +179,7 @@ int fdk__w_line_height(const fdk_theme *t, fdk_font *f);
 int fdk__w_fix_px(int v, double scale);
 /* relayout the whole tree to the window's content rect */
 void fdk__w_layout_root(fdk_window *win);
-int w_grow_text_for_insert_public(fdk_widget *w, size_t n);
+int fdk__w_grow_text_for_insert(fdk_widget *w, size_t n);
 /* measure one widget (the shared switch in widget.c); layout_assign is
  * the recursive assign — both exported for the per-widget files */
 void fdk__w_widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,

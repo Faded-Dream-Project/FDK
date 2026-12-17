@@ -5,6 +5,8 @@
 #ifndef FDK_COMPOSE_H
 #define FDK_COMPOSE_H
 
+#include "fdk/fdk.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -20,9 +22,9 @@ typedef struct fdk_compose fdk_compose;
  * Multi_key, a single character ...) into its keysym value — X11's
  * XStringToKeysym; unknown names and unsupported lines are skipped.
  * Returns NULL when no usable Compose file exists (dead keys off). */
-fdk_compose *fdk_compose_open(uint32_t (*resolve)(const char *name));
+FDK_API fdk_compose *fdk_compose_open(uint32_t (*resolve)(const char *name));
 
-void fdk_compose_close(fdk_compose *c);
+FDK_API void fdk_compose_close(fdk_compose *c);
 
 /* Feed one KeyPress keysym:
  * - FDK_COMPOSE_RESULT: a sequence completed; out (cap bytes) holds its
@@ -33,7 +35,7 @@ void fdk_compose_close(fdk_compose *c);
  *   processes the key normally. A pending sequence that the key does
  *   not continue is dropped and the key itself gets one fresh chance
  *   to start a sequence (XIM semantics). */
-int fdk_compose_feed(fdk_compose *c, uint32_t keysym, char *out,
+FDK_API int fdk_compose_feed(fdk_compose *c, uint32_t keysym, char *out,
                      size_t cap);
 
 #endif

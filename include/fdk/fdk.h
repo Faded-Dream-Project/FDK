@@ -33,6 +33,25 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* FDK_API marks the public ABI (the fdk_* functions below): the
+ * library is compiled with -fvisibility=hidden, so nothing outside
+ * this list is exported from libfdk.so. Before that rule the toolkit's
+ * dlsym'd libwayland pointers (named exactly wl_display_connect and
+ * friends) were exported and silently interposed the real
+ * libwayland-client in any process that linked both — see
+ * tests/wl_clash.c. */
+#if defined(_WIN32)
+#  if defined(FDK_BUILD)        /* building the DLL: export */
+#    define FDK_API __declspec(dllexport)
+#  elif defined(FDK_USE_DLL)    /* consuming the DLL: import */
+#    define FDK_API __declspec(dllimport)
+#  else                         /* the static .a: nothing needed */
+#    define FDK_API
+#  endif
+#else
+#  define FDK_API __attribute__((visibility("default")))
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -44,9 +63,9 @@ extern "C" {
 #define FDK_VERSION_PATCH 0
 
 /* "FDK 0.1.0 (x11)" style string, static storage. */
-const char *fdk_version_string(void);
+FDK_API const char *fdk_version_string(void);
 /* (major << 16) | (minor << 8) | patch */
-uint32_t fdk_version_number(void);
+FDK_API uint32_t fdk_version_number(void);
 
 /* ---------------------------------------------------------------- platform */
 
@@ -85,19 +104,19 @@ typedef enum {
  * falls back to X11. The FDK_BACKEND=x11|wayland environment variable
  * overrides the argument. Calling twice is a no-op.
  */
-int fdk_init(fdk_platform preferred);
+FDK_API int fdk_init(fdk_platform preferred);
 
 /* Destroy all windows and tear down the backend. Always safe to call. */
-void fdk_shutdown(void);
+FDK_API void fdk_shutdown(void);
 
 /* "x11", "wayland" or "none" before fdk_init(). */
-const char *fdk_backend_name(void);
+FDK_API const char *fdk_backend_name(void);
 
 /* Description of the most recent failure; "" when there was none. */
-const char *fdk_last_error(void);
+FDK_API const char *fdk_last_error(void);
 
 /* Monotonic milliseconds since fdk_init(); use for animation timing. */
-uint64_t fdk_time_ms(void);
+FDK_API uint64_t fdk_time_ms(void);
 
 /* ----------------------------------------------------------------- colors */
 
@@ -136,14 +155,14 @@ typedef struct {
  * Create and show a window. Returns NULL on failure (fdk_last_error()).
  * The window starts with an all-black canvas sized width x height.
  */
-fdk_window *fdk_window_create(const fdk_window_desc *desc);
+FDK_API fdk_window *fdk_window_create(const fdk_window_desc *desc);
 
 /* Destroy a window. NULL is a no-op. Windows are also destroyed by
  * fdk_shutdown(). */
-void fdk_window_destroy(fdk_window *win);
+FDK_API void fdk_window_destroy(fdk_window *win);
 
-void fdk_window_set_title(fdk_window *win, const char *title);
-void fdk_window_get_size(fdk_window *win, int *width, int *height);
+FDK_API void fdk_window_set_title(fdk_window *win, const char *title);
+FDK_API void fdk_window_get_size(fdk_window *win, int *width, int *height);
 
 /*
  * Turn FDK's client-side decorations on or off for an existing window.
@@ -153,8 +172,8 @@ void fdk_window_get_size(fdk_window *win, int *width, int *height);
  * creation. The default (FDK_CSD_DEFAULT) follows FDK_CSD: CSD is on
  * unless the variable is "0".
  */
-void fdk_window_set_csd(fdk_window *win, bool csd);
-bool fdk_window_csd(const fdk_window *win);
+FDK_API void fdk_window_set_csd(fdk_window *win, bool csd);
+FDK_API bool fdk_window_csd(const fdk_window *win);
 
 /*
  * The rectangle of the window's content (everything that is not FDK's
@@ -163,17 +182,17 @@ bool fdk_window_csd(const fdk_window *win);
  * the canvas directly should stay inside it; the widget tree fills it
  * automatically.
  */
-void fdk_window_content_rect(const fdk_window *win, int *x, int *y, int *w,
+FDK_API void fdk_window_content_rect(const fdk_window *win, int *x, int *y, int *w,
                              int *h);
 
 /* True once the user (or the window manager) asked the window to close. */
-bool fdk_window_should_close(fdk_window *win);
+FDK_API bool fdk_window_should_close(fdk_window *win);
 /* the programmatic close (a menu's Quit, an app-initiated shutdown):
  * sets the same flag the window manager's close request sets. */
-void fdk_window_set_should_close(fdk_window *win);
+FDK_API void fdk_window_set_should_close(fdk_window *win);
 
 /* Ask the window to close, as if the user clicked the close button. */
-void fdk_window_request_close(fdk_window *win);
+FDK_API void fdk_window_request_close(fdk_window *win);
 
 /*
  * Minimize (iconify) the window, and maximize / un-maximize it — the
@@ -181,9 +200,9 @@ void fdk_window_request_close(fdk_window *win);
  * and the EWMH _NET_WM_STATE message; Wayland: xdg_toplevel).
  * fdk_window_maximized() reports the platform-confirmed state.
  */
-void fdk_window_minimize(fdk_window *win);
-void fdk_window_set_maximized(fdk_window *win, bool maximize);
-bool fdk_window_maximized(const fdk_window *win);
+FDK_API void fdk_window_minimize(fdk_window *win);
+FDK_API void fdk_window_set_maximized(fdk_window *win, bool maximize);
+FDK_API bool fdk_window_maximized(const fdk_window *win);
 
 /* ---------------------------------------------------------------- D2 ----
  * Window management beyond create/resize — all optional per platform
@@ -220,29 +239,29 @@ bool fdk_window_maximized(const fdk_window *win);
  *   _NET color scheme; Wayland: read from the settings protocol if
  *   present).
  */
-int fdk_window_fullscreen(fdk_window *win, bool fullscreen);
-bool fdk_window_is_fullscreen(const fdk_window *win);
-int fdk_window_set_icon(fdk_window *win, const uint32_t *argb, int width,
+FDK_API int fdk_window_fullscreen(fdk_window *win, bool fullscreen);
+FDK_API bool fdk_window_is_fullscreen(const fdk_window *win);
+FDK_API int fdk_window_set_icon(fdk_window *win, const uint32_t *argb, int width,
                         int height);
-int fdk_window_set_min_size(fdk_window *win, int width, int height);
-int fdk_window_set_max_size(fdk_window *win, int width, int height);
-int fdk_window_set_position(fdk_window *win, int x, int y);
-int fdk_window_get_position(const fdk_window *win, int *x, int *y);
-int fdk_window_set_always_on_top(fdk_window *win, bool on_top);
-int fdk_window_set_transient_for(fdk_window *win, fdk_window *parent);
-int fdk_window_set_opacity(fdk_window *win, double opacity);
+FDK_API int fdk_window_set_min_size(fdk_window *win, int width, int height);
+FDK_API int fdk_window_set_max_size(fdk_window *win, int width, int height);
+FDK_API int fdk_window_set_position(fdk_window *win, int x, int y);
+FDK_API int fdk_window_get_position(const fdk_window *win, int *x, int *y);
+FDK_API int fdk_window_set_always_on_top(fdk_window *win, bool on_top);
+FDK_API int fdk_window_set_transient_for(fdk_window *win, fdk_window *parent);
+FDK_API int fdk_window_set_opacity(fdk_window *win, double opacity);
 typedef struct {
     int x, y, width, height;
     int scale;  /* the compositor's scale factor (1 = none) */
 } fdk_output;
-int fdk_window_output_count(const fdk_window *win);
-int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out);
+FDK_API int fdk_window_output_count(const fdk_window *win);
+FDK_API int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out);
 typedef enum {
     FDK_THEME_UNKNOWN = 0,
     FDK_THEME_LIGHT,
     FDK_THEME_DARK,
 } fdk_system_theme;
-fdk_system_theme fdk_system_theme_get(void);
+FDK_API fdk_system_theme fdk_system_theme_get(void);
 
 /*
  * Mouse cursor shapes, loaded from the system cursor themes (no bundled
@@ -267,15 +286,15 @@ typedef enum {
     FDK_CURSOR_COUNT
 } fdk_cursor;
 
-int fdk_window_set_cursor(fdk_window *win, fdk_cursor cursor);
+FDK_API int fdk_window_set_cursor(fdk_window *win, fdk_cursor cursor);
 
 /* The drawable canvas of this window; valid until the window is destroyed
  * or resized (fetch it again after FDK_EVENT_WINDOW_RESIZE). */
-fdk_canvas *fdk_window_canvas(fdk_window *win);
+FDK_API fdk_canvas *fdk_window_canvas(fdk_window *win);
 
 /* Push the current canvas contents to the screen. Cheap to call often;
  * the whole canvas is flushed (fine-grained damage arrives in Phase 5). */
-void fdk_window_present(fdk_window *win);
+FDK_API void fdk_window_present(fdk_window *win);
 
 /* ----------------------------------------------------------------- events */
 
@@ -379,14 +398,14 @@ typedef struct {
 
 /* Pop the next event. Returns false when the queue is empty (pending
  * platform events are drained once, non-blocking). */
-bool fdk_next_event(fdk_event *out);
+FDK_API bool fdk_next_event(fdk_event *out);
 
 /* Pop the next event, waiting up to timeout_ms (-1 = forever) for one to
  * arrive. Returns false on timeout or backend failure. Due timers and
  * finished jobs' callbacks run first, on the calling thread; when they
  * ran and queued nothing, an FDK_EVENT_TICK is returned instead of
  * waiting on. */
-bool fdk_wait_event(fdk_event *out, int timeout_ms);
+FDK_API bool fdk_wait_event(fdk_event *out, int timeout_ms);
 
 /* ----------------------------------------------------------------- canvas */
 
@@ -394,29 +413,29 @@ bool fdk_wait_event(fdk_event *out, int timeout_ms);
  * Offscreen canvas: pure software, no backend or fdk_init() required.
  * Useful for render-to-image and for tests.
  */
-fdk_canvas *fdk_canvas_create(int width, int height);
-void fdk_canvas_destroy(fdk_canvas *cv);
+FDK_API fdk_canvas *fdk_canvas_create(int width, int height);
+FDK_API void fdk_canvas_destroy(fdk_canvas *cv);
 
-int fdk_canvas_width(const fdk_canvas *cv);
-int fdk_canvas_height(const fdk_canvas *cv);
+FDK_API int fdk_canvas_width(const fdk_canvas *cv);
+FDK_API int fdk_canvas_height(const fdk_canvas *cv);
 /* Row length in fdk_color units (bytes / 4). */
-size_t fdk_canvas_stride(const fdk_canvas *cv);
+FDK_API size_t fdk_canvas_stride(const fdk_canvas *cv);
 /* Direct pixel access; ARGB8888, row stride as above. */
-fdk_color *fdk_canvas_pixels(fdk_canvas *cv);
+FDK_API fdk_color *fdk_canvas_pixels(fdk_canvas *cv);
 
 /* Fill everything (ignores the clip rect) with an opaque or blended color. */
-void fdk_canvas_clear(fdk_canvas *cv, fdk_color color);
+FDK_API void fdk_canvas_clear(fdk_canvas *cv, fdk_color color);
 
 /* All primitives clip to the current clip rectangle. */
-void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
+FDK_API void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
                           fdk_color color);
-void fdk_canvas_draw_rect(fdk_canvas *cv, int x, int y, int w, int h,
+FDK_API void fdk_canvas_draw_rect(fdk_canvas *cv, int x, int y, int w, int h,
                           fdk_color color); /* 1 px outline */
-void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
+FDK_API void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
                           fdk_color color);
-void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
+FDK_API void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
                             fdk_color color); /* 1 px outline */
-void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
+FDK_API void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
                             fdk_color color);
 
 /* Vector shapes with fractional coordinates, anti-aliased by the same
@@ -424,28 +443,28 @@ void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
  * same shading. A ring is `stroke` wide around the circle of radius r; a
  * rounded rectangle's radius is capped at half its smaller side; a line
  * has round ends. */
-void fdk_canvas_fill_disc(fdk_canvas *cv, double cx, double cy, double r,
+FDK_API void fdk_canvas_fill_disc(fdk_canvas *cv, double cx, double cy, double r,
                           fdk_color color);
-void fdk_canvas_draw_ring(fdk_canvas *cv, double cx, double cy, double r,
+FDK_API void fdk_canvas_draw_ring(fdk_canvas *cv, double cx, double cy, double r,
                           double stroke, fdk_color color);
-void fdk_canvas_fill_round_rect(fdk_canvas *cv, double x, double y,
+FDK_API void fdk_canvas_fill_round_rect(fdk_canvas *cv, double x, double y,
                                 double w, double h, double radius,
                                 fdk_color color);
-void fdk_canvas_draw_round_rect(fdk_canvas *cv, double x, double y,
+FDK_API void fdk_canvas_draw_round_rect(fdk_canvas *cv, double x, double y,
                                 double w, double h, double radius,
                                 double stroke, fdk_color color);
-void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0,
+FDK_API void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0,
                             double x1, double y1, double width,
                             fdk_color color);
 
 /* Intersect the clip rect with the given rectangle (canvas bounds when
  * w/h <= 0). Every canvas starts fully clipped-in. */
-void fdk_canvas_set_clip(fdk_canvas *cv, int x, int y, int w, int h);
-void fdk_canvas_get_clip(fdk_canvas *cv, int *x, int *y, int *w, int *h);
+FDK_API void fdk_canvas_set_clip(fdk_canvas *cv, int x, int y, int w, int h);
+FDK_API void fdk_canvas_get_clip(fdk_canvas *cv, int *x, int *y, int *w, int *h);
 
 /* Write the canvas as a binary PPM (P6). Returns 0 on success.
  * Lets any FDK app prove its own rendering with zero dependencies. */
-int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path);
+FDK_API int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path);
 
 /* ------------------------------------------------------------------ fonts */
 
@@ -489,16 +508,16 @@ typedef struct {
 
 /* Enumerate the system fonts (recursive, deterministic order, capped at
  * max_out entries; returns the total found). */
-int fdk_font_enumerate(fdk_font_info *out, int max_out);
+FDK_API int fdk_font_enumerate(fdk_font_info *out, int max_out);
 
 /* Load a font face at a pixel height (size in px per em). face_index
  * selects a face inside a .ttc/.otc collection (use 0 otherwise).
  * Returns NULL and sets fdk_last_error() on failure. */
-fdk_font *fdk_font_load(const char *path, int face_index, int pixel_height);
+FDK_API fdk_font *fdk_font_load(const char *path, int face_index, int pixel_height);
 
 /* Same, with a fractional size (a 1.5x scaled UI asks for 18.75 px, and
  * rounding it to 19 makes every line 1/64 px too wide per glyph). */
-fdk_font *fdk_font_load_px(const char *path, int face_index, double px);
+FDK_API fdk_font *fdk_font_load_px(const char *path, int face_index, double px);
 
 /* The best text font found on the system: well-known families first
  * (DejaVu Sans, Liberation Sans, Noto Sans, ...), then any family that
@@ -506,45 +525,45 @@ fdk_font *fdk_font_load_px(const char *path, int face_index, double px);
  * latin text — symbols, emoji and pictorial fonts are never picked, and
  * if no text font exists the call fails with a clear error instead of
  * silently rendering garbage. */
-fdk_font *fdk_font_load_default(int pixel_height);
-fdk_font *fdk_font_load_default_px(double px);
+FDK_API fdk_font *fdk_font_load_default(int pixel_height);
+FDK_API fdk_font *fdk_font_load_default_px(double px);
 
 /* Identify a loaded font (family, style, file) — what the default picker
  * chose, for diagnostics and font browsers. */
-void fdk_font_get_info(const fdk_font *font, fdk_font_info *out);
+FDK_API void fdk_font_get_info(const fdk_font *font, fdk_font_info *out);
 
-void fdk_font_destroy(fdk_font *font);
+FDK_API void fdk_font_destroy(fdk_font *font);
 
 /* Change the pixel height; clears the glyph cache. */
-int fdk_font_set_size(fdk_font *font, int pixel_height);
-int fdk_font_set_size_px(fdk_font *font, double px);
-double fdk_font_pixel_height(const fdk_font *font);
+FDK_API int fdk_font_set_size(fdk_font *font, int pixel_height);
+FDK_API int fdk_font_set_size_px(fdk_font *font, double px);
+FDK_API double fdk_font_pixel_height(const fdk_font *font);
 
 /* Grid fitting (light autohinting): on by default. It snaps vertical
  * stems to whole pixel columns and baselines, x-height and flat strokes
  * to whole pixel rows below 36 px, and is bypassed above that (display
  * sizes keep their exact outlines). */
-void fdk_font_set_grid_fit(fdk_font *font, bool on);
-bool fdk_font_grid_fit(const fdk_font *font);
+FDK_API void fdk_font_set_grid_fit(fdk_font *font, bool on);
+FDK_API bool fdk_font_grid_fit(const fdk_font *font);
 
-int fdk_font_ascent(const fdk_font *font);   /* px above the baseline */
-int fdk_font_descent(const fdk_font *font);   /* px below the baseline */
-int fdk_font_line_height(const fdk_font *font);
+FDK_API int fdk_font_ascent(const fdk_font *font);   /* px above the baseline */
+FDK_API int fdk_font_descent(const fdk_font *font);   /* px below the baseline */
+FDK_API int fdk_font_line_height(const fdk_font *font);
 /* the same metrics unrounded (26.6 px) */
-int fdk_font_ascent_266(const fdk_font *font);
-int fdk_font_descent_266(const fdk_font *font);
-int fdk_font_line_height_266(const fdk_font *font);
+FDK_API int fdk_font_ascent_266(const fdk_font *font);
+FDK_API int fdk_font_descent_266(const fdk_font *font);
+FDK_API int fdk_font_line_height_266(const fdk_font *font);
 
 /* Draw UTF-8 text with the baseline at (x, y). len < 0 means NUL-
  * terminated. Returns the pen position after the last glyph (rounded
  * to whole pixels; see fdk_canvas_draw_text_266 for the exact pen). */
-int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
+FDK_API int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
                          const char *utf8, int len, fdk_color color);
 
 /* The exact-pen variants: x and the return value are 26.6 px. Draw a
  * line in several calls and the pieces join where the pen left off; the
  * returned pen equals fdk_text_width_266 of the text plus x. */
-int fdk_canvas_draw_text_266(fdk_canvas *cv, const fdk_font *font, int x266,
+FDK_API int fdk_canvas_draw_text_266(fdk_canvas *cv, const fdk_font *font, int x266,
                              int y, const char *utf8, int len,
                              fdk_color color);
 
@@ -567,24 +586,24 @@ typedef struct {
  * line FDK reordered before): the direction is pinned LTR so
  * libharfbuzz will not reverse it again. */
 #define FDK_SHAPE_VISUAL 1
-size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
+FDK_API size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
                       fdk_shaped_glyph *out, size_t max, int flags);
 
 /* Draw a shaped run (the baseline at x, y). Returns the new pen. */
-int fdk_canvas_draw_shaped(fdk_canvas *cv, const fdk_font *font, int x,
+FDK_API int fdk_canvas_draw_shaped(fdk_canvas *cv, const fdk_font *font, int x,
                            int y, const fdk_shaped_glyph *glyphs,
                            size_t n, fdk_color color);
-int fdk_canvas_draw_shaped_266(fdk_canvas *cv, const fdk_font *font,
+FDK_API int fdk_canvas_draw_shaped_266(fdk_canvas *cv, const fdk_font *font,
                                int x266, int y,
                                const fdk_shaped_glyph *glyphs, size_t n,
                                fdk_color color);
 
 /* True when libharfbuzz was found and shapes fdk_font_shape calls. */
-bool fdk_harfbuzz_available(void);
+FDK_API bool fdk_harfbuzz_available(void);
 
 /* Advance width of UTF-8 text in pixels (no drawing). */
-int fdk_text_width(const fdk_font *font, const char *utf8, int len);
-int fdk_text_width_266(const fdk_font *font, const char *utf8, int len);
+FDK_API int fdk_text_width(const fdk_font *font, const char *utf8, int len);
+FDK_API int fdk_text_width_266(const fdk_font *font, const char *utf8, int len);
 
 /*
  * Antialiasing gamma correction. A 50% covered pixel of black text on
@@ -599,10 +618,10 @@ int fdk_text_width_266(const fdk_font *font, const char *utf8, int len);
  * FDK_TEXT_GAMMA and FDK_TEXT_CONTRAST and changed at run time
  * (Skia's look is gamma 2.2, contrast 0.5).
  */
-void fdk_text_set_gamma(double gamma);
-void fdk_text_set_contrast(double contrast);
-double fdk_text_gamma(void);
-double fdk_text_contrast(void);
+FDK_API void fdk_text_set_gamma(double gamma);
+FDK_API void fdk_text_set_contrast(double contrast);
+FDK_API double fdk_text_gamma(void);
+FDK_API double fdk_text_contrast(void);
 
 /*
  * Subpixel (LCD) antialiasing. A grayscale render takes one coverage
@@ -630,8 +649,8 @@ typedef enum {
     FDK_SUBPIXEL_BGR,      /* LCD, blue sub-pixel leftmost */
 } fdk_subpixel;
 
-void fdk_text_set_subpixel(fdk_subpixel mode);
-fdk_subpixel fdk_text_subpixel(void);
+FDK_API void fdk_text_set_subpixel(fdk_subpixel mode);
+FDK_API fdk_subpixel fdk_text_subpixel(void);
 
 /* -------------------------------------------------------------- clipboard */
 
@@ -644,11 +663,11 @@ fdk_subpixel fdk_text_subpixel(void);
 #define FDK_CLIPBOARD_MAX (256 * 1024)
 
 /* Returns 0 on success. */
-int fdk_clipboard_set_text(const char *utf8);
+FDK_API int fdk_clipboard_set_text(const char *utf8);
 
 /* Copy the current selection into buf (NUL-terminated). Returns the byte
  * length copied, 0 when the clipboard is empty or unavailable. */
-int fdk_clipboard_get_text(char *buf, size_t cap, int timeout_ms);
+FDK_API int fdk_clipboard_get_text(char *buf, size_t cap, int timeout_ms);
 
 /* ---------------------------------------------------------------- widgets ---
  * Phase 3: a retained widget tree with damage-driven redraw, a small
@@ -712,8 +731,8 @@ typedef struct {
     int spacing;          /* between laid-out children */
 } fdk_theme;
 
-void fdk_theme_default(fdk_theme *t);
-int fdk_theme_load(fdk_theme *t, const char *path); /* .fdktheme, 0 on ok */
+FDK_API void fdk_theme_default(fdk_theme *t);
+FDK_API int fdk_theme_load(fdk_theme *t, const char *path); /* .fdktheme, 0 on ok */
 
 /* widget callbacks: fire from fdk_widget_dispatch and fdk_widget_frame */
 typedef struct {
@@ -739,31 +758,31 @@ typedef enum {
 } fdk_align;
 
 /* the window's root widget (fills the window; a vertical container) */
-fdk_widget *fdk_widget_create(fdk_window *win);
+FDK_API fdk_widget *fdk_widget_create(fdk_window *win);
 
-fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type);
-void fdk_widget_destroy(fdk_widget *w); /* unlinks + frees the subtree */
+FDK_API fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type);
+FDK_API void fdk_widget_destroy(fdk_widget *w); /* unlinks + frees the subtree */
 
-fdk_widget_type fdk_widget_get_type(const fdk_widget *w);
+FDK_API fdk_widget_type fdk_widget_get_type(const fdk_widget *w);
 
 /* the assigned rectangle (window coordinates, after layout) */
-void fdk_widget_rect(const fdk_widget *w, int *x, int *y, int *width,
+FDK_API void fdk_widget_rect(const fdk_widget *w, int *x, int *y, int *width,
                      int *height);
-fdk_widget *fdk_widget_parent(fdk_widget *w);
-void fdk_widget_set_text(fdk_widget *w, const char *utf8);
-const char *fdk_widget_text(fdk_widget *w);
+FDK_API fdk_widget *fdk_widget_parent(fdk_widget *w);
+FDK_API void fdk_widget_set_text(fdk_widget *w, const char *utf8);
+FDK_API const char *fdk_widget_text(fdk_widget *w);
 
 /* Focus a widget (keyboard focus; entries open their input method —
  * on Wayland this enables the text-input protocol, on X11 the XIM
  * input context was already created per window). */
-void fdk_widget_focus(fdk_widget *w);
+FDK_API void fdk_widget_focus(fdk_widget *w);
 
 /* Ask the platform for an input method on this window (Wayland:
  * zwp_text_input_v3 enable + commit; X11: no-op, XIM is always on).
  * FDK calls this itself when an entry gains focus; apps with custom
  * text surfaces call it around their focus changes. */
-void fdk_ime_enable(fdk_window *win);
-void fdk_ime_disable(fdk_window *win);
+FDK_API void fdk_ime_enable(fdk_window *win);
+FDK_API void fdk_ime_disable(fdk_window *win);
 
 /* The widget tree as an accessibility outline (Phase 4): one node per
  * visible widget, depth-first in layout order — the surface a screen
@@ -782,14 +801,14 @@ typedef struct {
 } fdk_a11y_node;
 
 /* node count (0..count-1 for fdk_a11y_get) */
-int fdk_a11y_count(fdk_window *win);
+FDK_API int fdk_a11y_count(fdk_window *win);
 /* fetch one node; false when index is out of range */
-bool fdk_a11y_get(fdk_window *win, int index, fdk_a11y_node *out);
-void fdk_widget_set_checked(fdk_widget *w, bool checked);
-bool fdk_widget_checked(const fdk_widget *w);
-void fdk_widget_set_enabled(fdk_widget *w, bool enabled);
-void fdk_widget_set_visible(fdk_widget *w, bool visible);
-void fdk_widget_set_handlers(fdk_widget *w, const fdk_widget_handlers *h,
+FDK_API bool fdk_a11y_get(fdk_window *win, int index, fdk_a11y_node *out);
+FDK_API void fdk_widget_set_checked(fdk_widget *w, bool checked);
+FDK_API bool fdk_widget_checked(const fdk_widget *w);
+FDK_API void fdk_widget_set_enabled(fdk_widget *w, bool enabled);
+FDK_API void fdk_widget_set_visible(fdk_widget *w, bool visible);
+FDK_API void fdk_widget_set_handlers(fdk_widget *w, const fdk_widget_handlers *h,
                               void *user);
 /* Per-widget cursor: overrides the window cursor while the pointer is
  * over this widget. fdk_cursor_default (0) means "the widget's
@@ -797,7 +816,7 @@ void fdk_widget_set_handlers(fdk_widget *w, const fdk_widget_handlers *h,
  * the hand, everything else the arrow. Takes effect from the next
  * pointer motion over the widget. Returns 0, or -1 on a bad
  * argument/widget. */
-int fdk_widget_set_cursor(fdk_widget *w, fdk_cursor cursor);
+FDK_API int fdk_widget_set_cursor(fdk_widget *w, fdk_cursor cursor);
 
 /* A2 — child enumeration and per-widget state:
  * child_count/child_at walk the children in add order (child_at
@@ -807,20 +826,20 @@ int fdk_widget_set_cursor(fdk_widget *w, fdk_cursor cursor);
  * context — fdk_widget_set_handlers never touches it);
  * remove_all_children destroys and frees every child subtree in one
  * call (the container itself stays). */
-int fdk_widget_child_count(const fdk_widget *w);
-fdk_widget *fdk_widget_child_at(fdk_widget *w, int index);
-bool fdk_widget_enabled(const fdk_widget *w);
-bool fdk_widget_visible(const fdk_widget *w);
-bool fdk_widget_has_focus(const fdk_widget *w);
-void fdk_widget_set_user_data(fdk_widget *w, void *data);
-void *fdk_widget_get_user_data(const fdk_widget *w);
-void fdk_widget_remove_all_children(fdk_widget *w);
+FDK_API int fdk_widget_child_count(const fdk_widget *w);
+FDK_API fdk_widget *fdk_widget_child_at(fdk_widget *w, int index);
+FDK_API bool fdk_widget_enabled(const fdk_widget *w);
+FDK_API bool fdk_widget_visible(const fdk_widget *w);
+FDK_API bool fdk_widget_has_focus(const fdk_widget *w);
+FDK_API void fdk_widget_set_user_data(fdk_widget *w, void *data);
+FDK_API void *fdk_widget_get_user_data(const fdk_widget *w);
+FDK_API void fdk_widget_remove_all_children(fdk_widget *w);
 
 /* fixed size (px); 0 keeps the automatic (content) size */
-void fdk_widget_set_size(fdk_widget *w, int width, int height);
+FDK_API void fdk_widget_set_size(fdk_widget *w, int width, int height);
 /* let the widget take a share of its stack's leftover main-axis space
  * (a text page fills the window under a toolbar; fixed rows do not) */
-void fdk_widget_set_expand(fdk_widget *w, bool expand);
+FDK_API void fdk_widget_set_expand(fdk_widget *w, bool expand);
 
 /* A3 — per-child layout extras, all optional (defaults keep today's
  * behavior):
@@ -838,11 +857,11 @@ void fdk_widget_set_expand(fdk_widget *w, bool expand);
  * ScrolledContainer (fdk_widget_add(root, FDK_W_CONTAINER) +
  * fdk_widget_set_scrolled) is a viewport that scrolls ANY child tree
  * with built-in scrollbars. */
-void fdk_widget_set_margin(fdk_widget *w, int pixels);
-void fdk_widget_set_min_size(fdk_widget *w, int width, int height);
-void fdk_widget_set_max_size(fdk_widget *w, int width, int height);
-void fdk_widget_set_expand_weight(fdk_widget *w, int weight);
-void fdk_widget_set_scrolled(fdk_widget *container, bool scrolled);
+FDK_API void fdk_widget_set_margin(fdk_widget *w, int pixels);
+FDK_API void fdk_widget_set_min_size(fdk_widget *w, int width, int height);
+FDK_API void fdk_widget_set_max_size(fdk_widget *w, int width, int height);
+FDK_API void fdk_widget_set_expand_weight(fdk_widget *w, int weight);
+FDK_API void fdk_widget_set_scrolled(fdk_widget *container, bool scrolled);
 
 /* B1 — the entry's missing interactions (all through the widget loop,
  * no app-side code): fdk_widget_set_placeholder draws the hint while
@@ -852,57 +871,57 @@ void fdk_widget_set_scrolled(fdk_widget *container, bool scrolled);
  * mirror the textedit's: select(from..to in bytes), selected text,
  * clear. Undo/redo, Ctrl+A/C/X/V, Shift+arrows, word moves
  * (Ctrl+arrows) and caret placement by click are built in. */
-void fdk_widget_set_placeholder(fdk_widget *entry, const char *text);
-void fdk_widget_set_password_mode(fdk_widget *entry, bool password);
-void fdk_widget_set_max_length(fdk_widget *entry, int bytes);
-void fdk_widget_entry_select(fdk_widget *entry, int from, int to);
-const char *fdk_widget_entry_selected_text(fdk_widget *entry);
-void fdk_widget_entry_clear_selection(fdk_widget *entry);
-void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align,
+FDK_API void fdk_widget_set_placeholder(fdk_widget *entry, const char *text);
+FDK_API void fdk_widget_set_password_mode(fdk_widget *entry, bool password);
+FDK_API void fdk_widget_set_max_length(fdk_widget *entry, int bytes);
+FDK_API void fdk_widget_entry_select(fdk_widget *entry, int from, int to);
+FDK_API const char *fdk_widget_entry_selected_text(fdk_widget *entry);
+FDK_API void fdk_widget_entry_clear_selection(fdk_widget *entry);
+FDK_API void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align,
                            int pad, int spacing);
 /* grid layout: cols cells per row, pad/spacing between cells; column
  * widths and row heights start at each cell's natural size and share
  * the container's extra space equally */
-void fdk_widget_set_grid(fdk_widget *w, int cols, int pad, int spacing);
+FDK_API void fdk_widget_set_grid(fdk_widget *w, int cols, int pad, int spacing);
 
 /* absolute position (window coordinates), outside the parent's
  * layout — for popups (menus): a popup hides when a press lands on
  * any other widget; added last to the root it paints on top */
-void fdk_widget_set_pos(fdk_widget *w, int x, int y);
-void fdk_widget_set_popup(fdk_widget *w, bool popup);
+FDK_API void fdk_widget_set_pos(fdk_widget *w, int x, int y);
+FDK_API void fdk_widget_set_popup(fdk_widget *w, bool popup);
 /* the theme in effect for the tree (the default theme until changed;
  * fdk_theme_load()s a .fdktheme over the defaults) */
-void fdk_widget_set_theme(fdk_window *win, const fdk_theme *theme);
+FDK_API void fdk_widget_set_theme(fdk_window *win, const fdk_theme *theme);
 /* metric scale (>= 0.25, <= 4.0; 1.0 = none): font size, padding and
  * spacing of the theme scale by it — the widget answer to HiDPI (the
  * per-monitor Wayland buffer scale remains protocol work) */
-void fdk_widget_set_scale(fdk_window *win, double scale);
+FDK_API void fdk_widget_set_scale(fdk_window *win, double scale);
 
 /* scrolling widgets (list, text view): vertical offset in pixels */
-void fdk_widget_set_scroll(fdk_widget *w, int px);
-int fdk_widget_scroll(fdk_widget *w);
+FDK_API void fdk_widget_set_scroll(fdk_widget *w, int px);
+FDK_API int fdk_widget_scroll(fdk_widget *w);
 /* the largest useful scroll offset (content height - view height); pair
  * a scrollbar with a scrolling widget by mapping its 0..1 value over
  * fdk_widget_scroll_max() */
-int fdk_widget_scroll_max(fdk_widget *w);
+FDK_API int fdk_widget_scroll_max(fdk_widget *w);
 /* scrollbar: value 0..1 (top..bottom), drag with the pointer;
  * thumb = visible fraction (0.05..1.0, default 0.25) */
-void fdk_widget_set_value(fdk_widget *w, double value);
-double fdk_widget_value(fdk_widget *w);
-void fdk_widget_set_thumb(fdk_widget *w, double ratio);
+FDK_API void fdk_widget_set_value(fdk_widget *w, double value);
+FDK_API double fdk_widget_value(fdk_widget *w);
+FDK_API void fdk_widget_set_thumb(fdk_widget *w, double ratio);
 
 /* list rows (in order); returns the row index */
-int fdk_widget_list_add(fdk_widget *w, const char *utf8);
+FDK_API int fdk_widget_list_add(fdk_widget *w, const char *utf8);
 /* the number of rows; the row's text (NULL on a bad index). */
 /* B3 — radio groups: by default sibling radios in one container form
  * a group. fdk_radio_group makes the grouping explicit instead: give
  * every member the same id (any int); a checked member unchecks the
  * others with the same id regardless of their container. id 0 puts the
  * radio back to the sibling rule. */
-void fdk_radio_group(fdk_widget *radio, int id);
+FDK_API void fdk_radio_group(fdk_widget *radio, int id);
 
-int fdk_widget_list_count(const fdk_widget *w);
-const char *fdk_widget_list_item(const fdk_widget *w, int index);
+FDK_API int fdk_widget_list_count(const fdk_widget *w);
+FDK_API const char *fdk_widget_list_item(const fdk_widget *w, int index);
 
 /* B2 — the list's item management and interactions:
  * clear empties; remove deletes one row (shifting the rest, keeping
@@ -920,17 +939,17 @@ const char *fdk_widget_list_item(const fdk_widget *w, int index);
  * FDK_W_SCROLLBAR to the widget's right edge and syncs it; the
  * horizontal variant scrolls wide lists (wheel over the list shifts
  * it when the content is wider than the view). */
-int fdk_widget_list_clear(fdk_widget *list);
-int fdk_widget_list_remove(fdk_widget *list, int index);
-int fdk_widget_list_insert(fdk_widget *list, int index, const char *utf8);
-int fdk_widget_list_set_item(fdk_widget *list, int index, const char *utf8);
-void fdk_widget_set_selected(fdk_widget *list, int index);
-void fdk_widget_list_ensure_visible(fdk_widget *list, int index);
-void fdk_widget_set_multiselect(fdk_widget *list, bool multi);
-int fdk_widget_selected_count(const fdk_widget *list);
-int fdk_widget_selected_at(const fdk_widget *list, int occurrence);
-void fdk_widget_set_built_in_scrollbar(fdk_widget *w, bool on);
-void fdk_widget_set_built_in_hscrollbar(fdk_widget *w, bool on);
+FDK_API int fdk_widget_list_clear(fdk_widget *list);
+FDK_API int fdk_widget_list_remove(fdk_widget *list, int index);
+FDK_API int fdk_widget_list_insert(fdk_widget *list, int index, const char *utf8);
+FDK_API int fdk_widget_list_set_item(fdk_widget *list, int index, const char *utf8);
+FDK_API void fdk_widget_set_selected(fdk_widget *list, int index);
+FDK_API void fdk_widget_list_ensure_visible(fdk_widget *list, int index);
+FDK_API void fdk_widget_set_multiselect(fdk_widget *list, bool multi);
+FDK_API int fdk_widget_selected_count(const fdk_widget *list);
+FDK_API int fdk_widget_selected_at(const fdk_widget *list, int occurrence);
+FDK_API void fdk_widget_set_built_in_scrollbar(fdk_widget *w, bool on);
+FDK_API void fdk_widget_set_built_in_hscrollbar(fdk_widget *w, bool on);
 
 /* C — new widgets (src/widget_controls.c). All themed, keyboard
  * accessible (arrows/Enter where they apply) and in the a11y tree.
@@ -952,18 +971,18 @@ void fdk_widget_set_built_in_hscrollbar(fdk_widget *w, bool on);
  * button; fdk_open_uri opens it (returns -1 when the system has no
  * opener). Tooltips: set_tooltip on ANY widget; shows after a hover
  * pause, any type. */
-void fdk_widget_slider_set_range(fdk_widget *w, double min, double max);
-void fdk_widget_set_vertical(fdk_widget *w, bool vertical);
-void fdk_widget_set_progress(fdk_widget *w, double fraction);
-void fdk_widget_set_indeterminate(fdk_widget *w, bool indeterminate);
-void fdk_widget_spin_set_range(fdk_widget *w, double min, double max);
-void fdk_widget_combo_set_editable(fdk_widget *w, bool editable);
-fdk_widget *fdk_widget_toolbar_item_add(fdk_widget *toolbar,
+FDK_API void fdk_widget_slider_set_range(fdk_widget *w, double min, double max);
+FDK_API void fdk_widget_set_vertical(fdk_widget *w, bool vertical);
+FDK_API void fdk_widget_set_progress(fdk_widget *w, double fraction);
+FDK_API void fdk_widget_set_indeterminate(fdk_widget *w, bool indeterminate);
+FDK_API void fdk_widget_spin_set_range(fdk_widget *w, double min, double max);
+FDK_API void fdk_widget_combo_set_editable(fdk_widget *w, bool editable);
+FDK_API fdk_widget *fdk_widget_toolbar_item_add(fdk_widget *toolbar,
                                         const char *text);
-void fdk_widget_set_expanded(fdk_widget *expander, bool expanded);
-bool fdk_widget_expanded(const fdk_widget *expander);
-void fdk_widget_set_tooltip(fdk_widget *w, const char *text);
-void fdk_widget_set_active(fdk_widget *w, bool active);
+FDK_API void fdk_widget_set_expanded(fdk_widget *expander, bool expanded);
+FDK_API bool fdk_widget_expanded(const fdk_widget *expander);
+FDK_API void fdk_widget_set_tooltip(fdk_widget *w, const char *text);
+FDK_API void fdk_widget_set_active(fdk_widget *w, bool active);
 
 /* C (rest) — split pane, label upgrades, dialogs, tree, table,
  * calendar.
@@ -995,12 +1014,12 @@ void fdk_widget_set_active(fdk_widget *w, bool active);
  * column widths (drag the header edges). Calendar (FDK_W_CALENDAR):
  * a month grid, month/year navigation, a chosen day, keyboard
  * arrows/Home/End. All three are full widgets in the a11y tree. */
-void fdk_widget_set_split_position(fdk_widget *split, double fraction);
-double fdk_widget_split_position(const fdk_widget *split);
-void fdk_widget_set_label_wrap(fdk_widget *label, bool wrap);
-void fdk_widget_set_label_ellipsize(fdk_widget *label, bool ellipsize);
-void fdk_widget_set_label_align(fdk_widget *label, fdk_align align);
-void fdk_widget_set_label_selectable(fdk_widget *label, bool selectable);
+FDK_API void fdk_widget_set_split_position(fdk_widget *split, double fraction);
+FDK_API double fdk_widget_split_position(const fdk_widget *split);
+FDK_API void fdk_widget_set_label_wrap(fdk_widget *label, bool wrap);
+FDK_API void fdk_widget_set_label_ellipsize(fdk_widget *label, bool ellipsize);
+FDK_API void fdk_widget_set_label_align(fdk_widget *label, fdk_align align);
+FDK_API void fdk_widget_set_label_selectable(fdk_widget *label, bool selectable);
 
 /* tree view: rows are added flat with tree_row_add(parent_row, text);
  * a row of -1 is the root. expand/collapse on the selected row
@@ -1012,35 +1031,35 @@ void fdk_widget_set_label_selectable(fdk_widget *label, bool selectable);
  * reads the active sort (column + direction). calendar:
  * calendar_set(year, month), calendar_day reads the chosen day
  * (0 = none); arrows move the day, PageUp/PageDown the month. */
-int fdk_widget_tree_row_add(fdk_widget *tree, int parent_row,
+FDK_API int fdk_widget_tree_row_add(fdk_widget *tree, int parent_row,
                             const char *text);
-const char *fdk_widget_tree_row_text(fdk_widget *tree, int row);
-bool fdk_widget_tree_row_expanded(fdk_widget *tree, int row);
-void fdk_widget_tree_set_expanded(fdk_widget *tree, int row, bool open);
-int fdk_widget_table_add_column(fdk_widget *table, const char *title);
-int fdk_widget_table_add_row(fdk_widget *table, ...);
-const char *fdk_widget_table_cell(fdk_widget *table, int row, int col);
-void fdk_widget_table_get_sort(fdk_widget *table, int *column,
+FDK_API const char *fdk_widget_tree_row_text(fdk_widget *tree, int row);
+FDK_API bool fdk_widget_tree_row_expanded(fdk_widget *tree, int row);
+FDK_API void fdk_widget_tree_set_expanded(fdk_widget *tree, int row, bool open);
+FDK_API int fdk_widget_table_add_column(fdk_widget *table, const char *title);
+FDK_API int fdk_widget_table_add_row(fdk_widget *table, ...);
+FDK_API const char *fdk_widget_table_cell(fdk_widget *table, int row, int col);
+FDK_API void fdk_widget_table_get_sort(fdk_widget *table, int *column,
                                bool *descending);
-void fdk_widget_calendar_set(fdk_widget *cal, int year, int month);
-int fdk_widget_calendar_day(const fdk_widget *cal);
+FDK_API void fdk_widget_calendar_set(fdk_widget *cal, int year, int month);
+FDK_API int fdk_widget_calendar_day(const fdk_widget *cal);
 
 /* tab-strip overflow scrolling: when the tabs do not fit, the strip
  * scrolls — the wheel anywhere over the strip scrolls it, the
  * scroll arrows at the strip's ends click-scroll it, and selecting a
  * tab scrolls it into view. fdk_widget_tab_scroll reads the current
  * offset. */
-int fdk_widget_tab_scroll(const fdk_widget *tabs);
-void fdk_widget_tab_scroll_by(fdk_widget *tabs, int pixels);
-void fdk_widget_calendar_get(const fdk_widget *cal, int *year,
+FDK_API int fdk_widget_tab_scroll(const fdk_widget *tabs);
+FDK_API void fdk_widget_tab_scroll_by(fdk_widget *tabs, int pixels);
+FDK_API void fdk_widget_calendar_get(const fdk_widget *cal, int *year,
                              int *month);
 /* the selected row of a list (-1 = none) */
-int fdk_widget_selected(fdk_widget *w);
+FDK_API int fdk_widget_selected(fdk_widget *w);
 
 /* feed one event into the tree; returns true when a widget consumed it */
-bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev);
+FDK_API bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev);
 /* repaint dirty widgets and present the window; call from the app loop */
-void fdk_widget_frame(fdk_window *win);
+FDK_API void fdk_widget_frame(fdk_window *win);
 
 /* --------------------------------------------------------------- Phase 5 ---
  * CPU acceleration. Every canvas primitive marks the rectangle it touched
@@ -1054,15 +1073,15 @@ void fdk_widget_frame(fdk_window *win);
  * start-up from the CPU — fdk_cpu_features() names the choice. */
 
 /* Mark a rectangle damaged (the whole canvas when w or h is <= 0). */
-void fdk_canvas_invalidate(fdk_canvas *cv, int x, int y, int w, int h);
+FDK_API void fdk_canvas_invalidate(fdk_canvas *cv, int x, int y, int w, int h);
 /* The damaged rectangles since the last present (merged when they
  * overlap, at most 64 — more become their union). */
-int fdk_canvas_damage_count(const fdk_canvas *cv);
-void fdk_canvas_damage_rect(const fdk_canvas *cv, int index, int *x, int *y,
+FDK_API int fdk_canvas_damage_count(const fdk_canvas *cv);
+FDK_API void fdk_canvas_damage_rect(const fdk_canvas *cv, int index, int *x, int *y,
                             int *w, int *h);
 /* Pixels FDK sent in the last fdk_window_present() of this window (0 when
  * nothing had changed): a 1x1 change in a 1080p window reads 1. */
-unsigned long fdk_window_last_present_pixels(fdk_window *win);
+FDK_API unsigned long fdk_window_last_present_pixels(fdk_window *win);
 
 /* Phase 6, the OpenGL present path. fdk_set_gpu(1) before window
  * creation asks every new window to present through GLX (X11) or EGL
@@ -1071,8 +1090,8 @@ unsigned long fdk_window_last_present_pixels(fdk_window *win);
  * context can be created the window silently keeps the CPU present
  * path — fdk_gpu_active() reports what actually happened. The
  * environment variable FDK_GPU=1 is the process-wide equivalent. */
-void fdk_set_gpu(int enable);
-bool fdk_gpu_active(const fdk_window *win);
+FDK_API void fdk_set_gpu(int enable);
+FDK_API bool fdk_gpu_active(const fdk_window *win);
 
 /*
  * Frame pacing. A Wayland compositor reports every frame it shows; while
@@ -1082,11 +1101,11 @@ bool fdk_gpu_active(const fdk_window *win);
  * with nothing to change sends nothing at all. X11 reports nothing: a
  * frame is never pending there.
  */
-bool fdk_window_frame_pending(fdk_window *win);
+FDK_API bool fdk_window_frame_pending(fdk_window *win);
 
 /* "sse2", "avx2", "avx512" or "neon" — "scalar" when none; the
  * FDK_SIMD=<name> environment variable pins one (for tests). */
-const char *fdk_cpu_features(void);
+FDK_API const char *fdk_cpu_features(void);
 
 /*
  * Worker-thread presentation (optional; the single-threaded path stays
@@ -1096,7 +1115,7 @@ const char *fdk_cpu_features(void);
  * for that copy at most once. Returns the previous thread count. The
  * canvas itself is never touched by a worker while present() runs.
  */
-int fdk_set_render_threads(int threads);
+FDK_API int fdk_set_render_threads(int threads);
 
 /* --------------------------------------------------------------- Phase 6 ---
  * OpenGL presentation. The application keeps the same 2D API and the
@@ -1129,9 +1148,9 @@ typedef enum {
  * calls are no-ops so a test's choice cannot be overridden by the app.
  * fdk_set_gpu() remains as the legacy alias. Returns 0, -1 on a bad
  * value. Applies to windows created after the call. */
-int fdk_set_render_backend(fdk_render_backend backend);
+FDK_API int fdk_set_render_backend(fdk_render_backend backend);
 /* "gpu" or "cpu": the effective path for new windows. */
-const char *fdk_render_backend_name(void);
+FDK_API const char *fdk_render_backend_name(void);
 
 /* ------------------------------------------------------- foundation (7) ---
  * The containers a real application needs, so that building one needs no
@@ -1145,29 +1164,29 @@ typedef struct {
     size_t cap;
 } fdk_str;
 
-void fdk_str_init(fdk_str *s);
-void fdk_str_free(fdk_str *s);
-void fdk_str_clear(fdk_str *s);
-int fdk_str_reserve(fdk_str *s, size_t cap);
+FDK_API void fdk_str_init(fdk_str *s);
+FDK_API void fdk_str_free(fdk_str *s);
+FDK_API void fdk_str_clear(fdk_str *s);
+FDK_API int fdk_str_reserve(fdk_str *s, size_t cap);
 /* len = (size_t)-1 means strlen(utf8). */
-int fdk_str_set(fdk_str *s, const char *utf8, size_t len);
-int fdk_str_append(fdk_str *s, const char *utf8, size_t len);
-int fdk_str_append_str(fdk_str *s, const fdk_str *other);
-int fdk_str_appendf(fdk_str *s, const char *fmt, ...);
+FDK_API int fdk_str_set(fdk_str *s, const char *utf8, size_t len);
+FDK_API int fdk_str_append(fdk_str *s, const char *utf8, size_t len);
+FDK_API int fdk_str_append_str(fdk_str *s, const fdk_str *other);
+FDK_API int fdk_str_appendf(fdk_str *s, const char *fmt, ...);
 /* One code point, encoded as UTF-8. */
-int fdk_str_append_char(fdk_str *s, uint32_t cp);
+FDK_API int fdk_str_append_char(fdk_str *s, uint32_t cp);
 /* Remove len bytes at byte position pos; false when out of range. */
-bool fdk_str_erase(fdk_str *s, size_t pos, size_t len);
-int fdk_str_insert(fdk_str *s, size_t pos, const char *utf8, size_t len);
+FDK_API bool fdk_str_erase(fdk_str *s, size_t pos, size_t len);
+FDK_API int fdk_str_insert(fdk_str *s, size_t pos, const char *utf8, size_t len);
 
 typedef struct fdk_arena fdk_arena;
 /* Chunks of `chunk` bytes (minimum 4096) are allocated as needed. */
-fdk_arena *fdk_arena_create(size_t chunk);
-void *fdk_arena_alloc(fdk_arena *a, size_t size, size_t align);
-char *fdk_arena_strdup(fdk_arena *a, const char *s);
+FDK_API fdk_arena *fdk_arena_create(size_t chunk);
+FDK_API void *fdk_arena_alloc(fdk_arena *a, size_t size, size_t align);
+FDK_API char *fdk_arena_strdup(fdk_arena *a, const char *s);
 /* Keep the first chunk, free the rest. */
-void fdk_arena_reset(fdk_arena *a);
-void fdk_arena_destroy(fdk_arena *a);
+FDK_API void fdk_arena_reset(fdk_arena *a);
+FDK_API void fdk_arena_destroy(fdk_arena *a);
 
 typedef struct {
     void *data;
@@ -1175,28 +1194,28 @@ typedef struct {
     size_t elem; /* bytes per element */
 } fdk_vec;
 
-void fdk_vec_init(fdk_vec *v, size_t elem_size);
-void fdk_vec_free(fdk_vec *v);
-int fdk_vec_reserve(fdk_vec *v, size_t cap);
-int fdk_vec_push(fdk_vec *v, const void *elem); /* copies elem_size bytes */
-int fdk_vec_insert(fdk_vec *v, size_t index, const void *elem);
-void fdk_vec_remove(fdk_vec *v, size_t index);
-void fdk_vec_remove_range(fdk_vec *v, size_t index, size_t count);
-void fdk_vec_clear(fdk_vec *v);
+FDK_API void fdk_vec_init(fdk_vec *v, size_t elem_size);
+FDK_API void fdk_vec_free(fdk_vec *v);
+FDK_API int fdk_vec_reserve(fdk_vec *v, size_t cap);
+FDK_API int fdk_vec_push(fdk_vec *v, const void *elem); /* copies elem_size bytes */
+FDK_API int fdk_vec_insert(fdk_vec *v, size_t index, const void *elem);
+FDK_API void fdk_vec_remove(fdk_vec *v, size_t index);
+FDK_API void fdk_vec_remove_range(fdk_vec *v, size_t index, size_t count);
+FDK_API void fdk_vec_clear(fdk_vec *v);
 /* NULL when index is out of range. */
-void *fdk_vec_at(const fdk_vec *v, size_t index);
-void fdk_vec_sort(fdk_vec *v, int (*cmp)(const void *, const void *));
+FDK_API void *fdk_vec_at(const fdk_vec *v, size_t index);
+FDK_API void fdk_vec_sort(fdk_vec *v, int (*cmp)(const void *, const void *));
 
 typedef struct fdk_map fdk_map;
 /* Values are the caller's: removing or destroying never frees them. */
-fdk_map *fdk_map_create(void);
-void fdk_map_destroy(fdk_map *m);
-int fdk_map_set(fdk_map *m, const char *key, void *value);
-void *fdk_map_get(const fdk_map *m, const char *key); /* NULL when absent */
-bool fdk_map_remove(fdk_map *m, const char *key);     /* true when it existed */
-size_t fdk_map_count(const fdk_map *m);
+FDK_API fdk_map *fdk_map_create(void);
+FDK_API void fdk_map_destroy(fdk_map *m);
+FDK_API int fdk_map_set(fdk_map *m, const char *key, void *value);
+FDK_API void *fdk_map_get(const fdk_map *m, const char *key); /* NULL when absent */
+FDK_API bool fdk_map_remove(fdk_map *m, const char *key);     /* true when it existed */
+FDK_API size_t fdk_map_count(const fdk_map *m);
 typedef bool (*fdk_map_visit)(const char *key, void *value, void *user);
-void fdk_map_foreach(fdk_map *m, fdk_map_visit visit, void *user);
+FDK_API void fdk_map_foreach(fdk_map *m, fdk_map_visit visit, void *user);
 
 /* --------------------------------------------------------------- async ---
  * Jobs run on worker threads (C11 threads); their completion callbacks
@@ -1217,31 +1236,31 @@ typedef void (*fdk_job_done_fn)(void *user); /* main thread */
  * callback returned — clear your pointer inside the callback and never
  * touch the handle after it. A job without a callback is never freed by
  * FDK: release it with fdk_job_free() once fdk_job_finished() is true. */
-fdk_job *fdk_job_run(fdk_job_fn fn, fdk_job_done_fn done, void *user);
+FDK_API fdk_job *fdk_job_run(fdk_job_fn fn, fdk_job_done_fn done, void *user);
 /* Whether the work finished (not whether its callback ran yet). Valid
  * until the callback ran. */
-bool fdk_job_finished(const fdk_job *job);
+FDK_API bool fdk_job_finished(const fdk_job *job);
 /* Cancel a job that has not started (true when it did); free the handle.
  * A running job is waited for; its done callback never runs after this.
  * NULL is a no-op; false when the job was not cancelled (it had started,
  * or its callback is running — FDK frees it then). */
-bool fdk_job_free(fdk_job *job);
+FDK_API bool fdk_job_free(fdk_job *job);
 
 typedef int fdk_timer;
 #define FDK_TIMER_NONE 0 /* what a failed fdk_timer_after/every returns */
 /* Call fn(user) from fdk_async_poll() once, delay_ms from now (0 = on the
  * next poll), or after every interval_ms (at least 1). A callback may
  * cancel its own timer. */
-fdk_timer fdk_timer_after(int delay_ms, void (*fn)(void *user), void *user);
-fdk_timer fdk_timer_every(int interval_ms, void (*fn)(void *user), void *user);
+FDK_API fdk_timer fdk_timer_after(int delay_ms, void (*fn)(void *user), void *user);
+FDK_API fdk_timer fdk_timer_every(int interval_ms, void (*fn)(void *user), void *user);
 /* Unknown and expired ids are ignored. */
-void fdk_timer_cancel(fdk_timer id);
+FDK_API void fdk_timer_cancel(fdk_timer id);
 /* Run due timers (earliest first) and finished jobs' callbacks on the
  * calling thread. Returns how many ran. Never blocks. */
-int fdk_async_poll(void);
+FDK_API int fdk_async_poll(void);
 /* Block until no job is queued or running, at most timeout_ms (-1: no
  * limit). Polls on the way, so due timers and callbacks run here too. */
-void fdk_async_wait_all(int timeout_ms);
+FDK_API void fdk_async_wait_all(int timeout_ms);
 
 /* ------------------------------------------------------------ settings ---
  * A tiny key-value store for application settings, one file per app:
@@ -1249,19 +1268,19 @@ void fdk_async_wait_all(int timeout_ms);
  * '#' starts a comment). Values are kept in memory and written on
  * fdk_settings_save() and fdk_settings_close(). */
 typedef struct fdk_settings fdk_settings;
-fdk_settings *fdk_settings_open(const char *app_id); /* NULL on failure */
-void fdk_settings_close(fdk_settings *s);
-const char *fdk_settings_get(fdk_settings *s, const char *key,
+FDK_API fdk_settings *fdk_settings_open(const char *app_id); /* NULL on failure */
+FDK_API void fdk_settings_close(fdk_settings *s);
+FDK_API const char *fdk_settings_get(fdk_settings *s, const char *key,
                              const char *def);
-int fdk_settings_get_int(fdk_settings *s, const char *key, int def);
-double fdk_settings_get_double(fdk_settings *s, const char *key, double def);
-bool fdk_settings_get_bool(fdk_settings *s, const char *key, bool def);
+FDK_API int fdk_settings_get_int(fdk_settings *s, const char *key, int def);
+FDK_API double fdk_settings_get_double(fdk_settings *s, const char *key, double def);
+FDK_API bool fdk_settings_get_bool(fdk_settings *s, const char *key, bool def);
 /* value NULL or "" removes the key. */
-int fdk_settings_set(fdk_settings *s, const char *key, const char *value);
-int fdk_settings_set_int(fdk_settings *s, const char *key, int value);
-int fdk_settings_set_double(fdk_settings *s, const char *key, double value);
-int fdk_settings_set_bool(fdk_settings *s, const char *key, bool value);
-int fdk_settings_save(fdk_settings *s);
+FDK_API int fdk_settings_set(fdk_settings *s, const char *key, const char *value);
+FDK_API int fdk_settings_set_int(fdk_settings *s, const char *key, int value);
+FDK_API int fdk_settings_set_double(fdk_settings *s, const char *key, double value);
+FDK_API int fdk_settings_set_bool(fdk_settings *s, const char *key, bool value);
+FDK_API int fdk_settings_save(fdk_settings *s);
 
 /* --------------------------------------------------------------- images ---
  * Decoded images (straight, non-premultiplied ARGB8888, row-major, no row
@@ -1273,22 +1292,22 @@ typedef struct {
 } fdk_image;
 
 /* 0 on success; -1 with fdk_last_error() on an unsupported or broken file. */
-int fdk_image_load(const char *path, fdk_image *out);
-void fdk_image_free(fdk_image *img);
+FDK_API int fdk_image_load(const char *path, fdk_image *out);
+FDK_API void fdk_image_free(fdk_image *img);
 /* The image widget's current image (a borrowed pointer into the
  * widget; NULL when none was set). */
-const fdk_image *fdk_widget_get_image(const fdk_widget *w);
+FDK_API const fdk_image *fdk_widget_get_image(const fdk_widget *w);
 /* The ENCODER: a straight-ARGB image as a PNG byte stream — colour
  * type 6, per-row filter heuristic (none/sub/up/avg/paeth), zlib
  * stored-deflate wrapper (no third-party compressor: the decoder reads
  * it back byte-exact, and so does any other PNG decoder).
  * fdk_png_encode mallocs into *out (free it); returns 0 on failure.
  * fdk_image_save writes the PNG to path. */
-size_t fdk_png_encode(const fdk_image *img, unsigned char **out);
-int fdk_image_save(const fdk_image *img, const char *path);
+FDK_API size_t fdk_png_encode(const fdk_image *img, unsigned char **out);
+FDK_API int fdk_image_save(const fdk_image *img, const char *path);
 /* Source-over blend, clipped; the scaled variants filter bilinearly. */
-void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y);
-void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, int x,
+FDK_API void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y);
+FDK_API void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, int x,
                                   int y, int w, int h);
 
 /* -------------------------------------------------- clipboard formats ---
@@ -1320,16 +1339,16 @@ void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, int x,
 typedef size_t (*fdk_clipboard_provider)(const char *mime, void *user,
                                          unsigned char **out);
 
-int fdk_clipboard_set_formats(const char *const *mimes, int n_mimes,
+FDK_API int fdk_clipboard_set_formats(const char *const *mimes, int n_mimes,
                               fdk_clipboard_provider provider, void *user);
-unsigned char *fdk_clipboard_get_format(const char *mime, size_t *out_len,
+FDK_API unsigned char *fdk_clipboard_get_format(const char *mime, size_t *out_len,
                                          int timeout_ms);
 
 /* the three staples, built on the generic pair above */
-int fdk_clipboard_set_image(const fdk_image *img);
-unsigned char *fdk_clipboard_get_image(fdk_image *out, int timeout_ms);
-int fdk_clipboard_set_file_list(const char *const *paths, int n_paths);
-unsigned char *fdk_clipboard_get_file_list(char ***out_paths, int *out_n,
+FDK_API int fdk_clipboard_set_image(const fdk_image *img);
+FDK_API unsigned char *fdk_clipboard_get_image(fdk_image *out, int timeout_ms);
+FDK_API int fdk_clipboard_set_file_list(const char *const *paths, int n_paths);
+FDK_API unsigned char *fdk_clipboard_get_file_list(char ***out_paths, int *out_n,
                                            int timeout_ms);
 
 /* ------------------------------------------------------ drag and drop ---
@@ -1358,7 +1377,7 @@ typedef void (*fdk_drag_end_cb)(fdk_window *win, bool cancelled);
  * scenario is in the suite). Windows has no drag support yet —
  * fdk_drag_start returns -1 with fdk_last_error() naming the backend
  * there. */
-void fdk_widget_set_drop_mimes(fdk_widget *w, const char *const *mimes,
+FDK_API void fdk_widget_set_drop_mimes(fdk_widget *w, const char *const *mimes,
                                 int n_mimes, fdk_drop_cb on_drop,
                                 void *user);
 
@@ -1370,11 +1389,11 @@ void fdk_widget_set_drop_mimes(fdk_widget *w, const char *const *mimes,
  * moving (the backend relays the modifier through the action).
  * Without the callback the built-ins apply: an entry/textedit
  * selection drags its text, list rows drag the row's text. */
-void fdk_widget_set_drag_source(fdk_widget *w, const char *const *mimes,
+FDK_API void fdk_widget_set_drag_source(fdk_widget *w, const char *const *mimes,
                                 int n_mimes,
                                 fdk_clipboard_provider payload,
                                 void *user);
-int fdk_drag_start(fdk_window *win, fdk_widget *source,
+FDK_API int fdk_drag_start(fdk_window *win, fdk_widget *source,
                    const char *const *mimes, int n_mimes,
                    fdk_clipboard_provider provider, void *user,
                    fdk_drag_end_cb on_end);
@@ -1386,8 +1405,8 @@ int fdk_drag_start(fdk_window *win, fdk_widget *source,
  * mirrors fdk_clipboard_get_text. When the backend has no primary
  * selection support it fails with fdk_last_error() saying so.
  */
-int fdk_primary_set_text(const char *utf8);
-int fdk_primary_get_text(char *buf, size_t cap, int timeout_ms);
+FDK_API int fdk_primary_set_text(const char *utf8);
+FDK_API int fdk_primary_get_text(char *buf, size_t cap, int timeout_ms);
 
 /* --------------------------------------------------- system integration ---
  * Everything a desktop application expects from its platform, drawn or
@@ -1432,16 +1451,16 @@ typedef enum {
     FDK_ICON_ERROR,
 } fdk_dialog_icon;
 
-int fdk_dialog_message(fdk_window *parent, const char *title,
+FDK_API int fdk_dialog_message(fdk_window *parent, const char *title,
                        const char *text, fdk_dialog_icon icon);
-bool fdk_dialog_confirm(fdk_window *parent, const char *title,
+FDK_API bool fdk_dialog_confirm(fdk_window *parent, const char *title,
                         const char *question);
-bool fdk_dialog_about(fdk_window *parent, const char *app,
+FDK_API bool fdk_dialog_about(fdk_window *parent, const char *app,
                       const char *version, const char *description,
                       const char *link);
-bool fdk_dialog_color(fdk_window *parent, const char *title,
+FDK_API bool fdk_dialog_color(fdk_window *parent, const char *title,
                       fdk_color initial, fdk_color *out);
-bool fdk_dialog_font(fdk_window *parent, const char *title,
+FDK_API bool fdk_dialog_font(fdk_window *parent, const char *title,
                      int initial_size, char *family_out, size_t cap,
                      int *size_out);
 
@@ -1457,15 +1476,15 @@ bool fdk_dialog_font(fdk_window *parent, const char *title,
  * one-shot client src/notify.c has; until that lands, FDK_FILE_DIALOG
  * is ignored and the self-drawn chooser is always used — stated here
  * plainly so the header claims nothing false. */
-bool fdk_dialog_open_file(fdk_window *parent, const fdk_dialog_desc *desc,
+FDK_API bool fdk_dialog_open_file(fdk_window *parent, const fdk_dialog_desc *desc,
                           char *out, size_t cap);
-bool fdk_dialog_save_file(fdk_window *parent, const fdk_dialog_desc *desc,
+FDK_API bool fdk_dialog_save_file(fdk_window *parent, const fdk_dialog_desc *desc,
                           char *out, size_t cap);
 
 /* A desktop notification: org.freedesktop.Notifications when a daemon
  * owns the name, else a self-drawn toast window for timeout_ms (0: the
  * daemon's default, 8 s for a toast; -1: until dismissed). Returns 0. */
-int fdk_notify(fdk_window *parent, const char *summary, const char *body,
+FDK_API int fdk_notify(fdk_window *parent, const char *summary, const char *body,
                int timeout_ms);
 
 /* Hand a URI (or a path) to the desktop's handler — xdg-open, started
@@ -1478,11 +1497,11 @@ int fdk_notify(fdk_window *parent, const char *summary, const char *body,
  * (an application then shows its menu with fdk_widget_set_popup widgets
  * on a borderless window). NULL when the desktop has no tray. */
 typedef struct fdk_tray_icon fdk_tray_icon;
-fdk_tray_icon *fdk_tray_icon_create(const fdk_canvas *icon, const char *tooltip,
+FDK_API fdk_tray_icon *fdk_tray_icon_create(const fdk_canvas *icon, const char *tooltip,
                                     void (*on_activate)(void *user),
                                     void *user);
-void fdk_tray_icon_set_icon(fdk_tray_icon *tray, const fdk_canvas *icon);
-void fdk_tray_icon_destroy(fdk_tray_icon *tray);
+FDK_API void fdk_tray_icon_set_icon(fdk_tray_icon *tray, const fdk_canvas *icon);
+FDK_API void fdk_tray_icon_destroy(fdk_tray_icon *tray);
 
 /* ------------------------------------------------------- application widgets
  * Menus, tabs and the multi-line editor the example applications are
@@ -1493,16 +1512,16 @@ void fdk_tray_icon_destroy(fdk_tray_icon *tray);
  * caller's fdk_image may be freed right after). set_image_scaled
  * stretches it to the widget's assigned rect; by default the natural
  * size is used. Returns 0, or -1 on a copy failure. */
-int fdk_widget_set_image(fdk_widget *w, const fdk_image *img);
-void fdk_widget_set_image_scaled(fdk_widget *w, bool scaled);
-const fdk_image *fdk_widget_image(const fdk_widget *w);
+FDK_API int fdk_widget_set_image(fdk_widget *w, const fdk_image *img);
+FDK_API void fdk_widget_set_image_scaled(fdk_widget *w, bool scaled);
+FDK_API const fdk_image *fdk_widget_image(const fdk_widget *w);
 
 /* Menu bar: a horizontal bar of menus. fdk_widget_menu_add(bar, "File")
  * adds one and returns it; fdk_widget_menu_item(menu, "&Open…", "Ctrl+O")
  * appends an item and returns its index; choosing one fires the menu's
  * on_menu handler (fdk_widget_handlers) with that index. Items are
  * dispatched from fdk_widget_frame(), so no extra loop is needed. */
-fdk_widget *fdk_widget_menu_add(fdk_widget *bar, const char *title);
+FDK_API fdk_widget *fdk_widget_menu_add(fdk_widget *bar, const char *title);
 
 /* Menu item variants: separators draw a rule and never fire; check
  * items toggle (on_menu still fires); radio items uncheck their run;
@@ -1511,36 +1530,36 @@ fdk_widget *fdk_widget_menu_add(fdk_widget *bar, const char *title);
  * return the item index, -1 on error (fdk_last_error()). '&' in a
  * label marks the mnemonic: Alt+letter jumps there when the menu is
  * open, and a plain letter press activates it. */
-int fdk_widget_menu_item(fdk_widget *menu, const char *label, const char *shortcut);
-int fdk_widget_menu_item_check(fdk_widget *menu, const char *label,
+FDK_API int fdk_widget_menu_item(fdk_widget *menu, const char *label, const char *shortcut);
+FDK_API int fdk_widget_menu_item_check(fdk_widget *menu, const char *label,
                                const char *shortcut, bool checked);
-int fdk_widget_menu_item_radio(fdk_widget *menu, const char *label,
+FDK_API int fdk_widget_menu_item_radio(fdk_widget *menu, const char *label,
                                const char *shortcut);
-int fdk_widget_menu_item_separator(fdk_widget *menu);
-int fdk_widget_menu_item_submenu(fdk_widget *menu, const char *label,
+FDK_API int fdk_widget_menu_item_separator(fdk_widget *menu);
+FDK_API int fdk_widget_menu_item_submenu(fdk_widget *menu, const char *label,
                                  fdk_widget *submenu);
 /* check state of a check/radio item; set_checked toggles or (radio)
  * checks it and unchecks its run */
-bool fdk_widget_menu_item_checked(fdk_widget *menu, int index);
-void fdk_widget_menu_item_set_checked(fdk_widget *menu, int index, bool checked);
+FDK_API bool fdk_widget_menu_item_checked(fdk_widget *menu, int index);
+FDK_API void fdk_widget_menu_item_set_checked(fdk_widget *menu, int index, bool checked);
 
 /* A standalone context menu: create it on a window, add items with the
  * fdk_widget_menu_item* calls, then fdk_menu_context() pops it up at a
  * position (clamp to the window); on_menu fires from the widget loop
  * like a bar menu. Returns the popup widget or NULL on error. */
-fdk_widget *fdk_menu_create(fdk_window *win);
-fdk_widget *fdk_menu_context(fdk_window *win, int x, int y,
+FDK_API fdk_widget *fdk_menu_create(fdk_window *win);
+FDK_API fdk_widget *fdk_menu_context(fdk_window *win, int x, int y,
                              fdk_widget *menu);
 
 /* Tabs: one row of tabs (fdk_widget_tabs_add), the selected tab is
  * highlighted; choosing one fires on_menu with its index; a tab's close
  * box (when closable) fires on_close with the index. */
-int fdk_widget_tabs_add(fdk_widget *tabs, const char *label, bool closable);
-void fdk_widget_tabs_select(fdk_widget *tabs, int index);
-void fdk_widget_tabs_remove(fdk_widget *tabs, int index);
-int fdk_widget_tabs_selected(const fdk_widget *tabs);
+FDK_API int fdk_widget_tabs_add(fdk_widget *tabs, const char *label, bool closable);
+FDK_API void fdk_widget_tabs_select(fdk_widget *tabs, int index);
+FDK_API void fdk_widget_tabs_remove(fdk_widget *tabs, int index);
+FDK_API int fdk_widget_tabs_selected(const fdk_widget *tabs);
 /* Which widget a tab's page is: shown while its tab is selected. */
-void fdk_widget_tabs_set_page(fdk_widget *tabs, int index, fdk_widget *page);
+FDK_API void fdk_widget_tabs_set_page(fdk_widget *tabs, int index, fdk_widget *page);
 
 /* Multi-line editor (FDK_W_TEXTEDIT): plain UTF-8 text in w->text with
  * '\n' line breaks, optional soft wrap (on by default), caret, selection
@@ -1549,13 +1568,13 @@ void fdk_widget_tabs_set_page(fdk_widget *tabs, int index, fdk_widget *page);
 /* The document as one NUL-terminated UTF-8 string (a copy is NOT
  * made: it points into the editor; valid until the next edit). NULL
  * when the widget is not a textedit. */
-const char *fdk_widget_textedit_text(fdk_widget *edit);
-void fdk_widget_textedit_set_wrap(fdk_widget *edit, bool wrap);
-void fdk_widget_textedit_select(fdk_widget *edit, int start_byte, int end_byte);
-void fdk_widget_textedit_caret(fdk_widget *edit, int *byte_pos, int *line, int *column);
+FDK_API const char *fdk_widget_textedit_text(fdk_widget *edit);
+FDK_API void fdk_widget_textedit_set_wrap(fdk_widget *edit, bool wrap);
+FDK_API void fdk_widget_textedit_select(fdk_widget *edit, int start_byte, int end_byte);
+FDK_API void fdk_widget_textedit_caret(fdk_widget *edit, int *byte_pos, int *line, int *column);
 /* whether the text changed since the last save mark */
-void fdk_widget_textedit_set_modified(fdk_widget *edit, bool modified);
-bool fdk_widget_textedit_modified(const fdk_widget *edit);
+FDK_API void fdk_widget_textedit_set_modified(fdk_widget *edit, bool modified);
+FDK_API bool fdk_widget_textedit_modified(const fdk_widget *edit);
 
 #ifdef __cplusplus
 }

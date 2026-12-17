@@ -2596,6 +2596,75 @@ def suite_wayland():
     return ok
 
 
+# --------------------------------------------------- symbol clash (wayland)
+
+def suite_wl_clash():
+    """libfdk.so must never interpose libwayland-client's symbols.
+
+    The toolkit's dlsym'd pointers were once named exactly like the
+    real libwayland functions AND exported from libfdk.so: a program
+    linking libfdk.so first called them through libfdk's NULL
+    variables and crashed. Both link orders must now behave. (The
+    -fvisibility=hidden + FDK_API part of the same rule is checked by
+    suite_exports right after this one.)
+    """
+    import ctypes.util
+    soname = ctypes.util.find_library("wayland-client")
+    if not soname:
+        print("[skip] wayland symbol clash: no libwayland-client present")
+        return True
+    src = os.path.join(ROOT, "tests", "wl_clash.c")
+    so = os.path.abspath(os.path.join(BUILD, "libfdk.so"))
+    ok = True
+    for name, order in (("fdk first",
+                         [so, "-Wl,--no-as-needed", "-l:" + soname]),
+                        ("wayland first",
+                         ["-Wl,--no-as-needed", "-l:" + soname, so])):
+        exe = os.path.join(BUILD, "wl_clash_" + name.replace(" ", "_"))
+        cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+                             "-I" + os.path.join(ROOT, "include"), src,
+                             *order, "-o", exe],
+                            capture_output=True, text=True)
+        if cc.returncode != 0:
+            ok &= report(f"wayland clash link ({name})", False, cc.stderr)
+            continue
+        try:
+            rc = subprocess.run([exe], capture_output=True, text=True,
+                                timeout=60)
+            ok &= report(f"wayland symbol clash ({name} link order)",
+                         rc.returncode == 0,
+                         f"exit {rc.returncode}: {rc.stdout}{rc.stderr}")
+        except subprocess.TimeoutExpired:
+            ok &= report(f"wayland symbol clash ({name} link order)", False,
+                         "timed out")
+    return ok
+
+
+def suite_exports():
+    """libfdk.so may export ONLY the public fdk_* ABI — anything else
+    (internal helpers, the dlsym'd wayland pointers, w_* widgets
+    internals) is a future interposition bug waiting to happen."""
+    so = os.path.join(BUILD, "libfdk.so")
+    if not os.path.exists(so):
+        return report("export table check", False, "build/libfdk.so missing")
+    nm = subprocess.run(["nm", "-D", "--defined-only", so],
+                        capture_output=True, text=True)
+    if nm.returncode != 0:
+        return report("export table check", False, nm.stderr)
+    bad = []
+    for line in nm.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and not parts[-1].startswith("fdk_"):
+            bad.append(line)
+    if bad:
+        return report("libfdk.so exports only fdk_* symbols", False,
+                      f"{len(bad)} foreign exports: "
+                      + "; ".join(bad[:8]))
+    n = len(nm.stdout.splitlines())
+    return report(f"libfdk.so exports only fdk_* symbols ({n} exports)",
+                  n > 0)
+
+
 def main():
     if not os.path.exists(os.path.join(BUILD, "libfdk.a")):
         print("selftest: run `make` first", file=sys.stderr)
@@ -2604,6 +2673,8 @@ def main():
     ok = True
     ok &= suite_canvas()
     ok &= suite_foundation()
+    ok &= suite_wl_clash()
+    ok &= suite_exports()
     ok &= suite_drag()
     ok &= suite_glyph()
     ok &= suite_bidi()

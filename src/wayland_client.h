@@ -43,26 +43,31 @@ struct wl_interface {
 
 /*
  * Loaded by fdk__wayland_client_load() (defined in platform_wayland.c).
- * The pointers carry the real libwayland names so backend code reads
- * exactly like normal libwayland client code.
+ * The pointers carry an fdk__wl_ prefix — NOT the bare libwayland names.
+ * They are globals, and as wl_display_connect & friends they were
+ * EXPORTED from libfdk.so: any process linking both libraries got
+ * libfdk's (still-NULL) variable interposed over the real
+ * libwayland-client, and wl_display_connect() crashed on the call
+ * through the null pointer. The prefix (plus -fvisibility=hidden, see
+ * FDK_API in fdk.h) makes that class of clash impossible.
  */
-extern struct wl_display *(*wl_display_connect)(const char *name);
-extern void (*wl_display_disconnect)(struct wl_display *display);
-extern int (*wl_display_get_fd)(struct wl_display *display);
-extern int (*wl_display_dispatch)(struct wl_display *display);
-extern int (*wl_display_dispatch_pending)(struct wl_display *display);
-extern int (*wl_display_flush)(struct wl_display *display);
-extern int (*wl_display_roundtrip)(struct wl_display *display);
-extern int (*wl_display_get_error)(struct wl_display *display);
-extern struct wl_proxy *(*wl_proxy_marshal_constructor)(
+extern struct wl_display *(*fdk__wl_display_connect)(const char *name);
+extern void (*fdk__wl_display_disconnect)(struct wl_display *display);
+extern int (*fdk__wl_display_get_fd)(struct wl_display *display);
+extern int (*fdk__wl_display_dispatch)(struct wl_display *display);
+extern int (*fdk__wl_display_dispatch_pending)(struct wl_display *display);
+extern int (*fdk__wl_display_flush)(struct wl_display *display);
+extern int (*fdk__wl_display_roundtrip)(struct wl_display *display);
+extern int (*fdk__wl_display_get_error)(struct wl_display *display);
+extern struct wl_proxy *(*fdk__wl_proxy_marshal_constructor)(
     struct wl_proxy *proxy, uint32_t opcode,
     const struct wl_interface *interface, ...);
-extern void (*wl_proxy_marshal)(struct wl_proxy *proxy, uint32_t opcode, ...);
-extern int (*wl_proxy_add_listener)(struct wl_proxy *proxy,
+extern void (*fdk__wl_proxy_marshal)(struct wl_proxy *proxy, uint32_t opcode, ...);
+extern int (*fdk__wl_proxy_add_listener)(struct wl_proxy *proxy,
                                     void (**implementation)(void), void *data);
-extern void (*wl_proxy_set_user_data)(struct wl_proxy *proxy, void *data);
-extern void *(*wl_proxy_get_user_data)(struct wl_proxy *proxy);
-extern void (*wl_proxy_destroy)(struct wl_proxy *proxy);
+extern void (*fdk__wl_proxy_set_user_data)(struct wl_proxy *proxy, void *data);
+extern void *(*fdk__wl_proxy_get_user_data)(struct wl_proxy *proxy);
+extern void (*fdk__wl_proxy_destroy)(struct wl_proxy *proxy);
 
 /* dlopen + dlsym the library; returns 0 on success (idempotent). */
 int fdk__wayland_client_load(void);
