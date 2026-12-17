@@ -17,6 +17,8 @@
 #ifndef FDK_I18N_H
 #define FDK_I18N_H
 
+#include "fdk/fdk.h"
+
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -28,29 +30,29 @@ typedef struct fdk_catalog fdk_catalog;
 /* Load a .fdkmo catalog. Returns NULL and sets fdk_last_error() on
  * failure (unreadable file, not UTF-8-safe lines are skipped, not
  * fatal). The catalog owns its strings; destroy frees it. */
-fdk_catalog *fdk_catalog_load(const char *path);
+FDK_API fdk_catalog *fdk_catalog_load(const char *path);
 
-void fdk_catalog_destroy(fdk_catalog *c);
+FDK_API void fdk_catalog_destroy(fdk_catalog *c);
 
 /* The number of plural forms of the catalog's language (1, 2, 3 or 6
  * depending on the rule family). */
-int fdk_catalog_nplurals(const fdk_catalog *c);
+FDK_API int fdk_catalog_nplurals(const fdk_catalog *c);
 
 /* A message by key, or NULL when the key is absent. The returned
  * string is owned by the catalog. */
-const char *fdk_catalog_get(const fdk_catalog *c, const char *key);
+FDK_API const char *fdk_catalog_get(const fdk_catalog *c, const char *key);
 
 /* A plural message: the language's rule picks the form of the
  * key's value, `{n}` is replaced by n, and buf receives the result
  * (NUL-terminated, cap bytes incl. the NUL). Returns buf, or NULL
  * when the key is absent or buf is too small. */
-const char *fdk_catalog_getn(const fdk_catalog *c, const char *key, int n,
+FDK_API const char *fdk_catalog_getn(const fdk_catalog *c, const char *key, int n,
                              char *buf, size_t cap);
 
 /* The plural form index a language uses for n (rule families:
  * 1-form CJK, 2-form Germanic/Romance default, 3-form Slavic,
  * 6-form Arabic). */
-int fdk_plural_index(const char *lang, int n);
+FDK_API int fdk_plural_index(const char *lang, int n);
 
 #ifdef __cplusplus
 }

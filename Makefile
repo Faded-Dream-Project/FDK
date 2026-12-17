@@ -12,7 +12,12 @@ PREFIX   ?= /usr/local
 WARN     := -Wall -Wextra -Werror
 CSTD     := -std=c17
 OPT      ?= -O2
-CFLAGS   += $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -fPIC -Iinclude -Ivendor -D_GNU_SOURCE -MMD -MP
+# -fvisibility=hidden + the FDK_API attribute on the public fdk_*
+# declarations (include/fdk/fdk.h) keep libfdk.so's dynamic symbol
+# table to the public ABI only: the toolkit's internals (and its
+# dlsym'd wayland pointers) must never leak — exported wl_* symbols
+# once interposed libwayland-client and crashed wl_display_connect.
+CFLAGS   += $(CSTD) $(WARN) $(OPT) -fvisibility=hidden -fno-strict-aliasing -fPIC -Iinclude -Ivendor -D_GNU_SOURCE -MMD -MP
 
 BUILD    := build
 LIB_A    := $(BUILD)/libfdk.a

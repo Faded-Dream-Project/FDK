@@ -3769,7 +3769,7 @@ void fdk__w_layout_assign(fdk_widget *w, int x, int y, int width,
     layout_assign(w, x, y, width, height);
 }
 
-int w_grow_text_for_insert_public(fdk_widget *w, size_t n)
+int fdk__w_grow_text_for_insert(fdk_widget *w, size_t n)
 {
     return w_grow_text_for_insert(w, n);
 }
