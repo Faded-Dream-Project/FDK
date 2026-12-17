@@ -14,10 +14,13 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev xvfb
+          sudo apt-get install -y libx11-dev xvfb gcc-mingw-w64-x86-64-posix
 
-      - name: Win32 cross-compile check (mingw-w64)
-        run: tests/check_win32.sh
+      # --require: no silent skip in CI — a missing mingw toolchain is
+      # a failure, not a pass. Builds AND links the library and every
+      # Windows-capable example (-Werror throughout).
+      - name: Win32 cross-build + link (mingw-w64)
+        run: tests/check_win32.sh --require
 
       - name: Build (strict, both backends)
         run: make
