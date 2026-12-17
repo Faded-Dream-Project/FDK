@@ -440,20 +440,34 @@ def suite_x11():
                 name = parts[1].split("/")[-1].rstrip(":")
                 got[name] = " ".join(parts[2:])
         want = {
-            "g8.png": "ok 4x2 p00=ff0a0a0a p01=ff141414 plast=ff505050",
-            "g1.png": "ok 8x2 p00=ffffffff p01=ff000000 plast=ffffffff",
-            "g16.png": "ok 2x1 p00=ff121212 p01=ff565656 plast=ff565656",
-            "rgb8.png": "ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00",
-            "rgb16.png": "ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00",
-            "pal8.png": "ok 3x1 p00=ffff0000 p01=ff00ff00 plast=ff0000ff",
-            "pal4.png": "ok 4x1 p00=ffff0000 p01=ff00ff00 plast=ffffff00",
-            "paltrns.png": "ok 2x1 p00=800a141e p01=ff28323c plast=ff28323c",
-            "ga8.png": "ok 2x1 p00=ff646464 p01=80c8c8c8 plast=80c8c8c8",
-            "rgba8.png": "ok 2x1 p00=ff010203 p01=00040506 plast=00040506",
-            "rgba16.png": "ok 2x1 p00=ff000000 p01=00000000 plast=00000000",
-            "gtrns.png": "ok 2x1 p00=00070707 p01=ff090909 plast=ff090909",
-            "adam7.png": "ok 4x4 p00=ff000000 p01=ff0a0001 plast=ff1e1e06",
-            "dyn.png": "ok 100x55 p00=ffa5a5a5 p01=ff4d4d4d plast=ff414141",
+            "g8.png": "ok 4x2 p00=ff0a0a0a p01=ff141414 plast=ff505050 "
+                      "hash=2846ec5811b38673",
+            "g1.png": "ok 8x2 p00=ffffffff p01=ff000000 plast=ffffffff "
+                      "hash=b671a2c38d87b603",
+            "g16.png": "ok 2x1 p00=ff121212 p01=ff565656 plast=ff565656 "
+                       "hash=378b2cd0449835d7",
+            "rgb8.png": "ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00 "
+                        "hash=963ee5f973f70eb1",
+            "rgb16.png": "ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00 "
+                         "hash=963ee5f973f70eb1",
+            "pal8.png": "ok 3x1 p00=ffff0000 p01=ff00ff00 plast=ff0000ff "
+                        "hash=bb9f19d84797bb1f",
+            "pal4.png": "ok 4x1 p00=ffff0000 p01=ff00ff00 plast=ffffff00 "
+                        "hash=3684f250643fff3c",
+            "paltrns.png": "ok 2x1 p00=800a141e p01=ff28323c "
+                           "plast=ff28323c hash=32b515c39f445508",
+            "ga8.png": "ok 2x1 p00=ff646464 p01=80c8c8c8 plast=80c8c8c8 "
+                       "hash=a4bce97adbdc83a6",
+            "rgba8.png": "ok 2x1 p00=ff010203 p01=00040506 plast=00040506 "
+                         "hash=322717a5d12a4e7b",
+            "rgba16.png": "ok 2x1 p00=ff000000 p01=00000000 plast=00000000 "
+                          "hash=21f163ff37a012ba",
+            "gtrns.png": "ok 2x1 p00=00070707 p01=ff090909 plast=ff090909 "
+                         "hash=42599e46ea0ac410",
+            "adam7.png": "ok 4x4 p00=ff000000 p01=ff0a0001 plast=ff1e1e06 "
+                         "hash=9ebb9d0f37bc1193",
+            "dyn.png": "ok 100x55 p00=ffa5a5a5 p01=ff4d4d4d plast=ff414141 "
+                       "hash=ccc2a1af637822a7",
         }
         bad = []
         for name, w in want.items():
@@ -480,15 +494,51 @@ def suite_x11():
                       rejected == 5, pr.stdout + pr.stderr):
             return False
 
-        # BMP / PPM / TGA through the same probe
+        # BMP / PPM / TGA through the same probe (whole-image hashes:
+        # every pixel exact)
         pr = subprocess.run([probe, os.path.join(imgdir, "t.bmp"),
                              os.path.join(imgdir, "t.ppm"),
                              os.path.join(imgdir, "t.tga")],
                             env=env, capture_output=True, text=True)
-        ok = ("ok 2x1 p00=ffff0000 p01=ff00ff00" in pr.stdout
+        ok = ("ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00 "
+              "hash=963ee5f973f70eb1" in pr.stdout
               and pr.stdout.count("ok 2x1") == 3)
         if not report("image: BMP/PPM/TGA decode", ok,
                       pr.stdout + pr.stderr):
+            return False
+
+        # the BMP stride regressions, pixel-exact through the same
+        # whole-image hash: 1-bpp 33x2 (top black, bottom white) and
+        # 4-bpp 9x2 (16-colour palette, different content per row).
+        # The old (w*bpp/8 + 3) & ~3 stride computed 4 where both need
+        # 5 and every row decoded from the wrong bytes.
+        for name, want_line in (
+            ("s1.bmp", "ok 33x2 p00=ff000000 p01=ff000000 "
+                       "plast=ffffffff hash=9b65f9a60548d696"),
+            ("s4.bmp", "ok 9x2 p00=ff00ff00 p01=ff01ef10 "
+                       "plast=ff078f70 hash=e1a2e6bafafbc070")):
+            pr = subprocess.run([probe, os.path.join(imgdir, name)],
+                                env=env, capture_output=True, text=True)
+            line = pr.stdout.split(":", 1)[1].strip() if ":" in pr.stdout \
+                else pr.stdout.strip()
+            if not report(f"image: BMP stride pixel-exact ({name})",
+                          line == want_line,
+                          f"got {line!r} want {want_line!r}"):
+                return False
+
+        # hostile headers must be REJECTED cleanly: a shift into the
+        # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
+        # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA
+        # claiming 32768x32768 RLE (a 4 GB malloc before validation)
+        pr = subprocess.run([probe, os.path.join(imgdir, "ev_off.bmp"),
+                             os.path.join(imgdir, "ev_hmin.bmp"),
+                             os.path.join(imgdir, "ev_tga_rle.tga")],
+                            env=env, capture_output=True, text=True)
+        rejected = sum(1 for line in pr.stdout.splitlines()
+                       if line.startswith("load") and ": FAIL " in line)
+        if not report("image: hostile headers rejected cleanly "
+                      "(sign-bit shift, INT32_MIN height, 4GB RLE claim)",
+                      rejected == 3, pr.stdout + pr.stderr):
             return False
 
         # the image viewer: the 400x300 PNG drawn scaled into the window

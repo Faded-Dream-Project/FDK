@@ -97,6 +97,56 @@ def main():
         f.write(struct.pack("<IiiHHIIiiII", 40, 2, 1, 1, 24, 0, 8,
                             0, 0, 0, 0))
         f.write(bytes([0, 0, 255, 0, 255, 0, 0, 0]))  # BGR red, green + pad
+
+    # 1-bpp 33x2 BMP — the stride regression: ceil(33*1/8)=5 bytes per
+    # row, padded to 8. A decoder computing the row stride as
+    # (w*bpp/8 + 3) & ~3 gets 4 and walks both rows out of the white
+    # row's bytes/padding. Top row black, bottom row white, 2-entry
+    # palette; the probe prints a whole-image hash so every pixel is
+    # asserted exactly.
+    pal1 = bytes([0, 0, 0, 0, 255, 255, 255, 0])  # BGR0: black, white
+    # 33 one-bits MSB-first: 11111111 11111111 11111111 11111111 1...
+    row_white = bytes([0xFF, 0xFF, 0xFF, 0xFF, 0x80]) + bytes(3)
+    row_black = bytes(5) + bytes(3)                           # 33 zeros
+    with open(d + "/s1.bmp", "wb") as f:
+        f.write(b"BM")
+        f.write(struct.pack("<IHHI", 62 + 16, 0, 0, 62))
+        f.write(struct.pack("<IiiHHIIiiII", 40, 33, 2, 1, 1, 0, 16,
+                            0, 0, 2, 0))
+        f.write(pal1)
+        f.write(row_white + row_black)  # rows are stored bottom-up
+
+    # 4-bpp 9x2 BMP — the other stride regression: ceil(9*4/8)=5 bytes
+    # per row, padded to 8 (the buggy stride computed 4). 16-entry
+    # palette of distinct colours; top row nibble indices 0..8, bottom
+    # row 15..7 — different content per row, so a stride that reads
+    # into the wrong row's bytes cannot pass.
+    pal4 = b"".join(bytes([i * 16 % 256, 255 - i * 16, i, 0])
+                    for i in range(16))
+    row_top = bytes([0x01, 0x23, 0x45, 0x67, 0x80]) + bytes(3)
+    row_bot = bytes([0xFE, 0xDC, 0xBA, 0x98, 0x70]) + bytes(3)
+    with open(d + "/s4.bmp", "wb") as f:
+        f.write(b"BM")
+        f.write(struct.pack("<IHHI", 118 + 16, 0, 0, 118))
+        f.write(struct.pack("<IiiHHIIiiII", 40, 9, 2, 1, 4, 0, 16,
+                            0, 0, 16, 0))
+        f.write(pal4)
+        f.write(row_bot + row_top)
+
+    # hostile headers: the decoder's own error paths (each must be
+    # REJECTED cleanly; under UBSan the old code trapped on all three)
+    good4 = open(d + "/s4.bmp", "rb").read()
+    with open(d + "/ev_off.bmp", "wb") as f:      # off high byte >= 0x80:
+        f.write(good4[:13] + b"\x80" + good4[14:])  # shift-into-sign-bit
+    with open(d + "/ev_hmin.bmp", "wb") as f:     # height = INT32_MIN:
+        f.write(good4[:22] + struct.pack("<i", -2**31) + good4[26:])
+    with open(d + "/ev_tga_rle.tga", "wb") as f:
+        # 32768x32768 RLE claim in a 30-byte file: the old decoder
+        # malloc'd 4 GB before validating one byte of pixel data
+        f.write(bytes([0, 0, 10]) + bytes(9)
+                + struct.pack("<HH", 32768, 32768) + bytes([32, 0x20])
+                + bytes(20))
+
     # PPM: 2x1
     with open(d + "/t.ppm", "wb") as f:
         f.write(b"P6\n2 1\n255\n" + bytes([255, 0, 0, 0, 255, 0]))
