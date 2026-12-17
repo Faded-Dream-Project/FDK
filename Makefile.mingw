@@ -25,12 +25,20 @@ WARN     := -Wall -Wextra -Werror
 CSTD     := -std=c17
 OPT      ?= -O2
 CFLAGS   := $(CSTD) $(WARN) $(OPT) -fno-strict-aliasing -Iinclude -Ivendor -D_GNU_SOURCE
-LIBS     := -lgdi32 -luser32 -lshell32 -lm
+# ole32: CoInitializeEx/CoUninitialize/DoDragDrop (platform_win32.c's
+# OLE drag-and-drop). uuid: the IID_IUnknown/IID_IDropSource/
+# IID_IDataObject GUID constants. Without these every example fails to
+# link (the linker decides the list — this is the exact set it asks
+# for, no more).
+LIBS     := -lgdi32 -luser32 -lshell32 -lole32 -luuid -lm
 
 BUILD    := build/windows
 SRCS     := $(filter-out src/platform_x11.c src/platform_wayland.c,$(wildcard src/*.c))
-# dialog_probe drives the X11 chrome from a test; it has no Windows build
-EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%.exe,$(filter-out examples/dialog_probe.c,$(wildcard examples/*.c)))
+# dialog_probe / dnd_probe / dnd_widgets_probe / stdlib_dialog_probe
+# drive the X11 chrome and the XDND protocol through raw Xlib, fork and
+# sys/wait from a test; they have no Windows build (Windows DnD and
+# dialogs run through the native backends instead)
+EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%.exe,$(filter-out examples/dialog_probe.c examples/dnd_probe.c examples/dnd_widgets_probe.c examples/stdlib_dialog_probe.c,$(wildcard examples/*.c)))
 # runtime data shipped beside the binaries: double-clicking i18n_sample
 # from Explorer runs with the exe's directory as the working directory
 EXAMPLES_DATA := $(BUILD)/examples/messages-ru.fdkmo

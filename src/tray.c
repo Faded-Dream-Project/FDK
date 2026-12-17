@@ -1070,4 +1070,14 @@ void fdk_tray_icon_destroy(fdk_tray_icon *tray)
     free(tray);
 }
 
+/* The pump core.c's event loop calls every iteration. On Windows the
+ * tray needs no polling: Shell_NotifyIcon delivers the click callback
+ * as the WM_APP message to the sink window above, and the win32
+ * backend's message loop (platform_win32.c) already dispatches it on
+ * the app's main thread — the same thread discipline the D-Bus pump
+ * keeps on Linux. */
+void fdk__tray_pump(void)
+{
+}
+
 #endif
