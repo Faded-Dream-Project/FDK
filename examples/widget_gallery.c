@@ -191,7 +191,10 @@ int main(int argc, char **argv)
         dump_rect("entry", g_entry);
         dump_rect("cb", g_cb);
         for (int i = 0; i < 3; i++) {
-            char name[16];
+            /* "radio" + a full 11-digit int + NUL is 17 bytes: 16 was
+             * one short for the worst case, which -Wformat-truncation
+             * (on at -O1) rejects */
+            char name[24];
             snprintf(name, sizeof(name), "radio%d", i);
             dump_rect(name, g_radios[i]);
         }

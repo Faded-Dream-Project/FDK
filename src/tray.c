@@ -164,6 +164,27 @@ static void hex2(char *out, unsigned char b)
     out[1] = digits[b & 15];
 }
 
+/* write the whole buffer: loop over partial writes and EINTR — a
+ * signal can interrupt the call mid-write and a slow reader can split
+ * even a short greeting. False only on a hard error (the peer is
+ * gone); the caller decides what that means for the connection. */
+static bool write_all_fd(int fd, const void *buf, size_t n)
+{
+    const unsigned char *p = buf;
+    while (n > 0) {
+        ssize_t w = write(fd, p, n);
+        if (w > 0) {
+            p += w;
+            n -= (size_t)w;
+        } else if (w < 0 && errno == EINTR) {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 static int bus_connect(void)
 {
     char path[108];
@@ -194,7 +215,7 @@ static int bus_connect(void)
     n += hn;
     auth[n++] = '\r';
     auth[n++] = '\n';
-    if (write(fd, auth, (size_t)n) < 0) {
+    if (!write_all_fd(fd, auth, (size_t)n)) {
         close(fd);
         return -1;
     }
@@ -230,8 +251,8 @@ static int bus_connect(void)
      * 'ERROR "Unknown command"' and kills the connection (found by
      * tracing every byte on the socket). Loop until a full line
      * arrives; bounded so a dead daemon cannot hang an app. */
-    if (write(fd, "NEGOTIATE_UNIX_FD\r\n",
-        sizeof("NEGOTIATE_UNIX_FD\r\n") - 1) > 0) {
+    if (write_all_fd(fd, "NEGOTIATE_UNIX_FD\r\n",
+                     sizeof("NEGOTIATE_UNIX_FD\r\n") - 1)) {
         char nbuf[64];
         size_t nn = 0;
         for (int i = 0; i < 100; i++) {
@@ -247,7 +268,7 @@ static int bus_connect(void)
                 break; /* the AGREE_UNIX_FD (or IGNORED) line is in */
         }
     }
-    if (write(fd, "BEGIN\r\n", sizeof("BEGIN\r\n") - 1) < 0) {
+    if (!write_all_fd(fd, "BEGIN\r\n", sizeof("BEGIN\r\n") - 1)) {
         close(fd);
         return -1;
     }
@@ -340,6 +361,21 @@ static unsigned tray_counter;
 static fdk_tray_icon *tray_live[8]; /* the pump iterates these */
 static int tray_n_live;
 
+/* send one whole marshalled message, looping over partial writes and
+ * EINTR (write_all_fd). A hard failure means the bus is gone: close
+ * the socket and mark the icon dead (fd -1) — the pump then skips it,
+ * set_icon refuses, and destroy() sees the same state a lost socket
+ * produces. */
+static void tray_send(fdk_tray_icon *t, const wbuf *m)
+{
+    if (m->n == 0)
+        return;
+    if (!write_all_fd(t->fd, m->p, m->n)) {
+        close(t->fd);
+        t->fd = -1;
+    }
+}
+
 /* read messages until the bus assigns our unique name (":1.N"): the
  * NameAcquired signal that follows Hello. Bounded — a stuck bus must
  * not hang the app. */
@@ -384,8 +420,10 @@ static bool tray_hello(fdk_tray_icon *t, char *name_out, size_t cap)
     bool ok = dbus_call(&m, ++t->serial, "org.freedesktop.DBus",
                         "/org/freedesktop/DBus", "org.freedesktop.DBus",
                         "Hello", "", NULL, 0);
-    if (ok)
-        ok = write(t->fd, m.p, m.n) == (ssize_t)m.n;
+    if (ok) {
+        tray_send(t, &m);
+        ok = t->fd >= 0;
+    }
     free(m.p);
     if (!ok)
         return false;
@@ -405,8 +443,10 @@ static bool tray_register(fdk_tray_icon *t, const char *service)
                        "org.kde.StatusNotifierWatcher", "RegisterItem",
                        "s", body.p, body.n);
     free(body.p);
-    if (ok)
-        ok = write(t->fd, m.p, m.n) == (ssize_t)m.n;
+    if (ok) {
+        tray_send(t, &m);
+        ok = t->fd >= 0;
+    }
     free(m.p);
     return ok;
 }
@@ -418,8 +458,10 @@ static bool tray_signal(fdk_tray_icon *t, const char *name)
     bool ok = dbus_msg(&m, 4 /* SIGNAL */, ++t->serial, NULL,
                        "/StatusNotifierItem", "org.kde.StatusNotifierItem",
                        name, "", NULL, 0);
-    if (ok)
-        ok = write(t->fd, m.p, m.n) == (ssize_t)m.n;
+    if (ok) {
+        tray_send(t, &m);
+        ok = t->fd >= 0;
+    }
     free(m.p);
     return ok;
 }
@@ -712,8 +754,8 @@ static void tray_answer_call(fdk_tray_icon *t, const unsigned char *msg,
     }
     free(body.p);
     free(f.p);
-    if (ok && m.n)
-        write(t->fd, m.p, m.n);
+    if (ok)
+        tray_send(t, &m);
     free(m.p);
 }
 
