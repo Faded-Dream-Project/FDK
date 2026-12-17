@@ -477,8 +477,12 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
         if (strcmp(type, "IHDR") == 0) {
             if (blen < 13)
                 return false;
-            pi.w = body[0] << 24 | body[1] << 16 | body[2] << 8 | body[3];
-            pi.h = body[4] << 24 | body[5] << 16 | body[6] << 8 | body[7];
+            pi.w = (int)((uint32_t)body[0] << 24
+                         | (uint32_t)body[1] << 16
+                         | (uint32_t)body[2] << 8 | (uint32_t)body[3]);
+            pi.h = (int)((uint32_t)body[4] << 24
+                         | (uint32_t)body[5] << 16
+                         | (uint32_t)body[6] << 8 | (uint32_t)body[7]);
             pi.depth = body[8];
             pi.ctype = body[9];
             pi.interlace = body[12];
@@ -715,17 +719,30 @@ static bool bmp_decode(const unsigned char *p, size_t n, fdk_image *out)
 {
     if (n < 54 || p[0] != 'B' || p[1] != 'M')
         return false;
-    uint32_t off = p[10] | p[11] << 8 | p[12] << 16 | p[13] << 24;
-    uint32_t hsz = p[14] | p[15] << 8 | p[16] << 16 | p[17] << 24;
+    /* every header field is read with the bytes cast to uint32_t
+     * first: an unsigned char promoted to int and shifted into the
+     * sign bit (p[13] << 24 with p[13] >= 0x80) is undefined, and UBSan
+     * rightly rejects it */
+    uint32_t off = (uint32_t)p[10] | (uint32_t)p[11] << 8
+                 | (uint32_t)p[12] << 16 | (uint32_t)p[13] << 24;
+    uint32_t hsz = (uint32_t)p[14] | (uint32_t)p[15] << 8
+                 | (uint32_t)p[16] << 16 | (uint32_t)p[17] << 24;
     if (hsz < 40)
         return false; /* BITMAPINFOHEADER onward (no OS/2 heads) */
-    int32_t w = (int32_t)(p[18] | p[19] << 8 | p[20] << 16 | p[21] << 24);
-    int32_t h_raw = (int32_t)(p[22] | p[23] << 8 | p[24] << 16 | p[25] << 24);
+    int32_t w = (int32_t)((uint32_t)p[18] | (uint32_t)p[19] << 8
+                          | (uint32_t)p[20] << 16 | (uint32_t)p[21] << 24);
+    int32_t h_raw = (int32_t)((uint32_t)p[22] | (uint32_t)p[23] << 8
+                              | (uint32_t)p[24] << 16
+                              | (uint32_t)p[25] << 24);
     uint16_t bpp = p[28] | p[29] << 8;
-    uint32_t comp = p[30] | p[31] << 8 | p[32] << 16 | p[33] << 24;
-    uint32_t ncolors = p[46] | p[47] << 8 | p[48] << 16 | p[49] << 24;
+    uint32_t comp = (uint32_t)p[30] | (uint32_t)p[31] << 8
+                  | (uint32_t)p[32] << 16 | (uint32_t)p[33] << 24;
+    uint32_t ncolors = (uint32_t)p[46] | (uint32_t)p[47] << 8
+                     | (uint32_t)p[48] << 16 | (uint32_t)p[49] << 24;
     bool flip = true; /* BMP rows are bottom-up unless negative height */
     if (h_raw < 0) {
+        if (h_raw == INT32_MIN) /* -INT32_MIN is UB: reject it */
+            return false;
         h_raw = -h_raw;
         flip = false;
     }
@@ -749,7 +766,12 @@ static bool bmp_decode(const unsigned char *p, size_t n, fdk_image *out)
             pal[i * 4 + 3] = 255;
         }
     }
-    size_t stride = ((size_t)w * bpp / 8 + 3) & ~(size_t)3; /* padded */
+    /* the row stride: bits per row rounded UP to whole bytes, then
+     * padded to 4. The old (w*bpp/8 + 3) & ~3 truncated first and
+     * computed 4 where 1-bpp 33px needs 5 — both rows then decoded
+     * from the wrong bytes, and the bounds check below used the same
+     * too-small stride so it never caught it. */
+    size_t stride = ((size_t)w * bpp + 31) / 32 * 4;
     if ((size_t)off + stride * (size_t)h_raw > n)
         return false;
     out->w = w;
@@ -807,6 +829,13 @@ static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
     int depth = p[16];
     int cmap_type = p[1];
     if (w <= 0 || h <= 0 || w > 32768 || h > 32768)
+        return false;
+    /* cap total pixels: a 25-byte file could claim 32768x32768 and the
+     * RLE expansion below mallocs px_n*ppix (up to 4 GB) before a
+     * single byte of pixel data is validated — absurd sizes fail
+     * cleanly instead of OOM-ing the app (the non-RLE path is already
+     * bounded by the file-size check below) */
+    if ((size_t)w * (size_t)h > 256u * 1024 * 1024)
         return false;
     if (depth != 8 && depth != 16 && depth != 24 && depth != 32)
         return false;
