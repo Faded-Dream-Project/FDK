@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "fdk/fdk.h"
+#include "probe_path.h"
 
 /* FNV-1a over the whole decoded pixel array: the suite asserts this
  * hash, so EVERY pixel must be exact — a stride or bounds bug that
@@ -48,7 +49,7 @@ int main(int argc, char **argv)
         x += img.w + 2;
         fdk_image_free(&img);
     }
-    fdk_canvas_write_ppm(cv, "/tmp/image_probe.ppm");
+    fdk_canvas_write_ppm(cv, probe_path("image_probe.ppm"));
     fdk_canvas_destroy(cv);
     return fails != 0;
 }

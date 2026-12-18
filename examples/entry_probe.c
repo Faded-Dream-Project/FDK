@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fdk/fdk.h"
+#include "probe_path.h"
 static int fired_activate;
 static void on_act(fdk_widget *w, void *u)
 {
@@ -104,7 +105,7 @@ int main(void)
     sel = fdk_widget_entry_selected_text(en);
     printf("dblclick word: [%s]\n", sel ? sel : "(none)");
     fdk_widget_frame(win);
-    fdk_canvas_write_ppm(fdk_window_canvas(win), "/tmp/b1.ppm");
+    fdk_canvas_write_ppm(fdk_window_canvas(win), probe_path("b1.ppm"));
     printf("RESULT: PASS\n");
     fdk_window_destroy(win);
     fdk_shutdown();

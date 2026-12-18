@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fdk/fdk.h"
+#include "probe_path.h"
 static int slider_changes, combo_menu, activated, switch_changes;
 static void on_sl(fdk_widget *w, void *u)
 {
@@ -155,7 +156,7 @@ int main(void)
 
     fdk_widget_frame(win);
     fdk_widget_frame(win);
-    fdk_canvas_write_ppm(fdk_window_canvas(win), "/tmp/controls.ppm");
+    fdk_canvas_write_ppm(fdk_window_canvas(win), probe_path("controls.ppm"));
     printf("RESULT: PASS\n");
     fdk_window_destroy(win);
     fdk_shutdown();

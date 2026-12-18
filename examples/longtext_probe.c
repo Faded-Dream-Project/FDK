@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "fdk/fdk.h"
+#include "probe_path.h"
 int main(void)
 {
     fdk_init(FDK_PLATFORM_X11);
@@ -45,7 +46,7 @@ int main(void)
     printf("entry: %zu chars\n", strlen(fdk_widget_text(en)));
     fdk_widget_frame(win);
     fdk_widget_frame(win);
-    fdk_canvas_write_ppm(fdk_window_canvas(win), "/tmp/heaptext.ppm");
+    fdk_canvas_write_ppm(fdk_window_canvas(win), probe_path("heaptext.ppm"));
     int ok = strlen(fdk_widget_text(tv)) == n
              && strlen(fdk_widget_text(lab)) == 5000
              && strlen(fdk_widget_text(en)) == 500;
