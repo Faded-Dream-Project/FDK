@@ -7,9 +7,9 @@ on:
 
 jobs:
   build-and-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install test dependencies
         run: |
@@ -20,7 +20,7 @@ jobs:
       # build. Builds AND links the library and every Windows-capable
       # example (-Werror). Runtime on real Windows stays untested.
       - name: Win32 cross-build + link (mingw-w64)
-        run: tests/check_win32.sh --require
+        run: tests/check_win32.sh --require x86_64-w64-mingw32-gcc-posix
 
       # Ubuntu gcc enables _FORTIFY_SOURCE by default; make it explicit
       - name: Build strict + fortify (both backends)
@@ -38,9 +38,9 @@ jobs:
         run: make clean && make fuzz
 
   sanitizer-suite:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install test dependencies
         run: |
           sudo apt-get update

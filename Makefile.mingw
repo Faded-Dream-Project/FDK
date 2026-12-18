@@ -26,7 +26,8 @@ CSTD     := -std=c17
 OPT      ?= -O2
 # visibility hidden keeps the export table to the FDK_API-marked ABI
 # (a no-op for the static .a today, the rule a future DLL build needs)
-CFLAGS   := $(CSTD) $(WARN) $(OPT) -fvisibility=hidden -fno-strict-aliasing -Iinclude -Ivendor -D_GNU_SOURCE
+MINGW_STDIO ?= -D__USE_MINGW_ANSI_STDIO=1
+CFLAGS   := $(MINGW_STDIO) $(CSTD) $(WARN) $(OPT) -fvisibility=hidden -fno-strict-aliasing -Iinclude -Ivendor -D_GNU_SOURCE
 # ole32: CoInitializeEx/CoUninitialize/DoDragDrop (platform_win32.c's
 # OLE drag-and-drop). uuid: the IID_IUnknown/IID_IDropSource/
 # IID_IDataObject GUID constants. Without these every example fails to
