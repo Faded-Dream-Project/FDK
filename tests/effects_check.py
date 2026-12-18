@@ -81,6 +81,9 @@ def verify(pixels):
         assert not r and not g and abs(b-level) <= 1
     assert px(145,99) == b"\xff"*3 and px(175,99) == bytes(3)
     assert px(145,84) == px(160,99) == bytes([188]*3)
+    assert px(1,150) == bytes((0,0,128)), px(1,150)
+    assert px(0,152) == bytes([170]*3), px(0,152)
+    assert px(0,154) == bytes([191]*3) and px(1,154) == bytes([64]*3)
     assert px(240,120) == bytes((44,100,164))
     assert px(240,85)[2] < 164
     assert 0 < px(240,165)[0] < px(240,160)[0]

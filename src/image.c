@@ -2,7 +2,7 @@
  * image.c — decoded images (fdk.h since Phase 3, now implemented):
  * PNG (own inflate, all colour types and bit depths, interlace), BMP,
  * TGA and binary PPM/PGM in raw C, plus the canvas draw calls
- * (straight alpha, source-over; the scaled variant filters bilinearly)
+ * (straight alpha, source-over; bilinear and area resampling)
  * and the FDK_W_IMAGE widget painting through them. No libpng, no
  * libjpeg, no third-party code anywhere in this file.
  *
@@ -15,6 +15,7 @@
 #include "fdk_internal.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1097,96 +1098,85 @@ void fdk_image_free(fdk_image *img)
     }
 }
 
-/* ------------------------------------------------------------- drawing ---
- * Straight (non-premultiplied) alpha, source-over, clipped. The scaled
- * variant samples bilinearly in the source space.
- */
+/* ------------------------------------------------------------- drawing */
 
-void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y)
+typedef struct {
+    double lo, hi, coverage;
+    int first, end;
+} footprint;
+
+/* An interval one source pixel wide gives the two bilinear weights
+ * as overlap lengths. A wider interval integrates all covered samples. */
+static footprint sample_axis(int pixel, double origin, double extent, int n)
 {
-    if (!cv || !cv->pixels || !img || !img->pixels || img->w <= 0 || img->h <= 0)
-        return;
-    int x1 = x + img->w, y1 = y + img->h;
-    if (x1 < cv->clip_x || y1 < cv->clip_y
-        || x >= cv->clip_x + cv->clip_w || y >= cv->clip_y + cv->clip_h)
-        { fdk__canvas_damage(cv, x, y, img->w, img->h); return; } /* off-clip damage */
-    for (int iy = 0; iy < img->h; iy++) {
-        int dy = y + iy;
-        if (dy < cv->clip_y || dy >= cv->clip_y + cv->clip_h || dy >= cv->h)
-            continue;
-        for (int ix = 0; ix < img->w; ix++) {
-            int dx = x + ix;
-            if (dx < cv->clip_x || dx >= cv->clip_x + cv->clip_w || dx >= cv->w)
-                continue;
-            fdk_color s = img->pixels[(size_t)iy * img->w + ix];
-            if ((s >> 24) == 0)
-                continue;
-            cv->pixels[(size_t)dy * (cv->stride / 4) + dx]
-                = fdk__blend_pixel(
-                    cv->pixels[(size_t)dy * (cv->stride / 4) + dx], s);
-        }
+    double a = fmax(pixel, origin), b = fmin(pixel+1, origin+extent);
+    double lo = fmin(n, fmax(0, (a-origin)/extent*n));
+    double hi = fmax(0, fmin(n, (b-origin)/extent*n));
+    if (extent >= n) {
+        lo = fmin(n-1, fmax(0, (lo+hi-1)*.5));
+        hi = lo+1;
     }
-    fdk__canvas_damage(cv, x, y, img->w, img->h);
+    return (footprint){lo,hi,b-a,(int)lo,(int)ceil(hi)};
 }
 
-/* bilinear sample of the source image at fractional coords */
-static fdk_color bilinear(const fdk_image *img, double fx, double fy)
+static fdk_color filtered(const fdk_image *img, footprint x, footprint y)
 {
-    if (img->w == 1 && img->h == 1)
-        return img->pixels[0];
-    fx = fx < 0 ? 0 : fx > img->w - 1 ? img->w - 1 : fx;
-    fy = fy < 0 ? 0 : fy > img->h - 1 ? img->h - 1 : fy;
-    int x0 = (int)fx, y0 = (int)fy;
-    int x1 = x0 + 1 < img->w ? x0 + 1 : x0;
-    int y1 = y0 + 1 < img->h ? y0 + 1 : y0;
-    double tx = fx - x0, ty = fy - y0;
-    fdk_color c00 = img->pixels[(size_t)y0 * img->w + x0];
-    fdk_color c10 = img->pixels[(size_t)y0 * img->w + x1];
-    fdk_color c01 = img->pixels[(size_t)y1 * img->w + x0];
-    fdk_color c11 = img->pixels[(size_t)y1 * img->w + x1];
-    /* bilinear on straight (unassociated) channels: blend colors per
-     * weight, and the alpha with the same weights */
-    double w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty);
-    double w01 = (1 - tx) * ty, w11 = tx * ty;
-    int r = (int)(fdk_color_r(c00) * w00 + fdk_color_r(c10) * w10
-                  + fdk_color_r(c01) * w01 + fdk_color_r(c11) * w11 + 0.5);
-    int g = (int)(fdk_color_g(c00) * w00 + fdk_color_g(c10) * w10
-                  + fdk_color_g(c01) * w01 + fdk_color_g(c11) * w11 + 0.5);
-    int b = (int)(fdk_color_b(c00) * w00 + fdk_color_b(c10) * w10
-                  + fdk_color_b(c01) * w01 + fdk_color_b(c11) * w11 + 0.5);
-    int a = (int)(fdk_color_a(c00) * w00 + fdk_color_a(c10) * w10
-                  + fdk_color_a(c01) * w01 + fdk_color_a(c11) * w11 + 0.5);
-    if (r > 255) r = 255;
-    if (g > 255) g = 255;
-    if (b > 255) b = 255;
-    if (a > 255) a = 255;
-    return FDK_RGBA(r, g, b, a);
+    double alpha = 0, red = 0, green = 0, blue = 0;
+    for (int j = y.first; j < y.end; j++) {
+        double dy = fmin(j+1,y.hi) - fmax(j,y.lo);
+        const fdk_color *row = img->pixels + (size_t)j*img->w;
+        for (int i = x.first; i < x.end; i++) {
+            double dx = fmin(i+1,x.hi) - fmax(i,x.lo);
+            fdk_color c = row[i];
+            double weight = dx*dy*fdk_color_a(c);
+            alpha += weight;
+            red += weight*fdk_color_r(c);
+            green += weight*fdk_color_g(c);
+            blue += weight*fdk_color_b(c);
+        }
+    }
+    if (alpha <= 0)
+        return 0;
+    double area = (x.hi-x.lo)*(y.hi-y.lo);
+    unsigned a = (unsigned)(alpha*x.coverage*y.coverage/area+.5);
+    return FDK_RGBA((unsigned)(red/alpha+.5), (unsigned)(green/alpha+.5),
+                    (unsigned)(blue/alpha+.5), a);
+}
+
+void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
+                              double x, double y, double w, double h)
+{
+    if (!cv || !cv->pixels || !img || !img->pixels || img->w <= 0 || img->h <= 0
+        || !(w > 0) || !(h > 0) || !isfinite(x) || !isfinite(y)
+        || !isfinite(x+w) || !isfinite(y+h))
+        return;
+    double l = fmax(cv->clip_x, floor(x)), t = fmax(cv->clip_y, floor(y));
+    double r = fmin(cv->clip_x+cv->clip_w, ceil(x+w));
+    double b = fmin(cv->clip_y+cv->clip_h, ceil(y+h));
+    if (r <= l || b <= t)
+        return;
+    bool direct = img->w == w && img->h == h && floor(x) == x && floor(y) == y;
+    for (int py = (int)t; py < (int)b; py++) {
+        fdk_color *dst = cv->pixels + (size_t)py*(cv->stride/4);
+        footprint fy = sample_axis(py,y,h,img->h);
+        for (int px = (int)l; px < (int)r; px++) {
+            fdk_color c = direct ? img->pixels[(size_t)(py-y)*img->w+(size_t)(px-x)]
+                                 : filtered(img, sample_axis(px,x,w,img->w), fy);
+            if (fdk_color_a(c))
+                dst[px] = fdk__blend_pixel(dst[px], c);
+        }
+    }
+    fdk__canvas_damage(cv,(int)l,(int)t,(int)(r-l),(int)(b-t));
 }
 
 void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img,
                                   int x, int y, int w, int h)
 {
-    if (!cv || !cv->pixels || !img || !img->pixels || w <= 0 || h <= 0
-        || img->w <= 0 || img->h <= 0)
-        return;
-    for (int dy = 0; dy < h; dy++) {
-        int py = y + dy;
-        if (py < cv->clip_y || py >= cv->clip_y + cv->clip_h || py >= cv->h)
-            continue;
-        for (int dx = 0; dx < w; dx++) {
-            int px = x + dx;
-            if (px < cv->clip_x || px >= cv->clip_x + cv->clip_w || px >= cv->w)
-                continue;
-            /* pixel-center mapping: ((px - x) + 0.5) * sw / w - 0.5 */
-            double sx = ((double)dx + 0.5) * img->w / w - 0.5;
-            double sy = ((double)dy + 0.5) * img->h / h - 0.5;
-            fdk_color s = bilinear(img, sx, sy);
-            if ((s >> 24) == 0)
-                continue;
-            cv->pixels[(size_t)py * (cv->stride / 4) + px]
-                = fdk__blend_pixel(
-                    cv->pixels[(size_t)py * (cv->stride / 4) + px], s);
-        }
-    }
-    fdk__canvas_damage(cv, x, y, w, h);
+    fdk_canvas_draw_image_at(cv,img,x,y,w,h);
+}
+
+void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y)
+{
+    if (img)
+        fdk_canvas_draw_image_at(cv,img,x,y,img->w,img->h);
 }

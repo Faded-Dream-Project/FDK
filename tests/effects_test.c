@@ -38,6 +38,14 @@ static int scene(fdk_canvas *cv)
                         (fdk_gradient){145.5,99.5,175.5,99.5,WHITE,BLACK,true});
     fdk_canvas_gradient(cv, (fdk_round_box){0,100,101,32,{0}},
                         (fdk_gradient){.5,100.5,100.5,100.5,0x00ff0000,0xff0000ff,false});
+    fdk_color edge[] = {0x00ff0000, 0xff0000ff};
+    fdk_image strip = {.w=2, .h=1, .pixels=edge};
+    fdk_canvas_draw_image_scaled(cv, &strip, 0, 150, 3, 1);
+    fdk_color stripe[] = {WHITE, BLACK, WHITE};
+    strip = (fdk_image){.w=3, .h=1, .pixels=stripe};
+    fdk_canvas_draw_image_scaled(cv, &strip, 0, 152, 1, 1);
+    strip.w = 1;
+    fdk_canvas_draw_image_at(cv, &strip, .25, 154, 1, 1);
     fdk_round_box b = {205,85,80,74,{16,12,10,8}};
     CHECK(fdk_canvas_shadow(cv, b, 0, 5, 14, false, 0xafffffff));
     fdk_canvas_paint_box(cv, b, 0, FDK_RGB(44,100,164));
