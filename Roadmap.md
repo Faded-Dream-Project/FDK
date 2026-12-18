@@ -815,7 +815,7 @@ Not done, and why (honest):
 
 ## Session 8 status (CFF fonts + system theme + Wayland icons)
 
-Done and test-verified (140 passed, 0 failed):
+Done and test-verified (suite green (see make check)):
 - CFF (OTF) fonts load and rasterise. The Type 2 charstring decoder
   (cff.c) had two real bugs: (1) cs_ctx.ok gates the run loop and the
   memset in fdk__cff_outline left it false — no charstring ever
@@ -852,7 +852,7 @@ until a live desktop can drive it.
 
 ## Session 9 status (Windows window_ext + the cross-compile gate)
 
-Done and verified (140 passed, 0 failed locally + the new gate):
+Done and verified (suite green (see make check) locally + the new gate):
 - The whole library cross-compiles clean under mingw-w64
   `-Wall -Wextra -Werror` for `_WIN32`. tests/check_win32.sh is the
   gate: it syntax-checks every src/*.c with the mingw toolchain when
@@ -895,7 +895,7 @@ the tray, and multi-format clipboard. macOS stays last (Phase 9).
 
 ## Session 10 status (the Windows surface completed)
 
-Done and verified (140 passed, 0 failed; mingw sweep 0 errors):
+Done and verified (suite green (see make check); mingw sweep 0 errors):
 - Multi-format clipboard (D3): win32_clipboard_set_formats registers
   the mimes (text/plain→CF_UNICODETEXT, image/png→"PNG",
   text/uri-list and the rest through RegisterClipboardFormat), then

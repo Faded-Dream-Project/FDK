@@ -14,18 +14,44 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev xvfb gcc-mingw-w64-x86-64-posix
+          sudo apt-get install -y libx11-dev xvfb gcc-mingw-w64-x86-64-posix pkg-config
 
-      # --require: no silent skip in CI — a missing mingw toolchain is
-      # a failure, not a pass. Builds AND links the library and every
-      # Windows-capable example (-Werror throughout).
+      # --require: no silent skip in CI - a missing toolchain is a red
+      # build. Builds AND links the library and every Windows-capable
+      # example (-Werror). Runtime on real Windows stays untested.
       - name: Win32 cross-build + link (mingw-w64)
         run: tests/check_win32.sh --require
 
-      - name: Build (strict, both backends)
-        run: make
+      # Ubuntu gcc enables _FORTIFY_SOURCE by default; make it explicit
+      - name: Build strict + fortify (both backends)
+        run: make CFLAGS=-D_FORTIFY_SOURCE=3
 
-      - name: Self-test (canvas unit + X11 under Xvfb + Wayland mock compositor)
+      - name: Build (strict, both backends)
+        run: make clean && make
+
+      - name: Self-test (units + X11 under Xvfb + Wayland mock compositor + install test)
         run: |
           mkdir -p /tmp/fdk-runtime
           XDG_RUNTIME_DIR=/tmp/fdk-runtime make check
+
+      - name: Fuzz the decoders (3000 iters/seed, ASan+UBSan)
+        run: make fuzz
+
+  sanitizer-suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev xvfb
+      # the whole suite with the leak checker on: memory errors
+      # surface here, not in users apps
+      - name: Full suite under ASan+UBSan+LSan
+        run: |
+          make clean
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -g' OPT=-O1 make
+          export ASAN_OPTIONS='halt_on_error=1:detect_leaks=1'
+          export UBSAN_OPTIONS='halt_on_error=1'
+          mkdir -p /tmp/fdk-runtime
+          XDG_RUNTIME_DIR=/tmp/fdk-runtime xvfb-run -a python3 tests/selftest.py
