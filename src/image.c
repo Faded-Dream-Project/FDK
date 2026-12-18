@@ -467,7 +467,8 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
     if (n < 8 || memcmp(p, PNG_SIG, 8) != 0)
         return false;
     size_t pos = 8;
-    const unsigned char *idat = NULL;
+    unsigned char *idat = NULL, *raw = NULL;
+    out->pixels = NULL;
     size_t idat_n = 0, idat_cap = 0;
     bool saw_ihdr = false, saw_iend = false;
     while (pos < n && !saw_iend) {
@@ -476,12 +477,12 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
         char type[5];
         uint32_t crc;
         if (!png_chunk(p, n, &pos, &body, &blen, type, &crc))
-            return false;
+            goto fail;
         if (crc32_buf(body - 4, blen + 4) != crc)
-            return false; /* corrupt chunk */
+            goto fail; /* corrupt chunk */
         if (strcmp(type, "IHDR") == 0) {
             if (blen < 13)
-                return false;
+                goto fail;
             pi.w = (int)((uint32_t)body[0] << 24
                          | (uint32_t)body[1] << 16
                          | (uint32_t)body[2] << 8 | (uint32_t)body[3]);
@@ -492,21 +493,21 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
             pi.ctype = body[9];
             pi.interlace = body[12];
             if (pi.w <= 0 || pi.h <= 0 || pi.w > 32768 || pi.h > 32768)
-                return false;
+                goto fail;
             if (!png_channels(pi.ctype))
-                return false;
+                goto fail;
             if (pi.interlace != 0 && pi.interlace != 1)
-                return false;
+                goto fail;
             saw_ihdr = true;
         } else if (strcmp(type, "PLTE") == 0) {
             if (blen > 256 * 3 || blen % 3)
-                return false;
+                goto fail;
             pi.pal_n = (int)blen / 3;
             memcpy(pi.pal, body, blen);
         } else if (strcmp(type, "tRNS") == 0) {
             if (pi.ctype == 3) {
                 if (blen > 256)
-                    return false;
+                    goto fail;
                 memcpy(pi.trns, body, blen);
                 pi.trns_n = (int)blen;
             } else if (blen == 2 && pi.ctype == 0) {
@@ -519,7 +520,7 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
             }
         } else if (strcmp(type, "IDAT") == 0) {
             if (!saw_ihdr)
-                return false;
+                goto fail;
             if (idat_n + blen > idat_cap) {
                 idat_cap = idat_cap ? idat_cap * 2 : 4096;
                 while (idat_n + blen > idat_cap) {
@@ -529,14 +530,13 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
                     }
                     idat_cap *= 2;
                 }
-                unsigned char *nd = realloc((void *)(idat ? (unsigned char *)idat : NULL), idat_cap);
+                unsigned char *nd = realloc(idat, idat_cap);
                 if (!nd) {
-                    free((void *)idat);
-                    return false;
+                    goto fail;
                 }
                 idat = nd;
             }
-            memcpy((void *)(idat + idat_n), body, blen);
+            memcpy(idat + idat_n, body, blen);
             idat_n += blen;
         } else if (strcmp(type, "IEND") == 0) {
             saw_iend = true;
@@ -544,44 +544,31 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
         /* ancillary chunks skipped */
     }
     if (!saw_ihdr || !idat_n)
-        return false;
+        goto fail;
 
-    unsigned char *raw = NULL;
     size_t raw_n = 0;
     if (!zlib_inflate(idat, idat_n, &raw, &raw_n)) {
-        free((void *)idat);
-        return false;
+        goto fail;
     }
-    free((void *)idat);
+    free(idat);
+    idat = NULL;
 
     out->w = pi.w;
     out->h = pi.h;
     out->pixels = fdk__mem_alloc((size_t)pi.w * (size_t)pi.h, 4);
     if (!out->pixels) {
-        free(raw);
-        return false;
+        goto fail;
     }
 
     if (!pi.interlace) {
         size_t stride = png_stride(&pi);
         if (raw_n < pi.h * (stride + 1)) {
-            free(raw);
-            free(out->pixels);
-            out->pixels = NULL;
-            return false;
-        }
-        unsigned char *prev = calloc(stride, 1);
-        if (!prev) {
-            free(raw);
-            free(out->pixels);
-            out->pixels = NULL;
-            return false;
+            goto fail;
         }
         for (int y = 0; y < pi.h; y++) {
             unsigned char *row = raw + (size_t)y * (stride + 1);
             png_defilter(row, y ? row - stride : NULL, stride,
                          (png_bpp(pi.ctype, pi.depth) + 7) / 8);
-            memcpy(prev, row + 1, stride);
             for (int x = 0; x < pi.w; x++) {
                 int ch = png_channels(pi.ctype);
                 int v[4];
@@ -635,7 +622,6 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
                 }
             }
         }
-        free(prev);
         free(raw);
         return true;
     }
@@ -646,7 +632,6 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
     static const int xstep[7] = { 8, 8, 4, 4, 2, 2, 1 };
     static const int ystep[7] = { 8, 8, 8, 4, 4, 2, 2 };
     size_t rpos = 0;
-    unsigned char *prev = NULL;
     for (int pass = 0; pass < 7; pass++) {
         int pw = (pi.w - xstart[pass] + xstep[pass] - 1) / xstep[pass];
         int ph = (pi.h - ystart[pass] + ystep[pass] - 1) / ystep[pass];
@@ -655,14 +640,11 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
         size_t stride = ((size_t)png_bpp(pi.ctype, pi.depth) * pw + 7) / 8;
         int bpp = (png_bpp(pi.ctype, pi.depth) + 7) / 8;
         if (rpos + (size_t)ph * (stride + 1) > raw_n)
-            break;
-        prev = realloc(prev, stride);
-        memset(prev, 0, stride);
+            goto fail;
         for (int sy = 0; sy < ph; sy++) {
             unsigned char *row = raw + rpos;
             rpos += stride + 1; /* the pass's rows follow back to back */
             png_defilter(row, sy ? row - stride : NULL, stride, bpp);
-            memcpy(prev, row + 1, stride);
             int y = ystart[pass] + sy * ystep[pass];
             for (int sx = 0; sx < pw; sx++) {
                 int x = xstart[pass] + sx * xstep[pass];
@@ -719,9 +701,15 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
             }
         }
     }
-    free(prev);
     free(raw);
     return true;
+
+fail:
+    free(idat);
+    free(raw);
+    free(out->pixels);
+    out->pixels = NULL;
+    return false;
 }
 
 /* -------------------------------------------------------------- BMP ------ */
@@ -878,18 +866,16 @@ static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
         size_t ppix = (size_t)(depth / 8);
         plain = fdk__mem_alloc(px_n, ppix);
         if (!plain)
-            return false;
+            goto fail;
         size_t rd = 0, wr = 0;
         while (rd < px_n) {
             if (off >= n) {
-                free(plain);
-                return false;
+                goto fail;
             }
             int hdr = p[off++];
             int cnt = (hdr & 0x7F) + 1;
             if (rd + (size_t)cnt > px_n || off + ppix > n) {
-                free(plain);
-                return false;
+                goto fail;
             }
             if (hdr & 0x80) { /* RLE packet */
                 for (int i = 0; i < cnt; i++)
@@ -897,8 +883,7 @@ static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
                 off += ppix;
             } else { /* raw packet */
                 if (off + (size_t)cnt * ppix > n) {
-                    free(plain);
-                    return false;
+                    goto fail;
                 }
                 memcpy(plain + wr * ppix, p + off, (size_t)cnt * ppix);
                 off += (size_t)cnt * ppix;
@@ -910,15 +895,14 @@ static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
     } else {
         pix = p + off;
         if (off + px_n * (size_t)(depth / 8) > n)
-            return false;
+            goto fail;
     }
 
     out->w = w;
     out->h = h;
     out->pixels = fdk__mem_alloc(px_n, 4);
     if (!out->pixels) {
-        free(plain);
-        return false;
+        goto fail;
     }
     size_t ppix = (size_t)(depth / 8);
     for (int y = 0; y < h; y++) {
@@ -957,6 +941,9 @@ static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
     }
     free(plain);
     return true;
+fail:
+    free(plain);
+    return false;
 }
 
 /* --------------------------------------------------------- PPM / PGM ----- */

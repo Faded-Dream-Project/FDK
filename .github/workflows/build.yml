@@ -14,7 +14,7 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev xvfb gcc-mingw-w64-x86-64-posix pkg-config
+          sudo apt-get install -y libx11-dev xvfb dbus gcc-mingw-w64-x86-64-posix pkg-config
 
       # --require: no silent skip in CI - a missing toolchain is a red
       # build. Builds AND links the library and every Windows-capable
@@ -24,7 +24,7 @@ jobs:
 
       # Ubuntu gcc enables _FORTIFY_SOURCE by default; make it explicit
       - name: Build strict + fortify (both backends)
-        run: make CFLAGS=-D_FORTIFY_SOURCE=3
+        run: CFLAGS=-D_FORTIFY_SOURCE=3 make
 
       - name: Build (strict, both backends)
         run: make clean && make
@@ -44,14 +44,23 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev xvfb
+          sudo apt-get install -y libx11-dev xvfb dbus pkg-config
       # the whole suite with the leak checker on: memory errors
       # surface here, not in users apps
       - name: Full suite under ASan+UBSan+LSan
         run: |
           make clean
           CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -g' OPT=-O1 make
-          export ASAN_OPTIONS='halt_on_error=1:detect_leaks=1'
-          export UBSAN_OPTIONS='halt_on_error=1'
+          reports=$(mktemp -d)
+          export ASAN_OPTIONS="halt_on_error=1:detect_leaks=1:log_path=$reports/asan"
+          export LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp:print_suppressions=0"
           mkdir -p /tmp/fdk-runtime
-          XDG_RUNTIME_DIR=/tmp/fdk-runtime xvfb-run -a python3 tests/selftest.py
+          export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1:log_path=$reports/ubsan"
+          status=0
+          XDG_RUNTIME_DIR=/tmp/fdk-runtime python3 tests/selftest.py || status=$?
+          # Include subprocesses whose stderr is captured or whose failure is expected.
+          if compgen -G "$reports/*" >/dev/null; then
+            cat "$reports"/*
+            exit 1
+          fi
+          exit "$status"

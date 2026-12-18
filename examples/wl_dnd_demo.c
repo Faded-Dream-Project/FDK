@@ -40,9 +40,10 @@ int main(void)
     }
     const char *got = fdk_widget_text(entry);
     printf("entry text: '%s'\n", got);
+    bool ok = strcmp(got, "from the mock compositor") == 0;
     printf("RESULT: %s\n",
-           strcmp(got, "from the mock compositor") == 0 ? "PASS" : "FAIL");
+           ok ? "PASS" : "FAIL");
     fdk_window_destroy(win);
     fdk_shutdown();
-    return strcmp(got, "from the mock compositor") == 0 ? 0 : 1;
+    return ok ? 0 : 1;
 }

@@ -1,0 +1,4 @@
+# Mesa GLX retains allocations after glXChooseFBConfig, XFree and
+# XCloseDisplay. Reproduced under Xvfb in a standalone Xlib/GLX program
+# without linking FDK. Only the Mesa vendor module is matched.
+leak:libGLX_mesa.so.0

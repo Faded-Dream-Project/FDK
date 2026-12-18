@@ -1127,6 +1127,17 @@ void fdk__menu_destroy(fdk_widget *w)
     menu_state *m = menu_of(w);
     if (!m)
         return;
+    /* Popups borrow the owner state and can be unlinked first. */
+    if (m->popup == w) {
+        m->popup = NULL;
+        m->open = false;
+        return;
+    }
+    for (int i = 0; i < m->n_items; i++) {
+        menu_state *child = menu_of(m->items[i].submenu);
+        if (child)
+            child->parent_menu = NULL;
+    }
     /* detach from the parent menu's item first */
     if (m->parent_menu) {
         for (int i = 0; i < m->parent_menu->n_items; i++) {

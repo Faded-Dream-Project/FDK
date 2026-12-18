@@ -425,9 +425,13 @@ bool fdk_dialog_font(fdk_window *parent, const char *title,
     int want = total < 200 ? total : 200;
     f.info = want > 64 ? malloc(sizeof(fdk_font_info) * (size_t)want)
                        : stack;
-    if (!f.info)
+    if (!f.info) {
+        fdk_window_destroy(win);
         return false;
+    }
     f.n_fonts = fdk_font_enumerate(f.info, want);
+    if (f.n_fonts > want)
+        f.n_fonts = want;
 
     /* the table: Family + Style columns, sortable like any table */
     f.table = fdk_widget_add(root, FDK_W_TABLE);

@@ -575,6 +575,12 @@ void fdk_async_wait_all(int timeout_ms)
     for (;;) {
         fdk_async_poll();
         lock();
+        /* A worker can finish between poll and lock. Its callback
+         * still needs dispatch, and may itself enqueue more work. */
+        if (async.done_head) {
+            unlock();
+            continue;
+        }
         if (async.queued == 0 && async.running == 0) {
             unlock();
             return;

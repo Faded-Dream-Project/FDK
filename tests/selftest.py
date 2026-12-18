@@ -512,7 +512,7 @@ def suite_x11():
         if not report("image: corrupt PNGs rejected cleanly "
                       "(bad sig, truncated IDAT, wrong CRC, missing IEND, "
                       "unknown critical chunk)",
-                      rejected == 5, pr.stdout + pr.stderr):
+                      rejected == 5 and pr.returncode == 1 and not pr.stderr, pr.stdout + pr.stderr):
             return False
 
         # BMP / PPM / TGA through the same probe (whole-image hashes:
@@ -1191,7 +1191,7 @@ def suite_x11():
             return report("x11 cursor theme generation", False)
         helper_cur = os.path.join(BUILD, "x11_cursor_helper")
         hcc = subprocess.run(
-            ["cc", "-O2", os.path.join(ROOT, "tests", "x11_cursor_helper.c"),
+            ["cc", *SAN_FLAGS, "-O2", os.path.join(ROOT, "tests", "x11_cursor_helper.c"),
              "-lX11", "-o", helper_cur], capture_output=True, text=True)
         if hcc.returncode != 0:
             return report("x11 cursor helper (compile)", False, hcc.stderr)
@@ -1553,7 +1553,7 @@ def suite_x11():
         # box) verified on the live server, per pixel
         bmp_test = os.path.join(BUILD, "x11_cursor_bitmap_test")
         bcc = subprocess.run(
-            ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+            ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
              "-DFDK_HAVE_X11=1", os.path.join(ROOT, "tests",
                                               "x11_cursor_bitmap_test.c"),
              os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",
@@ -1570,7 +1570,7 @@ def suite_x11():
         # --- events_probe driven by the X11 helper: resize + WM delete
         helper = os.path.join(BUILD, "x11_helper")
         hcc = subprocess.run(
-            ["cc", "-O2", os.path.join(ROOT, "tests", "x11_helper.c"),
+            ["cc", *SAN_FLAGS, "-O2", os.path.join(ROOT, "tests", "x11_helper.c"),
              "-lX11", "-o", helper], capture_output=True, text=True)
         if hcc.returncode != 0:
             return report("x11 helper (compile)", False, hcc.stderr)
@@ -1596,7 +1596,7 @@ def suite_x11():
         # Multi_key sequence through the full X11 stack
         ctest = os.path.join(BUILD, "compose_test")
         ccc = subprocess.run(
-            ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+            ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
              os.path.join(ROOT, "tests", "compose_test.c"),
              os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o",
              ctest], capture_output=True, text=True)
@@ -1743,7 +1743,7 @@ def suite_x11():
         theme_dbg = os.path.join(BUILD, "theme_dbg")
         if not os.path.exists(theme_dbg):
             fcc = subprocess.run(
-                ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+                ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
                  os.path.join(ROOT, "scripts", "theme_dbg.c"),
                  os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm",
                  "-o", theme_dbg], capture_output=True, text=True)
@@ -2171,7 +2171,7 @@ def suite_unicode():
     # a pure unit test: known code points, known visual orders
     ucd_bin = os.path.join(BUILD, "ucd_test")
     ucc = subprocess.run(
-        ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+        ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "ucd_test.c"),
          os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",ucd_bin],
         capture_output=True, text=True)
@@ -2186,7 +2186,7 @@ def suite_unicode():
     # built-in pipeline; the fallback path runs as a child
     hb_bin = os.path.join(BUILD, "hbshape_test")
     hcc = subprocess.run(
-        ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+        ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "hbshape_test.c"),
          os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",hb_bin],
         capture_output=True, text=True)
@@ -2206,7 +2206,7 @@ def suite_i18n():
     """Phase 4 message catalogs: loader, plural rules, {n}."""
     i18n_bin = os.path.join(BUILD, "i18n_test")
     icc = subprocess.run(
-        ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+        ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "i18n_test.c"),
          os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",i18n_bin],
         capture_output=True, text=True)
@@ -2254,7 +2254,7 @@ def suite_font_speed(tmp):
     # open on large font systems).
     fspeed = os.path.join(BUILD, "font_speed_test")
     fcc = subprocess.run(
-        ["cc", "-O2", f"-I{os.path.join(ROOT, 'include')}",
+        ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "font_speed_test.c"),
          os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",fspeed],
         capture_output=True, text=True)
@@ -2326,7 +2326,7 @@ def suite_x11_csd():
     try:
         helper = os.path.join(BUILD, "x11_helper")
         hcc = subprocess.run(
-            ["cc", "-O2", os.path.join(ROOT, "tests", "x11_helper.c"),
+            ["cc", *SAN_FLAGS, "-O2", os.path.join(ROOT, "tests", "x11_helper.c"),
              "-lX11", "-o", helper], capture_output=True, text=True)
         if hcc.returncode != 0:
             return report("x11 helper (compile)", False, hcc.stderr)

@@ -170,6 +170,7 @@ void fdk_window_destroy(fdk_window *win)
     if (win->next)
         win->next->prev = win->prev;
 
+    fdk__widgets_destroy(win);
     fdk__backend->window_destroy(win);
     fdk__canvas_free(&win->canvas);
     free(win->title);

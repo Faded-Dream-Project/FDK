@@ -782,6 +782,7 @@ static const struct wl_interface wl_data_offer_interface = {
 typedef struct fdk_wl_buffer {
     struct wl_buffer *proxy;
     bool busy;    /* attached, release not yet received */
+    struct fdk_wl_buffer *next;
     bool retired; /* pool was resized; destroy on release */
 } fdk_wl_buffer;
 
@@ -816,6 +817,7 @@ typedef struct wl_window {
 
 static struct {
     struct wl_display *display;
+    fdk_wl_buffer *retired;
     struct wl_registry *registry;
     struct wl_compositor *compositor;
     struct wl_shm *shm;
@@ -946,6 +948,10 @@ static void buffer_release(void *data, struct wl_buffer *proxy)
     (void)proxy;
     fdk_wl_buffer *buf = data;
     if (buf->retired) {
+        fdk_wl_buffer **link = &wl.retired;
+        while (*link != buf)
+            link = &(*link)->next;
+        *link = buf->next;
         fdk__wl_proxy_marshal((struct wl_proxy *)buf->proxy, WL_BUFFER_DESTROY);
         fdk__wl_proxy_destroy((struct wl_proxy *)buf->proxy);
         free(buf);
@@ -1054,9 +1060,11 @@ static void retire_buffers(wl_window *st)
     for (int i = 0; i < 2; i++) {
         if (!st->bufs[i])
             continue;
-        if (st->bufs[i]->busy)
+        if (st->bufs[i]->busy) {
+            st->bufs[i]->next = wl.retired;
+            wl.retired = st->bufs[i];
             st->bufs[i]->retired = true; /* destroyed on release */
-        else
+        } else
             destroy_buffer_now(st->bufs[i]);
         st->bufs[i] = NULL;
     }
@@ -2206,6 +2214,8 @@ static void data_device_selection(void *data, struct wl_data_device *proxy,
     (void)data;
     (void)proxy;
     if (!offer) {
+        if (wl.paste_offer)
+            fdk__wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
         wl.paste_offer = NULL;
         wl.paste_offer_is_text = false;
     }
@@ -2582,6 +2592,29 @@ static int wl_clipboard_get(char *buf, size_t cap, int timeout_ms)
 
 /* ------------------------------------------------- backend implementation --- */
 
+/* Disconnect does not free client proxies. No more events can be
+ * dispatched after this point, even for unreleased buffers. */
+static void disconnect_display(void)
+{
+    while (wl.retired) {
+        fdk_wl_buffer *buf = wl.retired;
+        wl.retired = buf->next;
+        fdk__wl_proxy_destroy((struct wl_proxy *)buf->proxy);
+        free(buf);
+    }
+    void *proxies[] = {
+        wl.text_input, wl.ti_manager, wl.paste_offer, wl.clip_source,
+        wl.data_device, wl.ddm, wl.primary_source, wl.primary_device,
+        wl.primary_mgr, wl.pointer, wl.keyboard, wl.seat, wl.output,
+        wl.icon_mgr, wl.deco_mgr, wl.wm_base, wl.shm, wl.compositor,
+        wl.registry
+    };
+    for (size_t i = 0; i < sizeof proxies / sizeof proxies[0]; i++)
+        if (proxies[i])
+            fdk__wl_proxy_destroy(proxies[i]);
+    fdk__wl_display_disconnect(wl.display);
+}
+
 static int wl_backend_init(void)
 {
     memset(&wl, 0, sizeof(wl));
@@ -2647,7 +2680,7 @@ fail:
         fdk__set_error("wayland: handshake failed%s%s", err ? ": " : "",
                        err ? strerror(err) : " (compositor rejected FDK)");
     }
-    fdk__wl_display_disconnect(wl.display);
+    disconnect_display();
     memset(&wl, 0, sizeof(wl));
     return -1;
 }
@@ -2836,7 +2869,7 @@ static void wl_backend_shutdown(void)
         fdk__wl_display_flush(wl.display);
         fdk__wl_display_roundtrip(wl.display);
         fdk__wl_display_flush(wl.display);
-        fdk__wl_display_disconnect(wl.display);
+        disconnect_display();
     }
     fdk__keymap_free(wl_kbd.map);
     wl_kbd.map = NULL;
@@ -2971,6 +3004,8 @@ static void wl_window_destroy(fdk_window *win)
         fdk__wl_display_dispatch_pending(wl.display);
         copy_retire();
         retire_buffers(st);
+        if (st->icon)
+            fdk__wl_proxy_destroy((struct wl_proxy *)st->icon);
         if (st->decoration) {
             fdk__wl_proxy_marshal((struct wl_proxy *)st->decoration,
                              0 /* destroy */);
@@ -3592,6 +3627,7 @@ int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
         if (fd >= 0)
             close(fd);
         fdk__set_error("set_icon: shared memory setup failed");
+        fdk__wl_proxy_destroy((struct wl_proxy *)icon);
         return -1;
     }
     void *mem = mmap(NULL, bufbytes, PROT_READ | PROT_WRITE, MAP_SHARED,
@@ -3599,6 +3635,7 @@ int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
     if (mem == MAP_FAILED) {
         close(fd);
         fdk__set_error("set_icon: mmap failed");
+        fdk__wl_proxy_destroy((struct wl_proxy *)icon);
         return -1;
     }
     memcpy(mem, argb, bufbytes);
@@ -3610,6 +3647,7 @@ int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
     munmap(mem, bufbytes);
     if (!pool) {
         fdk__set_error("set_icon: create_pool failed");
+        fdk__wl_proxy_destroy((struct wl_proxy *)icon);
         return -1;
     }
     struct wl_buffer *buf =
@@ -3621,11 +3659,15 @@ int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
         fdk__wl_proxy_marshal((struct wl_proxy *)pool, WL_SHM_POOL_DESTROY);
         fdk__wl_proxy_destroy((struct wl_proxy *)pool);
         fdk__set_error("set_icon: buffer creation failed");
+        fdk__wl_proxy_destroy((struct wl_proxy *)icon);
         return -1;
     }
     fdk__wl_proxy_marshal((struct wl_proxy *)icon, ICON_REQ_ADD_BUFFER, buf, 1);
     fdk__wl_proxy_marshal((struct wl_proxy *)wl.icon_mgr, ICON_MGR_SET_ICON,
                      st->toplevel, icon);
+    fdk__wl_proxy_marshal((struct wl_proxy *)pool, WL_SHM_POOL_DESTROY);
+    fdk__wl_proxy_destroy((struct wl_proxy *)pool);
+    fdk__wl_proxy_destroy((struct wl_proxy *)buf);
     wl__flush_requests();
     /* swap: destroy the previous icon now that the new one is set */
     if (st->icon)

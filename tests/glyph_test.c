@@ -70,6 +70,7 @@ int main(void)
      * all they hold). */
 #define LCD_AT(i, r, g, b)                                                  \
     CHECK(p[(i) * 3] == (r) && p[(i) * 3 + 1] == (g) && p[(i) * 3 + 2] == (b))
+    free(gb.bitmap);
     fdk__glyph_render_lcd(&o, NULL, 1.0, 0.0, FDK_SUBPIXEL_RGB, &gb);
     CHECK(gb.bitmap && gb.w == 7 && gb.h == 4);
     CHECK(gb.xoff == -1 && gb.yoff == 3);
@@ -86,6 +87,7 @@ int main(void)
     LCD_AT(3 * 7 + 4, 0, 0, 0);
     /* a bgr panel is the same render with red and blue read in reverse
      * order: the fringe of an edge swaps its colour */
+    free(gb.bitmap);
     fdk__glyph_render_lcd(&o, NULL, 1.0, 0.0, FDK_SUBPIXEL_BGR, &gb);
     CHECK(gb.bitmap && gb.w == 7 && gb.h == 4);
     p = gb.bitmap;
@@ -94,12 +96,14 @@ int main(void)
     LCD_AT(4, 170, 247, 255);
     LCD_AT(5, 0, 8, 85);
     /* shifted by a whole pixel, the render shifts with it */
+    free(gb.bitmap);
     fdk__glyph_render_lcd(&o, NULL, 1.0, 1.0, FDK_SUBPIXEL_RGB, &gb);
     CHECK(gb.bitmap && gb.xoff == 0 && gb.w == 7 && gb.h == 4);
     p = gb.bitmap;
     LCD_AT(0, 0, 8, 85);
     LCD_AT(1, 170, 247, 255);
     /* an unknown mode renders nothing rather than the wrong fringes */
+    free(gb.bitmap);
     fdk__glyph_render_lcd(&o, NULL, 1.0, 0.0, FDK_SUBPIXEL_NONE, &gb);
     CHECK(!gb.bitmap && gb.w == 0 && gb.h == 0);
 #undef LCD_AT
@@ -107,6 +111,7 @@ int main(void)
      * on white takes the coverages straight off the channels; the
      * reddish left and bluish right fringes are the LCD signature of a
      * stem edge on an rgb panel. Column 0 of the canvas is the margin. */
+    fdk__outline_free(&o);
     o = poly(rect, 4);
     fdk__glyph_render_lcd(&o, NULL, 1.0, 0.0, FDK_SUBPIXEL_RGB, &gb);
     fdk_canvas *cv = fdk_canvas_create(10, 4);
@@ -147,6 +152,7 @@ int main(void)
                                FDK_RGBA(0, 0, 0, 128), lut);
     CHECK(px[1] == FDK_RGB(170, 131, 127));
     /* the grayscale blit is untouched by all this */
+    free(gb.bitmap);
     fdk__glyph_render(&o, NULL, 1.0, 0.0, &gb);
     fdk_canvas_clear(cv, FDK_RGB(255, 255, 255));
     fdk__canvas_draw_glyph(cv, 1, 0, gb.bitmap, gb.w, gb.h, FDK_RGB(0, 0, 0),
@@ -154,6 +160,8 @@ int main(void)
     CHECK(px[1] == FDK_RGB(0, 0, 0) && px[3] == FDK_RGB(0, 0, 0));
     CHECK(px[0] == FDK_RGB(255, 255, 255));
     fdk_canvas_destroy(cv);
+    free(gb.bitmap);
+    fdk__outline_free(&o);
 
     /*
      * Diagonal strokes of the standard width. A V of two strokes 2.5 px
@@ -190,8 +198,10 @@ int main(void)
     CHECK(widest < 4.45);
     CHECK(snapped / 9 > 4.3);
     zf.stem_snap = 0.0;
+    free(gb.bitmap);
     fdk__glyph_render(&o, &zf, 1.0, 0.0, &gb);
     CHECK(row_sum(&gb, 4) > 4.95 && row_sum(&gb, 4) < 5.05);
+    free(gb.bitmap);
     fdk__outline_free(&o);
 
     /* a vertex of two strokes is one place: with the notch of this V at
@@ -210,6 +220,7 @@ int main(void)
                 gap++;
         CHECK(gap >= 1); /* the strokes do not touch above the vertex */
     }
+    free(gb.bitmap);
     fdk__outline_free(&o);
 
     /* the mode: grayscale until set, and only the three known values */

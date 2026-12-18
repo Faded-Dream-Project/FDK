@@ -526,6 +526,13 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         *mh = th + t->pad * 2;
         break;
     case FDK_W_TEXTVIEW: {
+        /* Fixed dimensions supersede natural size. Avoid reshaping an
+         * entire document on each keystroke in a sibling entry. */
+        if (w->fixed_w > 0 && w->fixed_h > 0) {
+            *mw = w->fixed_w;
+            *mh = w->fixed_h;
+            break;
+        }
         fdk_font *f = default_font(t->font_size);
         if (!f)
             break;
@@ -1580,6 +1587,13 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
     return w;
 }
 
+void fdk__widgets_destroy(fdk_window *win)
+{
+    widget_win *ws = wstate(win);
+    if (ws)
+        fdk_widget_destroy(ws->root);
+}
+
 void fdk_widget_destroy(fdk_widget *w)
 {
     if (!w)
@@ -1589,14 +1603,46 @@ void fdk_widget_destroy(fdk_widget *w)
     if (w->type == FDK_W_IMAGE)
         fdk__image_destroy(w);
     text_free(w);
-    for (int i = 0; i < w->n_children; i++)
-        fdk_widget_destroy(w->children[i]);
+    /* Each destroyed child unlinks itself. */
+    while (w->n_children)
+        fdk_widget_destroy(w->children[w->n_children - 1]);
     free(w->children);
     w->children = NULL;
     w->n_children = w->cap_children = 0;
     for (int i = 0; i < w->n_items; i++)
         free(w->items[i]);
     free(w->items);
+    free(w->sel_set);
+    free(w->placeholder);
+    free(w->tooltip);
+    free(w->etext);
+    fdk__entry_forget_undo(w);
+    for (int i = 0; i < w->undo_n; i++)
+        free(w->undo[i]);
+    for (int i = 0; i < w->redo_n; i++)
+        free(w->redo[i]);
+    free(w->undo);
+    free(w->undo_lens);
+    free(w->undo_carets);
+    free(w->redo);
+    free(w->redo_lens);
+    free(w->redo_carets);
+    if (w->type == FDK_W_TABS)
+        free(w->pages);
+    free(w->tree_parent);
+    free(w->tree_open);
+    free(w->tree_map);
+    for (int i = 0; i < w->n_cols; i++)
+        free(w->cols[i]);
+    free(w->cols);
+    free(w->col_w);
+    for (int r = 0; r < w->n_rows; r++) {
+        for (int c = 0; c < w->n_cols; c++)
+            free(w->cells[r][c]);
+        free(w->cells[r]);
+    }
+    free(w->cells);
+    free(w->row_order);
     if (w->parent) {
         fdk_widget *p = w->parent;
         for (int i = 0; i < p->n_children; i++) {
@@ -3775,8 +3821,9 @@ void fdk_widget_remove_all_children(fdk_widget *w)
         return;
     /* destroy children first (they free their own state), then the
      * array itself; the parent stays intact for new children */
-    for (int i = 0; i < w->n_children; i++)
-        fdk_widget_destroy(w->children[i]);
+    /* Each destroyed child unlinks itself. */
+    while (w->n_children)
+        fdk_widget_destroy(w->children[w->n_children - 1]);
     free(w->children);
     w->children = NULL;
     w->n_children = w->cap_children = 0;
