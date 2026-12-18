@@ -35,6 +35,15 @@ BUILD = os.path.join(ROOT, "build")
 passed = []
 failed = []
 
+# when the library was built with sanitizers (make check under
+# CFLAGS=-fsanitize=...), every test binary compiled here must carry
+# the same flags or the link fails on the sanitizer runtime symbols
+import subprocess as _sp
+_nm = _sp.run(["nm", os.path.join(BUILD, "libfdk.a")],
+              capture_output=True, text=True)
+SAN_FLAGS = (["-fsanitize=address,undefined"]
+             if "asan_" in _nm.stdout or "ubsan_" in _nm.stdout else [])
+
 
 def report(name, ok, detail=""):
     (passed if ok else failed).append(name)
@@ -94,7 +103,7 @@ def suite_canvas():
     # the text engine's gamma tables need the math library
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
     libs = libs + ["-lm"]
-    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
                         capture_output=True, text=True)
@@ -111,7 +120,7 @@ def suite_foundation():
     exe = os.path.join(BUILD, "foundation_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
     libs = libs + ["-lm"]
-    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
                         capture_output=True, text=True)
@@ -131,7 +140,7 @@ def suite_drag():
     exe = os.path.join(BUILD, "drag_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
     libs = libs + ["-lm"]
-    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
@@ -144,7 +153,7 @@ def suite_drag():
 
     src = os.path.join(ROOT, "tests", "keymap_test.c")
     exe = os.path.join(BUILD, "keymap_test")
-    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
@@ -159,7 +168,7 @@ def suite_drag():
     # cursor loader: the generated Xcursor theme (gen_cursor_theme.py)
     src = os.path.join(ROOT, "tests", "cursor_test.c")
     exe = os.path.join(BUILD, "cursor_test")
-    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
@@ -191,7 +200,7 @@ def suite_bidi():
     src = os.path.join(ROOT, "tests", "bidi_test.c")
     exe = os.path.join(BUILD, "bidi_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
-    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-ldl",
@@ -217,7 +226,7 @@ def suite_glyph():
     src = os.path.join(ROOT, "tests", "glyph_test.c")
     exe = os.path.join(BUILD, "glyph_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
-    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-lm",
@@ -264,7 +273,7 @@ def build_async_test():
     exe = os.path.join(BUILD, "async_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
     libs = libs + ["-ldl", "-lm"]
-    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-pthread", "-I" + os.path.join(ROOT, "include"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
                         capture_output=True, text=True)
@@ -2739,7 +2748,7 @@ def suite_wl_clash():
                         ("wayland first",
                          ["-Wl,--no-as-needed", "-l:" + soname, so])):
         exe = os.path.join(BUILD, "wl_clash_" + name.replace(" ", "_"))
-        cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+        cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                              "-I" + os.path.join(ROOT, "include"), src,
                              *order, "-o", exe],
                             capture_output=True, text=True)
@@ -2803,7 +2812,7 @@ def suite_openuri():
     exe = os.path.join(BUILD, "openuri_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
     libs = libs + ["-lm"]
-    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"), src,
                          os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
                         capture_output=True, text=True)
@@ -2847,7 +2856,7 @@ def suite_install():
     for name in ("bidi_sample", "i18n_sample"):
         exe = os.path.join(tmp, name)
         cc = subprocess.run(
-            ["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *cflags,
+            ["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS, *cflags,
              os.path.join(ROOT, "examples", name + ".c"), "-o", exe,
              *ldflags], capture_output=True, text=True)
         ok &= report(f"install: {name} compiles+links against the "
