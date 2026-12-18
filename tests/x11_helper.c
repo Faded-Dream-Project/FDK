@@ -151,6 +151,7 @@ int main(int argc, char **argv)
         Window w = find_by_name(md, DefaultRootWindow(md), argv[2]);
         if (!w) {
             fprintf(stderr, "motif-hints: window '%s' not found\n", argv[2]);
+            XCloseDisplay(md);
             return 2;
         }
         Atom a = XInternAtom(md, "_MOTIF_WM_HINTS", True);
@@ -162,12 +163,15 @@ int main(int argc, char **argv)
                 != Success || !v || n < 3) {
             fprintf(stderr, "motif-hints: no _MOTIF_WM_HINTS on %lu\n",
                     (unsigned long)w);
+            XFree(v);
+            XCloseDisplay(md);
             return 3;
         }
         /* flags, functions, decorations in longs */
         printf("motif flags=%lu functions=%lu decorations=%lu\n", v[0],
                v[1], v[2]);
         XFree(v);
+        XCloseDisplay(md);
         return 0;
     }
     if (fake_wm_mode) {

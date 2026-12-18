@@ -25,6 +25,7 @@ int main(void)
         big[i] = (char)('a' + i % 26);
     big[n] = 0;
     fdk_widget_set_text(tv, big);
+    free(big);
     printf("textview: %zu bytes, readback=%d\n",
            strlen(fdk_widget_text(tv)),
            strlen(fdk_widget_text(tv)) == n);

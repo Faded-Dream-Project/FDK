@@ -155,6 +155,7 @@ int main(void)
         memcpy(cjk + (size_t)i * 3, "\xe6\xbc\xa2", 3); /* 漢 */
     cjk[2100] = 0;
     run_case("CJK 700 chars (3-byte code points)", cjk);
+    free(cjk);
 
     /* 700 emoji (4 bytes each): same, for the longest sequences */
     char *emoji = malloc(700 * 4 + 1);
@@ -162,6 +163,7 @@ int main(void)
         memcpy(emoji + (size_t)i * 4, "\xf0\x9f\x98\x80", 4); /* 😀 */
     emoji[2800] = 0;
     run_case("emoji 700 chars (4-byte code points)", emoji);
+    free(emoji);
 
     printf("RESULT: %s\n", fails ? "FAIL" : "PASS");
     fdk_shutdown();

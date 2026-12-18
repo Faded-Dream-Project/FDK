@@ -55,6 +55,8 @@ int main(int argc, char **argv)
     fdk_tray_icon *tray = fdk_tray_icon_create(icon, "FDK tray probe",
                                                 on_tray_click, NULL);
     if (!tray) {
+        fdk_canvas_destroy(icon);
+        fdk_shutdown();
         printf("tray: create failed: %s\n", fdk_last_error());
         if (expect_bus) {
             printf("tray: FAIL (expected the bus path)\n");
@@ -66,9 +68,12 @@ int main(int argc, char **argv)
     if (!expect_bus) {
         printf("tray: FAIL (expected no bus, got an icon)\n");
         fdk_tray_icon_destroy(tray);
+        fdk_canvas_destroy(icon);
+        fdk_shutdown();
         return 1;
     }
     fdk_tray_icon_set_icon(tray, icon);
+    fdk_canvas_destroy(icon);
     printf("tray: icon registered\n");
 
     /* pump our own loop: the tray socket is serviced through the

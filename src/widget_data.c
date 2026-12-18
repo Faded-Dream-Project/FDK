@@ -155,6 +155,16 @@ int fdk_widget_table_add_column(fdk_widget *w, const char *title)
     char *copy = strdup(title);
     if (!copy)
         return -1;
+    /* Existing rows must include the new cell, including at teardown. */
+    for (int i = 0; i < w->n_rows; i++) {
+        char **row = realloc(w->cells[i], (size_t)(w->n_cols + 1) * sizeof(*row));
+        if (!row) {
+            free(copy);
+            return -1;
+        }
+        row[w->n_cols] = NULL;
+        w->cells[i] = row;
+    }
     w->cols[w->n_cols] = copy;
     w->col_w[w->n_cols] = 90; /* default column width */
     return w->n_cols++;

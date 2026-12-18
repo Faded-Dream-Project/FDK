@@ -133,7 +133,7 @@ void fdk__zones_init(fdk_zones *zf, const fdk_sfnt *sf, double scale);
  * outline's box for the filter.
  */
 typedef struct {
-    uint8_t *bitmap; /* w*h bytes, malloc'd; NULL for an empty glyph */
+    uint8_t *bitmap; /* caller frees after each render; NULL for empty glyphs */
     int w, h;
     int xoff;
     int yoff;

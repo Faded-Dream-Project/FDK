@@ -95,11 +95,13 @@ int main(int argc, char **argv)
     bool hb = fdk_harfbuzz_available();
     if (fallback_child) {
         test_common(false, f);
+        fdk_font_destroy(f);
         printf("hbshape_test: fallback %s (%d failures)\n",
                fails ? "FAILED" : "ok", fails);
         return fails ? 1 : 0;
     }
     test_common(true, f);
+    fdk_font_destroy(f);
     printf("harfbuzz available: %d\n", hb ? 1 : 0);
     if (!hb)
         printf("hbshape_test: harfbuzz absent, cross-validation skipped\n");
