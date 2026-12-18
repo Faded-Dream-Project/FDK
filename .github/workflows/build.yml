@@ -35,7 +35,7 @@ jobs:
           XDG_RUNTIME_DIR=/tmp/fdk-runtime make check
 
       - name: Fuzz the decoders (3000 iters/seed, ASan+UBSan)
-        run: make fuzz
+        run: make clean && make fuzz
 
   sanitizer-suite:
     runs-on: ubuntu-latest

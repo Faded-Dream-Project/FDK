@@ -96,6 +96,18 @@ def check_pixels(name, path, checks):
 
 # ------------------------------------------------------------- unit test
 
+def suite_fuzz_build():
+    # Resolve the full dependency graph against a nonexistent build
+    # directory, even if a previous fuzz run left object files around.
+    with tempfile.TemporaryDirectory(prefix="fdk-fuzz-") as tmp:
+        result = subprocess.run(
+            ["make", "-n", "BUILD=" + os.path.join(tmp, "build"), "fuzz"],
+            cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            text=True, timeout=30)
+    return report("make fuzz resolves from a clean tree",
+                  result.returncode == 0, result.stderr)
+
+
 def suite_canvas():
     src = os.path.join(ROOT, "tests", "canvas_test.c")
     exe = os.path.join(BUILD, "canvas_test")
@@ -2876,6 +2888,7 @@ def main():
         return 1
 
     ok = True
+    ok &= suite_fuzz_build()
     ok &= suite_canvas()
     ok &= suite_foundation()
     ok &= suite_openuri()

@@ -138,8 +138,10 @@ $(BUILD)/fdk_fuzz: tools/fuzz.c $(FUZZ_OBJS) $(LIB_HEADERS) | $(BUILD)
 	$(CC) $(FUZZ_FLAGS) tools/fuzz.c $(FUZZ_OBJS) $(THREAD_FLAGS) \
 	    $(BACKEND_LIBS) $(LIBM) -o $@
 
+$(FUZZ_DIR):
+	@mkdir -p $@
+
 $(FUZZ_DIR)/%.o: src/%.c $(LIB_HEADERS) | $(FUZZ_DIR)
-	@mkdir -p $(FUZZ_DIR)
 	$(CC) $(FUZZ_FLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -c $< -o $@
 
 clean:
