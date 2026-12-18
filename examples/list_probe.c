@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fdk/fdk.h"
+#include "probe_path.h"
 static int activated;
 static void on_act(fdk_widget *w, void *u)
 {
@@ -83,7 +84,7 @@ int main(void)
     fdk_widget_set_built_in_hscrollbar(list, true);
     fdk_widget_frame(win);
     printf("hsb attached=%d\n", fdk_widget_child_count(list) > 1);
-    fdk_canvas_write_ppm(fdk_window_canvas(win), "/tmp/b2.ppm");
+    fdk_canvas_write_ppm(fdk_window_canvas(win), probe_path("b2.ppm"));
 
     /* clear */
     fdk_widget_list_clear(list);

@@ -9,6 +9,7 @@
 #include <string.h>
 #include <math.h>
 #include "fdk/fdk.h"
+#include "probe_path.h"
 int main(void)
 {
     /* a gradient + a circle: exercises filters and alpha */
@@ -30,11 +31,11 @@ int main(void)
     if (!n)
         return 1;
     /* round-trip through FDK's own decoder */
-    FILE *f = fopen("/tmp/roundtrip.png", "wb");
+    FILE *f = fopen(probe_path("roundtrip.png"), "wb");
     fwrite(png, 1, n, f);
     fclose(f);
     fdk_image back = { 0 };
-    if (fdk_image_load("/tmp/roundtrip.png", &back) != 0) {
+    if (fdk_image_load(probe_path("roundtrip.png"), &back) != 0) {
         printf("decode failed: %s\n", fdk_last_error());
         return 1;
     }
@@ -43,7 +44,7 @@ int main(void)
         if (back.pixels[i] != img.pixels[i])
             mismatches++;
     printf("decoded %dx%d mismatches=%d\n", back.w, back.h, mismatches);
-    int save_rc = fdk_image_save(&img, "/tmp/saved.png");
+    int save_rc = fdk_image_save(&img, probe_path("saved.png"));
     printf("save rc=%d\n", save_rc);
     free(png);
     free(img.pixels);

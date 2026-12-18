@@ -16,6 +16,7 @@
 #include <X11/Xlib.h>
 
 #include "fdk/fdk.h"
+#include "probe_path.h"
 
 static int checks, fails;
 
@@ -56,7 +57,8 @@ static size_t uri_payload(const char *mime, void *user, unsigned char **out)
     (void)user;
     if (strcmp(mime, "text/uri-list") != 0)
         return 0;
-    const char *s = "file:///tmp/fdk-dnd-probe.png\r\n";
+    char s[4112];
+    snprintf(s, sizeof s, "file://%s\r\n", probe_path("fdk-dnd-probe.png"));
     *out = (unsigned char *)strdup(s);
     return *out ? strlen(s) : 0;
 }
@@ -168,7 +170,7 @@ int main(void)
     sample.pixels = malloc(30 * sizeof(uint32_t));
     for (int i = 0; i < 30; i++)
         sample.pixels[i] = FDK_RGB(10, 120, 220);
-    fdk_image_save(&sample, "/tmp/fdk-dnd-probe.png");
+    fdk_image_save(&sample, probe_path("fdk-dnd-probe.png"));
     free(sample.pixels);
 
     /* 1. text onto the entry (run twice: the first gesture on a cold

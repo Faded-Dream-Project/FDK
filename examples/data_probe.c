@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fdk/fdk.h"
+#include "probe_path.h"
 int main(void)
 {
     fdk_init(FDK_PLATFORM_X11);
@@ -94,7 +95,7 @@ int main(void)
     fdk_widget_calendar_get(cal, &y, &m);
     printf("after page month=%d (2)\n", m);
     fdk_widget_frame(win);
-    fdk_canvas_write_ppm(fdk_window_canvas(win), "/tmp/data.ppm");
+    fdk_canvas_write_ppm(fdk_window_canvas(win), probe_path("data.ppm"));
     printf("RESULT: PASS\n");
     fdk_window_destroy(win);
     fdk_shutdown();

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fdk/fdk.h"
+#include "probe_path.h"
 static void rect_of(fdk_widget *w, const char *name)
 {
     int x, y, wd, h;
@@ -85,7 +86,7 @@ int main(void)
     fdk_widget_dispatch(win, &wv);
     fdk_widget_set_scroll(sc, 40); /* public; clamped to [0, max] */
     printf("set_scroll(40) accepted\n");
-    fdk_canvas_write_ppm(fdk_window_canvas(win), "/tmp/layout_probe.ppm");
+    fdk_canvas_write_ppm(fdk_window_canvas(win), probe_path("layout_probe.ppm"));
     /* More bytes need not mean more pixels. In the fixture C is
      * wider than y, and the widest line is the second one. */
     fdk_widget_set_text(tall, "yyyy\nCCC");

@@ -130,8 +130,11 @@ int main(void)
 
     /* ---- settings: the declared API, a real config file round-trip */
     /* XDG_CONFIG_HOME points the store at a scratch dir */
-    setenv("XDG_CONFIG_HOME", "/tmp/fdk-foundation-test-cfg", 1);
-    if (system("rm -rf /tmp/fdk-foundation-test-cfg") != 0)
+    char dir[4096];
+    const char *tmp = getenv("TMPDIR");
+    int nbytes = snprintf(dir, sizeof dir, "%s/fdk-cfg-XXXXXX", tmp ? tmp : "/tmp");
+    if (nbytes < 0 || (size_t)nbytes >= sizeof dir || !mkdtemp(dir)
+        || setenv("XDG_CONFIG_HOME", dir, 1) != 0)
         return 1;
     fdk_settings *st = fdk_settings_open("unit-test-app");
     CHECK(st != NULL);

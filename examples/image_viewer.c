@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "fdk/fdk.h"
+#include "probe_path.h"
 /* args.h helpers unused here: the viewer takes plain file arguments */
 
 static fdk_window *win;
@@ -93,7 +94,7 @@ int main(int argc, char **argv)
 {
     const char *file = NULL;
     int frames = 3000;
-    const char *dump = "/tmp/image_viewer.ppm";
+    const char *dump = probe_path("image_viewer.ppm");
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             frames = atoi(argv[++i]);

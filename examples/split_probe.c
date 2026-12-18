@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fdk/fdk.h"
+#include "probe_path.h"
 int main(void)
 {
     fdk_init(FDK_PLATFORM_X11);
@@ -63,7 +64,7 @@ int main(void)
     fdk_widget_set_label_selectable(el, true);
     fdk_widget_frame(win);
     printf("RESULT: PASS\n");
-    fdk_canvas_write_ppm(fdk_window_canvas(win), "/tmp/split.ppm");
+    fdk_canvas_write_ppm(fdk_window_canvas(win), probe_path("split.ppm"));
     fdk_window_destroy(win);
     fdk_shutdown();
     return 0;

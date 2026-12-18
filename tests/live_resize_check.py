@@ -2,7 +2,7 @@
 """Live check for the CSD resize-during-drag repaint (no xwd needed).
 
 Starts csd_demo under Xvfb (no WM: the manual drag path), presses the
-SE edge, drags half-way and HOLDS ~2 s while a small X client
+SE edge, drags half-way and holds until a small X client
 screenshots the root through XGetImage, then releases. The window must
 already show the grown geometry with the chrome painted during the
 hold; before the fix the grown area kept stale pixels until release.
@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
+from xvfb import start as start_xvfb
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
@@ -60,7 +62,7 @@ int main(void) {
     ev.xbutton.button = Button1; ev.xbutton.state = 0;
     ev.xbutton.same_screen = True;
     XSendEvent(d, win, False, ButtonPressMask, &ev);
-    XFlush(d); usleep(250000);
+    XSync(d, False);
     memset(&ev, 0, sizeof(ev));
     ev.xmotion.type = MotionNotify;
     ev.xmotion.window = win; ev.xmotion.root = root;
@@ -69,7 +71,7 @@ int main(void) {
     ev.xmotion.x_root = ox + 798; ev.xmotion.y_root = oy + 636;
     ev.xmotion.state = Button1Mask; ev.xmotion.same_screen = True;
     XSendEvent(d, win, False, PointerMotionMask, &ev);
-    XFlush(d);
+    XCloseDisplay(d);
     return 0;
 }
 '''
@@ -116,7 +118,7 @@ int main(void) {
     ev.xbutton.button = Button1; ev.xbutton.state = Button1Mask;
     ev.xbutton.same_screen = True;
     XSendEvent(d, win, False, ButtonReleaseMask, &ev);
-    XFlush(d);
+    XCloseDisplay(d);
     return 0;
 }
 '''
@@ -146,6 +148,7 @@ int main(int argc, char **argv) {
         }
     fclose(f);
     XDestroyImage(img);
+    XCloseDisplay(d);
     return 0;
 }
 '''
@@ -178,34 +181,30 @@ def px(w, buf, x, y):
 
 
 def main():
-    tmp = tempfile.mkdtemp(prefix="fdk-liverezise-")
-    display = f":{os.getpid() % 300 + 101}"
-    xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0",
-                             "1280x1024x24"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-    env = dict(os.environ, DISPLAY=display, FDK_CSD="1")
-    env.pop("WAYLAND_DISPLAY", None)
-    # probe the display with the toolkit itself (no xdpyinfo here)
-    hello = os.path.join(BUILD, "examples", "hello_window")
-    for _ in range(50):
-        if subprocess.run([hello, "--backend", "x11", "--frames", "1"],
-                          env=env, capture_output=True).returncode == 0:
-            break
-        time.sleep(0.1)
-    else:
-        xvfb.terminate()
-        print("FAIL: Xvfb did not come up")
-        return 1
+    with ExitStack() as stack:
+        tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="fdk-resize-"))
+        xvfb, display = start_xvfb()
+        stack.callback(stop, xvfb)
+        env = dict(os.environ, DISPLAY=display, FDK_CSD="1")
+        env.pop("WAYLAND_DISPLAY", None)
+        debug = stack.enter_context(open(os.path.join(tmp, "csd_demo.err"), "w"))
+        return check(stack, tmp, env, debug)
 
-    _dbg = open(os.path.join(tmp, "csd_demo.err"), "w")
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+
+
+def check(stack, tmp, env, _dbg):
     proc = subprocess.Popen([os.path.join(BUILD, "examples", "csd_demo"),
                              "--backend", "x11", "--wait-close"],
                             env=env, stdout=subprocess.DEVNULL,
                             stderr=_dbg, bufsize=1)
-    time.sleep(1.5)
+    stack.callback(stop, proc)
 
-    helper = os.path.join(BUILD, "x11_helper")
+    helper = os.path.join(tmp, "x11_helper")
     if not os.path.exists(helper):
         subprocess.run(["cc", "-O2", os.path.join(ROOT, "tests",
                          "x11_helper.c"), "-lX11", "-o", helper], check=True)
@@ -219,36 +218,38 @@ def main():
                 return int(x), int(y), int(w), int(h)
         return None
 
-    g0 = geom()
-    print("before drag:", g0)
-
     drive = compile_c(tmp, "drive", DRIVE_C)
     release = compile_c(tmp, "release", RELEASE_C)
     shot = compile_c(tmp, "shot", SHOT_C)
     if not (drive and release and shot):
-        proc.kill(); xvfb.terminate()
         return 1
 
-    subprocess.run([drive], env=env, capture_output=True)
-    # the drag is HELD mid-gesture; poll for the grown geometry rather
-    # than a fixed 2 s sleep — under CPU contention the client may be
-    # scheduled late, and the assertion (mid-gesture repaint) is about
-    # ORDER, not wall-clock speed. The polling is bounded (10 s).
-    want_w, want_h = 800, 639
-    deadline = time.time() + 10.0
-    g_mid = None
-    while time.time() < deadline:
-        g_mid = geom()
-        if g_mid and g_mid[2] >= want_w and g_mid[3] >= want_h:
-            break
-        time.sleep(0.2)
-    print("mid-drag geometry:", g_mid)
-    time.sleep(0.5)  # let the repaint land after the geometry
+    # A configured window may still contain the old frame. Keep the
+    # gesture held until the root actually shows both new chrome strips.
     ppm = os.path.join(tmp, "mid.ppm")
-    subprocess.run([shot, ppm], env=env, capture_output=True)
 
-    subprocess.run([release], env=env, capture_output=True)
-    time.sleep(0.6)
+    def wait_frame(width, height, bar_x):
+        deadline = time.monotonic() + 10
+        g = None
+        while proc.poll() is None and time.monotonic() < deadline:
+            g = geom()
+            if not g or g[2:] != (width, height):
+                continue
+            subprocess.run([shot, ppm], env=env, check=True, timeout=5)
+            w, _, buf = load_ppm(ppm)
+            bar = px(w, buf, g[0] + bar_x, g[1] + 10)
+            edge = px(w, buf, g[0] + width - 2, g[1] + 300)
+            if (all(abs(a-b) <= 3 for a, b in zip(bar, (36, 38, 46)))
+                    and all(abs(a-b) <= 3 for a, b in zip(edge, (44, 47, 55)))):
+                return g
+        raise RuntimeError(f"no painted {width}x{height} frame, last geometry {g}")
+
+    g0 = wait_frame(650, 519, 60)
+    print("before drag:", g0)
+    subprocess.run([drive], env=env, check=True, timeout=10)
+    g_mid = wait_frame(g0[2] + 150, g0[3] + 120, g0[2] + 60)
+    print("mid-drag geometry:", g_mid)
+    subprocess.run([release], env=env, check=True, timeout=10)
     g_end = geom()
     print("after release:", g_end)
 
@@ -257,8 +258,7 @@ def main():
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        proc.kill()
-    xvfb.terminate()
+        raise RuntimeError("close after drag timed out")
     if os.environ.get("FDK_CSD_DEBUG"):
         print("--- csd_demo stderr (tail) ---")
         with open(os.path.join(tmp, "csd_demo.err")) as f:
