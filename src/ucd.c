@@ -1129,6 +1129,9 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
                 free(run);
                 free(sos);
                 free(eos);
+                free(seq);
+                free(pseq);
+                free(nseqa);
                 return 0;
             }
             olen += emit_cluster(out + olen, utf8, &c[live[j]], true);
@@ -1146,6 +1149,9 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
     free(run);
     free(sos);
     free(eos);
+    free(seq);
+    free(pseq);
+    free(nseqa);
     return olen;
 }
 
