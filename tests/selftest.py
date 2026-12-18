@@ -12,13 +12,17 @@ Layers, from inside out:
   3. Wayland suite    — tests/mock_compositor.py runs the full conformance
                         handshake, verifies protocol, fd passing and pixels
 
-Exits non-zero on the first failure. Xvfb/libX11 missing => the X11 suite
-is skipped with a warning (CI installs them).
+Collects failures across independent scenarios before exiting non-zero.
 """
+import ctypes
 import os
+from contextlib import contextmanager
+import traceback
+from xvfb import start as start_xvfb
 import re
 import shutil
 import signal
+import select
 import struct
 import subprocess
 import sys
@@ -50,7 +54,37 @@ def report(name, ok, detail=""):
     mark = "PASS" if ok else "FAIL"
     print(f"[{mark}] {name}" + (f" — {detail}" if detail and not ok else ""),
           flush=True)
+    if not ok and os.getenv("GITHUB_ACTIONS"):
+        msg = f"{name} {detail}"[:1500].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print("::error::" + msg)
     return ok
+
+
+class PrerequisiteError(Exception):
+    pass
+
+
+def blocked(name, detail=""):
+    report(name, False, detail)
+    raise PrerequisiteError(name)
+
+
+@contextmanager
+def scenario(name):
+    try:
+        yield
+    except PrerequisiteError as exc:
+        report(f"{name} SKIPPED-BECAUSE-OF {exc}", False)
+    except Exception:
+        report(f"{name} SKIPPED-BECAUSE-OF setup or execution error", False,
+               traceback.format_exc())
+
+
+def run_scenario(args, **kwargs):
+    try:
+        return subprocess.run(args, **kwargs)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(args, 1, "", str(exc))
 
 
 # ---------------------------------------------------------------- ppm utils
@@ -163,6 +197,9 @@ def suite_drag():
     return report("drag geometry unit test (move, 8 edges, clamps, pins)",
                   rc.returncode == 0, rc.stdout + rc.stderr)
 
+
+def suite_keymap():
+    libs = ["-lX11", "-lm"]
     src = os.path.join(ROOT, "tests", "keymap_test.c")
     exe = os.path.join(BUILD, "keymap_test")
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
@@ -177,6 +214,9 @@ def suite_drag():
                   f"exit {rc}"):
         return False
 
+
+def suite_cursor():
+    libs = ["-lX11", "-lm"]
     # cursor loader: the generated Xcursor theme (gen_cursor_theme.py)
     src = os.path.join(ROOT, "tests", "cursor_test.c")
     exe = os.path.join(BUILD, "cursor_test")
@@ -310,7 +350,7 @@ def suite_async_wayland():
     hello_window-specific, so the Server is driven directly here."""
     exe = build_async_test()
     if not exe:
-        return False
+        return report("wayland async SKIPPED-BECAUSE-OF async compile", False)
     sys.path.insert(0, os.path.join(ROOT, "tests"))
     import mock_compositor
     import socket
@@ -348,38 +388,18 @@ def suite_async_wayland():
 
 # --------------------------------------------------------------- X11 suite
 
-def wait_for_display(env, timeout=10.0):
-    """Probe with the toolkit itself: a 1-frame hello run must succeed."""
-    hello = os.path.join(BUILD, "examples", "hello_window")
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        rc = subprocess.run([hello, "--backend", "x11", "--frames", "1"],
-                            env=env, capture_output=True).returncode
-        if rc == 0:
-            return True
-        time.sleep(0.2)
-    return False
-
-
 def suite_x11():
-    if not shutil.which("Xvfb"):
-        print("[skip] X11 suite: Xvfb not installed")
-        return True
 
     tmp = tempfile.mkdtemp(prefix="fdk-selftest-")
-    display = f":{os.getpid() % 400 + 100}"
-    xvfb = subprocess.Popen(
-        ["Xvfb", display, "-screen", "0", "1280x1024x24"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        xvfb, display = start_xvfb()
+    except (OSError, ValueError, TimeoutError) as exc:
+        blocked("Xvfb startup", str(exc))
     env = dict(os.environ, DISPLAY=display)
     # the pixel scenarios assert example layouts in content
     # coordinates: the chrome is tested by suite_x11_csd
     env["FDK_CSD"] = "0"
     env.pop("WAYLAND_DISPLAY", None)
-    ok = wait_for_display(env)
-    if not ok:
-        xvfb.terminate()
-        return report("Xvfb startup", False)
 
     try:
         hello = os.path.join(BUILD, "examples", "hello_window")
@@ -387,692 +407,687 @@ def suite_x11():
         anim = os.path.join(BUILD, "examples", "anim_bounce")
         events = os.path.join(BUILD, "examples", "events_probe")
 
-        # --- hello_window: the 14-point layout check
-        dump = os.path.join(tmp, "hello.ppm")
-        rc = subprocess.run([hello, "--backend", "x11", "--frames", "5",
-                             "--dump", dump], env=env).returncode
-        if rc != 0 or not report("x11 hello_window runs", rc == 0):
-            return False
-        BG, RED, BLUE, GREEN, OUT = (20, 20, 30), (224, 83, 63), (79, 157, 234), (63, 208, 104), (138, 138, 154)
-        bar_w = (640 - 80) // 16
-        checks = [
-            ("bg", 5, 5, BG), ("bg2", 638, 478, BG),
-            ("red", 100, 100, RED), ("red-edge", 45, 100, RED),
-            ("bg-of-red", 39, 100, BG),
-            ("blue", 260, 100, BLUE),
-            ("green", 320, 300, GREEN), ("green-out", 410, 300, BG),
-            ("outline", 320, 12, OUT), ("outline2", 12, 240, OUT),
-            ("bg3", 7, 7, BG),
-        ] + [(f"bar{i}", 40 + i * bar_w + bar_w // 2, 430,
-              blend(BG, (0x7A, 0x5A, 0xE0), min(16 * (i + 1), 255)))
-             for i in (0, 8, 15)]
-        if not check_pixels("x11 hello_window pixels", dump, checks):
-            return False
+        with scenario('hello_window'):
+            # --- hello_window: the 14-point layout check
+            dump = os.path.join(tmp, "hello.ppm")
+            rc = subprocess.run([hello, "--backend", "x11", "--frames", "5",
+                                 "--dump", dump], env=env).returncode
+            report("x11 hello_window runs", rc == 0)
+            BG, RED, BLUE, GREEN, OUT = (20, 20, 30), (224, 83, 63), (79, 157, 234), (63, 208, 104), (138, 138, 154)
+            bar_w = (640 - 80) // 16
+            checks = [
+                ("bg", 5, 5, BG), ("bg2", 638, 478, BG),
+                ("red", 100, 100, RED), ("red-edge", 45, 100, RED),
+                ("bg-of-red", 39, 100, BG),
+                ("blue", 260, 100, BLUE),
+                ("green", 320, 300, GREEN), ("green-out", 410, 300, BG),
+                ("outline", 320, 12, OUT), ("outline2", 12, 240, OUT),
+                ("bg3", 7, 7, BG),
+            ] + [(f"bar{i}", 40 + i * bar_w + bar_w // 2, 430,
+                  blend(BG, (0x7A, 0x5A, 0xE0), min(16 * (i + 1), 255)))
+                 for i in (0, 8, 15)]
+            check_pixels("x11 hello_window pixels", dump, checks)
 
-        # --- Phase 6: the same 14 points through the GL present path
-        gpu_hello = os.path.join(BUILD, "examples", "gpu_hello")
-        genv = dict(env, FDK_GPU="1")
-        dump = os.path.join(tmp, "gpu_hello.ppm")
-        gr = subprocess.run([gpu_hello, "--backend", "x11", "--frames",
-                             "5", "--dump", dump], env=genv,
-                            capture_output=True, text=True)
-        if not report("x11 gpu_hello: GLX present path active",
-                      gr.returncode == 0 and "gpu: active" in gr.stdout,
-                      gr.stdout + gr.stderr):
-            return False
-        if not check_pixels("x11 gpu_hello pixels (GL window)", dump,
-                            checks):
-            return False
-        gpu_anim = os.path.join(BUILD, "examples", "gpu_anim")
-        ar = subprocess.run([gpu_anim, "--backend", "x11", "--frames",
-                             "60"], env=genv, capture_output=True,
-                            text=True)
-        ok_anim = (ar.returncode == 0 and "gpu: active" in ar.stdout
-                   and "perf: anim frames=60" in ar.stdout)
-        if not report("x11 gpu_anim: 60 animated frames through GLX",
-                      ok_anim, ar.stdout + ar.stderr):
-            return False
+        with scenario('GLX presentation'):
+            # --- Phase 6: the same 14 points through the GL present path
+            gpu_hello = os.path.join(BUILD, "examples", "gpu_hello")
+            genv = dict(env, FDK_GPU="1")
+            dump = os.path.join(tmp, "gpu_hello.ppm")
+            gr = subprocess.run([gpu_hello, "--backend", "x11", "--frames",
+                                 "5", "--dump", dump], env=genv,
+                                capture_output=True, text=True)
+            # Probe the client independently. With libGL installed,
+            # silently falling back is still a failure.
+            try:
+                ctypes.CDLL("libGL.so.1")
+                expected = "gpu: active"
+                path = "GLX"
+            except OSError:
+                expected = "gpu: unavailable — CPU present path"
+                path = "CPU fallback without libGL"
+            report(f"x11 gpu_hello: {path} present path active",
+                   gr.returncode == 0 and expected in gr.stdout,
+                          gr.stdout + gr.stderr)
+            check_pixels("x11 gpu_hello pixels (GL window)", dump,
+                                checks)
+            gpu_anim = os.path.join(BUILD, "examples", "gpu_anim")
+            ar = subprocess.run([gpu_anim, "--backend", "x11", "--frames",
+                                 "60"], env=genv, capture_output=True,
+                                text=True)
+            ok_anim = (ar.returncode == 0 and expected in ar.stdout
+                       and "perf: anim frames=60" in ar.stdout)
+            report(f"x11 gpu_anim: 60 animated frames through {path}",
+                          ok_anim, ar.stdout + ar.stderr)
 
-        # --- images: FDK's own decoders (PNG every colour type and
-        # depth + Adam7 interlace + dynamic-Huffman streams, BMP, TGA,
-        # PPM/PGM; the inflate is FDK's own). The deterministic set is
-        # generated by tests/gen_test_images.py and decoded through
-        # image_probe.
-        imgdir = os.path.join(tmp, "imgs")
-        os.makedirs(imgdir, exist_ok=True)
-        gen = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "tests",
-                                         "gen_test_images.py"), imgdir],
-            capture_output=True, text=True)
-        if gen.returncode != 0:
-            return report("images: generate the test set", False,
-                          gen.stderr)
-        probe = os.path.join(BUILD, "examples", "image_probe")
-        files = ["g8", "g1", "g16", "rgb8", "rgb16", "pal8", "pal4",
-                 "paltrns", "ga8", "rgba8", "rgba16", "gtrns", "adam7",
-                 "dyn"]
-        pr = subprocess.run([probe] + [os.path.join(imgdir, f + ".png")
-                                       for f in files],
-                            env=env, capture_output=True, text=True)
-        got = {}
-        for line in pr.stdout.splitlines():
-            parts = line.split(" ")
-            if parts and parts[0] == "load" and len(parts) > 3:
-                name = parts[1].split("/")[-1].rstrip(":")
-                got[name] = " ".join(parts[2:])
-        want = {
-            "g8.png": "ok 4x2 p00=ff0a0a0a p01=ff141414 plast=ff505050 "
-                      "hash=2846ec5811b38673",
-            "g1.png": "ok 8x2 p00=ffffffff p01=ff000000 plast=ffffffff "
-                      "hash=b671a2c38d87b603",
-            "g16.png": "ok 2x1 p00=ff121212 p01=ff565656 plast=ff565656 "
-                       "hash=378b2cd0449835d7",
-            "rgb8.png": "ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00 "
-                        "hash=963ee5f973f70eb1",
-            "rgb16.png": "ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00 "
-                         "hash=963ee5f973f70eb1",
-            "pal8.png": "ok 3x1 p00=ffff0000 p01=ff00ff00 plast=ff0000ff "
-                        "hash=bb9f19d84797bb1f",
-            "pal4.png": "ok 4x1 p00=ffff0000 p01=ff00ff00 plast=ffffff00 "
-                        "hash=3684f250643fff3c",
-            "paltrns.png": "ok 2x1 p00=800a141e p01=ff28323c "
-                           "plast=ff28323c hash=32b515c39f445508",
-            "ga8.png": "ok 2x1 p00=ff646464 p01=80c8c8c8 plast=80c8c8c8 "
-                       "hash=a4bce97adbdc83a6",
-            "rgba8.png": "ok 2x1 p00=ff010203 p01=00040506 plast=00040506 "
-                         "hash=322717a5d12a4e7b",
-            "rgba16.png": "ok 2x1 p00=ff000000 p01=00000000 plast=00000000 "
-                          "hash=21f163ff37a012ba",
-            "gtrns.png": "ok 2x1 p00=00070707 p01=ff090909 plast=ff090909 "
-                         "hash=42599e46ea0ac410",
-            "adam7.png": "ok 4x4 p00=ff000000 p01=ff0a0001 plast=ff1e1e06 "
-                         "hash=9ebb9d0f37bc1193",
-            "dyn.png": "ok 100x55 p00=ffa5a5a5 p01=ff4d4d4d plast=ff414141 "
-                       "hash=ccc2a1af637822a7",
-        }
-        bad = []
-        for name, w in want.items():
-            if got.get(name) != w:
-                bad.append(f"{name}: got {got.get(name)!r} want {w!r}")
-        if not report("image: PNG decode (all colour types/depths, "
-                      "interlace, dynamic blocks)", not bad, "; ".join(bad)):
-            return False
-
-        # the corrupt fixtures: every one must be REJECTED cleanly
-        # (fdk_image_load fails with an error, no crash, no hang — the
-        # probe exits non-zero because every load failed, which is the
-        # expected outcome here)
-        pr = subprocess.run([probe] + [
-                os.path.join(imgdir, f + ".png")
-                for f in ("bad_sig", "trunc_idat", "bad_crc", "no_end",
-                          "crit_unknown")],
-                            env=env, capture_output=True, text=True)
-        rejected = sum(1 for line in pr.stdout.splitlines()
-                       if line.startswith("load") and ": FAIL " in line)
-        if not report("image: corrupt PNGs rejected cleanly "
-                      "(bad sig, truncated IDAT, wrong CRC, missing IEND, "
-                      "unknown critical chunk)",
-                      rejected == 5 and pr.returncode == 1 and not pr.stderr, pr.stdout + pr.stderr):
-            return False
-
-        # BMP / PPM / TGA through the same probe (whole-image hashes:
-        # every pixel exact)
-        pr = subprocess.run([probe, os.path.join(imgdir, "t.bmp"),
-                             os.path.join(imgdir, "t.ppm"),
-                             os.path.join(imgdir, "t.tga")],
-                            env=env, capture_output=True, text=True)
-        ok = ("ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00 "
-              "hash=963ee5f973f70eb1" in pr.stdout
-              and pr.stdout.count("ok 2x1") == 3)
-        if not report("image: BMP/PPM/TGA decode", ok,
-                      pr.stdout + pr.stderr):
-            return False
-
-        # the BMP stride regressions, pixel-exact through the same
-        # whole-image hash: 1-bpp 33x2 (top black, bottom white) and
-        # 4-bpp 9x2 (16-colour palette, different content per row).
-        # The old (w*bpp/8 + 3) & ~3 stride computed 4 where both need
-        # 5 and every row decoded from the wrong bytes.
-        for name, want_line in (
-            ("s1.bmp", "ok 33x2 p00=ff000000 p01=ff000000 "
-                       "plast=ffffffff hash=9b65f9a60548d696"),
-            ("s4.bmp", "ok 9x2 p00=ff00ff00 p01=ff01ef10 "
-                       "plast=ff078f70 hash=e1a2e6bafafbc070")):
-            pr = subprocess.run([probe, os.path.join(imgdir, name)],
+        with scenario('images'):
+            # --- images: FDK's own decoders (PNG every colour type and
+            # depth + Adam7 interlace + dynamic-Huffman streams, BMP, TGA,
+            # PPM/PGM; the inflate is FDK's own). The deterministic set is
+            # generated by tests/gen_test_images.py and decoded through
+            # image_probe.
+            imgdir = os.path.join(tmp, "imgs")
+            os.makedirs(imgdir, exist_ok=True)
+            gen = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "tests",
+                                             "gen_test_images.py"), imgdir],
+                capture_output=True, text=True)
+            if gen.returncode != 0:
+                blocked("images: generate the test set",
+                              gen.stderr)
+            probe = os.path.join(BUILD, "examples", "image_probe")
+            files = ["g8", "g1", "g16", "rgb8", "rgb16", "pal8", "pal4",
+                     "paltrns", "ga8", "rgba8", "rgba16", "gtrns", "adam7",
+                     "dyn"]
+            pr = subprocess.run([probe] + [os.path.join(imgdir, f + ".png")
+                                           for f in files],
                                 env=env, capture_output=True, text=True)
-            line = pr.stdout.split(":", 1)[1].strip() if ":" in pr.stdout \
-                else pr.stdout.strip()
-            if not report(f"image: BMP stride pixel-exact ({name})",
-                          line == want_line,
-                          f"got {line!r} want {want_line!r}"):
-                return False
+            got = {}
+            for line in pr.stdout.splitlines():
+                parts = line.split(" ")
+                if parts and parts[0] == "load" and len(parts) > 3:
+                    name = parts[1].split("/")[-1].rstrip(":")
+                    got[name] = " ".join(parts[2:])
+            want = {
+                "g8.png": "ok 4x2 p00=ff0a0a0a p01=ff141414 plast=ff505050 "
+                          "hash=2846ec5811b38673",
+                "g1.png": "ok 8x2 p00=ffffffff p01=ff000000 plast=ffffffff "
+                          "hash=b671a2c38d87b603",
+                "g16.png": "ok 2x1 p00=ff121212 p01=ff565656 plast=ff565656 "
+                           "hash=378b2cd0449835d7",
+                "rgb8.png": "ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00 "
+                            "hash=963ee5f973f70eb1",
+                "rgb16.png": "ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00 "
+                             "hash=963ee5f973f70eb1",
+                "pal8.png": "ok 3x1 p00=ffff0000 p01=ff00ff00 plast=ff0000ff "
+                            "hash=bb9f19d84797bb1f",
+                "pal4.png": "ok 4x1 p00=ffff0000 p01=ff00ff00 plast=ffffff00 "
+                            "hash=3684f250643fff3c",
+                "paltrns.png": "ok 2x1 p00=800a141e p01=ff28323c "
+                               "plast=ff28323c hash=32b515c39f445508",
+                "ga8.png": "ok 2x1 p00=ff646464 p01=80c8c8c8 plast=80c8c8c8 "
+                           "hash=a4bce97adbdc83a6",
+                "rgba8.png": "ok 2x1 p00=ff010203 p01=00040506 plast=00040506 "
+                             "hash=322717a5d12a4e7b",
+                "rgba16.png": "ok 2x1 p00=ff000000 p01=00000000 plast=00000000 "
+                              "hash=21f163ff37a012ba",
+                "gtrns.png": "ok 2x1 p00=00070707 p01=ff090909 plast=ff090909 "
+                             "hash=42599e46ea0ac410",
+                "adam7.png": "ok 4x4 p00=ff000000 p01=ff0a0001 plast=ff1e1e06 "
+                             "hash=9ebb9d0f37bc1193",
+                "dyn.png": "ok 100x55 p00=ffa5a5a5 p01=ff4d4d4d plast=ff414141 "
+                           "hash=ccc2a1af637822a7",
+            }
+            bad = []
+            for name, w in want.items():
+                if got.get(name) != w:
+                    bad.append(f"{name}: got {got.get(name)!r} want {w!r}")
+            report("image: PNG decode (all colour types/depths, "
+                          "interlace, dynamic blocks)", not bad, "; ".join(bad))
 
-        # hostile headers must be REJECTED cleanly: a shift into the
-        # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
-        # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA
-        # claiming 32768x32768 RLE (a 4 GB malloc before validation)
-        pr = subprocess.run([probe, os.path.join(imgdir, "ev_off.bmp"),
-                             os.path.join(imgdir, "ev_hmin.bmp"),
-                             os.path.join(imgdir, "ev_tga_rle.tga")],
-                            env=env, capture_output=True, text=True)
-        rejected = sum(1 for line in pr.stdout.splitlines()
-                       if line.startswith("load") and ": FAIL " in line)
-        if not report("image: hostile headers rejected cleanly "
-                      "(sign-bit shift, INT32_MIN height, 4GB RLE claim)",
-                      rejected == 3, pr.stdout + pr.stderr):
-            return False
+            # the corrupt fixtures: every one must be REJECTED cleanly
+            # (fdk_image_load fails with an error, no crash, no hang — the
+            # probe exits non-zero because every load failed, which is the
+            # expected outcome here)
+            pr = subprocess.run([probe] + [
+                    os.path.join(imgdir, f + ".png")
+                    for f in ("bad_sig", "trunc_idat", "bad_crc", "no_end",
+                              "crit_unknown")],
+                                env=env, capture_output=True, text=True)
+            rejected = sum(1 for line in pr.stdout.splitlines()
+                           if line.startswith("load") and ": FAIL " in line)
+            report("image: corrupt PNGs rejected cleanly "
+                          "(bad sig, truncated IDAT, wrong CRC, missing IEND, "
+                          "unknown critical chunk)",
+                          rejected == 5 and pr.returncode == 1 and not pr.stderr, pr.stdout + pr.stderr)
 
-        # the image viewer: the 400x300 PNG drawn scaled into the window
-        viewer = os.path.join(BUILD, "examples", "image_viewer")
-        vd = os.path.join(tmp, "viewer.ppm")
-        vr = subprocess.run([viewer, "--backend", "x11", "--frames", "3",
-                             "--dump", vd,
-                             os.path.join(imgdir, "big.png")],
-                            env=env, capture_output=True, text=True,
-                            timeout=30)
-        checks = [("viewer left half red", 100, 300, (255, 0, 0)),
-                  ("viewer right half green", 600, 300, (0, 255, 0))]
-        if not check_pixels("image viewer pixels (scaled draw)", vd,
-                            checks):
-            return False
+            # BMP / PPM / TGA through the same probe (whole-image hashes:
+            # every pixel exact)
+            pr = subprocess.run([probe, os.path.join(imgdir, "t.bmp"),
+                                 os.path.join(imgdir, "t.ppm"),
+                                 os.path.join(imgdir, "t.tga")],
+                                env=env, capture_output=True, text=True)
+            ok = ("ok 2x1 p00=ffff0000 p01=ff00ff00 plast=ff00ff00 "
+                  "hash=963ee5f973f70eb1" in pr.stdout
+                  and pr.stdout.count("ok 2x1") == 3)
+            report("image: BMP/PPM/TGA decode", ok,
+                          pr.stdout + pr.stderr)
 
-        # --- A1: heap text — a 100 KB textview, a 5000-char label, a
-        # 500-key entry; the probe prints PASS/FAIL
-        lt = os.path.join(BUILD, "examples", "longtext_probe")
-        pr = subprocess.run([lt, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        ok = (pr.returncode == 0 and "RESULT: PASS" in pr.stdout
-              and "textview: 102400 bytes" in pr.stdout
-              and "label: 5000 chars" in pr.stdout
-              and "entry: 500 chars" in pr.stdout)
-        if not report("A1 heap text: 100KB textview, 5000-char label, "
-                      "500-key entry", ok, pr.stdout + pr.stderr):
-            return False
+            # the BMP stride regressions, pixel-exact through the same
+            # whole-image hash: 1-bpp 33x2 (top black, bottom white) and
+            # 4-bpp 9x2 (16-colour palette, different content per row).
+            # The old (w*bpp/8 + 3) & ~3 stride computed 4 where both need
+            # 5 and every row decoded from the wrong bytes.
+            for name, want_line in (
+                ("s1.bmp", "ok 33x2 p00=ff000000 p01=ff000000 "
+                           "plast=ffffffff hash=9b65f9a60548d696"),
+                ("s4.bmp", "ok 9x2 p00=ff00ff00 p01=ff01ef10 "
+                           "plast=ff078f70 hash=e1a2e6bafafbc070")):
+                pr = subprocess.run([probe, os.path.join(imgdir, name)],
+                                    env=env, capture_output=True, text=True)
+                line = pr.stdout.split(":", 1)[1].strip() if ":" in pr.stdout \
+                    else pr.stdout.strip()
+                report(f"image: BMP stride pixel-exact ({name})",
+                              line == want_line,
+                              f"got {line!r} want {want_line!r}")
 
-        # the label-ellipsis regression: the painted text must be a
-        # whole-UTF-8-character prefix + "..." at every width through
-        # the 509..511 byte zone where the old strcat wrote past
-        # ebuf[512] (ASan stack-buffer-overflow) and split multi-byte
-        # characters. The probe finds the zone itself, so no font or
-        # padding constants here; under the sanitizer build the same
-        # suite catches the memory error, and under the plain build
-        # the CJK/emoji cases catch a byte-cut prefix.
-        ep = os.path.join(BUILD, "examples", "ellipsis_probe")
-        pr = subprocess.run([ep], env=env,
-                            capture_output=True, text=True, timeout=120)
-        if not report("label ellipsis: prefix + '...' whole-UTF-8 "
-                      "through the 509..511 byte zone (ascii/cjk/emoji)",
-                      pr.returncode == 0 and "RESULT: PASS" in pr.stdout,
-                      pr.stdout + pr.stderr):
-            return False
+            # hostile headers must be REJECTED cleanly: a shift into the
+            # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
+            # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA
+            # claiming 32768x32768 RLE (a 4 GB malloc before validation)
+            pr = subprocess.run([probe, os.path.join(imgdir, "ev_off.bmp"),
+                                 os.path.join(imgdir, "ev_hmin.bmp"),
+                                 os.path.join(imgdir, "ev_tga_rle.tga")],
+                                env=env, capture_output=True, text=True)
+            rejected = sum(1 for line in pr.stdout.splitlines()
+                           if line.startswith("load") and ": FAIL " in line)
+            report("image: hostile headers rejected cleanly "
+                          "(sign-bit shift, INT32_MIN height, 4GB RLE claim)",
+                          rejected == 3, pr.stdout + pr.stderr)
 
-        # --- A2: dynamic children, enumeration, getters, user_data
-        ch = os.path.join(BUILD, "examples", "children_probe")
-        pr = subprocess.run([ch, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        ok = (pr.returncode == 0 and "RESULT: PASS" in pr.stdout
-              and "children: 200" in pr.stdout
-              and "user_data survives set_handlers: 1" in pr.stdout)
-        if not report("A2 dynamic children + user_data (200 children)",
-                      ok, pr.stdout + pr.stderr):
-            return False
+            # the image viewer: the 400x300 PNG drawn scaled into the window
+            viewer = os.path.join(BUILD, "examples", "image_viewer")
+            vd = os.path.join(tmp, "viewer.ppm")
+            vr = subprocess.run([viewer, "--backend", "x11", "--frames", "3",
+                                 "--dump", vd,
+                                 os.path.join(imgdir, "big.png")],
+                                env=env, capture_output=True, text=True,
+                                timeout=30)
+            checks = [("viewer left half red", 100, 300, (255, 0, 0)),
+                      ("viewer right half green", 600, 300, (0, 255, 0))]
+            check_pixels("image viewer pixels (scaled draw)", vd,
+                                checks)
 
-        # --- A3: layout additions — margin, max size, expand weights,
-        # overlay, flow, the ScrolledContainer
-        lp = os.path.join(BUILD, "examples", "layout_probe")
-        ui_fonts = os.path.join(tmp, "ui")
-        os.makedirs(ui_fonts)
-        subprocess.run([sys.executable, os.path.join(ROOT, "tests", "gen_test_font.py"),
-                        os.path.join(ui_fonts, "ui.ttf"), "FDK Sans", "Regular", "--ui"],
-                       check=True, capture_output=True)
-        layout_env = dict(env, FDK_NO_SYSTEM_FONTS="1", FDK_FONT_PATH=ui_fonts)
-        pr = subprocess.run([lp, "--backend", "x11"], env=layout_env,
-                            capture_output=True, text=True, timeout=60)
-        out = pr.stdout
-        checks = [
-            ("margin+max applied", "a (margin 10, weight 3, max 200): 10,0 200x186"),
-            ("expand weight 3:1 split", "b (weight 1): 0,206 400x94"),
-            ("overlay fills children", "o1 full: 0,240 200x60"),
-            ("overlay centered fixed child", "o2 centered 60x20: 70,240 60x20"),
-            ("flow first child", "F0: 0,130 40x20"),
-            ("scrolled viewport rect", "scrolled viewport: 0,330 200x50"),
-            # 16px em, 60/100 advance, 15+4 line height and 8px pads.
-            ("scrolled content natural size", "tall content: 8,338 64x130"),
-            ("widest line by pixels", "variable advances: 8,298 57x54"),
-            ("scrolled range", "scroll_max=84"),
-        ]
-        bad = [n for n, s in checks if s not in out]
-        if not report("A3 layout: margin/max/weights/overlay/flow/"
-                      "scrolled", pr.returncode == 0 and not bad,
-                      "; ".join(bad) + "\n" + out + pr.stderr):
-            return False
+        with scenario('A1'):
+            # --- A1: heap text — a 100 KB textview, a 5000-char label, a
+            # 500-key entry; the probe prints PASS/FAIL
+            lt = os.path.join(BUILD, "examples", "longtext_probe")
+            pr = subprocess.run([lt, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            ok = (pr.returncode == 0 and "RESULT: PASS" in pr.stdout
+                  and "textview: 102400 bytes" in pr.stdout
+                  and "label: 5000 chars" in pr.stdout
+                  and "entry: 500 chars" in pr.stdout)
+            report("A1 heap text: 100KB textview, 5000-char label, "
+                          "500-key entry", ok, pr.stdout + pr.stderr)
 
-        # --- B1: the entry's interactions through the probe
-        ep = os.path.join(BUILD, "examples", "entry_probe")
-        pr = subprocess.run([ep, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        out = pr.stdout
-        checks = [
-            ("typing works", "typed: [hello world]"),
-            ("Ctrl+A selects", "selected: [hello world]"),
-            ("delete selection", "after delete selection: []"),
-            ("backspace", "after bs: [hello worl]"),
-            ("undo restores", "undo: [hello world]"),
-            ("redo reapplies", "redo: [hello worl]"),
-            ("max length caps typing", "len after typed over max: 10"),
-            ("on_activate on Enter", "activate fired=1"),
-            ("password keeps text", "password text kept: [hello worl]"),
-            ("drag selection", "drag selected: ["),
-            ("double-click word", "dblclick word: [world]"),
-        ]
-        bad = [n for n, s in checks if s not in out]
-        if not report("B1 entry: caret/selection/clipboard/undo/"
-                      "password/activate", not bad, "; ".join(bad)):
-            return False
+            # the label-ellipsis regression: the painted text must be a
+            # whole-UTF-8-character prefix + "..." at every width through
+            # the 509..511 byte zone where the old strcat wrote past
+            # ebuf[512] (ASan stack-buffer-overflow) and split multi-byte
+            # characters. The probe finds the zone itself, so no font or
+            # padding constants here; under the sanitizer build the same
+            # suite catches the memory error, and under the plain build
+            # the CJK/emoji cases catch a byte-cut prefix.
+            ep = os.path.join(BUILD, "examples", "ellipsis_probe")
+            pr = subprocess.run([ep], env=env,
+                                capture_output=True, text=True, timeout=120)
+            report("label ellipsis: prefix + '...' whole-UTF-8 "
+                          "through the 509..511 byte zone (ascii/cjk/emoji)",
+                          pr.returncode == 0 and "RESULT: PASS" in pr.stdout,
+                          pr.stdout + pr.stderr)
 
-        # --- B2: list management, navigation, multi-select,
-        # built-in scrollbars
-        lpr = os.path.join(BUILD, "examples", "list_probe")
-        pr = subprocess.run([lpr, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        out = pr.stdout
-        checks = [
-            ("50 rows", "count=50"),
-            ("insert at 0", "after insert first: inserted"),
-            ("set_item", "item1: replaced"),
-            ("remove keeps text", "after remove: replaced"),
-            ("set_selected(40)", "selected=40"),
-            ("End key", "after End: 49"),
-            ("Home key", "after Home: 0"),
-            ("Down keys", "after 2 Down: 2"),
-            ("PageDown", "after PageDown: 6"),
-            ("Enter activates", "enter fired=1"),
-            ("multi-select set", "sel count after set: 1"),
-            ("vertical scrollbar", "sb attached=1"),
-            ("horizontal scrollbar", "hsb attached=1"),
-            ("clear", "after clear: count=0 sel=-1"),
-        ]
-        bad = [n for n, s in checks if s not in out]
-        if not report("B2 list: items/keys/multi-select/scrollbars",
-                      not bad, "; ".join(bad)):
-            return False
+        with scenario('A2'):
+            # --- A2: dynamic children, enumeration, getters, user_data
+            ch = os.path.join(BUILD, "examples", "children_probe")
+            pr = subprocess.run([ch, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            ok = (pr.returncode == 0 and "RESULT: PASS" in pr.stdout
+                  and "children: 200" in pr.stdout
+                  and "user_data survives set_handlers: 1" in pr.stdout)
+            report("A2 dynamic children + user_data (200 children)",
+                          ok, pr.stdout + pr.stderr)
 
-        # --- B3: explicit radio groups
-        rp = os.path.join(BUILD, "examples", "radio_probe")
-        pr = subprocess.run([rp, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        ok = ("r1=1 r2=0 r3=0" in pr.stdout
-              and "r1=0 r3=1" in pr.stdout
-              and "r1=0 r2=1" in pr.stdout
-              and pr.returncode == 0)
-        if not report("B3 radio groups (explicit id across containers)",
-                      ok, pr.stdout + pr.stderr):
-            return False
+        with scenario('A3'):
+            # --- A3: layout additions — margin, max size, expand weights,
+            # overlay, flow, the ScrolledContainer
+            lp = os.path.join(BUILD, "examples", "layout_probe")
+            pr = subprocess.run([lp, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            out = pr.stdout
+            checks = [
+                ("margin+max applied", "a (margin 10, weight 3, max 200): 10,0 200x186"),
+                ("expand weight 3:1 split", "b (weight 1): 0,206 400x94"),
+                ("overlay fills children", "o1 full: 0,240 200x60"),
+                ("overlay centered fixed child", "o2 centered 60x20: 70,240 60x20"),
+                ("flow first child", "F0: 0,130 40x20"),
+                ("scrolled viewport rect", "scrolled viewport: 0,330 200x50"),
+                # 16px em, 60/100 advance, 15+4 line height and 8px pads.
+                ("scrolled content natural size", "tall content: 8,338 64x130"),
+                ("widest line by pixels", "variable advances: 8,298 57x54"),
+                ("scrolled range", "scroll_max=84"),
+            ]
+            bad = [n for n, s in checks if s not in out]
+            report("A3 layout: margin/max/weights/overlay/flow/"
+                          "scrolled", pr.returncode == 0 and not bad,
+                          "; ".join(bad) + "\n" + out + pr.stderr)
 
-        # --- C: the new widget set through the probe
-        cp2 = os.path.join(BUILD, "examples", "controls_probe")
-        pr = subprocess.run([cp2, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        out = pr.stdout
-        checks = [
-            ("slider range+value", "slider value=25"),
-            ("slider drag", "slider after drag=9"),
-            ("slider on_change fires", "changes=2"),
-            ("progress value", "progress=0.50"),
-            ("spin stepper click", "spin after +=6"),
-            ("combo open signal", "combo opened signal item=-1"),
-            ("switch toggles + on_change", "switch=1 changes=1"),
-            ("expander expands child", "expander=1 child visible=1"),
-            ("final", "RESULT: PASS"),
-        ]
-        bad = [n for n, s in checks if s not in out]
-        if not report("C widgets: slider/progress/spin/combo/switch/"
-                      "expander", not bad, "; ".join(bad)):
-            return False
+        with scenario('B1'):
+            # --- B1: the entry's interactions through the probe
+            ep = os.path.join(BUILD, "examples", "entry_probe")
+            pr = subprocess.run([ep, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            out = pr.stdout
+            checks = [
+                ("typing works", "typed: [hello world]"),
+                ("Ctrl+A selects", "selected: [hello world]"),
+                ("delete selection", "after delete selection: []"),
+                ("backspace", "after bs: [hello worl]"),
+                ("undo restores", "undo: [hello world]"),
+                ("redo reapplies", "redo: [hello worl]"),
+                ("max length caps typing", "len after typed over max: 10"),
+                ("on_activate on Enter", "activate fired=1"),
+                ("password keeps text", "password text kept: [hello worl]"),
+                ("drag selection", "drag selected: ["),
+                ("double-click word", "dblclick word: [world]"),
+            ]
+            bad = [n for n, s in checks if s not in out]
+            report("B1 entry: caret/selection/clipboard/undo/"
+                          "password/activate", not bad, "; ".join(bad))
 
-        # --- D1: focus/enter/leave events, click count, key repeat
-        ep2 = os.path.join(BUILD, "examples", "d1_events_probe")
-        pr = subprocess.run([ep2, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        ok = ("focus_in=1 focus_out=1 enter=1 leave=1 dbl=2" in pr.stdout
-              and "key repeat=1" in pr.stdout
-              and pr.returncode == 0)
-        if not report("D1 events: focus in/out, enter/leave, click "
-                      "count, key repeat", ok, pr.stdout + pr.stderr):
-            return False
+        with scenario('B2'):
+            # --- B2: list management, navigation, multi-select,
+            # built-in scrollbars
+            lpr = os.path.join(BUILD, "examples", "list_probe")
+            pr = subprocess.run([lpr, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            out = pr.stdout
+            checks = [
+                ("50 rows", "count=50"),
+                ("insert at 0", "after insert first: inserted"),
+                ("set_item", "item1: replaced"),
+                ("remove keeps text", "after remove: replaced"),
+                ("set_selected(40)", "selected=40"),
+                ("End key", "after End: 49"),
+                ("Home key", "after Home: 0"),
+                ("Down keys", "after 2 Down: 2"),
+                ("PageDown", "after PageDown: 6"),
+                ("Enter activates", "enter fired=1"),
+                ("multi-select set", "sel count after set: 1"),
+                ("vertical scrollbar", "sb attached=1"),
+                ("horizontal scrollbar", "hsb attached=1"),
+                ("clear", "after clear: count=0 sel=-1"),
+            ]
+            bad = [n for n, s in checks if s not in out]
+            report("B2 list: items/keys/multi-select/scrollbars",
+                          not bad, "; ".join(bad))
 
-        # --- D2: the window-management API (X11 probe + Wayland mock)
-        wp = os.path.join(BUILD, "examples", "window_api_probe")
-        pr = subprocess.run([wp, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        out = pr.stdout
-        checks = [
-            ("set_position", "set_position(40,50) rc=0"),
-            ("get_position round-trip", "get_position rc=0 x=40 y=50"),
-            ("min size", "set_min_size rc=0"),
-            ("max size", "set_max_size rc=0"),
-            ("icon", "set_icon rc=0"),
-            ("opacity ok", "set_opacity(0.75) rc=0"),
-            ("opacity range rejected", "set_opacity(2.0) rc=-1"),
-            ("single output", "outputs=1"),
-            ("output geometry", "output0 rc=0 1280x1024 scale=1"),
-            ("bad output index", "output5 rc=-1"),
-            ("transient", "set_transient_for rc=0"),
-            ("fullscreen fails honestly (no WM)",
-             "fullscreen rc=-1 err=[fullscreen: no EWMH window manager"),
-            ("on-top fails honestly",
-             "always_on_top rc=-1 err=[always_on_top: no EWMH"),
-            ("theme unknown", "system_theme=0"),
-        ]
-        bad = [n for n, s in checks if s not in out]
-        if not report("D2 window API (X11): position/icon/sizes/opacity/"
-                      "outputs/honest failures", not bad,
-                      "; ".join(bad)):
-            return False
+        with scenario('B3'):
+            # --- B3: explicit radio groups
+            rp = os.path.join(BUILD, "examples", "radio_probe")
+            pr = subprocess.run([rp, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            ok = ("r1=1 r2=0 r3=0" in pr.stdout
+                  and "r1=0 r3=1" in pr.stdout
+                  and "r1=0 r2=1" in pr.stdout
+                  and pr.returncode == 0)
+            report("B3 radio groups (explicit id across containers)",
+                          ok, pr.stdout + pr.stderr)
 
-        # --- C rest: split pane + label upgrades
-        sp = os.path.join(BUILD, "examples", "split_probe")
-        pr = subprocess.run([sp, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        out = pr.stdout
-        checks = [
-            ("initial split 50/50", "pane1: 0,0 0x200"),
-            ("second pane gets rest", "pane2: 6,0 384x200"),
-            ("set_split_position(0.25)", "after 0.25 pane1: 96x200"),
-            ("position readback", "pos=0.25"),
-            ("divider drag", "after drag pos=0.78"),
-            ("wrapped label size", "wrapped label: 120x100"),
-        ]
-        bad = [n for n, s in checks if s not in out]
-        if not report("C split pane + label upgrades (wrap/align/"
-                      "ellipsize)", not bad, "; ".join(bad)):
-            return False
+        with scenario('C'):
+            # --- C: the new widget set through the probe
+            cp2 = os.path.join(BUILD, "examples", "controls_probe")
+            pr = subprocess.run([cp2, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            out = pr.stdout
+            checks = [
+                ("slider range+value", "slider value=25"),
+                ("slider drag", "slider after drag=9"),
+                ("slider on_change fires", "changes=2"),
+                ("progress value", "progress=0.50"),
+                ("spin stepper click", "spin after +=6"),
+                ("combo open signal", "combo opened signal item=-1"),
+                ("switch toggles + on_change", "switch=1 changes=1"),
+                ("expander expands child", "expander=1 child visible=1"),
+                ("final", "RESULT: PASS"),
+            ]
+            bad = [n for n, s in checks if s not in out]
+            report("C widgets: slider/progress/spin/combo/switch/"
+                          "expander", not bad, "; ".join(bad))
 
-        # --- the PNG encoder: round-trip through FDK's own decoder
-        png = os.path.join(BUILD, "examples", "png_probe")
-        pr = subprocess.run([png], env=env, capture_output=True,
-                            text=True, timeout=60)
-        ok = (pr.returncode == 0 and "mismatches=0" in pr.stdout
-              and "RESULT: PASS" in pr.stdout)
-        if not report("png encoder: encode -> decode round-trip exact "
-                      "(all filters) + save/load", ok,
-                      pr.stdout + pr.stderr):
-            return False
+        with scenario('D1'):
+            # --- D1: focus/enter/leave events, click count, key repeat
+            ep2 = os.path.join(BUILD, "examples", "d1_events_probe")
+            pr = subprocess.run([ep2, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            ok = ("focus_in=1 focus_out=1 enter=1 leave=1 dbl=2" in pr.stdout
+                  and "key repeat=1" in pr.stdout
+                  and pr.returncode == 0)
+            report("D1 events: focus in/out, enter/leave, click "
+                          "count, key repeat", ok, pr.stdout + pr.stderr)
 
-        # --- D3 drag and drop: XDND v5, one process (two windows) and
-        # --- cross-process (the pair catches atom/window-id mistakes)
-        dnd = os.path.join(BUILD, "examples", "dnd_probe")
-        dr = subprocess.run([dnd], env=env, capture_output=True,
-                            text=True, timeout=60)
-        ok = (dr.returncode == 0 and "RESULT: PASS" in dr.stdout)
-        if not report("DnD XDND v5 (two windows, one process: enter/"
-                      "position/status/drop/deliver)", ok,
-                      dr.stdout + dr.stderr):
-            return False
-        # the widget hooks: built-in drops onto every widget type
-        dndw = os.path.join(BUILD, "examples", "dnd_widgets_probe")
-        dw = subprocess.run([dndw], env=env, capture_output=True, text=True,
-                            timeout=120)
-        okw = (dw.returncode == 0 and "RESULT: PASS" in dw.stdout)
-        if not report("DnD widget hooks (text onto entry/textedit/"
-                      "textview, png + uri onto image, uri onto the "
-                      "chooser's name field, selection drag-out)", okw,
-                      dw.stdout + dw.stderr):
-            return False
+        with scenario('D2'):
+            # --- D2: the window-management API (X11 probe + Wayland mock)
+            wp = os.path.join(BUILD, "examples", "window_api_probe")
+            pr = subprocess.run([wp, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            out = pr.stdout
+            checks = [
+                ("set_position", "set_position(40,50) rc=0"),
+                ("get_position round-trip", "get_position rc=0 x=40 y=50"),
+                ("min size", "set_min_size rc=0"),
+                ("max size", "set_max_size rc=0"),
+                ("icon", "set_icon rc=0"),
+                ("opacity ok", "set_opacity(0.75) rc=0"),
+                ("opacity range rejected", "set_opacity(2.0) rc=-1"),
+                ("single output", "outputs=1"),
+                ("output geometry", "output0 rc=0 1280x1024 scale=1"),
+                ("bad output index", "output5 rc=-1"),
+                ("transient", "set_transient_for rc=0"),
+                ("fullscreen fails honestly (no WM)",
+                 "fullscreen rc=-1 err=[fullscreen: no EWMH window manager"),
+                ("on-top fails honestly",
+                 "always_on_top rc=-1 err=[always_on_top: no EWMH"),
+                ("theme unknown", "system_theme=0"),
+            ]
+            bad = [n for n, s in checks if s not in out]
+            report("D2 window API (X11): position/icon/sizes/opacity/"
+                          "outputs/honest failures", not bad,
+                          "; ".join(bad))
 
-        # the cross-process pair: the peer holds the target window, the
-        # probe --own drives the drag from another process
-        peer = os.path.join(BUILD, "examples", "dnd_peer")
-        peer_proc = subprocess.Popen([peer], env=env, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True)
-        time.sleep(1.5)
-        dr2 = subprocess.run([dnd, "--own"], env=env, capture_output=True,
-                             text=True, timeout=60)
-        try:
-            peer_out, _ = peer_proc.communicate(timeout=50)
-        except Exception:
-            peer_proc.kill()
-            peer_out = ""
-        ok2 = (dr2.returncode == 0 and "RESULT: PASS" in peer_out)
-        if not report("DnD XDND v5 cross-process (source/target in two "
-                      "processes)", ok2, peer_out + dr2.stdout):
-            return False
+        with scenario('split pane and labels'):
+            # --- C rest: split pane + label upgrades
+            sp = os.path.join(BUILD, "examples", "split_probe")
+            pr = subprocess.run([sp, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            out = pr.stdout
+            checks = [
+                ("initial split 50/50", "pane1: 0,0 0x200"),
+                ("second pane gets rest", "pane2: 6,0 384x200"),
+                ("set_split_position(0.25)", "after 0.25 pane1: 96x200"),
+                ("position readback", "pos=0.25"),
+                ("divider drag", "after drag pos=0.78"),
+                ("wrapped label size", "wrapped label: 120x100"),
+            ]
+            bad = [n for n, s in checks if s not in out]
+            report("C split pane + label upgrades (wrap/align/"
+                          "ellipsize)", not bad, "; ".join(bad))
 
-        # --- the standard dialogs (message/confirm/about/colour/font)
-        dg = os.path.join(BUILD, "examples", "dialog_probe")
-        pr = subprocess.run([dg, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=180)
-        out = pr.stdout
-        checks = [
-            ("message info OK", "message info rc=0"),
-            ("message question Yes", "message question rc=0"),
-            ("confirm true", "confirm rc=1"),
-            ("about true", "about rc=1"),
-            ("colour initial kept", "color rc=1 value=4080C0"),
-            ("font family picked", "font rc=1 family="),
-        ]
-        bad = [n for n, s in checks if s not in out]
-        if not report("standard dialogs (message/confirm/about/colour/"
-                      "font, keyboard-driven)", not bad,
-                      "; ".join(bad) or pr.stdout):
-            return False
+        with scenario('the PNG encoder'):
+            # --- the PNG encoder: round-trip through FDK's own decoder
+            png = os.path.join(BUILD, "examples", "png_probe")
+            pr = subprocess.run([png], env=env, capture_output=True,
+                                text=True, timeout=60)
+            ok = (pr.returncode == 0 and "mismatches=0" in pr.stdout
+                  and "RESULT: PASS" in pr.stdout)
+            report("png encoder: encode -> decode round-trip exact "
+                          "(all filters) + save/load", ok,
+                          pr.stdout + pr.stderr)
 
-        # --- the tab-strip overflow scrolling
-        tb = os.path.join(BUILD, "examples", "tab_overflow_probe")
-        pr = subprocess.run([tb, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        out = pr.stdout
-        checks = [
-            ("select scrolls into view", "after select 11: scroll=2"),
-            ("wheel scrolls", "after wheel down: scroll=2"),
-            ("arrow scrolls", "after right arrow: scroll=2"),
-        ]
-        bad = [n for n, s in checks if s not in out]
-        if not report("tab-strip overflow scrolling (into-view, wheel, "
-                      "arrows)", not bad, "; ".join(bad)):
-            return False
+        with scenario('D3 drag and drop'):
+            # --- D3 drag and drop: XDND v5, one process (two windows) and
+            # --- cross-process (the pair catches atom/window-id mistakes)
+            dnd = os.path.join(BUILD, "examples", "dnd_probe")
+            dr = subprocess.run([dnd], env=env, capture_output=True,
+                                text=True, timeout=60)
+            ok = (dr.returncode == 0 and "RESULT: PASS" in dr.stdout)
+            report("DnD XDND v5 (two windows, one process: enter/"
+                          "position/status/drop/deliver)", ok,
+                          dr.stdout + dr.stderr)
+            # the widget hooks: built-in drops onto every widget type
+            dndw = os.path.join(BUILD, "examples", "dnd_widgets_probe")
+            dw = subprocess.run([dndw], env=env, capture_output=True, text=True,
+                                timeout=120)
+            okw = (dw.returncode == 0 and "RESULT: PASS" in dw.stdout)
+            report("DnD widget hooks (text onto entry/textedit/"
+                          "textview, png + uri onto image, uri onto the "
+                          "chooser's name field, selection drag-out)", okw,
+                          dw.stdout + dw.stderr)
 
-        # --- C rest: tree + table + calendar
-        dp = os.path.join(BUILD, "examples", "data_probe")
-        pr = subprocess.run([dp, "--backend", "x11"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        out = pr.stdout
-        checks = [
-            ("tree rows", "tree rows=5"),
-            ("collapse works", "a open=0"),
-            ("tree keyboard select", "tree selected=1"),
-            ("sort ascending", "cell[0][1]=7"),
-            ("sort column tracked", "sort col=1 desc=0"),
-            ("sort descending", "after 2nd click cell[0][1]=42"),
-            ("calendar day pick", "cal day=2"),
-            ("calendar END", "cal day=31"),
-            ("calendar month page", "after page month=2"),
-        ]
-        bad = [n for n, s in checks if s not in out]
-        if not report("C tree/table/calendar (expand, sort asc/desc, "
-                      "navigation)", not bad, "; ".join(bad)):
-            return False
-
-        # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
-        # context menu — all through the menu_probe's synthetic events
-        menu_probe = os.path.join(BUILD, "examples", "menu_probe")
-        pr = subprocess.run([menu_probe, "--backend", "x11",
-                             "--open-file", "--hover-quit", "--enter"],
-                            env=env, capture_output=True, text=True)
-        ok = (pr.returncode == 0 and "file_fired=3," in pr.stdout)
-        if not report("x11 menu: open File, hover Quit, Enter fires it",
-                      ok, pr.stdout + pr.stderr):
-            return False
-        pr = subprocess.run([menu_probe, "--backend", "x11", "--alt-f",
-                             "--down", "--down", "--down", "--enter"],
-                            env=env, capture_output=True, text=True)
-        ok = (pr.returncode == 0 and "file_fired=3," in pr.stdout)
-        if not report("x11 menu: Alt+F mnemonic opens, arrows walk, Enter",
-                      ok, pr.stdout + pr.stderr):
-            return False
-        pr = subprocess.run([menu_probe, "--backend", "x11", "--letter-n"],
-                            env=env, capture_output=True, text=True)
-        ok = (pr.returncode == 0 and "file_fired=0," in pr.stdout)
-        if not report("x11 menu: letter jump fires the &New item",
-                      ok, pr.stdout + pr.stderr):
-            return False
-        pr = subprocess.run([menu_probe, "--backend", "x11",
-                             "--toggle-check"],
-                            env=env, capture_output=True, text=True)
-        ok = (pr.returncode == 0 and "view_fired=0," in pr.stdout
-              and "wrap_checked=0" in pr.stdout)
-        if not report("x11 menu: View mnemonic + Enter toggles the check "
-                      "(wrap true -> false)", ok, pr.stdout + pr.stderr):
-            return False
-        pr = subprocess.run([menu_probe, "--backend", "x11",
-                             "--open-file", "--hover-sub", "--enter-sub"],
-                            env=env, capture_output=True, text=True)
-        ok = (pr.returncode == 0 and "sub_fired=0," in pr.stdout)
-        if not report("x11 menu: hover opens the submenu, Enter fires it",
-                      ok, pr.stdout + pr.stderr):
-            return False
-
-        # --- Phase 7: the textedit widget, driven by synthetic events
-        probe = os.path.join(BUILD, "examples", "textedit_probe")
-        pr = subprocess.run([probe, "--backend", "x11",
-                             "--do", "set:hello world",
-                             "--do", "caret_mark",
-                             "--do", "type:!",
-                             "--do", "bs",
-                             "--do", "left",
-                             "--do", "type:X",
-                             "--do", "select:0:5",
-                             "--do", "type:HOWDY"],
-                            env=env, capture_output=True, text=True)
-        ok = (pr.returncode == 0 and "text=HOWDYo world" in pr.stdout
-              and "caret=5 line=0 column=5" in pr.stdout
-              and "modified=1" in pr.stdout)
-        if not report("x11 textedit: typing, selection replace, caret",
-                      ok, pr.stdout + pr.stderr):
-            return False
-        pr = subprocess.run([probe, "--backend", "x11",
-                             "--do", "set:abc",
-                             "--do", "caret_mark",
-                             "--do", "type:d",
-                             "--do", "ctrl:z",
-                             "--do", "ctrl:y"],
-                            env=env, capture_output=True, text=True)
-        ok = pr.returncode == 0 and "text=dabc" in pr.stdout
-        if not report("x11 textedit: undo then redo", ok,
-                      pr.stdout + pr.stderr):
-            return False
-        pr = subprocess.run([probe, "--backend", "x11",
-                             "--do", "set:one two three",
-                             "--do", "caret_mark",
-                             "--do", "select:4:7",
-                             "--do", "ctrl:x",
-                             "--do", "type:END",
-                             "--do", "enter",
-                             "--do", "type:next"],
-                            env=env, capture_output=True, text=True)
-        # the newline splits the document: line 1 holds "next three"
-        ok = (pr.returncode == 0 and "text=one END" in pr.stdout
-              and "next three" in pr.stdout
-              and "line=1 column=4" in pr.stdout)
-        if not report("x11 textedit: cut, newline, line/column caret",
-                      ok, pr.stdout + pr.stderr):
-            return False
-
-        # --- Phase 7: the notification toast (no session bus here) and
-        # the file dialog opening + cancelling deterministically
-        notify = os.path.join(BUILD, "examples", "notify_probe")
-        nr = subprocess.run([notify, "--timeout", "50"], env=env,
-                            capture_output=True, text=True, timeout=60)
-        if not report("x11 notify: the toast fallback shows and closes",
-                      nr.returncode == 0 and "toast: shown" in nr.stdout,
-                      nr.stdout + nr.stderr):
-            return False
-        tray = os.path.join(BUILD, "examples", "tray_probe")
-        tenv = dict(env)
-        tenv.pop("DBUS_SESSION_BUS_ADDRESS", None)
-        tr = subprocess.run([tray, "--no-bus"], env=tenv,
-                            capture_output=True, text=True, timeout=60)
-        if not report("x11 tray: no bus -> honest NULL + fdk_last_error",
-                      tr.returncode == 0
-                      and "tray: PASS (no bus, honest failure)" in tr.stdout,
-                      tr.stdout + tr.stderr):
-            return False
-
-        from fake_sni_watcher import exercise_replies
-        for exe, is_notify in ((tray, False), (notify, True)):
-            name = os.path.basename(exe) + " framed D-Bus replies"
+            # the cross-process pair: the peer holds the target window, the
+            # probe --own drives the drag from another process
+            peer = os.path.join(BUILD, "examples", "dnd_peer")
+            peer_proc = subprocess.Popen([peer], env=env, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True)
+            time.sleep(1.5)
+            dr2 = subprocess.run([dnd, "--own"], env=env, capture_output=True,
+                                 text=True, timeout=60)
             try:
-                exercise_replies(exe, env, is_notify)
-            except Exception as exc:
-                return report(name, False, repr(exc))
-            report(name, True)
+                peer_out, _ = peer_proc.communicate(timeout=50)
+            except Exception:
+                peer_proc.kill()
+                peer_out = ""
+            ok2 = (dr2.returncode == 0 and "RESULT: PASS" in peer_out)
+            report("DnD XDND v5 cross-process (source/target in two "
+                          "processes)", ok2, peer_out + dr2.stdout)
 
-        # --- the tray's full StatusNotifierItem round-trip against a real
-        # session bus: a dbus-daemon, the fake watcher (a test-side
-        # org.kde.StatusNotifierWatcher), and the probe; the watcher's
-        # Activate must fire the app's on_activate on the main thread.
-        if shutil.which("dbus-daemon") and os.environ.get("FDK_TRAY_E2E", "1") != "0":
-            import tempfile as _tr_tf
-            _tr_rt = _tr_tf.mkdtemp(prefix="fdk-tray-")
-            _tr_bus = os.path.join(_tr_rt, "bus.sock")
-            _tr_trig = os.path.join(_tr_rt, "go")
-            _tr_daemon = subprocess.Popen(
-                ["dbus-daemon", "--session",
-                 f"--address=unix:path={_tr_bus}"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                _tr_wenv = dict(env,
-                                FDK_TRAY_BUS_SOCKET=_tr_bus,
-                                FDK_TRAY_TRIGGER=_tr_trig)
-                os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
-                _tr_w = subprocess.Popen(
-                    [sys.executable,
-                     os.path.join(ROOT, "tests", "fake_sni_watcher.py")],
-                    env=_tr_wenv, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, text=True)
-                touch = None
-                for _ in range(100):  # wait for the watcher to own the name
-                    if _tr_w.poll() is not None:
-                        break
-                    time.sleep(0.1)
-                open(_tr_trig, "w").close()  # arm Activate immediately
-                _tr_penv = dict(env, DBUS_SESSION_BUS_ADDRESS=
-                                f"unix:path={_tr_bus}")
-                _tr_pr = subprocess.run(
-                    [tray, "--bus-ok", "--activate"], env=_tr_penv,
-                    capture_output=True, text=True, timeout=90)
-                _tr_wout = ""
-                try:
-                    _tr_w.wait(timeout=5)
-                    _tr_wout = _tr_w.stdout.read()
-                except Exception:
-                    _tr_w.kill()
-                ok = (_tr_pr.returncode == 0
-                      and "tray: activated=1" in _tr_pr.stdout
-                      and "tray: PASS" in _tr_pr.stdout
-                      and "RegisterItem from" in _tr_wout
-                      and "GetAll answered: props_ok=True" in _tr_wout
-                      and "Get(Status) answered" in _tr_wout
-                      and "Activate sent" in _tr_wout)
-                if not report("tray E2E: register + property service "
-                              "(GetAll a{sv} + single Get) + Activate -> "
-                              "on_activate fires (real dbus-daemon + watcher)",
-                              ok, _tr_pr.stdout + _tr_pr.stderr + _tr_wout):
-                    return False
-            finally:
-                _tr_daemon.terminate()
-                try:
-                    _tr_daemon.wait(timeout=5)
-                except Exception:
-                    _tr_daemon.kill()
+        with scenario('the standard dialogs'):
+            # --- the standard dialogs (message/confirm/about/colour/font)
+            dg = os.path.join(BUILD, "examples", "dialog_probe")
+            pr = subprocess.run([dg, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=180)
+            out = pr.stdout
+            checks = [
+                ("message info OK", "message info rc=0"),
+                ("message question Yes", "message question rc=0"),
+                ("confirm true", "confirm rc=1"),
+                ("about true", "about rc=1"),
+                ("colour initial kept", "color rc=1 value=4080C0"),
+                ("font family picked", "font rc=1 family="),
+            ]
+            bad = [n for n, s in checks if s not in out]
+            report("standard dialogs (message/confirm/about/colour/"
+                          "font, keyboard-driven)", not bad,
+                          "; ".join(bad) or pr.stdout)
 
-        # --- the D-Bus hardening round: a mock bus (the watcher script
-        # itself speaking SASL, no daemon) throws malformed, truncated,
-        # oversized and big-endian frames and decoy signals straight
-        # at the client. It must survive, answer the big-endian GetAll
-        # and answer NOTHING to the decoys (a real daemon would reject
-        # the malformed frames before delivery, so they go direct).
-        if os.environ.get("FDK_TRAY_HOSTILE", "1") != "0":
+        with scenario('the tab-strip overflow scrolling'):
+            # --- the tab-strip overflow scrolling
+            tb = os.path.join(BUILD, "examples", "tab_overflow_probe")
+            pr = subprocess.run([tb, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            out = pr.stdout
+            checks = [
+                ("select scrolls into view", "after select 11: scroll=2"),
+                ("wheel scrolls", "after wheel down: scroll=2"),
+                ("arrow scrolls", "after right arrow: scroll=2"),
+            ]
+            bad = [n for n, s in checks if s not in out]
+            report("tab-strip overflow scrolling (into-view, wheel, "
+                          "arrows)", not bad, "; ".join(bad))
+
+        with scenario('tree, table and calendar'):
+            # --- C rest: tree + table + calendar
+            dp = os.path.join(BUILD, "examples", "data_probe")
+            pr = subprocess.run([dp, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            out = pr.stdout
+            checks = [
+                ("tree rows", "tree rows=5"),
+                ("collapse works", "a open=0"),
+                ("tree keyboard select", "tree selected=1"),
+                ("sort ascending", "cell[0][1]=7"),
+                ("sort column tracked", "sort col=1 desc=0"),
+                ("sort descending", "after 2nd click cell[0][1]=42"),
+                ("calendar day pick", "cal day=2"),
+                ("calendar END", "cal day=31"),
+                ("calendar month page", "after page month=2"),
+            ]
+            bad = [n for n, s in checks if s not in out]
+            report("C tree/table/calendar (expand, sort asc/desc, "
+                          "navigation)", not bad, "; ".join(bad))
+
+        with scenario('menus'):
+            # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
+            # context menu — all through the menu_probe's synthetic events
+            menu_probe = os.path.join(BUILD, "examples", "menu_probe")
+            pr = subprocess.run([menu_probe, "--backend", "x11",
+                                 "--open-file", "--hover-quit", "--enter"],
+                                env=env, capture_output=True, text=True)
+            ok = (pr.returncode == 0 and "file_fired=3," in pr.stdout)
+            report("x11 menu: open File, hover Quit, Enter fires it",
+                          ok, pr.stdout + pr.stderr)
+            pr = subprocess.run([menu_probe, "--backend", "x11", "--alt-f",
+                                 "--down", "--down", "--down", "--enter"],
+                                env=env, capture_output=True, text=True)
+            ok = (pr.returncode == 0 and "file_fired=3," in pr.stdout)
+            report("x11 menu: Alt+F mnemonic opens, arrows walk, Enter",
+                          ok, pr.stdout + pr.stderr)
+            pr = subprocess.run([menu_probe, "--backend", "x11", "--letter-n"],
+                                env=env, capture_output=True, text=True)
+            ok = (pr.returncode == 0 and "file_fired=0," in pr.stdout)
+            report("x11 menu: letter jump fires the &New item",
+                          ok, pr.stdout + pr.stderr)
+            pr = subprocess.run([menu_probe, "--backend", "x11",
+                                 "--toggle-check"],
+                                env=env, capture_output=True, text=True)
+            ok = (pr.returncode == 0 and "view_fired=0," in pr.stdout
+                  and "wrap_checked=0" in pr.stdout)
+            report("x11 menu: View mnemonic + Enter toggles the check "
+                          "(wrap true -> false)", ok, pr.stdout + pr.stderr)
+            pr = subprocess.run([menu_probe, "--backend", "x11",
+                                 "--open-file", "--hover-sub", "--enter-sub"],
+                                env=env, capture_output=True, text=True)
+            ok = (pr.returncode == 0 and "sub_fired=0," in pr.stdout)
+            report("x11 menu: hover opens the submenu, Enter fires it",
+                          ok, pr.stdout + pr.stderr)
+
+        with scenario('text editing'):
+            # --- Phase 7: the textedit widget, driven by synthetic events
+            probe = os.path.join(BUILD, "examples", "textedit_probe")
+            pr = subprocess.run([probe, "--backend", "x11",
+                                 "--do", "set:hello world",
+                                 "--do", "caret_mark",
+                                 "--do", "type:!",
+                                 "--do", "bs",
+                                 "--do", "left",
+                                 "--do", "type:X",
+                                 "--do", "select:0:5",
+                                 "--do", "type:HOWDY"],
+                                env=env, capture_output=True, text=True)
+            ok = (pr.returncode == 0 and "text=HOWDYo world" in pr.stdout
+                  and "caret=5 line=0 column=5" in pr.stdout
+                  and "modified=1" in pr.stdout)
+            report("x11 textedit: typing, selection replace, caret",
+                          ok, pr.stdout + pr.stderr)
+            pr = subprocess.run([probe, "--backend", "x11",
+                                 "--do", "set:abc",
+                                 "--do", "caret_mark",
+                                 "--do", "type:d",
+                                 "--do", "ctrl:z",
+                                 "--do", "ctrl:y"],
+                                env=env, capture_output=True, text=True)
+            ok = pr.returncode == 0 and "text=dabc" in pr.stdout
+            report("x11 textedit: undo then redo", ok,
+                          pr.stdout + pr.stderr)
+            pr = subprocess.run([probe, "--backend", "x11",
+                                 "--do", "set:one two three",
+                                 "--do", "caret_mark",
+                                 "--do", "select:4:7",
+                                 "--do", "ctrl:x",
+                                 "--do", "type:END",
+                                 "--do", "enter",
+                                 "--do", "type:next"],
+                                env=env, capture_output=True, text=True)
+            # the newline splits the document: line 1 holds "next three"
+            ok = (pr.returncode == 0 and "text=one END" in pr.stdout
+                  and "next three" in pr.stdout
+                  and "line=1 column=4" in pr.stdout)
+            report("x11 textedit: cut, newline, line/column caret",
+                          ok, pr.stdout + pr.stderr)
+
+        with scenario('notification and tray fallback'):
+            # --- Phase 7: the notification toast (no session bus here) and
+            # the file dialog opening + cancelling deterministically
+            notify = os.path.join(BUILD, "examples", "notify_probe")
+            nr = subprocess.run([notify, "--timeout", "50"], env=env,
+                                capture_output=True, text=True, timeout=60)
+            report("x11 notify: the toast fallback shows and closes",
+                          nr.returncode == 0 and "toast: shown" in nr.stdout,
+                          nr.stdout + nr.stderr)
+            tray = os.path.join(BUILD, "examples", "tray_probe")
+            tenv = dict(env)
+            tenv.pop("DBUS_SESSION_BUS_ADDRESS", None)
+            tr = subprocess.run([tray, "--no-bus"], env=tenv,
+                                capture_output=True, text=True, timeout=60)
+            report("x11 tray: no bus -> honest NULL + fdk_last_error",
+                          tr.returncode == 0
+                          and "tray: PASS (no bus, honest failure)" in tr.stdout,
+                          tr.stdout + tr.stderr)
+
+            from fake_sni_watcher import exercise_replies
+            for exe, is_notify in ((tray, False), (notify, True)):
+                name = os.path.basename(exe) + " framed D-Bus replies"
+                try:
+                    exercise_replies(exe, env, is_notify)
+                except Exception as exc:
+                    report(name, False, repr(exc))
+                    continue
+                report(name, True)
+
+        with scenario("tray registration and activation"):
+            # --- tray registration and activation
+            # session bus: a dbus-daemon, the fake watcher (a test-side
+            # org.kde.StatusNotifierWatcher), and the probe; the watcher's
+            # Activate must fire the app's on_activate on the main thread.
+            if shutil.which("dbus-daemon"):
+                import tempfile as _tr_tf
+                _tr_rt = _tr_tf.mkdtemp(prefix="fdk-tray-")
+                _tr_bus = os.path.join(_tr_rt, "bus.sock")
+                _tr_trig = os.path.join(_tr_rt, "go")
+                _tr_daemon = subprocess.Popen(
+                    ["dbus-daemon", "--session",
+                     f"--address=unix:path={_tr_bus}"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                _tr_w = None
+                try:
+                    _tr_wenv = dict(env,
+                                    FDK_TRAY_BUS_SOCKET=_tr_bus,
+                                    FDK_TRAY_TRIGGER=_tr_trig)
+                    _tr_w = subprocess.Popen(
+                        [sys.executable,
+                         os.path.join(ROOT, "tests", "fake_sni_watcher.py")],
+                        env=_tr_wenv, stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, text=True)
+                    if not select.select([_tr_w.stdout], [], [], 10)[0]:
+                        _tr_w.kill()
+                        blocked("tray watcher readiness", "timed out")
+                    ready = _tr_w.stdout.readline()
+                    if "[watcher] owns org.kde.StatusNotifierWatcher" not in ready:
+                        _tr_w.kill()
+                        blocked("tray watcher readiness", ready)
+                    open(_tr_trig, "w").close()  # arm Activate immediately
+                    _tr_penv = dict(env, DBUS_SESSION_BUS_ADDRESS=
+                                    f"unix:path={_tr_bus}")
+                    _tr_pr = subprocess.run(
+                        [tray, "--bus-ok", "--activate"], env=_tr_penv,
+                        capture_output=True, text=True, timeout=90)
+                    _tr_wout = ""
+                    try:
+                        _tr_w.wait(timeout=5)
+                        _tr_wout = _tr_w.stdout.read()
+                    except Exception:
+                        _tr_w.kill()
+                    ok = (_tr_pr.returncode == 0
+                          and "tray: activated=1" in _tr_pr.stdout
+                          and "tray: PASS" in _tr_pr.stdout
+                          and "RegisterItem from" in _tr_wout
+                          and "GetAll answered: props_ok=True" in _tr_wout
+                          and "Get(Status) answered" in _tr_wout
+                          and "Activate sent" in _tr_wout)
+                    report("tray E2E: register + property service "
+                                  "(GetAll a{sv} + single Get) + Activate -> "
+                                  "on_activate fires (real dbus-daemon + watcher)",
+                                  ok, _tr_pr.stdout + _tr_pr.stderr + _tr_wout)
+                finally:
+                    if _tr_w is not None:
+                        if _tr_w.poll() is None:
+                            _tr_w.kill()
+                        _tr_w.wait()
+                    _tr_daemon.terminate()
+                    try:
+                        _tr_daemon.wait(timeout=5)
+                    except Exception:
+                        _tr_daemon.kill()
+
+            else:
+                print("[unavailable] real tray bus integration requires dbus-daemon")
+
+        with scenario('tray protocol validation'):
+            # --- tray protocol validation: a mock bus (the watcher script
+            # itself speaking SASL, no daemon) throws malformed, truncated,
+            # oversized and big-endian frames and decoy signals straight
+            # at the client. It must survive, answer the big-endian GetAll
+            # and answer NOTHING to the decoys (a real daemon would reject
+            # the malformed frames before delivery, so they go direct).
             import tempfile as _th_tf
             _th_rt = _th_tf.mkdtemp(prefix="fdk-hostile-")
             _th_sock = os.path.join(_th_rt, "mockbus.sock")
@@ -1108,678 +1123,670 @@ def suite_x11():
                       and "big-endian GetAll answered" in _th_wout
                       and "signal with GetAll text ignored" in _th_wout
                       and "signal with Activate text ignored" in _th_wout)
-                if not report(
+                report(
                         "tray hardening: malformed/truncated/oversized/"
                         "big-endian frames + decoy signals (mock bus)",
-                        ok, _th_pr.stdout + _th_pr.stderr + _th_wout):
-                    return False
+                        ok, _th_pr.stdout + _th_pr.stderr + _th_wout)
             finally:
                 if _th_w.poll() is None:
                     _th_w.kill()
-        dialog = os.path.join(BUILD, "examples", "stdlib_dialog_probe")
-        dr = subprocess.run([dialog, "--dir", str(ROOT), "--cancel"],
-                            env=env, capture_output=True, text=True,
-                            timeout=60)
-        ok = (dr.returncode == 0 and "dialog: opened" in dr.stdout
-              and "dialog: cancelled" in dr.stdout
-              and f"dialog: saw {os.path.basename(str(ROOT))}"
-                  not in dr.stdout)
-        if not report("x11 dialog: the chooser opens and cancels", ok,
-                      dr.stdout + dr.stderr):
-            return False
 
-        # --- draw_primitives
-        dump = os.path.join(tmp, "primitives.ppm")
-        rc = subprocess.run([prim, "--backend", "x11", "--frames", "3",
-                             "--dump", dump], env=env).returncode
-        if rc != 0 or not report("x11 draw_primitives runs", rc == 0):
-            return False
-        CHA, CHB = (0x1A, 0x1A, 0x24), (0x24, 0x24, 0x2E)
-        FAN, CIRC = (0x53, 0xE0, 0xD3), (0xE0, 0xA5, 0x3F)
-        FIL, OUTL = (0x9D, 0x4F, 0xEA), (0x8A, 0x8A, 0x9A)
-        CLIP = (0x33, 0x33, 0x44)
-        blend_pt = blend(blend((0, 0, 0), (255, 0, 0), 160), (0, 0, 255), 160)
-        checks = [
-            ("checkA", 4, 4, CHA), ("checkB", 12, 4, CHB),
-            ("fan-h", 420, 240, FAN), ("fan-v", 320, 100, FAN),
-            # the anti-aliased 1 px ring through the pixel's centre leaves
-            # its outer corners uncovered: 254/255 of the circle colour
-            ("circle-rim", 160, 168, CIRC, 2), ("circle-center", 160, 120, CHB),
-            ("filled", 480, 120, FIL), ("filled-out", 480, 175, CHB),
-            ("blend-stack", 300, 370, blend_pt),
-            ("outline", 220, 300, OUTL),
-            ("clip-inside", 65, 385, CLIP), ("clip-outside", 55, 385, CHA),
-        ]
-        if not check_pixels("x11 draw_primitives pixels", dump, checks):
-            return False
+        with scenario("file chooser"):
+            dialog = os.path.join(BUILD, "examples", "stdlib_dialog_probe")
+            dr = subprocess.run([dialog, "--dir", str(ROOT), "--cancel"],
+                                env=env, capture_output=True, text=True,
+                                timeout=60)
+            ok = (dr.returncode == 0 and "dialog: opened" in dr.stdout
+                  and "dialog: cancelled" in dr.stdout
+                  and f"dialog: saw {os.path.basename(str(ROOT))}"
+                      not in dr.stdout)
+            report("x11 dialog: the chooser opens and cancels", ok,
+                          dr.stdout + dr.stderr)
 
-        # --- anim_bounce: 60 deterministic physics steps, then ball pixels
-        dump = os.path.join(tmp, "anim.ppm")
-        rc = subprocess.run([anim, "--backend", "x11", "--frames", "60",
-                             "--dump", dump], env=env).returncode
-        if rc != 0 or not report("x11 anim_bounce runs", rc == 0):
-            return False
-        balls = [
-            dict(x=100, y=120, vx=5, vy=7, r=30, c=(0xE0, 0x53, 0x3F)),
-            dict(x=500, y=90, vx=-6, vy=4, r=24, c=(0x3F, 0xD0, 0x68)),
-            dict(x=300, y=300, vx=4, vy=-5, r=36, c=(0x4F, 0x9D, 0xEA)),
-        ]
-        for _ in range(60):
-            for b in balls:
-                b["x"] += b["vx"]
-                b["y"] += b["vy"]
-                if b["x"] < b["r"]:
-                    b["x"] = b["r"]
-                    b["vx"] = -b["vx"]
-                if b["x"] > 640 - b["r"]:
-                    b["x"] = 640 - b["r"]
-                    b["vx"] = -b["vx"]
-                if b["y"] < b["r"]:
-                    b["y"] = b["r"]
-                    b["vy"] = -b["vy"]
-                if b["y"] > 480 - b["r"]:
-                    b["y"] = 480 - b["r"]
-                    b["vy"] = -b["vy"]
-        checks = [(f"ball{i}", b["x"], b["y"], b["c"])
-                 for i, b in enumerate(balls)]
-        if not check_pixels("x11 anim_bounce physics", dump, checks):
-            return False
+        with scenario('draw_primitives'):
+            # --- draw_primitives
+            dump = os.path.join(tmp, "primitives.ppm")
+            rc = subprocess.run([prim, "--backend", "x11", "--frames", "3",
+                                 "--dump", dump], env=env).returncode
+            report("x11 draw_primitives runs", rc == 0)
+            CHA, CHB = (0x1A, 0x1A, 0x24), (0x24, 0x24, 0x2E)
+            FAN, CIRC = (0x53, 0xE0, 0xD3), (0xE0, 0xA5, 0x3F)
+            FIL, OUTL = (0x9D, 0x4F, 0xEA), (0x8A, 0x8A, 0x9A)
+            CLIP = (0x33, 0x33, 0x44)
+            blend_pt = blend(blend((0, 0, 0), (255, 0, 0), 160), (0, 0, 255), 160)
+            checks = [
+                ("checkA", 4, 4, CHA), ("checkB", 12, 4, CHB),
+                ("fan-h", 420, 240, FAN), ("fan-v", 320, 100, FAN),
+                # the anti-aliased 1 px ring through the pixel's centre leaves
+                # its outer corners uncovered: 254/255 of the circle colour
+                ("circle-rim", 160, 168, CIRC, 2), ("circle-center", 160, 120, CHB),
+                ("filled", 480, 120, FIL), ("filled-out", 480, 175, CHB),
+                ("blend-stack", 300, 370, blend_pt),
+                ("outline", 220, 300, OUTL),
+                ("clip-inside", 65, 385, CLIP), ("clip-outside", 55, 385, CHA),
+            ]
+            check_pixels("x11 draw_primitives pixels", dump, checks)
 
-        # --- cursor_demo: zone grid renders; set_cursor smoke
-        cursor = os.path.join(BUILD, "examples", "cursor_demo")
-        dump = os.path.join(tmp, "cursor.ppm")
-        rc = subprocess.run([cursor, "--backend", "x11", "--frames", "2",
-                             "--dump", dump], env=env).returncode
-        if rc != 0 or not report("x11 cursor_demo runs", rc == 0):
-            return False
-        # zone borders: the top-left cell's outline at the expected color
-        DIMC = (0x50, 0x50, 0x64)
-        checks = [("zone border", 4, 8, DIMC), ("gap between zones", 2, 2,
-                                                 (0x12, 0x12, 0x1A))]
-        if not check_pixels("x11 cursor_demo pixels", dump, checks):
-            return False
+        with scenario('anim_bounce'):
+            # --- anim_bounce: 60 deterministic physics steps, then ball pixels
+            dump = os.path.join(tmp, "anim.ppm")
+            rc = subprocess.run([anim, "--backend", "x11", "--frames", "60",
+                                 "--dump", dump], env=env).returncode
+            report("x11 anim_bounce runs", rc == 0)
+            balls = [
+                dict(x=100, y=120, vx=5, vy=7, r=30, c=(0xE0, 0x53, 0x3F)),
+                dict(x=500, y=90, vx=-6, vy=4, r=24, c=(0x3F, 0xD0, 0x68)),
+                dict(x=300, y=300, vx=4, vy=-5, r=36, c=(0x4F, 0x9D, 0xEA)),
+            ]
+            for _ in range(60):
+                for b in balls:
+                    b["x"] += b["vx"]
+                    b["y"] += b["vy"]
+                    if b["x"] < b["r"]:
+                        b["x"] = b["r"]
+                        b["vx"] = -b["vx"]
+                    if b["x"] > 640 - b["r"]:
+                        b["x"] = 640 - b["r"]
+                        b["vx"] = -b["vx"]
+                    if b["y"] < b["r"]:
+                        b["y"] = b["r"]
+                        b["vy"] = -b["vy"]
+                    if b["y"] > 480 - b["r"]:
+                        b["y"] = 480 - b["r"]
+                        b["vy"] = -b["vy"]
+            checks = [(f"ball{i}", b["x"], b["y"], b["c"])
+                     for i, b in enumerate(balls)]
+            check_pixels("x11 anim_bounce physics", dump, checks)
 
-        # --- cursor_demo driven by synthetic motion: the real X11
-        # cursor-image path (theme image -> 1-bit shape/mask ->
-        # XCreatePixmapCursor) executes, zone by zone
-        icons = os.path.join(tmp, "icons")
-        gen_cur = os.path.join(ROOT, "tests", "gen_cursor_theme.py")
-        if subprocess.run([sys.executable, gen_cur, icons],
-                           capture_output=True).returncode != 0:
-            return report("x11 cursor theme generation", False)
-        helper_cur = os.path.join(BUILD, "x11_cursor_helper")
-        hcc = subprocess.run(
-            ["cc", *SAN_FLAGS, "-O2", os.path.join(ROOT, "tests", "x11_cursor_helper.c"),
-             "-lX11", "-o", helper_cur], capture_output=True, text=True)
-        if hcc.returncode != 0:
-            return report("x11 cursor helper (compile)", False, hcc.stderr)
-        out_path = os.path.join(tmp, "cursor_motion.out")
-        cenv = dict(env, XCURSOR_PATH=icons, XCURSOR_THEME="FDKCursor",
-                   XCURSOR_SIZE="24")
-        with open(out_path, "w") as out:
-            proc = subprocess.Popen([cursor, "--backend", "x11"],
-                                    env=cenv, stdout=out)
-            time.sleep(1.0)  # wait for the window to map
-            # zone centers of the 3x4 grid (default, none, text, wait,
-            # resize ns)
-            for cx, cy in [(106, 60), (319, 60), (532, 60), (532, 180),
-                           (319, 300)]:
-                subprocess.run([helper_cur, "FDK cursors", str(cx), str(cy)],
+        with scenario('cursor_demo'):
+            # --- cursor_demo: zone grid renders; set_cursor smoke
+            cursor = os.path.join(BUILD, "examples", "cursor_demo")
+            dump = os.path.join(tmp, "cursor.ppm")
+            rc = subprocess.run([cursor, "--backend", "x11", "--frames", "2",
+                                 "--dump", dump], env=env).returncode
+            report("x11 cursor_demo runs", rc == 0)
+            # zone borders: the top-left cell's outline at the expected color
+            DIMC = (0x50, 0x50, 0x64)
+            checks = [("zone border", 4, 8, DIMC), ("gap between zones", 2, 2,
+                                                     (0x12, 0x12, 0x1A))]
+            check_pixels("x11 cursor_demo pixels", dump, checks)
+
+        with scenario('cursor_demo driven by synthetic motion'):
+            # --- cursor_demo driven by synthetic motion: the real X11
+            # cursor-image path (theme image -> 1-bit shape/mask ->
+            # XCreatePixmapCursor) executes, zone by zone
+            icons = os.path.join(tmp, "icons")
+            gen_cur = os.path.join(ROOT, "tests", "gen_cursor_theme.py")
+            if subprocess.run([sys.executable, gen_cur, icons],
+                               capture_output=True).returncode != 0:
+                blocked("x11 cursor theme generation")
+            helper_cur = os.path.join(BUILD, "x11_cursor_helper")
+            hcc = subprocess.run(
+                ["cc", *SAN_FLAGS, "-O2", os.path.join(ROOT, "tests", "x11_cursor_helper.c"),
+                 "-lX11", "-o", helper_cur], capture_output=True, text=True)
+            if hcc.returncode != 0:
+                blocked("x11 cursor helper (compile)", hcc.stderr)
+            out_path = os.path.join(tmp, "cursor_motion.out")
+            cenv = dict(env, XCURSOR_PATH=icons, XCURSOR_THEME="FDKCursor",
+                       XCURSOR_SIZE="24")
+            with open(out_path, "w") as out:
+                proc = subprocess.Popen([cursor, "--backend", "x11"],
+                                        env=cenv, stdout=out)
+                time.sleep(1.0)  # wait for the window to map
+                # zone centers of the 3x4 grid (default, none, text, wait,
+                # resize ns)
+                for cx, cy in [(106, 60), (319, 60), (532, 60), (532, 180),
+                               (319, 300)]:
+                    subprocess.run([helper_cur, "FDK cursors", str(cx), str(cy)],
+                                   env=env, capture_output=True)
+                time.sleep(0.3)
+                proc.terminate()
+                proc.wait(timeout=5)
+            got = open(out_path).read()
+            want = ["cursor: default", "cursor: none", "cursor: text",
+                    "cursor: wait", "cursor: resize ns"]
+            missing = [w for w in want if w not in got]
+            ok = not missing
+            report("x11 cursor_demo theme images under motion", ok,
+                          f"missing: {missing}")
+
+        with scenario('widget_gallery'):
+            # --- widget_gallery: retained tree, layout, damage redraw
+            gallery = os.path.join(BUILD, "examples", "widget_gallery")
+            dump = os.path.join(tmp, "gallery.ppm")
+            # Read the laid-out rects back
+            # (FDK_WIDGET_DEBUG prints them after the first frame) and
+            # sample inside them
+            genv = dict(env, FDK_WIDGET_DEBUG="1")
+            proc = subprocess.run([gallery, "--backend", "x11", "--frames", "2",
+                                   "--dump", dump],
+                                  env=genv, capture_output=True, text=True)
+            report("x11 widget_gallery runs",
+                                                  proc.returncode == 0)
+            rects = {}
+            for line in proc.stdout.splitlines():
+                parts = line.split()
+                if len(parts) == 4 and parts[0] == "rect":
+                    x, y = parts[2].split(",")
+                    rects[parts[1]] = (int(x), int(y), int(parts[3].split("x")[0]),
+                                       int(parts[3].split("x")[1]))
+            need = ("b1", "b2", "entry", "cb")
+            if not all(k in rects for k in need):
+                blocked("x11 widget_gallery rect dump",
+                              proc.stdout[-200:])
+            cx = lambda k: rects[k][0] + rects[k][2] // 2
+            cy = lambda k: rects[k][1] + rects[k][3] // 2
+            # sample the fill beside the text (left of the text inset):
+            # center hits glyph ink now that baselines sit correctly
+            fill_x = lambda k: rects[k][0] + 3
+            WBGC = (0x1C, 0x1C, 0x28)
+            BRDC = (0x50, 0x50, 0x64)
+            WINBG = (0x12, 0x12, 0x1A)
+            checks = [
+                ("hello button fill", fill_x("b1"), cy("b1"), WBGC),
+                ("world button fill", fill_x("b2"), cy("b2"), WBGC),
+                ("entry fill", fill_x("entry"), cy("entry"), WBGC),
+                ("entry border", rects["entry"][0], cy("entry"), BRDC),
+                ("window background", 250, 250, WINBG),
+            ]
+            check_pixels("x11 widget_gallery pixels (layout + paint)",
+                                dump, checks)
+
+        with scenario('widget theming'):
+            # --- widget theming: a .fdktheme overrides the default colors
+            theme = os.path.join(tmp, "test.fdktheme")
+            with open(theme, "w") as f:
+                f.write("window_bg = #101010\nwidget_bg = #0000c8\n"
+                        "accent = #e03030\n")
+            dump2 = os.path.join(tmp, "gallery_theme.ppm")
+            tenv = dict(env, FDK_THEME=theme)
+            rc = subprocess.run([gallery, "--backend", "x11", "--frames", "2",
+                                 "--dump", dump2],
+                                env=tenv).returncode
+            report("x11 widget_gallery themed runs", rc == 0)
+            checks = [
+                ("themed button fill", fill_x("b1"), cy("b1"),
+                 (0x00, 0x00, 0xC8)),
+                ("themed window bg", 250, 250, (0x10, 0x10, 0x10)),
+            ]
+            check_pixels("x11 widget_gallery .fdktheme colors",
+                                dump2, checks)
+
+        with scenario('hover highlight'):
+            # --- hover highlight: a real visible hover state (a +10 step
+            # once read as "no hover highlight"); motion over a button must
+            # leave it filled with the hover color in the exit dump (fixture
+            # font layout: b1 starts at (12,49), the fill left of its text)
+            hov_helper = os.path.join(BUILD, "x11_cursor_helper")
+            hov_dump = os.path.join(tmp, "gallery_hover.ppm")
+            with open(hov_dump, "w") as devnull:
+                proc = subprocess.Popen(
+                    [gallery, "--backend", "x11", "--frames", "150",
+                     "--dump", hov_dump],
+                    env=env, stdout=devnull, stderr=devnull)
+                time.sleep(1.0)
+                subprocess.run([hov_helper, "FDK widget gallery", "45", "65"],
                                env=env, capture_output=True)
-            time.sleep(0.3)
-            proc.terminate()
-            proc.wait(timeout=5)
-        got = open(out_path).read()
-        want = ["cursor: default", "cursor: none", "cursor: text",
-                "cursor: wait", "cursor: resize ns"]
-        missing = [w for w in want if w not in got]
-        ok = not missing
-        if not report("x11 cursor_demo theme images under motion", ok,
-                      f"missing: {missing}"):
-            return False
+                proc.wait(timeout=30)
+            report("x11 gallery hover run",
+                          proc.returncode == 0)
+            hover_ok = False
+            try:
+                with open(hov_dump, "rb") as f:
+                    assert f.readline().strip() == b"P6"
+                    line = f.readline()
+                    while line.startswith(b"#"):
+                        line = f.readline()
+                    ww, hh = map(int, line.split())
+                    assert f.readline().strip() == b"255"
+                    data = f.read(ww * hh * 3)
 
-        # --- widget_gallery: retained tree, layout, damage redraw
-        gallery = os.path.join(BUILD, "examples", "widget_gallery")
-        dump = os.path.join(tmp, "gallery.ppm")
-        # widgets draw with the widget default font (the system's), so
-        # rects are machine-dependent: read the laid-out rects back
-        # (FDK_WIDGET_DEBUG prints them after the first frame) and
-        # sample inside them
-        genv = dict(env, FDK_WIDGET_DEBUG="1")
-        proc = subprocess.run([gallery, "--backend", "x11", "--frames", "2",
-                               "--dump", dump],
-                              env=genv, capture_output=True, text=True)
-        if proc.returncode != 0 or not report("x11 widget_gallery runs",
-                                              proc.returncode == 0):
-            return False
-        rects = {}
-        for line in proc.stdout.splitlines():
-            parts = line.split()
-            if len(parts) == 4 and parts[0] == "rect":
-                x, y = parts[2].split(",")
-                rects[parts[1]] = (int(x), int(y), int(parts[3].split("x")[0]),
-                                   int(parts[3].split("x")[1]))
-        need = ("b1", "b2", "entry", "cb")
-        if not all(k in rects for k in need):
-            return report("x11 widget_gallery rect dump", False,
-                          proc.stdout[-200:])
-        cx = lambda k: rects[k][0] + rects[k][2] // 2
-        cy = lambda k: rects[k][1] + rects[k][3] // 2
-        # sample the fill beside the text (left of the text inset):
-        # center hits glyph ink now that baselines sit correctly
-        fill_x = lambda k: rects[k][0] + 3
-        WBGC = (0x1C, 0x1C, 0x28)
-        BRDC = (0x50, 0x50, 0x64)
-        WINBG = (0x12, 0x12, 0x1A)
-        checks = [
-            ("hello button fill", fill_x("b1"), cy("b1"), WBGC),
-            ("world button fill", fill_x("b2"), cy("b2"), WBGC),
-            ("entry fill", fill_x("entry"), cy("entry"), WBGC),
-            ("entry border", rects["entry"][0], cy("entry"), BRDC),
-            ("window background", 250, 250, WINBG),
-        ]
-        if not check_pixels("x11 widget_gallery pixels (layout + paint)",
-                            dump, checks):
-            return False
+                def hpx(x, y):
+                    o = (y * ww + x) * 3
+                    return (data[o], data[o + 1], data[o + 2])
 
-        # --- widget theming: a .fdktheme overrides the default colors
-        theme = os.path.join(tmp, "test.fdktheme")
-        with open(theme, "w") as f:
-            f.write("window_bg = #101010\nwidget_bg = #0000c8\n"
-                    "accent = #e03030\n")
-        dump2 = os.path.join(tmp, "gallery_theme.ppm")
-        tenv = dict(env, FDK_THEME=theme)
-        rc = subprocess.run([gallery, "--backend", "x11", "--frames", "2",
-                             "--dump", dump2],
-                            env=tenv).returncode
-        if rc != 0 or not report("x11 widget_gallery themed runs", rc == 0):
-            return False
-        checks = [
-            ("themed button fill", fill_x("b1"), cy("b1"),
-             (0x00, 0x00, 0xC8)),
-            ("themed window bg", 250, 250, (0x10, 0x10, 0x10)),
-        ]
-        if not check_pixels("x11 widget_gallery .fdktheme colors",
-                            dump2, checks):
-            return False
+                # the fill left of b1's text at its vertical center
+                hover_ok = hpx(15, 65) == (0x34, 0x34, 0x4A)
+                detail = f"b1 fill {hpx(15, 65)}"
+            except Exception as e:  # noqa: BLE001
+                detail = str(e)
+            report("x11 gallery hover fill (visible hover state)",
+                          hover_ok, detail)
 
-        # --- hover highlight: a real visible hover state (a +10 step
-        # once read as "no hover highlight"); motion over a button must
-        # leave it filled with the hover color in the exit dump (system
-        # font layout: b1 starts at (12,49), the fill left of its text)
-        hov_helper = os.path.join(BUILD, "x11_cursor_helper")
-        hov_dump = os.path.join(tmp, "gallery_hover.ppm")
-        with open(hov_dump, "w") as devnull:
-            proc = subprocess.Popen(
-                [gallery, "--backend", "x11", "--frames", "150",
-                 "--dump", hov_dump],
-                env=env, stdout=devnull, stderr=devnull)
+        with scenario('wheel on X11'):
+            # --- wheel on X11: two notches over the list must scroll it
+            # (not click it — wheel-as-clicks once selected rows)
+            tprev2 = os.path.join(BUILD, "examples", "theme_preview")
+            out_path = os.path.join(tmp, "tprev_wheel.out")
+            # gen font: the row geometry is font-dependent; with it the
+            # list sits at (12,96) with 32px rows (same as the mock's
+            # wheel scenario), so (97,155) is row 1 before, row 3 after
+            # two notches
+            wfontdir = os.path.join(tmp, "wfonts")
+            os.makedirs(wfontdir, exist_ok=True)
+            wgen = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "tests",
+                                             "gen_test_font.py"),
+                 os.path.join(wfontdir, "z-good.ttf"), "DejaVu Sans",
+                 "Regular"], capture_output=True)
+            if wgen.returncode != 0:
+                blocked("x11 wheel test (gen font)",
+                              wgen.stderr.decode())
+            wenv = dict(env, X11_CLICK="1",
+                       X11_WHEEL="2", FDK_FONT_PATH=wfontdir)
+            with open(out_path, "w") as out:
+                proc = subprocess.Popen([tprev2, "--backend", "x11",
+                                         "--frames", "200"],
+                                        env=wenv, stdout=out)
+                time.sleep(1.0)
+                subprocess.run([hov_helper, "FDK theme preview", "97",
+                                "155"], env=wenv, capture_output=True)
+                proc.wait(timeout=30)
+            got = open(out_path).read()
+            ok = ("select: widget_bg_active" in got
+                  and "select: widget_bg\n" not in got)
+            report("x11 theme_preview wheel scroll (no clicks)",
+                          ok and proc.returncode == 0, got[-200:])
+
+        with scenario('window resize'):
+            # --- window resize: a resizable window must reflow (FILL root:
+            # the text view stretches, the window background stays at the
+            # margins)
+            rsz_dump = os.path.join(tmp, "tprev_resize.ppm")
+            rsz_env = dict(env, FDK_FONT_PATH=wfontdir)
+            proc = subprocess.Popen([tprev2, "--backend", "x11", "--frames",
+                                     "260", "--dump", rsz_dump],
+                                    env=rsz_env,
+                                    stdout=subprocess.DEVNULL)
             time.sleep(1.0)
-            subprocess.run([hov_helper, "FDK widget gallery", "45", "65"],
-                           env=env, capture_output=True)
+            subprocess.run([hov_helper, "FDK theme preview", "200", "300"],
+                           env=dict(rsz_env, X11_RESIZE="700x640"),
+                           capture_output=True)
             proc.wait(timeout=30)
-        if not report("x11 gallery hover run",
-                      proc.returncode == 0):
-            return False
-        hover_ok = False
-        try:
-            with open(hov_dump, "rb") as f:
-                assert f.readline().strip() == b"P6"
-                line = f.readline()
-                while line.startswith(b"#"):
+            try:
+                with open(rsz_dump, "rb") as f:
+                    assert f.readline().strip() == b"P6"
                     line = f.readline()
-                ww, hh = map(int, line.split())
-                assert f.readline().strip() == b"255"
-                data = f.read(ww * hh * 3)
+                    while line.startswith(b"#"):
+                        line = f.readline()
+                    ww, hh = map(int, line.split())
+                    assert f.readline().strip() == b"255"
+                    data = f.read(ww * hh * 3)
 
-            def hpx(x, y):
-                o = (y * ww + x) * 3
-                return (data[o], data[o + 1], data[o + 2])
+                def rpx(x, y):
+                    o = (y * ww + x) * 3
+                    return (data[o], data[o + 1], data[o + 2])
 
-            # the fill left of b1's text at its vertical center
-            hover_ok = hpx(15, 65) == (0x34, 0x34, 0x4A)
-            detail = f"b1 fill {hpx(15, 65)}"
-        except Exception as e:  # noqa: BLE001
-            detail = str(e)
-        if not report("x11 gallery hover fill (visible hover state)",
-                      hover_ok, detail):
-            return False
+                ok = (ww == 700 and hh == 640
+                      and rpx(600, 300) == (0x1C, 0x1C, 0x28)  # tview fill
+                      and rpx(695, 300) == (0x12, 0x12, 0x1A))  # margin
+                detail = (f"{ww}x{hh}, tview {rpx(600, 300)}, "
+                          f"margin {rpx(695, 300)}")
+            except Exception as e:  # noqa: BLE001
+                ok = False
+                detail = str(e)
+            report(f"x11 theme_preview resize reflow ({detail})", ok)
 
-        # --- wheel on X11: two notches over the list must scroll it
-        # (not click it — wheel-as-clicks once selected rows)
-        tprev2 = os.path.join(BUILD, "examples", "theme_preview")
-        out_path = os.path.join(tmp, "tprev_wheel.out")
-        # gen font: the row geometry is font-dependent; with it the
-        # list sits at (12,96) with 32px rows (same as the mock's
-        # wheel scenario), so (97,155) is row 1 before, row 3 after
-        # two notches
-        wfontdir = os.path.join(tmp, "wfonts")
-        os.makedirs(wfontdir, exist_ok=True)
-        wgen = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "tests",
-                                         "gen_test_font.py"),
-             os.path.join(wfontdir, "z-good.ttf"), "DejaVu Sans",
-             "Regular"], capture_output=True)
-        if wgen.returncode != 0:
-            return report("x11 wheel test (gen font)", False,
-                          wgen.stderr.decode())
-        wenv = dict(env, XDG_RUNTIME_DIR="/tmp", X11_CLICK="1",
-                   X11_WHEEL="2", FDK_FONT_PATH=wfontdir)
-        with open(out_path, "w") as out:
-            proc = subprocess.Popen([tprev2, "--backend", "x11",
-                                     "--frames", "200"],
-                                    env=wenv, stdout=out)
+        with scenario('RTL rendering in widgets'):
+            # --- RTL rendering in widgets (Phase 4): wheel the list to its
+            # bottom (25 rows -> 25 notches) and the Hebrew row's band must
+            # render ink (the reorder itself is unit-tested; here it goes
+            # through the widget paint path with a fixture font)
+            rtl_dump = os.path.join(tmp, "tprev_rtl.ppm")
+            rtl_env = dict(env, X11_WHEEL="25")
+            proc = subprocess.Popen([tprev2, "--backend", "x11", "--frames",
+                                     "300", "--dump", rtl_dump],
+                                    env=rtl_env, stdout=subprocess.DEVNULL)
             time.sleep(1.0)
-            subprocess.run([hov_helper, "FDK theme preview", "97",
-                            "155"], env=wenv, capture_output=True)
+            subprocess.run([hov_helper, "FDK theme preview", "97", "120"],
+                           env=rtl_env, capture_output=True)
             proc.wait(timeout=30)
-        got = open(out_path).read()
-        ok = ("select: widget_bg_active" in got
-              and "select: widget_bg\n" not in got)
-        if not report("x11 theme_preview wheel scroll (no clicks)",
-                      ok and proc.returncode == 0, got[-200:]):
-            return False
-
-        # --- window resize: a resizable window must reflow (FILL root:
-        # the text view stretches, the window background stays at the
-        # margins)
-        rsz_dump = os.path.join(tmp, "tprev_resize.ppm")
-        rsz_env = dict(env, FDK_FONT_PATH=wfontdir)
-        proc = subprocess.Popen([tprev2, "--backend", "x11", "--frames",
-                                 "260", "--dump", rsz_dump],
-                                env=rsz_env,
-                                stdout=subprocess.DEVNULL)
-        time.sleep(1.0)
-        subprocess.run([hov_helper, "FDK theme preview", "200", "300"],
-                       env=dict(rsz_env, X11_RESIZE="700x640"),
-                       capture_output=True)
-        proc.wait(timeout=30)
-        try:
-            with open(rsz_dump, "rb") as f:
-                assert f.readline().strip() == b"P6"
-                line = f.readline()
-                while line.startswith(b"#"):
-                    line = f.readline()
-                ww, hh = map(int, line.split())
-                assert f.readline().strip() == b"255"
-                data = f.read(ww * hh * 3)
-
-            def rpx(x, y):
-                o = (y * ww + x) * 3
-                return (data[o], data[o + 1], data[o + 2])
-
-            ok = (ww == 700 and hh == 640
-                  and rpx(600, 300) == (0x1C, 0x1C, 0x28)  # tview fill
-                  and rpx(695, 300) == (0x12, 0x12, 0x1A))  # margin
-            detail = (f"{ww}x{hh}, tview {rpx(600, 300)}, "
-                      f"margin {rpx(695, 300)}")
-        except Exception as e:  # noqa: BLE001
-            ok = False
-            detail = str(e)
-        if not report(f"x11 theme_preview resize reflow ({detail})", ok):
-            return False
-
-        # --- RTL rendering in widgets (Phase 4): wheel the list to its
-        # bottom (25 rows -> 25 notches) and the Hebrew row's band must
-        # render ink (the reorder itself is unit-tested; here it goes
-        # through the widget paint path with a system font)
-        rtl_dump = os.path.join(tmp, "tprev_rtl.ppm")
-        rtl_env = dict(env, X11_WHEEL="25")
-        proc = subprocess.Popen([tprev2, "--backend", "x11", "--frames",
-                                 "300", "--dump", rtl_dump],
-                                env=rtl_env, stdout=subprocess.DEVNULL)
-        time.sleep(1.0)
-        subprocess.run([hov_helper, "FDK theme preview", "97", "120"],
-                       env=rtl_env, capture_output=True)
-        proc.wait(timeout=30)
-        ink = 0
-        try:
-            with open(rtl_dump, "rb") as f:
-                assert f.readline().strip() == b"P6"
-                line = f.readline()
-                while line.startswith(b"#"):
-                    line = f.readline()
-                ww, hh = map(int, line.split())
-                assert f.readline().strip() == b"255"
-                data = f.read(ww * hh * 3)
-            # the last list row's band (system-font layout: 25 rows,
-            # scrolled to the bottom): TEXT pixels only — the row fill
-            # (widget_bg) and window bg do not count as ink
-            def rtl_px(x, y):
-                o = (y * ww + x) * 3
-                return (data[o], data[o + 1], data[o + 2])
-
-            ink = sum(
-                1 for y in range(200, 240, 2) for x in range(16, 178, 2)
-                if rtl_px(x, y) != (0x12, 0x12, 0x1A)
-                and rtl_px(x, y) != (0x1C, 0x1C, 0x28))
-        except Exception:  # noqa: BLE001
             ink = 0
-        if not report(
-                f"x11 theme_preview RTL row renders after full wheel "
-                f"scroll ({ink} ink px)", ink > 60):
-            return False
+            try:
+                with open(rtl_dump, "rb") as f:
+                    assert f.readline().strip() == b"P6"
+                    line = f.readline()
+                    while line.startswith(b"#"):
+                        line = f.readline()
+                    ww, hh = map(int, line.split())
+                    assert f.readline().strip() == b"255"
+                    data = f.read(ww * hh * 3)
+                # the last list row's band (fixture layout: 25 rows,
+                # scrolled to the bottom): TEXT pixels only — the row fill
+                # (widget_bg) and window bg do not count as ink
+                def rtl_px(x, y):
+                    o = (y * ww + x) * 3
+                    return (data[o], data[o + 1], data[o + 2])
 
-        # --- calculator: grid keypad renders; scale grows the metrics
-        calc = os.path.join(BUILD, "examples", "calculator")
-        dump = os.path.join(tmp, "calc.ppm")
-        cenv = dict(env, FDK_WIDGET_DEBUG="1")
-        proc = subprocess.run([calc, "--backend", "x11", "--frames", "2",
-                               "--dump", dump],
-                              env=cenv, capture_output=True, text=True)
-        if proc.returncode != 0 or not report("x11 calculator runs",
-                                              proc.returncode == 0):
-            return False
-        rects = {}
-        for line in proc.stdout.splitlines():
-            parts = line.split()
-            if len(parts) == 4 and parts[0] == "rect":
-                x, y = parts[2].split(",")
-                rects[parts[1]] = (int(x), int(y),
-                                   int(parts[3].split("x")[0]),
-                                   int(parts[3].split("x")[1]))
-        need = ("display", "key0", "key3", "key15")
-        if not all(k in rects for k in need):
-            return report("x11 calculator rect dump", False,
-                          proc.stdout[-200:])
-        WBGC = (0x1C, 0x1C, 0x28)
-        WINBG = (0x12, 0x12, 0x1A)
-        checks = [
-            # the display is a label (no fill, text only): its content
-            # is pixel-verified by the mock-compositor calculator run
-            ("calc key0 fill", rects["key0"][0] + 3,
-             rects["key0"][1] + rects["key0"][3] // 2, WBGC),
-            ("calc key15 fill", rects["key15"][0] + 3,
-             rects["key15"][1] + rects["key15"][3] // 2, WBGC),
-            ("calc display band is window bg (label)",
-             rects["display"][0] + rects["display"][2] - 6,
-             rects["display"][1] + rects["display"][3] // 2, WINBG),
-            ("calc window bg", 285, 380, WINBG),
-        ]
-        if not check_pixels("x11 calculator pixels (grid layout)", dump,
-                            checks):
-            return False
+                ink = sum(
+                    1 for y in range(200, 240, 2) for x in range(16, 178, 2)
+                    if rtl_px(x, y) != (0x12, 0x12, 0x1A)
+                    and rtl_px(x, y) != (0x1C, 0x1C, 0x28))
+            except Exception:  # noqa: BLE001
+                ink = 0
+            report(
+                    f"x11 theme_preview RTL row renders after full wheel "
+                    f"scroll ({ink} ink px)", ink > 60)
 
-        # metric scale: 1.5x grows the natural-sized widgets (the
-        # calculator's rects are clamped by its fixed window and sizes)
-        gproc = subprocess.run([gallery, "--backend", "x11", "--frames",
-                                "2"],
-                               env=dict(env, FDK_WIDGET_DEBUG="1",
-                                        FDK_WIDGET_SCALE="1.5"),
-                               capture_output=True, text=True)
-        grects = {}
-        for line in gproc.stdout.splitlines():
-            parts = line.split()
-            if len(parts) == 4 and parts[0] == "rect":
-                x, y = parts[2].split(",")
-                grects[parts[1]] = (int(x), int(y),
-                                   int(parts[3].split("x")[0]),
-                                   int(parts[3].split("x")[1]))
-        bproc = subprocess.run([gallery, "--backend", "x11", "--frames",
-                                "2"],
-                                env=dict(env, FDK_WIDGET_DEBUG="1"),
-                                capture_output=True, text=True)
-        brects = {}
-        for line in bproc.stdout.splitlines():
-            parts = line.split()
-            if len(parts) == 4 and parts[0] == "rect":
-                x, y = parts[2].split(",")
-                brects[parts[1]] = (int(x), int(y),
-                                   int(parts[3].split("x")[0]),
-                                   int(parts[3].split("x")[1]))
-        grew = all(k in grects and k in brects
-                   and grects[k][2] > brects[k][2] + 8
-                   and grects[k][3] > brects[k][3] + 4
-                   for k in ("b1", "entry", "cb", "title"))
-        if not report("x11 widget metric scale (1.5x grows natural sizes)",
-                      grew and gproc.returncode == 0, gproc.stdout[-200:]):
-            return False
+        with scenario('calculator'):
+            # --- calculator: grid keypad renders; scale grows the metrics
+            calc = os.path.join(BUILD, "examples", "calculator")
+            dump = os.path.join(tmp, "calc.ppm")
+            cenv = dict(env, FDK_WIDGET_DEBUG="1")
+            proc = subprocess.run([calc, "--backend", "x11", "--frames", "2",
+                                   "--dump", dump],
+                                  env=cenv, capture_output=True, text=True)
+            report("x11 calculator runs",
+                                                  proc.returncode == 0)
+            rects = {}
+            for line in proc.stdout.splitlines():
+                parts = line.split()
+                if len(parts) == 4 and parts[0] == "rect":
+                    x, y = parts[2].split(",")
+                    rects[parts[1]] = (int(x), int(y),
+                                       int(parts[3].split("x")[0]),
+                                       int(parts[3].split("x")[1]))
+            need = ("display", "key0", "key3", "key15")
+            if not all(k in rects for k in need):
+                blocked("x11 calculator rect dump",
+                              proc.stdout[-200:])
+            WBGC = (0x1C, 0x1C, 0x28)
+            WINBG = (0x12, 0x12, 0x1A)
+            checks = [
+                # the display is a label (no fill, text only): its content
+                # is pixel-verified by the mock-compositor calculator run
+                ("calc key0 fill", rects["key0"][0] + 3,
+                 rects["key0"][1] + rects["key0"][3] // 2, WBGC),
+                ("calc key15 fill", rects["key15"][0] + 3,
+                 rects["key15"][1] + rects["key15"][3] // 2, WBGC),
+                ("calc display band is window bg (label)",
+                 rects["display"][0] + rects["display"][2] - 6,
+                 rects["display"][1] + rects["display"][3] // 2, WINBG),
+                ("calc window bg", 285, 380, WINBG),
+            ]
+            check_pixels("x11 calculator pixels (grid layout)", dump,
+                                checks)
 
-        # --- theme_preview: list + scrollbar + text view + hidden popup
-        tprev = os.path.join(BUILD, "examples", "theme_preview")
-        dump = os.path.join(tmp, "tprev.ppm")
-        proc = subprocess.run([tprev, "--backend", "x11", "--frames", "2",
-                               "--dump", dump],
-                              env=dict(env, FDK_WIDGET_DEBUG="1"),
-                              capture_output=True, text=True)
-        if proc.returncode != 0 or not report("x11 theme_preview runs",
-                                              proc.returncode == 0):
-            return False
-        trects = {}
-        for line in proc.stdout.splitlines():
-            parts = line.split()
-            if len(parts) == 4 and parts[0] == "rect":
-                x, y = parts[2].split(",")
-                trects[parts[1]] = (int(x), int(y),
-                                   int(parts[3].split("x")[0]),
-                                   int(parts[3].split("x")[1]))
-        if not all(k in trects for k in ("list", "sbar", "tview")):
-            return report("x11 theme_preview rect dump", False,
-                          proc.stdout[-200:])
-        checks = [
-            ("list fill", trects["list"][0] + trects["list"][2] // 2,
-             trects["list"][1] + trects["list"][3] // 2, WBGC),
-            ("scrollbar fill", trects["sbar"][0] + trects["sbar"][2] // 2,
-             trects["sbar"][1] + trects["sbar"][3] // 2, WBGC),
-        ]
-        if not check_pixels("x11 theme_preview pixels (list, scrollbar)",
-                            dump, checks):
-            return False
+            # metric scale: 1.5x grows the natural-sized widgets (the
+            # calculator's rects are clamped by its fixed window and sizes)
+            gproc = subprocess.run([gallery, "--backend", "x11", "--frames",
+                                    "2"],
+                                   env=dict(env, FDK_WIDGET_DEBUG="1",
+                                            FDK_WIDGET_SCALE="1.5"),
+                                   capture_output=True, text=True)
+            grects = {}
+            for line in gproc.stdout.splitlines():
+                parts = line.split()
+                if len(parts) == 4 and parts[0] == "rect":
+                    x, y = parts[2].split(",")
+                    grects[parts[1]] = (int(x), int(y),
+                                       int(parts[3].split("x")[0]),
+                                       int(parts[3].split("x")[1]))
+            bproc = subprocess.run([gallery, "--backend", "x11", "--frames",
+                                    "2"],
+                                    env=dict(env, FDK_WIDGET_DEBUG="1"),
+                                    capture_output=True, text=True)
+            brects = {}
+            for line in bproc.stdout.splitlines():
+                parts = line.split()
+                if len(parts) == 4 and parts[0] == "rect":
+                    x, y = parts[2].split(",")
+                    brects[parts[1]] = (int(x), int(y),
+                                       int(parts[3].split("x")[0]),
+                                       int(parts[3].split("x")[1]))
+            grew = all(k in grects and k in brects
+                       and grects[k][2] > brects[k][2] + 8
+                       and grects[k][3] > brects[k][3] + 4
+                       for k in ("b1", "entry", "cb", "title"))
+            report("x11 widget metric scale (1.5x grows natural sizes)",
+                          grew and gproc.returncode == 0, gproc.stdout[-200:])
 
-        # --- cursor bitmap packing round-trip: the themed-cursor bug
-        # class (a stride mistake made real cursors render as a black
-        # box) verified on the live server, per pixel
-        bmp_test = os.path.join(BUILD, "x11_cursor_bitmap_test")
-        bcc = subprocess.run(
-            ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
-             "-DFDK_HAVE_X11=1", os.path.join(ROOT, "tests",
-                                              "x11_cursor_bitmap_test.c"),
-             os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",
-             bmp_test], capture_output=True, text=True)
-        if bcc.returncode != 0:
-            return report("x11 cursor bitmap test (compile)", False,
-                          bcc.stderr)
-        rc = subprocess.run([bmp_test], env=env, capture_output=True,
-                            text=True)
-        if not report("x11 cursor bitmap packing (readback per pixel)",
-                      rc.returncode == 0, rc.stdout + rc.stderr):
-            return False
+        with scenario('theme_preview'):
+            # --- theme_preview: list + scrollbar + text view + hidden popup
+            tprev = os.path.join(BUILD, "examples", "theme_preview")
+            dump = os.path.join(tmp, "tprev.ppm")
+            proc = subprocess.run([tprev, "--backend", "x11", "--frames", "2",
+                                   "--dump", dump],
+                                  env=dict(env, FDK_WIDGET_DEBUG="1"),
+                                  capture_output=True, text=True)
+            report("x11 theme_preview runs",
+                                                  proc.returncode == 0)
+            trects = {}
+            for line in proc.stdout.splitlines():
+                parts = line.split()
+                if len(parts) == 4 and parts[0] == "rect":
+                    x, y = parts[2].split(",")
+                    trects[parts[1]] = (int(x), int(y),
+                                       int(parts[3].split("x")[0]),
+                                       int(parts[3].split("x")[1]))
+            if not all(k in trects for k in ("list", "sbar", "tview")):
+                blocked("x11 theme_preview rect dump",
+                              proc.stdout[-200:])
+            checks = [
+                ("list fill", trects["list"][0] + trects["list"][2] // 2,
+                 trects["list"][1] + trects["list"][3] // 2, WBGC),
+                ("scrollbar fill", trects["sbar"][0] + trects["sbar"][2] // 2,
+                 trects["sbar"][1] + trects["sbar"][3] // 2, WBGC),
+            ]
+            check_pixels("x11 theme_preview pixels (list, scrollbar)",
+                                dump, checks)
 
-        # --- events_probe driven by the X11 helper: resize + WM delete
-        helper = os.path.join(BUILD, "x11_helper")
-        hcc = subprocess.run(
-            ["cc", *SAN_FLAGS, "-O2", os.path.join(ROOT, "tests", "x11_helper.c"),
-             "-lX11", "-o", helper], capture_output=True, text=True)
-        if hcc.returncode != 0:
-            return report("x11 helper (compile)", False, hcc.stderr)
-        probe = subprocess.Popen([events, "--backend", "x11",
-                                  "--wait-close"], env=env,
-                                 stdout=subprocess.PIPE, text=True)
-        time.sleep(1.5)
-        subprocess.run([helper, "FDK events", "800", "600"], env=env)
-        try:
-            out, _ = probe.communicate(timeout=20)
-        except subprocess.TimeoutExpired:
-            probe.kill()
-            out, _ = probe.communicate()
-            return report("x11 events_probe + helper", False, "timed out")
-        rc = probe.returncode
-        ok = (rc == 0 and "event=WINDOW_RESIZE width=800 height=600" in out
-              and "event=WINDOW_CLOSE" in out and "backend: x11" in out)
-        if not report("x11 events_probe (resize+close)", ok,
-                      f"rc={rc}, output: {out!r}"):
-            return False
-
-        # --- IME: the built-in compose engine drives dead keys + a
-        # Multi_key sequence through the full X11 stack
-        ctest = os.path.join(BUILD, "compose_test")
-        ccc = subprocess.run(
-            ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
-             os.path.join(ROOT, "tests", "compose_test.c"),
-             os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o",
-             ctest], capture_output=True, text=True)
-        if ccc.returncode != 0:
-            return report("compose test (compile)", False, ccc.stderr)
-        cdir = os.path.join(tmp, "compose")
-        os.makedirs(cdir, exist_ok=True)
-        rc = subprocess.run([ctest], env={**env, "TESTDIR": cdir},
-                            capture_output=True, text=True)
-        if not report("compose engine (dead keys, Multi_key, resets)",
-                      rc.returncode == 0, rc.stdout + rc.stderr):
-            return False
-
-        ime = subprocess.Popen(
-            [os.path.join(BUILD, "examples", "ime_test"), "--frames", "500"],
-            env=env, stdout=subprocess.PIPE, text=True)
-        time.sleep(1.2)
-        subprocess.run([helper, "--keys", "FDK ime test", "dead_acute", "e"],
-                       env=env, capture_output=True)
-        time.sleep(0.6)
-        subprocess.run([helper, "--keys", "FDK ime test", "Multi_key", "a",
-                       "e"], env=env, capture_output=True)
-        try:
-            out, _ = ime.communicate(timeout=15)
-        except subprocess.TimeoutExpired:
-            ime.kill()
-            out, _ = ime.communicate()
-            return report("x11 ime_test", False, "timed out")
-        ok = (ime.returncode == 0 and "edit: \u00e9" in out
-              and "edit: \u00e9\u00e6" in out)
-        if not report("x11 IME: dead_acute e -> \u00e9, Multi_key a e -> "
-                      "\u00e6 (end to end)", ok,
-                      f"rc={ime.returncode}, output: {out!r}"):
-            return False
-
-        # --- a11y: the accessibility outline + keyboard navigation
-        # driven end to end (TAB cycling, ENTER/SPACE activation,
-        # list arrows) through real key events
-        a11y = subprocess.Popen(
-            [os.path.join(BUILD, "examples", "a11y_outline")],
-            env=env, stdout=subprocess.PIPE, text=True)
-        time.sleep(1.2)
-        keys = ["Tab", "Tab", "Return", "Tab", "Tab", "space", "Tab",
-                "Tab", "Tab", "Tab", "Escape"]
-        subprocess.run([helper, "--keys", "FDK a11y outline"] + keys,
-                       env=env, capture_output=True)
-        try:
-            out, _ = a11y.communicate(timeout=15)
-        except subprocess.TimeoutExpired:
-            a11y.kill()
-            out, _ = a11y.communicate()
-            return report("x11 a11y_outline", False, "timed out")
-        expected = [
-            "outline:   entry ''",
-            "outline:   button 'OK'",
-            "outline:   checkbox 'Remember me'",
-            "focus: entry ''",
-            "focus: button 'OK'",
-            "click: 'OK'",
-            "focus: button 'Cancel'",
-            "focus: checkbox 'Remember me'",
-            "check: 'Remember me' 1",
-            "focus: radio 'Low'",
-            "focus: radio 'High'",
-            "focus: list ''",
-        ]
-        missing = [l for l in expected if l not in out]
-        ok = a11y.returncode == 0 and not missing
-        if not report("x11 a11y: outline + TAB cycle + ENTER/SPACE "
-                      "activate", ok,
-                      f"rc={a11y.returncode}, missing={missing}"):
-            return False
-
-        # --- async: jobs, timers, the wake pipe and the tick through the X11 pump
-        exe = build_async_test()
-        if exe and not run_async_test(
-                exe, env, "x11 async (jobs, timers, wake fd, tick on idle callbacks)"):
-            return False
-
-        # --- async_demo: no input at all — a 16 ms timer's ticks draw
-        # the frames and end the run at 30 of them; the worker's job
-        # result is on the canvas (its dot turned green)
-        demo = os.path.join(BUILD, "examples", "async_demo")
-        dump = os.path.join(tmp, "async_demo.ppm")
-        dproc = subprocess.run([demo, "--backend", "x11", "--frames", "30",
-                                "--dump", dump], env=env, capture_output=True,
-                               text=True, timeout=60)
-        m_ticks = re.search(r"async: ticks (\d+)", dproc.stdout)
-        m_knob = re.search(r"knob (\d+) (\d+)", dproc.stdout)
-        ok_demo = (dproc.returncode == 0 and m_ticks
-                   and int(m_ticks.group(1)) == 30 and m_knob is not None
-                   and "148933 primes below 2000000" in dproc.stdout
-                   and "job done" in dproc.stdout)
-        if not report("x11 async_demo runs (30 timer ticks, no input, job done)",
-                     ok_demo, dproc.stdout + dproc.stderr):
-            return False
-        kx, ky = int(m_knob.group(1)), int(m_knob.group(2))
-        if not check_pixels("x11 async_demo pixels (knob at its tick, job dot green)",
-                            dump, [("knob", kx, ky, (0x53, 0xE0, 0xD3)),
-                                   ("job dot", 32, 200, (0x3F, 0xD0, 0x68))]):
-            return False
-
-        # --- perf_flood: the Phase 5 kernels + damage numbers. The
-        # dispatch name is whatever the CPU has; the quiet frame sends
-        # the same as the frame before it (a present with no damage
-        # updates last_present_pixels with nothing — it keeps the
-        # previous frame's number, which is the point: nothing went out)
-        pflood = os.path.join(BUILD, "examples", "perf_flood")
-        rc = subprocess.run([pflood, "--backend", "x11", "--frames", "1"],
-                            env=env, capture_output=True, text=True,
-                            timeout=60)
-        out = rc.stdout + rc.stderr
-        m_cpu = re.search(r"perf: cpu=(\S+)", out)
-        m_fill = re.search(r"fill=(\d+) Mpix/s", out)
-        m_quiet = re.search(r"perf: last_present_pixels=(\d+) quiet=(\d+)", out)
-        ok = (rc.returncode == 0 and m_cpu and m_fill and m_quiet
-              and m_cpu.group(1) in ("scalar", "sse2", "avx2", "neon")
-              and int(m_fill.group(1)) > 100
-              and m_quiet.group(1) == m_quiet.group(2))
-        if not report(f"x11 perf_flood (cpu={m_cpu.group(1) if m_cpu else '?'}, "
-                      f"fill={m_fill.group(1) if m_fill else '?'} Mpix/s, "
-                      "quiet sends nothing)", ok, out[:300]):
-            return False
-
-        # --- perf_anim: moving balls repaint a fraction of the window
-        panim = os.path.join(BUILD, "examples", "perf_anim")
-        rc = subprocess.run([panim, "--backend", "x11", "--frames", "90"],
-                            env=env, capture_output=True, text=True,
-                            timeout=60)
-        out = rc.stdout + rc.stderr
-        m_avg = re.search(r"avg_sent=(\d+) px of (\d+) \((\S+)%\)", out)
-        m_frames = re.search(r"anim frames=(\d+) ", out)
-        ok = (rc.returncode == 0 and m_avg and m_frames
-              and int(m_frames.group(1)) == 90
-              and float(m_avg.group(3)) < 30.0)
-        detail = (f"avg {m_avg.group(3)}% of the window"
-                  if m_avg else out[:300])
-        if not report("x11 perf_anim (moving balls: damage stays small)",
-                      ok, detail):
-            return False
-
-        # --- system theme: the EWMH color-scheme property on the root
-        # (planted through Xlib directly — the sandbox has no xprop)
-        theme_dbg = os.path.join(BUILD, "theme_dbg")
-        if not os.path.exists(theme_dbg):
-            fcc = subprocess.run(
+        with scenario('cursor bitmap packing round-trip'):
+            # --- cursor bitmap packing round-trip: the themed-cursor bug
+            # class (a stride mistake made real cursors render as a black
+            # box) verified on the live server, per pixel
+            bmp_test = os.path.join(BUILD, "x11_cursor_bitmap_test")
+            bcc = subprocess.run(
                 ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
-                 os.path.join(ROOT, "scripts", "theme_dbg.c"),
-                 os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm",
-                 "-o", theme_dbg], capture_output=True, text=True)
-            if fcc.returncode != 0:
-                return report("theme probe (compile)", False, fcc.stderr)
-        r1 = subprocess.run([theme_dbg, "", "unknown"], env=env,
-                            capture_output=True, text=True).stdout
-        r2 = subprocess.run([theme_dbg, "set-dark", "dark"], env=env,
-                            capture_output=True, text=True).stdout
-        r3 = subprocess.run([theme_dbg, "set-light", "light"], env=env,
-                            capture_output=True, text=True).stdout
-        ok = all("theme check: PASS" in r for r in (r1, r2, r3))
-        if not report("x11 system theme (root _NET_WM_COLOR_SCHEME "
-                      "-> dark/light/unknown)", ok, r1 + r2 + r3):
-            return False
+                 "-DFDK_HAVE_X11=1", os.path.join(ROOT, "tests",
+                                                  "x11_cursor_bitmap_test.c"),
+                 os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",
+                 bmp_test], capture_output=True, text=True)
+            if bcc.returncode != 0:
+                blocked("x11 cursor bitmap test (compile)",
+                              bcc.stderr)
+            rc = subprocess.run([bmp_test], env=env, capture_output=True,
+                                text=True)
+            report("x11 cursor bitmap packing (readback per pixel)",
+                          rc.returncode == 0, rc.stdout + rc.stderr)
+
+        with scenario('events_probe driven by the X11 helper'):
+            # --- events_probe driven by the X11 helper: resize + WM delete
+            helper = os.path.join(BUILD, "x11_helper")
+            hcc = subprocess.run(
+                ["cc", *SAN_FLAGS, "-O2", os.path.join(ROOT, "tests", "x11_helper.c"),
+                 "-lX11", "-o", helper], capture_output=True, text=True)
+            if hcc.returncode != 0:
+                blocked("x11 helper (compile)", hcc.stderr)
+            probe = subprocess.Popen([events, "--backend", "x11",
+                                      "--wait-close"], env=env,
+                                     stdout=subprocess.PIPE, text=True)
+            time.sleep(1.5)
+            subprocess.run([helper, "FDK events", "800", "600"], env=env)
+            try:
+                out, _ = probe.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                probe.kill()
+                out, _ = probe.communicate()
+                blocked("x11 events_probe + helper", "timed out")
+            rc = probe.returncode
+            ok = (rc == 0 and "event=WINDOW_RESIZE width=800 height=600" in out
+                  and "event=WINDOW_CLOSE" in out and "backend: x11" in out)
+            report("x11 events_probe (resize+close)", ok,
+                          f"rc={rc}, output: {out!r}")
+
+        with scenario('IME'):
+            # --- IME: the built-in compose engine drives dead keys + a
+            # Multi_key sequence through the full X11 stack
+            ctest = os.path.join(BUILD, "compose_test")
+            ccc = subprocess.run(
+                ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
+                 os.path.join(ROOT, "tests", "compose_test.c"),
+                 os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o",
+                 ctest], capture_output=True, text=True)
+            if ccc.returncode != 0:
+                blocked("compose test (compile)", ccc.stderr)
+            cdir = os.path.join(tmp, "compose")
+            os.makedirs(cdir, exist_ok=True)
+            rc = subprocess.run([ctest], env={**env, "TESTDIR": cdir},
+                                capture_output=True, text=True)
+            report("compose engine (dead keys, Multi_key, resets)",
+                          rc.returncode == 0, rc.stdout + rc.stderr)
+
+            ime = subprocess.Popen(
+                [os.path.join(BUILD, "examples", "ime_test"), "--frames", "500"],
+                env=env, stdout=subprocess.PIPE, text=True)
+            time.sleep(1.2)
+            subprocess.run([helper, "--keys", "FDK ime test", "dead_acute", "e"],
+                           env=env, capture_output=True)
+            time.sleep(0.6)
+            subprocess.run([helper, "--keys", "FDK ime test", "Multi_key", "a",
+                           "e"], env=env, capture_output=True)
+            try:
+                out, _ = ime.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                ime.kill()
+                out, _ = ime.communicate()
+                blocked("x11 ime_test", "timed out")
+            ok = (ime.returncode == 0 and "edit: \u00e9" in out
+                  and "edit: \u00e9\u00e6" in out)
+            report("x11 IME: dead_acute e -> \u00e9, Multi_key a e -> "
+                          "\u00e6 (end to end)", ok,
+                          f"rc={ime.returncode}, output: {out!r}")
+
+        with scenario('a11y'):
+            # --- a11y: the accessibility outline + keyboard navigation
+            # driven end to end (TAB cycling, ENTER/SPACE activation,
+            # list arrows) through real key events
+            a11y = subprocess.Popen(
+                [os.path.join(BUILD, "examples", "a11y_outline")],
+                env=env, stdout=subprocess.PIPE, text=True)
+            time.sleep(1.2)
+            keys = ["Tab", "Tab", "Return", "Tab", "Tab", "space", "Tab",
+                    "Tab", "Tab", "Tab", "Escape"]
+            subprocess.run([helper, "--keys", "FDK a11y outline"] + keys,
+                           env=env, capture_output=True)
+            try:
+                out, _ = a11y.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                a11y.kill()
+                out, _ = a11y.communicate()
+                blocked("x11 a11y_outline", "timed out")
+            expected = [
+                "outline:   entry ''",
+                "outline:   button 'OK'",
+                "outline:   checkbox 'Remember me'",
+                "focus: entry ''",
+                "focus: button 'OK'",
+                "click: 'OK'",
+                "focus: button 'Cancel'",
+                "focus: checkbox 'Remember me'",
+                "check: 'Remember me' 1",
+                "focus: radio 'Low'",
+                "focus: radio 'High'",
+                "focus: list ''",
+            ]
+            missing = [l for l in expected if l not in out]
+            ok = a11y.returncode == 0 and not missing
+            report("x11 a11y: outline + TAB cycle + ENTER/SPACE "
+                          "activate", ok,
+                          f"rc={a11y.returncode}, missing={missing}")
+
+        with scenario('async'):
+            # --- async: jobs, timers, the wake pipe and the tick through the X11 pump
+            exe = build_async_test()
+            if exe:
+                run_async_test(
+                    exe, env, "x11 async (jobs, timers, wake fd, tick on idle callbacks)")
+            else:
+                blocked("async unit test (compile)")
+
+        with scenario('async_demo'):
+            # --- async_demo: no input at all — a 16 ms timer's ticks draw
+            # the frames and end the run at 30 of them; the worker's job
+            # result is on the canvas (its dot turned green)
+            demo = os.path.join(BUILD, "examples", "async_demo")
+            dump = os.path.join(tmp, "async_demo.ppm")
+            dproc = subprocess.run([demo, "--backend", "x11", "--frames", "30",
+                                    "--dump", dump], env=env, capture_output=True,
+                                   text=True, timeout=60)
+            m_ticks = re.search(r"async: ticks (\d+)", dproc.stdout)
+            m_knob = re.search(r"knob (\d+) (\d+)", dproc.stdout)
+            ok_demo = (dproc.returncode == 0 and m_ticks
+                       and int(m_ticks.group(1)) == 30 and m_knob is not None
+                       and "148933 primes below 2000000" in dproc.stdout
+                       and "job done" in dproc.stdout)
+            report("x11 async_demo runs (30 timer ticks, no input, job done)",
+                         ok_demo, dproc.stdout + dproc.stderr)
+            kx, ky = int(m_knob.group(1)), int(m_knob.group(2))
+            check_pixels("x11 async_demo pixels (knob at its tick, job dot green)",
+                                dump, [("knob", kx, ky, (0x53, 0xE0, 0xD3)),
+                                       ("job dot", 32, 200, (0x3F, 0xD0, 0x68))])
+
+        with scenario('perf_flood'):
+            # --- perf_flood: the Phase 5 kernels + damage numbers. The
+            # dispatch name is whatever the CPU has; the quiet frame sends
+            # the same as the frame before it (a present with no damage
+            # updates last_present_pixels with nothing — it keeps the
+            # previous frame's number, which is the point: nothing went out)
+            pflood = os.path.join(BUILD, "examples", "perf_flood")
+            rc = subprocess.run([pflood, "--backend", "x11", "--frames", "1"],
+                                env=env, capture_output=True, text=True,
+                                timeout=60)
+            out = rc.stdout + rc.stderr
+            m_cpu = re.search(r"perf: cpu=(\S+)", out)
+            m_fill = re.search(r"fill=(\d+) Mpix/s", out)
+            m_quiet = re.search(r"perf: last_present_pixels=(\d+) quiet=(\d+)", out)
+            ok = (rc.returncode == 0 and m_cpu and m_fill and m_quiet
+                  and m_cpu.group(1) in ("scalar", "sse2", "avx2", "neon")
+                  and int(m_fill.group(1)) > 100
+                  and m_quiet.group(1) == m_quiet.group(2))
+            report(f"x11 perf_flood (cpu={m_cpu.group(1) if m_cpu else '?'}, "
+                          f"fill={m_fill.group(1) if m_fill else '?'} Mpix/s, "
+                          "quiet sends nothing)", ok, out[:300])
+
+        with scenario('perf_anim'):
+            # --- perf_anim: moving balls repaint a fraction of the window
+            panim = os.path.join(BUILD, "examples", "perf_anim")
+            rc = subprocess.run([panim, "--backend", "x11", "--frames", "90"],
+                                env=env, capture_output=True, text=True,
+                                timeout=60)
+            out = rc.stdout + rc.stderr
+            m_avg = re.search(r"avg_sent=(\d+) px of (\d+) \((\S+)%\)", out)
+            m_frames = re.search(r"anim frames=(\d+) ", out)
+            ok = (rc.returncode == 0 and m_avg and m_frames
+                  and int(m_frames.group(1)) == 90
+                  and float(m_avg.group(3)) < 30.0)
+            detail = (f"avg {m_avg.group(3)}% of the window"
+                      if m_avg else out[:300])
+            report("x11 perf_anim (moving balls: damage stays small)",
+                          ok, detail)
+
+        with scenario('system theme'):
+            # --- system theme: the EWMH color-scheme property on the root
+            # (planted through Xlib directly — the sandbox has no xprop)
+            theme_dbg = os.path.join(BUILD, "theme_dbg")
+            if not os.path.exists(theme_dbg):
+                fcc = subprocess.run(
+                    ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
+                     os.path.join(ROOT, "scripts", "theme_dbg.c"),
+                     os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm",
+                     "-o", theme_dbg], capture_output=True, text=True)
+                if fcc.returncode != 0:
+                    blocked("theme probe (compile)", fcc.stderr)
+            r1 = subprocess.run([theme_dbg, "", "unknown"], env=env,
+                                capture_output=True, text=True).stdout
+            r2 = subprocess.run([theme_dbg, "set-dark", "dark"], env=env,
+                                capture_output=True, text=True).stdout
+            r3 = subprocess.run([theme_dbg, "set-light", "light"], env=env,
+                                capture_output=True, text=True).stdout
+            ok = all("theme check: PASS" in r for r in (r1, r2, r3))
+            report("x11 system theme (root _NET_WM_COLOR_SCHEME "
+                          "-> dark/light/unknown)", ok, r1 + r2 + r3)
 
         # --- text: deterministic glyphs from the generated test font
-        return suite_x11_text(env, tmp)
+        with scenario("X11 text"):
+            suite_x11_text(env, tmp)
     finally:
         xvfb.terminate()
         try:
@@ -1797,389 +1804,384 @@ def suite_x11_text(env, tmp):
     ttf = os.path.join(fontdir, "fdktest.ttf")
     if subprocess.run([sys.executable, gen, ttf],
                       capture_output=True).returncode != 0:
-        return report("generate test font", False)
+        blocked("generate test font")
 
-    # discovery through FDK_FONT_PATH + enumeration output
-    tenv = dict(env, FDK_FONT_PATH=fontdir)
-    fonts = os.path.join(BUILD, "examples", "font_browser")
-    proc = subprocess.run([fonts, "--backend", "x11", "--frames", "2"],
-                          env=tenv, capture_output=True, text=True)
-    lines = [l for l in proc.stdout.splitlines() if l.strip()]
-    # FDK_FONT_PATH dirs are searched: the test font must be listed
-    # (the list is sorted by family/style; picking priority is verified
-    # by the default-font picker test below)
-    ok = (proc.returncode == 0 and lines and lines[0].startswith("fonts: ")
-          and "faces" in lines[0]
-          and any("FDK Test" in l for l in lines[1:]))
-    if not report("text font discovery (FDK_FONT_PATH priority)", ok,
-                  f"rc={proc.returncode}, output: {proc.stdout[:300]!r}"):
-        return False
+    with scenario('discovery through FDK_FONT_PATH + enumeration output'):
+        # discovery through FDK_FONT_PATH + enumeration output
+        from gen_test_font import build
+        many = os.path.join(tmp, "many")
+        os.mkdir(many)
+        for i in range(210):
+            with open(os.path.join(many, f"{i}.ttf"), "wb") as file:
+                file.write(build(f"AAA Sans {i:03d}"))
+        tenv = dict(env, FDK_FONT_PATH=many + os.pathsep + fontdir)
+        fonts = os.path.join(BUILD, "examples", "font_browser")
+        proc = subprocess.run([fonts, "--backend", "x11", "--frames", "2"],
+                              env=tenv, capture_output=True, text=True)
+        lines = [l for l in proc.stdout.splitlines() if l.strip()]
+        # FDK_FONT_PATH dirs are searched: the test font must be listed
+        # (the list is sorted by family/style; picking priority is verified
+        # by the default-font picker test below)
+        ok = (proc.returncode == 0 and lines and lines[0].startswith("fonts: ")
+              and "211 faces" in lines[0] and len([row for row in lines if " | " in row]) == 211
+              and any("FDK Test" in l for l in lines[210:]))
+        report("text font discovery (FDK_FONT_PATH priority)", ok,
+                      f"rc={proc.returncode}, output: {proc.stdout[:300]!r}")
 
-    # text rendering, pixel-exact with the test font (scale 1.0 at 100px)
-    text = os.path.join(BUILD, "examples", "text_hello")
-    dump = os.path.join(tmp, "text.ppm")
-    proc = subprocess.run([text, "--backend", "x11", "--font", ttf,
-                           "--frames", "3", "--dump", dump],
-                          env=env, capture_output=True, text=True)
-    if proc.returncode != 0 or not report("text_hello runs", proc.returncode == 0,
-                                          proc.stdout + proc.stderr):
-        return False
-    BG = (0x14, 0x14, 0x20)
-    ACCENT = (0x53, 0xE0, 0xD3)
-    FG = (0xE8, 0xE8, 0xF0)
-    # marker geometry: pen 16, baselines 320 ("ABC") and 430 ("AC"); at
-    # scale 1.0 ink boxes are exact pixel ranges (see gen_test_font.py)
-    checks = [
-        ("A ink", 46, 270, ACCENT), ("left of A", 25, 270, BG),
-        ("gap A-B", 76, 270, BG), ("B triangle", 116, 285, ACCENT),
-        ("C ring left", 166, 270, ACCENT), ("C hole", 186, 280, BG),
-        ("C ring right", 210, 280, ACCENT),
-        ("AC A ink", 46, 390, FG),
-        ("kerned C ring", 86, 390, FG),  # BG here would mean kerning is off
-        ("kerned C hole", 106, 390, BG),
-        ("C right edge+1", 136, 390, BG),
-    ]
-    if not check_pixels("text_hello glyph pixels", dump, checks):
-        return False
+    with scenario('text rendering, pixel-exact with the test font'):
+        # text rendering, pixel-exact with the test font (scale 1.0 at 100px)
+        text = os.path.join(BUILD, "examples", "text_hello")
+        dump = os.path.join(tmp, "text.ppm")
+        proc = subprocess.run([text, "--backend", "x11", "--font", ttf,
+                               "--frames", "3", "--dump", dump],
+                              env=env, capture_output=True, text=True)
+        report("text_hello runs", proc.returncode == 0,
+                                              proc.stdout + proc.stderr)
+        BG = (0x14, 0x14, 0x20)
+        ACCENT = (0x53, 0xE0, 0xD3)
+        FG = (0xE8, 0xE8, 0xF0)
+        # marker geometry: pen 16, baselines 320 ("ABC") and 430 ("AC"); at
+        # scale 1.0 ink boxes are exact pixel ranges (see gen_test_font.py)
+        checks = [
+            ("A ink", 46, 270, ACCENT), ("left of A", 25, 270, BG),
+            ("gap A-B", 76, 270, BG), ("B triangle", 116, 285, ACCENT),
+            ("C ring left", 166, 270, ACCENT), ("C hole", 186, 280, BG),
+            ("C ring right", 210, 280, ACCENT),
+            ("AC A ink", 46, 390, FG),
+            ("kerned C ring", 86, 390, FG),  # BG here would mean kerning is off
+            ("kerned C hole", 106, 390, BG),
+            ("C right edge+1", 136, 390, BG),
+        ]
+        check_pixels("text_hello glyph pixels", dump, checks)
 
-    # antialiasing: 16x vertical supersampling must leave many
-    # distinct coverage shades on glyph edges (4x once left ~14
-    # shades — visibly banded, "letters look pixelated"; binary
-    # rendering would leave ~2)
-    aa_dump = os.path.join(tmp, "aa.ppm")
-    subprocess.run([text, "--backend", "x11", "--font", ttf,
-                   "--frames", "2", "--dump", aa_dump],
-                  env=env, capture_output=True, text=True)
-    shades = 0
-    try:
-        with open(aa_dump, "rb") as f:
-            assert f.readline().strip() == b"P6"
-            line = f.readline()
-            while line.startswith(b"#"):
-                line = f.readline()
-            ww, hh = map(int, line.split())
-            assert f.readline().strip() == b"255"
-            data = f.read(ww * hh * 3)
-        seen = set()
-        for o in range(0, len(data), 3):
-            px_ = (data[o], data[o + 1], data[o + 2])
-            if px_ not in (BG, ACCENT, FG):
-                seen.add(px_)
-        shades = len(seen)
-    except Exception:  # noqa: BLE001
+    with scenario('antialiasing'):
+        # antialiasing: 16x vertical supersampling must leave many
+        # distinct coverage shades on glyph edges (4x once left ~14
+        # shades — visibly banded, "letters look pixelated"; binary
+        # rendering would leave ~2)
+        aa_dump = os.path.join(tmp, "aa.ppm")
+        subprocess.run([text, "--backend", "x11", "--font", ttf,
+                       "--frames", "2", "--dump", aa_dump],
+                      env=env, capture_output=True, text=True)
         shades = 0
-    if not report(
-            f"text antialiasing shades on glyph edges ({shades} > 40)",
-            shades > 40):
-        return False
+        try:
+            with open(aa_dump, "rb") as f:
+                assert f.readline().strip() == b"P6"
+                line = f.readline()
+                while line.startswith(b"#"):
+                    line = f.readline()
+                ww, hh = map(int, line.split())
+                assert f.readline().strip() == b"255"
+                data = f.read(ww * hh * 3)
+            seen = set()
+            for o in range(0, len(data), 3):
+                px_ = (data[o], data[o + 1], data[o + 2])
+                if px_ not in (BG, ACCENT, FG):
+                    seen.add(px_)
+            shades = len(seen)
+        except Exception:  # noqa: BLE001
+            shades = 0
+        report(
+                f"text antialiasing shades on glyph edges ({shades} > 40)",
+                shades > 40)
 
-    # default-font picker: a symbols-named font placed FIRST must never
-    # be picked; the well-known family must win even from a later slot
-    trap = os.path.join(fontdir, "trap")
-    os.makedirs(trap, exist_ok=True)
-    subprocess.run([sys.executable, gen, os.path.join(trap, "a-trap.ttf"),
-                    "Aardvark Symbols", "Regular"], check=True,
-                   capture_output=True)
-    good = os.path.join(fontdir, "good")
-    os.makedirs(good, exist_ok=True)
-    # same family, non-regular face first in directory order: the picker
-    # must still choose the Regular face (OS/2 weight + fsSelection)
-    subprocess.run([sys.executable, gen, os.path.join(good, "b-bold.ttf"),
-                    "DejaVu Sans", "Bold Italic"], check=True,
-                   capture_output=True)
-    subprocess.run([sys.executable, gen, os.path.join(good, "z-good.ttf"),
-                    "DejaVu Sans", "Regular"], check=True,
-                   capture_output=True)
-    penv = dict(env, FDK_FONT_PATH=fontdir, FDK_NO_SYSTEM_FONTS="1")
-    proc = subprocess.run([text, "--backend", "x11", "--frames", "2"],
-                          env=penv, capture_output=True, text=True)
-    picked = next((l for l in proc.stdout.splitlines()
-                   if l.startswith("font: ")), "")
-    ok = (proc.returncode == 0 and "DejaVu Sans Regular" in picked
-          and "Aardvark" not in picked)
-    if not report("default font picks the Regular face, never symbols",
-                  ok, f"picked: {picked!r} rc={proc.returncode}"):
-        return False
+    with scenario('default-font picker'):
+        # default-font picker: a symbols-named font placed FIRST must never
+        # be picked; the well-known family must win even from a later slot
+        trap = os.path.join(fontdir, "trap")
+        os.makedirs(trap, exist_ok=True)
+        subprocess.run([sys.executable, gen, os.path.join(trap, "a-trap.ttf"),
+                        "Aardvark Symbols", "Regular"], check=True,
+                       capture_output=True)
+        good = os.path.join(fontdir, "good")
+        os.makedirs(good, exist_ok=True)
+        # same family, non-regular face first in directory order: the picker
+        # must still choose the Regular face (OS/2 weight + fsSelection)
+        subprocess.run([sys.executable, gen, os.path.join(good, "b-bold.ttf"),
+                        "DejaVu Sans", "Bold Italic"], check=True,
+                       capture_output=True)
+        subprocess.run([sys.executable, gen, os.path.join(good, "z-good.ttf"),
+                        "DejaVu Sans", "Regular"], check=True,
+                       capture_output=True)
+        penv = dict(env, FDK_FONT_PATH=fontdir, FDK_NO_SYSTEM_FONTS="1")
+        proc = subprocess.run([text, "--backend", "x11", "--frames", "2"],
+                              env=penv, capture_output=True, text=True)
+        picked = next((l for l in proc.stdout.splitlines()
+                       if l.startswith("font: ")), "")
+        ok = (proc.returncode == 0 and "DejaVu Sans Regular" in picked
+              and "Aardvark" not in picked)
+        report("default font picks the Regular face, never symbols",
+                      ok, f"picked: {picked!r} rc={proc.returncode}")
 
-    # line spacing: with the generated font (asc 26 desc 6 line 38 at
-    # 32px) the four text lines must be fully separated bands
-    genpath = os.path.join(fontdir, "fdktest.ttf")
-    subprocess.run([sys.executable, gen, genpath, "FDK Test", "Regular"],
-                   check=True, capture_output=True)
-    dump = os.path.join(tmp, "text_lines.ppm")
-    proc = subprocess.run(
-        [text, "--backend", "x11", "--font", genpath, "--size", "32",
-         "--frames", "2", "--dump", dump],
-        env=env, capture_output=True, text=True)
-    line1 = next((l for l in proc.stdout.splitlines()
-                  if l.startswith("font: ")), "")
-    ok = proc.returncode == 0 and "line 38" in line1
-    if ok:
+    with scenario('line spacing'):
+        # line spacing: with the generated font (asc 26 desc 6 line 38 at
+        # 32px) the four text lines must be fully separated bands
+        genpath = os.path.join(fontdir, "fdktest.ttf")
+        subprocess.run([sys.executable, gen, genpath, "FDK Test", "Regular"],
+                       check=True, capture_output=True)
+        dump = os.path.join(tmp, "text_lines.ppm")
+        proc = subprocess.run(
+            [text, "--backend", "x11", "--font", genpath, "--size", "32",
+             "--frames", "2", "--dump", dump],
+            env=env, capture_output=True, text=True)
+        line1 = next((l for l in proc.stdout.splitlines()
+                      if l.startswith("font: ")), "")
+        ok = proc.returncode == 0 and "line 38" in line1
+        if ok:
+            asc, desc, lh = 26, 6, 38
+            base = 60 + 3 * lh  # baselines: 60, 98, 136, 174
+            bg = (0x14, 0x14, 0x20)
+            w, h, px = load_ppm(dump)
+            bands = []
+            in_band = False
+            for y in range(20, base + desc + 2):
+                n = sum(1 for x in range(24, 600)
+                        if pix(px, w, x, y) != bg)
+                if n and not in_band:
+                    start, in_band = y, True
+                elif not n and in_band:
+                    bands.append((start, y - 1))
+                    in_band = False
+            if in_band:
+                bands.append((start, base + desc + 1))
+            # four text bands now — the guide lines are gone from the
+            # default render (title, pangram, UTF-8, Hxpg)
+            ok = len(bands) == 4 and all(
+                bands[i + 1][0] > bands[i][1] for i in range(len(bands) - 1))
+        report("text_hello line pitch = line height",
+                      ok, f"stdout: {line1!r}")
+
+    with scenario('guide lines'):
+        # guide lines: off by default; with FDK_DEBUG_METRICS=1 they are
+        # 1px ticks in the left margin (x <= 18, text starts at 24) —
+        # guide pixels must never fall inside the glyph ink area
+        dim = (0x50, 0x50, 0x64)
+        w, h, px = load_ppm(dump)
+        def dim_pixels(x0, x1, y0, y1):
+            return sum(1 for y in range(y0, y1)
+                       for x in range(x0, x1)
+                       if pix(px, w, x, y) == dim)
         asc, desc, lh = 26, 6, 38
-        base = 60 + 3 * lh  # baselines: 60, 98, 136, 174
-        bg = (0x14, 0x14, 0x20)
+        base = 60 + 3 * lh
+        ok = (dim_pixels(0, 600, 20, base + desc + 2) == 0
+              and dim_pixels(0, 600, 300, 470) == 0)
+        report("text_hello guide lines off by default", ok)
+
+        dump_dbg = os.path.join(tmp, "text_lines_dbg.ppm")
+        denv = dict(env, FDK_DEBUG_METRICS="1")
+        proc = subprocess.run(
+            [text, "--backend", "x11", "--font", genpath, "--size", "32",
+             "--frames", "2", "--dump", dump_dbg],
+            env=denv, capture_output=True, text=True)
+        ok = proc.returncode == 0
+        if ok:
+            w, h, px = load_ppm(dump_dbg)
+            ticks = (pix(px, w, 10, base - asc) == dim
+                     and pix(px, w, 10, base) == dim
+                     and pix(px, w, 10, base + desc) == dim
+                     and pix(px, w, 10, 320) == dim
+                     and pix(px, w, 10, 430) == dim)
+            # ticks stay in the margin; nothing guide-colored over glyphs
+            # (the marker baselines 320/430; the "advance" readout at
+            # x=300 is text, not a guide, and sits outside these bands)
+            over_text = (dim_pixels(20, 600, base - asc - 1, base + desc + 2)
+                         + dim_pixels(20, 600, 316, 325)
+                         + dim_pixels(20, 600, 426, 435))
+            ok = ticks and over_text == 0
+        report("text_hello FDK_DEBUG_METRICS=1: margin ticks, "
+                      "never over glyphs", ok, f"rc={proc.returncode}")
+
+    with scenario('font_browser'):
+        # font_browser: fixed columns must never overlap — the gutters
+        # between columns and the right margin stay pure background
+        browser = os.path.join(BUILD, "examples", "font_browser")
+        dump = os.path.join(tmp, "browser.ppm")
+        proc = subprocess.run(
+            [browser, "--backend", "x11", "--frames", "2", "--dump", dump],
+            env=penv, capture_output=True, text=True)
+        ok = proc.returncode == 0
+        if ok:
+            w, h, px = load_ppm(dump)
+            bbg = (0x12, 0x12, 0x1A)
+            # family col 20..269, style 276..446, path 456..w-16
+            for gx in (272, 450, 452):
+                if any(pix(px, w, gx, y) != bbg for y in range(80, 560)):
+                    ok = False
+                    break
+            for gx in (890, 895):
+                if any(pix(px, w, gx, y) != bbg for y in range(20, 620)):
+                    ok = False
+                    break
+            ok = ok and "faces" in proc.stdout
+        report("font_browser columns do not overlap, paths truncated",
+                      ok, proc.stdout[:200])
+
+    with scenario("fixture default"):
+        proc = subprocess.run([text, "--backend", "x11", "--frames", "3",
+                               "--dump", dump], env=env, capture_output=True,
+                              text=True)
+        if proc.returncode != 0:
+            blocked("text_hello fixture default",
+                          proc.stdout + proc.stderr)
         w, h, px = load_ppm(dump)
-        bands = []
-        in_band = False
-        for y in range(20, base + desc + 2):
-            n = sum(1 for x in range(24, 600)
-                    if pix(px, w, x, y) != bg)
-            if n and not in_band:
-                start, in_band = y, True
-            elif not n and in_band:
-                bands.append((start, y - 1))
-                in_band = False
-        if in_band:
-            bands.append((start, base + desc + 1))
-        # four text bands now — the guide lines are gone from the
-        # default render (title, pangram, UTF-8, Hxpg)
-        ok = len(bands) == 4 and all(
-            bands[i + 1][0] > bands[i][1] for i in range(len(bands) - 1))
-    if not report("text_hello line pitch = line height",
-                  ok, f"stdout: {line1!r}"):
-        return False
-
-    # guide lines: off by default; with FDK_DEBUG_METRICS=1 they are
-    # 1px ticks in the left margin (x <= 18, text starts at 24) —
-    # guide pixels must never fall inside the glyph ink area
-    dim = (0x50, 0x50, 0x64)
-    w, h, px = load_ppm(dump)
-    def dim_pixels(x0, x1, y0, y1):
-        return sum(1 for y in range(y0, y1)
-                   for x in range(x0, x1)
-                   if pix(px, w, x, y) == dim)
-    asc, desc, lh = 26, 6, 38
-    base = 60 + 3 * lh
-    ok = (dim_pixels(0, 600, 20, base + desc + 2) == 0
-          and dim_pixels(0, 600, 300, 470) == 0)
-    if not report("text_hello guide lines off by default", ok):
-        return False
-
-    dump_dbg = os.path.join(tmp, "text_lines_dbg.ppm")
-    denv = dict(env, FDK_DEBUG_METRICS="1")
-    proc = subprocess.run(
-        [text, "--backend", "x11", "--font", genpath, "--size", "32",
-         "--frames", "2", "--dump", dump_dbg],
-        env=denv, capture_output=True, text=True)
-    ok = proc.returncode == 0
-    if ok:
-        w, h, px = load_ppm(dump_dbg)
-        ticks = (pix(px, w, 10, base - asc) == dim
-                 and pix(px, w, 10, base) == dim
-                 and pix(px, w, 10, base + desc) == dim
-                 and pix(px, w, 10, 320) == dim
-                 and pix(px, w, 10, 430) == dim)
-        # ticks stay in the margin; nothing guide-colored over glyphs
-        # (the marker baselines 320/430; the "advance" readout at
-        # x=300 is text, not a guide, and sits outside these bands)
-        over_text = (dim_pixels(20, 600, base - asc - 1, base + desc + 2)
-                     + dim_pixels(20, 600, 316, 325)
-                     + dim_pixels(20, 600, 426, 435))
-        ok = ticks and over_text == 0
-    if not report("text_hello FDK_DEBUG_METRICS=1: margin ticks, "
-                  "never over glyphs", ok, f"rc={proc.returncode}"):
-        return False
-
-    # font_browser: fixed columns must never overlap — the gutters
-    # between columns and the right margin stay pure background
-    browser = os.path.join(BUILD, "examples", "font_browser")
-    dump = os.path.join(tmp, "browser.ppm")
-    proc = subprocess.run(
-        [browser, "--backend", "x11", "--frames", "2", "--dump", dump],
-        env=penv, capture_output=True, text=True)
-    ok = proc.returncode == 0
-    if ok:
-        w, h, px = load_ppm(dump)
-        bbg = (0x12, 0x12, 0x1A)
-        # family col 20..269, style 276..446, path 456..w-16
-        for gx in (272, 450, 452):
-            if any(pix(px, w, gx, y) != bbg for y in range(80, 560)):
-                ok = False
-                break
-        for gx in (890, 895):
-            if any(pix(px, w, gx, y) != bbg for y in range(20, 620)):
-                ok = False
-                break
-        ok = ok and "faces" in proc.stdout
-    if not report("font_browser columns do not overlap, paths truncated",
-                  ok, proc.stdout[:200]):
-        return False
-
-    # system default font: smoke — only if any font is installed at all
-    probe = subprocess.run([fonts, "--backend", "x11", "--frames", "2"],
-                           env=env, capture_output=True, text=True)
-    if "fonts: 0" in probe.stdout:
-        print("[skip] system default font: no system fonts installed")
-        return True
-    proc = subprocess.run([text, "--backend", "x11", "--frames", "3",
-                           "--dump", dump], env=env, capture_output=True,
-                          text=True)
-    if proc.returncode != 0:
-        return report("text_hello system default", False,
-                      proc.stdout + proc.stderr)
-    w, h, px = load_ppm(dump)
-    ink = sum(1 for y in range(0, h, 2) for x in range(0, w, 2)
-              if pix(px, w, x, y) != BG)
-    if not report("text_hello system default", ink > 300,
-                  f"only {ink} ink pixels"):
-        return False
-
-    # subpixel (LCD) render through the example: --rgba rgb draws the
-    # glyph edges with colour fringes — pixels no single blend of the
-    # background with one text colour can make — while the ink keeps its
-    # colour; --rgba none leaves no such pixel; the demo prints its mode
-    rgb_dump = os.path.join(tmp, "text_rgb.ppm")
-    none_dump = os.path.join(tmp, "text_none.ppm")
-    proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
-                           "--rgba", "rgb", "--dump", rgb_dump],
-                          env=env, capture_output=True, text=True)
-    if not report("text_hello --rgba rgb runs", proc.returncode == 0
-                  and "text: subpixel rgb" in proc.stdout,
-                  proc.stdout + proc.stderr):
-        return False
-    w, h, px = load_ppm(rgb_dump)
-    fringes = fringe_pixels(px, BG, (ACCENT, FG))
-    if not report(f"LCD text has colour fringes ({fringes} > 50)",
-                  fringes > 50):
-        return False
-    proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
-                           "--rgba", "none", "--dump", none_dump],
-                           env=env, capture_output=True, text=True)
-    if not report("text_hello --rgba none runs", proc.returncode == 0
-                  and "text: grayscale" in proc.stdout,
-                  proc.stdout + proc.stderr):
-        return False
-    w, h, px = load_ppm(none_dump)
-    plain = fringe_pixels(px, BG, (ACCENT, FG))
-    if not report(f"grayscale text has no colour fringes ({plain} == 0)",
-                  plain == 0):
-        return False
-    # bgr and rgb have the same amount of fringes, mirrored in colour
-    bgr_dump = os.path.join(tmp, "text_bgr.ppm")
-    subprocess.run([text, "--backend", "x11", "--frames", "2", "--rgba",
-                    "bgr", "--dump", bgr_dump], env=env, capture_output=True,
-                   text=True)
-    w, h, px = load_ppm(bgr_dump)
-    bgr_fringes = fringe_pixels(px, BG, (ACCENT, FG))
-    if not report(f"text_hello --rgba bgr has colour fringes ({bgr_fringes} > 50)",
-                  bgr_fringes > 50):
-        return False
-    # the marker block keeps its exact pixels in LCD (ink is ink); an
-    # empty pixel right next to an ink edge shows the fringe of the LCD
-    # filter, which reaches two thirds of a pixel past the ink (blue
-    # left of A at x=25, red right of C at x=136): those three checks go,
-    # a pixel clear of the filter's reach comes in
-    lcd_checks = [c for c in checks if c[0] not in
-                  ("left of A", "gap A-B", "C right edge+1")]
-    lcd_checks.append(("clear of A", 20, 270, BG))
-    rgb_marker = os.path.join(tmp, "text_rgb_marker.ppm")
-    proc = subprocess.run([text, "--backend", "x11", "--font", ttf,
-                           "--frames", "2", "--rgba", "rgb",
-                           "--dump", rgb_marker], env=env, capture_output=True,
-                          text=True)
-    if proc.returncode != 0 or not check_pixels(
-            "text_hello glyph pixels with --rgba rgb", rgb_marker, lcd_checks):
-        return False
-    # FDK_TEXT_RGBA= selects the mode for every program; an explicit flag
-    # wins over it; an unknown value is refused
-    proc = subprocess.run([text, "--backend", "x11", "--frames", "2"],
-                           env=dict(env, FDK_TEXT_RGBA="bgr"),
-                           capture_output=True, text=True)
-    if not report("FDK_TEXT_RGBA=bgr sets the mode",
-                  proc.returncode == 0 and "text: subpixel bgr" in proc.stdout,
-                  proc.stdout + proc.stderr):
-        return False
-    proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
-                           "--rgba", "none"],
-                           env=dict(env, FDK_TEXT_RGBA="bgr"),
-                           capture_output=True, text=True)
-    if not report("--rgba wins over FDK_TEXT_RGBA",
-                  proc.returncode == 0 and "text: grayscale" in proc.stdout,
-                  proc.stdout + proc.stderr):
-        return False
-    proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
-                           "--rgba", "purple"],
-                          env=env, capture_output=True, text=True)
-    if not report("--rgba refuses an unknown value",
-                  proc.returncode != 0 and "unknown rgba" in proc.stderr,
-                  proc.stdout + proc.stderr):
-        return False
-    # the platform's own hint: the Xft.rgba resource (set by the desktop
-    # session for every toolkit, read here through XGetDefault) selects
-    # the mode with no flag and no variable; without it, grayscale
-    # (the helper holds its connection open for the example: an X server
-    # resets its properties when the last client disconnects)
-    helper = os.path.join(BUILD, "x11_helper")
-    if os.path.exists(helper):
-        res_dump = os.path.join(tmp, "text_xft.ppm")
-        for res, want in (("Xft.rgba: rgb", "subpixel rgb"),
-                          ("Xft.rgba: bgr", "subpixel bgr"),
-                          ("", "grayscale")):
-            holder = subprocess.Popen([helper, "--resource", res, "20"],
-                                      env=env)
-            time.sleep(0.4)
-            proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
-                                   "--dump", res_dump],
-                                  env=env, capture_output=True, text=True)
-            holder.kill()
-            holder.wait()
-            ok = (proc.returncode == 0 and f"text: {want}" in proc.stdout)
-            if ok:
-                w, h, px = load_ppm(res_dump)
-                fringes = fringe_pixels(px, BG, (ACCENT, FG))
-                ok = fringes > 50 if res else fringes == 0
-            if not report(f"X11 resource {res or '(none)'} selects {want}",
-                          ok, proc.stdout + proc.stderr):
-                return False
-
-    # i18n_sample (Phase 4): loads the shipped Russian catalog and
-    # prints every plural form the rule picks
-    i18n = os.path.join(BUILD, "examples", "i18n_sample")
-    proc = subprocess.run([i18n, "--backend", "x11", "--frames", "2"],
-                          capture_output=True, text=True, env=env,
-                          cwd=ROOT)
-    ok = (proc.returncode == 0
-          and "ru: \u041f\u0440\u0438\u0432\u0435\u0442" in proc.stdout
-          and "ru n=1: 1 \u044f\u0431\u043b\u043e\u043a\u043e" in proc.stdout
-          and "ru n=3: 3 \u044f\u0431\u043b\u043e\u043a\u0430" in proc.stdout
-          and "ru n=11: 11 \u044f\u0431\u043b\u043e\u043a" in proc.stdout
-          and "ru n=101: 101 \u044f\u0431\u043b\u043e\u043a\u043e" in proc.stdout)
-    if not report("i18n_sample (catalog + Russian plural forms)",
-                  ok, proc.stdout + proc.stderr):
-        return False
-
-    # bidi_sample (Phase 4): the in-tree reorder prints the visual
-    # line with the Hebrew in reversed byte order (logical
-    # D7A9 D79C D795 D79D -> visual D79D D795 D79C D7A9) and renders
-    # it (any font carrying Hebrew glyphs; DejaVu Sans has them)
-    bidi = os.path.join(BUILD, "examples", "bidi_sample")
-    b_dump = os.path.join(tmp, "bidi.ppm")
-    proc = subprocess.run([bidi, "--backend", "x11", "--frames", "2",
-                           "--dump", b_dump],
-                          capture_output=True, text=True, env=env)
-    seq_ok = False
-    shaped_ok = False
-    for line in proc.stdout.splitlines():
-        if line.startswith("visual:") and "abc" in line:
-            b = line.encode("utf-8", "surrogateescape")
-            seq_ok = (b.find(b"\xD7\x9D\xD7\x95\xD7\x9C\xD7\xA9")
-                      != -1)
-        if line.startswith("shaped:"):
-            # contextual presentation forms (FE70-FEFF = EF BA/EF BB
-            # leads) substituted for the raw Arabic (D8/D9 leads)
-            b = line.encode("utf-8", "surrogateescape")
-            shaped_ok = (b.find(b"\xEF\xBA") != -1
-                         or b.find(b"\xEF\xBB") != -1)
-    try:
-        w, h, px = load_ppm(b_dump)
         ink = sum(1 for y in range(0, h, 2) for x in range(0, w, 2)
                   if pix(px, w, x, y) != BG)
-    except Exception:  # noqa: BLE001
-        ink = 0
-    return report(
-        f"bidi_sample renders + prints the reorder ({ink} ink px)",
-        proc.returncode == 0 and seq_ok and shaped_ok and ink > 300,
-        proc.stdout + proc.stderr)
+        report("text_hello fixture default", ink > 300,
+                      f"only {ink} ink pixels")
+
+    with scenario('subpixel'):
+        # subpixel (LCD) render through the example: --rgba rgb draws the
+        # glyph edges with colour fringes — pixels no single blend of the
+        # background with one text colour can make — while the ink keeps its
+        # colour; --rgba none leaves no such pixel; the demo prints its mode
+        rgb_dump = os.path.join(tmp, "text_rgb.ppm")
+        none_dump = os.path.join(tmp, "text_none.ppm")
+        proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                               "--rgba", "rgb", "--dump", rgb_dump],
+                              env=env, capture_output=True, text=True)
+        report("text_hello --rgba rgb runs", proc.returncode == 0
+                      and "text: subpixel rgb" in proc.stdout,
+                      proc.stdout + proc.stderr)
+        w, h, px = load_ppm(rgb_dump)
+        fringes = fringe_pixels(px, BG, (ACCENT, FG))
+        report(f"LCD text has colour fringes ({fringes} > 50)",
+                      fringes > 50)
+        proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                               "--rgba", "none", "--dump", none_dump],
+                               env=env, capture_output=True, text=True)
+        report("text_hello --rgba none runs", proc.returncode == 0
+                      and "text: grayscale" in proc.stdout,
+                      proc.stdout + proc.stderr)
+        w, h, px = load_ppm(none_dump)
+        plain = fringe_pixels(px, BG, (ACCENT, FG))
+        report(f"grayscale text has no colour fringes ({plain} == 0)",
+                      plain == 0)
+    with scenario('bgr and rgb have the same amount of fringes, mirrored in colour'):
+        # bgr and rgb have the same amount of fringes, mirrored in colour
+        bgr_dump = os.path.join(tmp, "text_bgr.ppm")
+        subprocess.run([text, "--backend", "x11", "--frames", "2", "--rgba",
+                        "bgr", "--dump", bgr_dump], env=env, capture_output=True,
+                       text=True)
+        w, h, px = load_ppm(bgr_dump)
+        bgr_fringes = fringe_pixels(px, BG, (ACCENT, FG))
+        report(f"text_hello --rgba bgr has colour fringes ({bgr_fringes} > 50)",
+                      bgr_fringes > 50)
+    with scenario('the marker block keeps its exact pixels in LCD'):
+        # the marker block keeps its exact pixels in LCD (ink is ink); an
+        # empty pixel right next to an ink edge shows the fringe of the LCD
+        # filter, which reaches two thirds of a pixel past the ink (blue
+        # left of A at x=25, red right of C at x=136): those three checks go,
+        # a pixel clear of the filter's reach comes in
+        lcd_checks = [c for c in checks if c[0] not in
+                      ("left of A", "gap A-B", "C right edge+1")]
+        lcd_checks.append(("clear of A", 20, 270, BG))
+        rgb_marker = os.path.join(tmp, "text_rgb_marker.ppm")
+        proc = subprocess.run([text, "--backend", "x11", "--font", ttf,
+                               "--frames", "2", "--rgba", "rgb",
+                               "--dump", rgb_marker], env=env, capture_output=True,
+                              text=True)
+        report("LCD marker render", proc.returncode == 0, proc.stderr)
+        check_pixels(
+                "text_hello glyph pixels with --rgba rgb", rgb_marker, lcd_checks)
+    with scenario('FDK_TEXT_RGBA precedence'):
+        # FDK_TEXT_RGBA= selects the mode for every program; an explicit flag
+        # wins over it; an unknown value is refused
+        proc = subprocess.run([text, "--backend", "x11", "--frames", "2"],
+                               env=dict(env, FDK_TEXT_RGBA="bgr"),
+                               capture_output=True, text=True)
+        report("FDK_TEXT_RGBA=bgr sets the mode",
+                      proc.returncode == 0 and "text: subpixel bgr" in proc.stdout,
+                      proc.stdout + proc.stderr)
+        proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                               "--rgba", "none"],
+                               env=dict(env, FDK_TEXT_RGBA="bgr"),
+                               capture_output=True, text=True)
+        report("--rgba wins over FDK_TEXT_RGBA",
+                      proc.returncode == 0 and "text: grayscale" in proc.stdout,
+                      proc.stdout + proc.stderr)
+        proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                               "--rgba", "purple"],
+                              env=env, capture_output=True, text=True)
+        report("--rgba refuses an unknown value",
+                      proc.returncode != 0 and "unknown rgba" in proc.stderr,
+                      proc.stdout + proc.stderr)
+    with scenario("the platform's own hint"):
+        # the platform's own hint: the Xft.rgba resource (set by the desktop
+        # session for every toolkit, read here through XGetDefault) selects
+        # the mode with no flag and no variable; without it, grayscale
+        # (the helper holds its connection open for the example: an X server
+        # resets its properties when the last client disconnects)
+        helper = os.path.join(BUILD, "x11_helper")
+        if os.path.exists(helper):
+            res_dump = os.path.join(tmp, "text_xft.ppm")
+            for res, want in (("Xft.rgba: rgb", "subpixel rgb"),
+                              ("Xft.rgba: bgr", "subpixel bgr"),
+                              ("", "grayscale")):
+                holder = subprocess.Popen([helper, "--resource", res, "20"],
+                                          env=env)
+                time.sleep(0.4)
+                proc = subprocess.run([text, "--backend", "x11", "--frames", "2",
+                                       "--dump", res_dump],
+                                      env=env, capture_output=True, text=True)
+                holder.kill()
+                holder.wait()
+                ok = (proc.returncode == 0 and f"text: {want}" in proc.stdout)
+                if ok:
+                    w, h, px = load_ppm(res_dump)
+                    fringes = fringe_pixels(px, BG, (ACCENT, FG))
+                    ok = fringes > 50 if res else fringes == 0
+                report(f"X11 resource {res or '(none)'} selects {want}",
+                              ok, proc.stdout + proc.stderr)
+
+    with scenario('i18n_sample'):
+        # i18n_sample (Phase 4): loads the shipped Russian catalog and
+        # prints every plural form the rule picks
+        i18n = os.path.join(BUILD, "examples", "i18n_sample")
+        proc = subprocess.run([i18n, "--backend", "x11", "--frames", "2"],
+                              capture_output=True, text=True, env=env,
+                              cwd=ROOT)
+        ok = (proc.returncode == 0
+              and "ru: \u041f\u0440\u0438\u0432\u0435\u0442" in proc.stdout
+              and "ru n=1: 1 \u044f\u0431\u043b\u043e\u043a\u043e" in proc.stdout
+              and "ru n=3: 3 \u044f\u0431\u043b\u043e\u043a\u0430" in proc.stdout
+              and "ru n=11: 11 \u044f\u0431\u043b\u043e\u043a" in proc.stdout
+              and "ru n=101: 101 \u044f\u0431\u043b\u043e\u043a\u043e" in proc.stdout)
+        report("i18n_sample (catalog + Russian plural forms)",
+                      ok, proc.stdout + proc.stderr)
+
+    with scenario('bidi_sample'):
+        # bidi_sample (Phase 4): the in-tree reorder prints the visual
+        # line with the Hebrew in reversed byte order (logical
+        # D7A9 D79C D795 D79D -> visual D79D D795 D79C D7A9) and renders
+        # it (any font carrying Hebrew glyphs; DejaVu Sans has them)
+        bidi = os.path.join(BUILD, "examples", "bidi_sample")
+        b_dump = os.path.join(tmp, "bidi.ppm")
+        proc = subprocess.run([bidi, "--backend", "x11", "--frames", "2",
+                               "--dump", b_dump],
+                              capture_output=True, text=True, env=env)
+        seq_ok = False
+        shaped_ok = False
+        for line in proc.stdout.splitlines():
+            if line.startswith("visual:") and "abc" in line:
+                b = line.encode("utf-8", "surrogateescape")
+                seq_ok = (b.find(b"\xD7\x9D\xD7\x95\xD7\x9C\xD7\xA9")
+                          != -1)
+            if line.startswith("shaped:"):
+                # contextual presentation forms (FE70-FEFF = EF BA/EF BB
+                # leads) substituted for the raw Arabic (D8/D9 leads)
+                b = line.encode("utf-8", "surrogateescape")
+                shaped_ok = (b.find(b"\xEF\xBA") != -1
+                             or b.find(b"\xEF\xBB") != -1)
+        try:
+            w, h, px = load_ppm(b_dump)
+            ink = sum(1 for y in range(0, h, 2) for x in range(0, w, 2)
+                      if pix(px, w, x, y) != BG)
+        except Exception:  # noqa: BLE001
+            ink = 0
+        report(
+            f"bidi_sample renders + prints the reorder ({ink} ink px)",
+            proc.returncode == 0 and seq_ok and shaped_ok and ink > 300,
+            proc.stdout + proc.stderr)
 
 
 # ------------------------------------------------------------ unicode
@@ -2196,10 +2198,11 @@ def suite_unicode():
     if ucc.returncode != 0:
         return report("ucd test (compile)", False, ucc.stderr)
     rc = subprocess.run([ucd_bin], capture_output=True, text=True)
-    if not report("unicode tables (case, bidi, width, graphemes)",
-                  rc.returncode == 0, rc.stdout + rc.stderr):
-        return False
+    report("unicode tables (case, bidi, width, graphemes)",
+                  rc.returncode == 0, rc.stdout + rc.stderr)
 
+
+def suite_shaping():
     # shaping: harfbuzz (when present) cross-validated against the
     # built-in pipeline; the fallback path runs as a child
     hb_bin = os.path.join(BUILD, "hbshape_test")
@@ -2211,9 +2214,8 @@ def suite_unicode():
     if hcc.returncode != 0:
         return report("hbshape test (compile)", False, hcc.stderr)
     rc = subprocess.run([hb_bin], capture_output=True, text=True)
-    if not report("shaping (harfbuzz optional, fallback verified)",
-                  rc.returncode == 0, rc.stdout + rc.stderr):
-        return False
+    report("shaping (harfbuzz optional, fallback verified)",
+                  rc.returncode == 0, rc.stdout + rc.stderr)
 
     return True
 
@@ -2233,11 +2235,10 @@ def suite_i18n():
     tmp = os.path.join(BUILD, "selftest-tmp", "i18n")
     os.makedirs(tmp, exist_ok=True)
     rc = subprocess.run([i18n_bin, tmp], capture_output=True, text=True)
-    if not report("message catalogs (load, plural rules, {n})",
-                  rc.returncode == 0, rc.stdout + rc.stderr):
-        return False
+    report("message catalogs (load, plural rules, {n})",
+                  rc.returncode == 0, rc.stdout + rc.stderr)
     # the example loads the shipped catalog and prints every plural
-    # form (its rendering is ink-checked with any system font)
+    # form (its rendering is ink-checked with the UI fixture)
     return True
 
 
@@ -2251,18 +2252,20 @@ def suite_cff_fonts():
     stack; the width allowance is consumed once, top-level only)."""
     probe = os.path.join(BUILD, "examples", "cff_probe")
     urw = "/usr/share/fonts/opentype/urw-base35"
-    if not os.path.isdir(urw):
-        return report("cff fonts (skip: no urw-base35 in this "
-                      "environment)", True, "")
-    faces = sorted(f for f in os.listdir(urw) if f.endswith(".otf"))
-    if not faces:
-        return report("cff fonts (skip: empty urw dir)", True, "")
-    rc = subprocess.run([probe] + [os.path.join(urw, f) for f in faces],
+    from gen_test_font import build
+    fixture = os.path.join(BUILD, "fixture.otf")
+    with open(fixture, "wb") as file:
+        file.write(build(cff=True))
+    faces = [fixture]
+    if os.path.isdir(urw):
+        faces.extend(os.path.join(urw, f) for f in sorted(os.listdir(urw))
+                     if f.endswith(".otf"))
+    rc = subprocess.run([probe, *faces],
                         capture_output=True, text=True, timeout=300)
     ok = (rc.returncode == 0
           and "cff: PASS" in rc.stdout
           and "FAIL" not in rc.stdout)
-    return report(f"cff/otf fonts: {len(faces)} urw-base35 faces load "
+    return report(f"cff/otf fonts: {len(faces)} faces load "
                   "and rasterise non-empty glyphs", ok,
                   rc.stdout + rc.stderr)
 
@@ -2303,14 +2306,20 @@ def suite_font_speed(tmp):
     dt = _t.time() - t0
     full_ok = (rc.returncode == 0 and dt < 5.0
                and "DejaVu Sans" in rc.stdout)
-    if not report(
+    report(
             f"font picker ordered scan (2400 fonts, {dt:.2f}s, "
-            f"DejaVu picked)", full_ok, rc.stdout + rc.stderr):
-        return False
+            f"DejaVu picked)", full_ok, rc.stdout + rc.stderr)
     # the real end-user case (no override): the dejavu fast path must
     # not parse every font on the system
     t0 = _t.time()
-    rc = subprocess.run([fspeed], capture_output=True, text=True)
+    system = os.environ.copy()
+    system.pop("FDK_FONT_PATH")
+    system.pop("FDK_NO_SYSTEM_FONTS")
+    system["XDG_DATA_HOME"] = tmp
+    os.makedirs(os.path.join(tmp, "fonts"), exist_ok=True)
+    with open(os.path.join(tmp, "fonts", "dejavu.ttf"), "wb") as face:
+        face.write(zdata)
+    rc = subprocess.run([fspeed], env=system, capture_output=True, text=True)
     dt = _t.time() - t0
     return report(
         f"font picker fast path (system dirs, {dt:.2f}s, {rc.stdout.strip()})",
@@ -2326,20 +2335,14 @@ def suite_x11_csd():
     maximize/restore, the close button. All coordinates are window
     (canvas) pixels: the canvas is 650x519 = 640x480 content + 34 px
     bar + 5 px edges."""
-    if not shutil.which("Xvfb"):
-        print("[skip] X11 CSD suite: Xvfb not installed")
-        return True
 
     tmp = tempfile.mkdtemp(prefix="fdk-selftest-")
-    display = f":{os.getpid() % 400 + 200}"
-    xvfb = subprocess.Popen(
-        ["Xvfb", display, "-screen", "0", "1280x1024x24"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        xvfb, display = start_xvfb()
+    except (OSError, ValueError, TimeoutError) as exc:
+        blocked("Xvfb startup", str(exc))
     env = dict(os.environ, DISPLAY=display, FDK_CSD="1")
     env.pop("WAYLAND_DISPLAY", None)
-    if not wait_for_display(env):
-        xvfb.terminate()
-        return report("CSD Xvfb startup", False)
 
     try:
         helper = os.path.join(BUILD, "x11_helper")
@@ -2367,11 +2370,12 @@ def suite_x11_csd():
         time.sleep(1.5)
         try:
             g0 = geom()
-            if not report("x11 csd: window is content + chrome (650x519)",
+            report("x11 csd: window is content + chrome (650x519)",
                           g0 is not None and g0[2:] == (650, 519),
-                          str(g0)):
+                          str(g0))
+            if g0 is None:
                 proc.kill()
-                return False
+                blocked("CSD geometry")
             x0, y0 = g0[0], g0[1]
 
             # Take the window down until its content leaves the virtual
@@ -2424,11 +2428,9 @@ def suite_x11_csd():
                             diff += 1
             ok = (g_off == g0 and diff is not None
                   and diff * 100 <= b_img[0] * (b_img[1] - 40))
-            if not report("x11 csd: off-screen move restores exposed "
+            report("x11 csd: off-screen move restores exposed "
                           "content", ok,
-                          f"{g0} -> {g_off}, {diff} content px differ"):
-                proc.kill()
-                return False
+                          f"{g0} -> {g_off}, {diff} content px differ")
 
             # title bar drag: the window moves, the size does not
             subprocess.run([helper, "--csd-drag", "CSD Demo", "30", "17",
@@ -2437,10 +2439,8 @@ def suite_x11_csd():
             g1 = geom()
             ok = (g1 is not None and g1[2:] == (650, 519)
                   and g1[0] == x0 + 100 and g1[1] == y0 + 50)
-            if not report("x11 csd: title bar drag moves the window "
-                          "(+100,+50)", ok, f"{g0} -> {g1}"):
-                proc.kill()
-                return False
+            report("x11 csd: title bar drag moves the window "
+                          "(+100,+50)", ok, f"{g0} -> {g1}")
 
             # bottom-right edge drag: the window grows, position kept
             subprocess.run([helper, "--csd-drag", "CSD Demo", "648", "516",
@@ -2449,10 +2449,8 @@ def suite_x11_csd():
             g2 = geom()
             ok = (g2 is not None and g2[2:] == (750, 599)
                   and g2[0] == g1[0] and g2[1] == g1[1])
-            if not report("x11 csd: SE edge drag resizes (+100,+80)", ok,
-                          f"{g1} -> {g2}"):
-                proc.kill()
-                return False
+            report("x11 csd: SE edge drag resizes (+100,+80)", ok,
+                          f"{g1} -> {g2}")
 
             # double-click on the bar: FDK's own maximize (no WM on
             # Xvfb) resizes to the root (1280x1024), twice restores
@@ -2461,20 +2459,16 @@ def suite_x11_csd():
             time.sleep(0.6)
             g3 = geom()
             ok = g3 is not None and g3[2:] == (1280, 1024)
-            if not report("x11 csd: double-click maximizes to the root",
-                          ok, f"{g2} -> {g3}"):
-                proc.kill()
-                return False
+            report("x11 csd: double-click maximizes to the root",
+                          ok, f"{g2} -> {g3}")
             subprocess.run([helper, "--csd-dclick", "CSD Demo", "30", "17"],
                            env=env, capture_output=True)
             time.sleep(0.6)
             g4 = geom()
             ok = (g4 is not None and g4[2:] == (750, 599)
                   and (g4[0], g4[1]) == (g2[0], g2[1]))
-            if not report("x11 csd: double-click restores the geometry",
-                          ok, f"{g3} -> {g4}"):
-                proc.kill()
-                return False
+            report("x11 csd: double-click restores the geometry",
+                          ok, f"{g3} -> {g4}")
 
             # the hints must grant all functions: a decorations-only
             # request makes Openbox drop MOVE/RESIZE and ignore the
@@ -2483,11 +2477,9 @@ def suite_x11_csd():
                                 env=env, capture_output=True, text=True)
             ok = mh.returncode == 0 and "functions=1" in mh.stdout \
                 and "flags=3" in mh.stdout
-            if not report("x11 csd: hints keep all WM functions "
+            report("x11 csd: hints keep all WM functions "
                           "(Openbox quirk)", ok,
-                          mh.stdout.strip() or mh.stderr.strip()):
-                proc.kill()
-                return False
+                          mh.stdout.strip() or mh.stderr.strip())
 
             # --- the EWMH path (what Openbox/mutter/kwin take): a
             # fake window manager advertises _NET_WM_MOVERESIZE and
@@ -2504,22 +2496,16 @@ def suite_x11_csd():
             ge = geom()
             ok = (ge is not None
                   and ge[0] == g4[0] + 100 and ge[1] == g4[1] + 50)
-            if not report("x11 csd: EWMH _NET_WM_MOVERESIZE move "
-                          "(fake WM)", ok, f"{g4} -> {ge}"):
-                fake.kill()
-                proc.kill()
-                return False
+            report("x11 csd: EWMH _NET_WM_MOVERESIZE move "
+                          "(fake WM)", ok, f"{g4} -> {ge}")
             subprocess.run([helper, "--csd-drag", "CSD Demo", "746", "594",
                             "846", "674"], env=env, capture_output=True)
             time.sleep(0.5)
             ge = geom()
             ok = (ge is not None and ge[2] == g4[2] + 100
                   and ge[3] == g4[3] + 80)
-            if not report("x11 csd: EWMH moveresize resize (fake WM)",
-                          ok, f"{g4} -> {ge}"):
-                fake.kill()
-                proc.kill()
-                return False
+            report("x11 csd: EWMH moveresize resize (fake WM)",
+                          ok, f"{g4} -> {ge}")
             fake.kill()
             time.sleep(0.3)
 
@@ -2539,12 +2525,9 @@ def suite_x11_csd():
             ok = (ge is not None and g5 is not None
                   and ge[0] == g5[0] + 100 and ge[1] == g5[1] + 50
                   and ge[2] == g5[2] and ge[3] == g5[3])
-            if not report("x11 csd: EWMH-ignored drag falls back to the "
+            report("x11 csd: EWMH-ignored drag falls back to the "
                           "manual grab (Openbox bug)", ok,
-                          f"{g5} -> {ge}"):
-                fake.kill()
-                proc.kill()
-                return False
+                          f"{g5} -> {ge}")
             fake.kill()
             time.sleep(0.3)
 
@@ -2560,9 +2543,8 @@ def suite_x11_csd():
                 proc.kill()
                 return report("x11 csd: close button closes", False,
                               "still running")
-            if not report("x11 csd: close button closes cleanly",
-                          proc.returncode == 0, f"rc={proc.returncode}"):
-                return False
+            report("x11 csd: close button closes cleanly",
+                          proc.returncode == 0, f"rc={proc.returncode}")
 
             # the dump from the restored window: chrome pixels + content
             ok = True
@@ -2601,15 +2583,15 @@ def suite_x11_csd():
                     detail = f"dump is {ww}x{hh}, want 850x679"
             except Exception as e:  # noqa: BLE001
                 ok, detail = False, str(e)
-            if not report("x11 csd: chrome pixels + content in the dump",
-                          ok, detail):
-                return False
-            return live_resize_check()
+            report("x11 csd: chrome pixels + content in the dump",
+                          ok, detail)
+            return True
         except Exception as e:  # noqa: BLE001
             proc.kill()
-            return report("x11 csd scenario", False, str(e))
+            return report("remaining CSD gestures SKIPPED-BECAUSE-OF earlier geometry or helper", False, str(e))
     finally:
         xvfb.terminate()
+        xvfb.wait()
 
 
 def live_resize_check():
@@ -2619,8 +2601,7 @@ def live_resize_check():
     Runs live_resize_check.py as its own process."""
     script = os.path.join(ROOT, "tests", "live_resize_check.py")
     if not os.path.exists(script):
-        return report("x11 csd: live resize repaint (script missing)", True,
-                      "skipped")
+        blocked("live resize script missing")
     rc = subprocess.run([sys.executable, script], capture_output=True,
                         text=True, timeout=120)
     out = rc.stdout + rc.stderr
@@ -2634,7 +2615,7 @@ def live_resize_check():
 
 def suite_wayland():
     mock = os.path.join(ROOT, "tests", "mock_compositor.py")
-    rc = subprocess.run([sys.executable, mock],
+    rc = run_scenario([sys.executable, mock],
                          capture_output=True, text=True, timeout=120)
     ok = report("wayland conformance (mock compositor)", rc.returncode == 0,
                 rc.stdout + rc.stderr)
@@ -2648,7 +2629,7 @@ def suite_wayland():
     # attach, damage, frame new_id, commit) carry the real opcodes —
     # the historic failure mode was the first commit being dropped.
     wl_check = os.path.join(ROOT, "tools", "wl_commit_check.py")
-    rc = subprocess.run([sys.executable, wl_check],
+    rc = run_scenario([sys.executable, wl_check],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland real-protocol marshaling (reference libwayland "
                  "emits attach/damage/frame/commit at the real opcodes)",
@@ -2657,71 +2638,71 @@ def suite_wayland():
     # Phase 6: with the GPU requested, EGL init fails against the mock
     # compositor (no dmabuf, no real EGL display) and every window must
     # silently fall back to the CPU path — all scenarios still pass
-    rc = subprocess.run([sys.executable, mock], env=dict(os.environ,
+    rc = run_scenario([sys.executable, mock], env=dict(os.environ,
                         FDK_GPU="1"), capture_output=True, text=True,
                         timeout=120)
     ok &= report("wayland GPU->CPU fallback (mock compositor, FDK_GPU=1)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "keys"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "keys"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland keyboard conformance (keymap, shift/caps/level3)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "text"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "text"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland text pixels (compositor-side buffer)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "text_lcd"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "text_lcd"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland LCD text (wl_output subpixel geometry, no flag)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "scroll"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "scroll"],
                          capture_output=True, text=True, timeout=180)
     ok &= report("wayland font_browser scroll (keys redraw, columns clean)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "cursor"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "cursor"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland cursor shapes (theme image, hotspot, serial)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "widgets"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "widgets"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland widgets (clicks, entry editing, check state)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "calc"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "calc"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland calculator (grid keypad clicks compute 12+3)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "theme"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "theme"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland theme_preview (menu, list, scrollbar, scale)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "scale"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "scale"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland per-monitor scale (wl_output 2x buffers, pixels)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "ime"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "ime"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland IME (zwp_text_input_v3 preedit + commit)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "clipboard"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "clipboard"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland clipboard (set + paste through the mock "
                  "selection)", rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "clipfmt"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "clipfmt"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland multi-format clipboard (4 mimes, png/uri/custom "
                  "bytes through the pipe)", rc.returncode == 0,
                  rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "dnd"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "dnd"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland DnD target (drag offer + release -> receive, "
                  "pipe read, widget delivery)", rc.returncode == 0,
                  rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "icon"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "icon"],
                         capture_output=True, text=True, timeout=120)
     ok &= report("wayland window icon (xdg_toplevel_icon_v1: create_icon, "
                  "add_buffer 4x4, set_icon on the toplevel, pixels "
                  "verified)", rc.returncode == 0, rc.stdout + rc.stderr)
-    rc = subprocess.run([sys.executable, mock, "--scenario", "icon-none"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "icon-none"],
                         capture_output=True, text=True, timeout=120)
     ok &= report("wayland window icon honest failure (no icon manager -> "
                  "fdk_last_error names the protocol)", rc.returncode == 0,
@@ -2732,7 +2713,7 @@ def suite_wayland():
     _wm_env = {k: v for k, v in os.environ.items()
                if k not in ("DISPLAY", "FDK_CSD", "WAYLAND_DISPLAY")}
     _wm_env["XDG_RUNTIME_DIR"] = _wm_rt
-    rc = subprocess.run([sys.executable, mock, "--scenario", "wm"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "wm"],
                         capture_output=True, text=True, timeout=120,
                         env=_wm_env)
     if not report("D2 window API (Wayland): fullscreen/min/max/parent "
@@ -2740,13 +2721,12 @@ def suite_wayland():
                   rc.returncode == 0, rc.stdout + rc.stderr):
         ok = False
 
-    rc = subprocess.run([sys.executable, mock, "--scenario", "csd"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "csd"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland CSD (xdg-decoration CLIENT, move/resize, "
                  "min/max/close buttons, chrome pixels)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
-    ok &= suite_async_wayland()
-    rc = subprocess.run([sys.executable, mock, "--scenario", "async"],
+    rc = run_scenario([sys.executable, mock, "--scenario", "async"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland async_demo (timer ticks deliver frames without input)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
@@ -2873,12 +2853,12 @@ def suite_install():
                           cwd=ROOT, capture_output=True, text=True,
                           timeout=300)
     if inst.returncode != 0:
-        return report("make install (temp prefix)", False, inst.stderr)
+        blocked("make install (temp prefix)", inst.stderr)
     pc = os.path.join(tmp, "usr", "lib", "pkgconfig", "fdk.pc")
     have = sorted(os.listdir(os.path.join(tmp, "usr", "include", "fdk")))
-    if have != ["fdk.h", "fdk_compose.h", "fdk_i18n.h", "fdk_unicode.h"]:
-        return report("install: all four public headers", False,
-                      f"got {have}")
+    report("install: all four public headers",
+           have == ["fdk.h", "fdk_compose.h", "fdk_i18n.h", "fdk_unicode.h"],
+           f"got {have}")
     cflags = ["-I" + os.path.join(tmp, "usr", "include")]
     ldflags = ["-L" + os.path.join(tmp, "usr", "lib"), "-lfdk", "-lm",
                "-Wl,-rpath," + os.path.join(tmp, "usr", "lib")]
@@ -2893,10 +2873,10 @@ def suite_install():
                      "installed headers", cc.returncode == 0, cc.stderr)
     son = subprocess.run(
         ["readelf", "-d", os.path.join(tmp, "usr", "lib",
-                                       "libfdk.so.0.3.0")],
+                                       "libfdk.so")],
         capture_output=True, text=True)
     ok &= report("install: the shared lib carries SONAME libfdk.so.0",
-                 "libfdk.so.0" in son.stdout, son.stdout[:300])
+                 son.returncode == 0 and "[libfdk.so.0]" in son.stdout, son.stdout[:300])
     return ok
 
 
@@ -2905,31 +2885,49 @@ def main():
         print("selftest: run `make` first", file=sys.stderr)
         return 1
 
-    ok = True
-    ok &= suite_fuzz_build()
-    ok &= suite_canvas()
-    ok &= suite_foundation()
-    ok &= suite_openuri()
-    ok &= suite_wl_clash()
-    ok &= suite_exports()
-    ok &= suite_drag()
-    ok &= suite_glyph()
-    ok &= suite_bidi()
-    ok &= suite_x11()
-    ok &= suite_x11_csd()
-    ok &= suite_unicode()
-    ok &= suite_i18n()
-    tmp = os.path.join(ROOT, "build", "selftest-tmp")
-    os.makedirs(tmp, exist_ok=True)
-    ok &= suite_font_speed(tmp)
-    ok &= suite_cff_fonts()
-    ok &= suite_wayland()
-    ok &= suite_install()
+    with tempfile.TemporaryDirectory(prefix="fdk-") as private:
+        return run_all(private)
 
-    print(f"\n{len(passed)} passed, {len(failed)} failed")
+
+def run_all(private):
+    global BUILD
+    for target in ("libfdk.a", "libfdk.so", "examples"):
+        os.symlink(os.path.join(BUILD, target), os.path.join(private, target))
+    BUILD = tempfile.tempdir = private
+    fonts = os.path.join(private, "ui")
+    os.mkdir(fonts)
+    from gen_test_font import build
+    with open(os.path.join(fonts, "ui.ttf"), "wb") as face:
+        face.write(build("FDK Sans", ui=True))
+    # The font chooser clicks an interior row, so supply a full page.
+    for i in range(12):
+        with open(os.path.join(fonts, f"row{i}.ttf"), "wb") as face:
+            face.write(build(f"Sample {i:02d}", ui=True))
+    for key in ("DBUS_SESSION_BUS_ADDRESS", "FDK_TEXT_RGBA", "FDK_DEBUG_METRICS",
+                "FDK_WIDGET_DEBUG", "FDK_GPU", "FDK_SCALE", "FDK_THEME"):
+        os.environ.pop(key, None)
+    os.environ.update(TMPDIR=private, XDG_RUNTIME_DIR=private,
+                      FDK_NO_SYSTEM_FONTS="1", FDK_FONT_PATH=fonts)
+    suites = (suite_fuzz_build, suite_canvas, suite_foundation, suite_openuri,
+              suite_wl_clash, suite_exports, suite_drag, suite_keymap, suite_cursor,
+              suite_glyph, suite_bidi, suite_x11, suite_x11_csd, live_resize_check,
+              suite_unicode, suite_shaping, suite_i18n, suite_font_speed,
+              suite_cff_fonts, suite_wayland, suite_async_wayland, suite_install)
+    for suite in suites:
+        with scenario(suite.__name__):
+            before = len(failed)
+            result = suite(private) if suite is suite_font_speed else suite()
+            if result is False and len(failed) == before:
+                report(suite.__name__, False, "returned failure without a result")
+
+    summary = f"{len(passed)} passed, {len(failed)} failed"
+    print("\n" + summary)
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+            print(summary, file=out)
     if failed:
         print("failed:", ", ".join(failed))
-    return 0 if ok and not failed else 1
+    return 0 if not failed else 1
 
 
 if __name__ == "__main__":

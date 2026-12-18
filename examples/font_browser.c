@@ -161,7 +161,7 @@ int main(int argc, char **argv)
            COL_FAMILY_X + COL_FAMILY_W + 2,
            COL_STYLE_X + COL_STYLE_W + 4,
            COL_STYLE_X + COL_STYLE_W + 6);
-    for (int i = 0; i < n_rows && i < 32; i++)
+    for (int i = 0; i < n_rows; i++)
         printf("  %s | %s | %s\n", rows[i].info->family, rows[i].info->style,
                rows[i].info->path);
 

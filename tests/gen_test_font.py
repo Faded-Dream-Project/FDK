@@ -119,10 +119,9 @@ def build_os2(style):
     return os2
 
 
-def build():
+def build(fam="FDK Test", sty="Regular", ui=False, cff=False):
     # Keep the pixel-reference font unchanged. UI probes need taller
     # line metrics and ink for their Hebrew, Arabic and Cyrillic rows.
-    ui = "--ui" in sys.argv
 
     glyphs = [b"" for _ in range(6)]
     for gid, cont in GLYPHS.items():
@@ -170,7 +169,8 @@ def build():
     segs = CMAP_SEGMENTS
     if ui:
         segs = segs + [(0x400, 0x52F, "array", 4),
-                       (0x590, 0x6FF, "array", 4),
+                       (0x590, 0x5FF, "array", 3),  # full-height Hebrew outlines
+                       (0x600, 0x6FF, "array", 4),
                        (0x6F22, 0x6F22, "array", 4),
                        (0xFE70, 0xFEFF, "array", 4)]
     seg_count = len(segs) + 1  # + 0xFFFF sentinel segment
@@ -226,8 +226,7 @@ def build():
     kern = be16(0) + be16(1) + sub
 
     # name: Mac records for family/subfamily
-    fam = sys.argv[2] if len(sys.argv) > 2 else "FDK Test"
-    sty = sys.argv[3] if len(sys.argv) > 3 else "Regular"
+
     strings = [(1, fam), (2, sty)]
     count = len(strings)
     storage = b""
@@ -254,12 +253,32 @@ def build():
         b"maxp": maxp,
         b"name": name,
     }
+    if cff:
+        # Minimal Type 2 fixture. The caller pushes the sides and a
+        # biased global subroutine index. The subroutine consumes the
+        # shared operands with rlineto and returns to endchar.
+        def index(items):
+            pos = 1
+            offsets = [pos]
+            for item in items:
+                pos += len(item)
+                offsets.append(pos)
+            return be16(len(items)) + bytes([1, *offsets]) + b"".join(items)
+
+        prefix = bytes([1, 0, 4, 1]) + index([b"FDKTest"])
+        subrs = be16(0) + index([bytes([5, 11])])
+        char_offset = len(prefix) + len(index([bytes(4)])) + len(subrs)
+        top = index([bytes([28]) + be16(char_offset) + bytes([17])])
+        box = bytes([239, 239, 21, 248, 136, 139, 139, 248, 136, 252, 136, 139, 32, 29, 14])
+        tables[b"CFF "] = prefix + top + subrs + index([bytes([14])] + [box] * 5)
+        tables[b"maxp"] = be32(0x00005000) + be16(num_glyphs)
+        del tables[b"glyf"], tables[b"loca"]
     tags = sorted(tables.keys())
     n = len(tags)
     search_range = 16
     while search_range * 2 <= n * 16:
         search_range *= 2
-    header = struct.pack(">IHHHH", 0x00010000, n, search_range,
+    header = struct.pack(">IHHHH", 0x4F54544F if cff else 0x00010000, n, search_range,
                          search_range.bit_length() - 1, n * 16 - search_range)
     offset = 12 + 16 * n
     directory = b""
@@ -282,7 +301,8 @@ def build():
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "fdk-test.ttf"
-    data = build()
+    data = build(*[arg for arg in sys.argv[2:] if arg != "--ui"],
+                 ui="--ui" in sys.argv)
     with open(out, "wb") as f:
         f.write(data)
     print(f"generated {out} ({len(data)} bytes)")
