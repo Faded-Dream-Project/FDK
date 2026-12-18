@@ -395,6 +395,27 @@ def suite_async_wayland():
 
 # --------------------------------------------------------------- X11 suite
 
+def check_xvfb_lifetime(display):
+    # A reset after the last disconnect drops atoms, and can reject
+    # a new connection during the reset. Two clients must see one server
+    # generation even with no other X clients keeping it alive.
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    x.XInternAtom.restype = ctypes.c_ulong
+    x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    for existing in (0, 1):
+        conn = x.XOpenDisplay(display.encode())
+        if not conn:
+            return False
+        atom = x.XInternAtom(conn, b"_FDK_TEST_DISPLAY_LIFETIME", existing)
+        x.XCloseDisplay(conn)
+        if not atom:
+            return False
+    return True
+
+
 def suite_x11():
 
     tmp = tempfile.mkdtemp(prefix="fdk-selftest-")
@@ -409,6 +430,8 @@ def suite_x11():
     env.pop("WAYLAND_DISPLAY", None)
 
     try:
+        with scenario("Xvfb lifetime"):
+            report("Xvfb survives a last-client disconnect", check_xvfb_lifetime(display))
         hello = os.path.join(BUILD, "examples", "hello_window")
         prim = os.path.join(BUILD, "examples", "draw_primitives")
         anim = os.path.join(BUILD, "examples", "anim_bounce")
