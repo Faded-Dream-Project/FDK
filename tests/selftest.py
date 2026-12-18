@@ -989,6 +989,15 @@ def suite_x11():
                       tr.stdout + tr.stderr):
             return False
 
+        from fake_sni_watcher import exercise_replies
+        for exe, is_notify in ((tray, False), (notify, True)):
+            name = os.path.basename(exe) + " framed D-Bus replies"
+            try:
+                exercise_replies(exe, env, is_notify)
+            except Exception as exc:
+                return report(name, False, repr(exc))
+            report(name, True)
+
         # --- the tray's full StatusNotifierItem round-trip against a real
         # session bus: a dbus-daemon, the fake watcher (a test-side
         # org.kde.StatusNotifierWatcher), and the probe; the watcher's

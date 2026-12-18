@@ -1483,7 +1483,8 @@ FDK_API bool fdk_dialog_save_file(fdk_window *parent, const fdk_dialog_desc *des
 
 /* A desktop notification: org.freedesktop.Notifications when a daemon
  * owns the name, else a self-drawn toast window for timeout_ms (0: the
- * daemon's default, 8 s for a toast; -1: until dismissed). Returns 0. */
+ * daemon default, 8 s for a toast; -1: until dismissed). Returns 0 on
+ * delivery or fallback, -1 for a malformed or missing bus reply. */
 FDK_API int fdk_notify(fdk_window *parent, const char *summary, const char *body,
                int timeout_ms);
 

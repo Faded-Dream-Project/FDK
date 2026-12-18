@@ -69,7 +69,7 @@ BACKEND_STAMP := $(BUILD)/.flags$(if $(HAVE_X11),-x11)$(if $(HAVE_WAYLAND),-wayl
 # has no .d files at all, and when a struct or vtable changed there,
 # make kept five stale objects linking old layouts against new ones —
 # every example segfaulted in the event loop (the 583093d incident).
-LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h src/fdk_font.h
+LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h src/fdk_font.h src/dbus.h
 
 # Every .c file in examples/ is an app — that is the examples policy.
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%,$(wildcard examples/*.c))
