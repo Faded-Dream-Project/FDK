@@ -11,7 +11,9 @@ from release gates. A green build alone cannot establish visual parity.
 | A3 Independent results | DONE+VERIFIED | A temporary incorrect layout expectation failed with exit status 1 while the remaining suites ran through the install check. |
 | A3 Concurrent resize and temporary files | DONE+VERIFIED | Concurrent self-tests and simultaneous `tests/live_resize_check.py` runs under Xvfb. The original intermittent failure was not traced to a unique cause. |
 | A3 Font isolation | DONE+VERIFIED | `tests/selftest.py` uses generated UI and text fixtures. Matching full-suite totals on Noble with and without system TrueType and OpenType fonts. The font scanning benchmark deliberately enables system discovery. |
-| B0 Design tokens, themes, portal, XSETTINGS | NOT STARTED | Require contrast, settings precedence and live-update tests. |
+| B0 Built-in styles and semantic tokens | DONE+VERIFIED | `tests/design_test.c` checks the three palettes, accent states and extended theme loading. The original widget theme remains ABI-compatible. |
+| B0 Live settings | DONE+VERIFIED | `tests/fake_portal.py` checks fragmented replies, live colour changes, environment overrides and window pixels on Xvfb and mock Wayland. A private dbus-daemon routes a second transcript. XSETTINGS tests cover selection ownership, truncation and both byte orders. |
+| B0 Desktop integration limits | PARTIAL | The test portal implements ReadOne and SettingChanged. No real desktop portal, service restart, or visual review on a physical monitor. Automatic metric scaling and application-wide restyling remain in B2 and B5. |
 | B1 Coverage, gradients, shadows, clips, images | NOT STARTED | Require analytic coverage, energy, endpoint and CPU/GPU pixel comparisons. |
 | B1 Damage, text, colour glyphs and markup | NOT STARTED | Require idle-present counts, glyph fixtures and markup tests. |
 | B2 Scaling | NOT STARTED | Require live X11 changes and fractional Wayland sharpness measurements. |
@@ -20,7 +22,9 @@ from release gates. A green build alone cannot establish visual parity.
 | B5 Controls, editing, symbols | NOT STARTED | Require state images, keyboard and IME sequences and icon parser tests. |
 | B5 AT-SPI bridge | NOT STARTED | Require a fake registry and interface tests. No screen reader tested. |
 | B6 Showcase applications | NOT STARTED | Require deterministic light and dark screenshots for each app. |
-| B7 Goldens, timing and performance gates | NOT STARTED | Require reviewed images, difference statistics, cadence and paired CPU benchmarks. |
+| B7 CPU performance | DONE+VERIFIED | [Paired CPU comparison](performance.md) using `tools/compare_cpu.py` for the first design slice. Repeat for each subsequent slice. |
+| B7 Parser fuzzing | PARTIAL | `make fuzz` includes theme files, XSETTINGS, portal signals and replies. Icon, markup and AT-SPI parsers remain outstanding. |
+| B7 Goldens and pacing | NOT STARTED | Require reviewed images, difference statistics and a cadence test. |
 | B8 Guides and scaffolding | NOT STARTED | Require building the generated project against an installed prefix. |
 | C xcb migration | NOT STARTED | Keep Xlib until the complete X11, golden and sanitizer suites establish parity on both font configurations. Verify dependencies with `readelf -d build/libfdk.so`. |
 
