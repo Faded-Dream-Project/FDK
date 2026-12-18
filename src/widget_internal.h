@@ -28,6 +28,7 @@ typedef struct {
     fdk_widget *press;        /* the widget the button press hit */
     int ptr_x, ptr_y;         /* last pointer position (window px) */
     fdk_theme theme;
+    bool custom_theme, reduce_motion;
     double scale;              /* metric scale over the theme */
     /* B1: last entry press time+position for double-click words */
     double last_press_time;

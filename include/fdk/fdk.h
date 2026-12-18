@@ -734,6 +734,33 @@ typedef struct {
 FDK_API void fdk_theme_default(fdk_theme *t);
 FDK_API int fdk_theme_load(fdk_theme *t, const char *path); /* .fdktheme, 0 on ok */
 
+/* Design tokens in logical pixels. The original theme remains the
+ * widget-facing subset so callers compiled with older headers stay valid. */
+typedef enum {
+    FDK_STYLE_LIGHT, FDK_STYLE_DARK, FDK_STYLE_HIGH_CONTRAST
+} fdk_style;
+typedef struct { int size, weight, line_height; } fdk_type_style;
+typedef struct { int y, blur, opacity_percent; } fdk_elevation;
+typedef struct { double x1, y1, x2, y2; } fdk_curve;
+typedef struct {
+    fdk_theme theme;
+    fdk_color view_bg, headerbar, card, accent_fg, accent_hover, accent_active;
+    fdk_color destructive, success, warning, error, disabled, focus_ring;
+    fdk_color selection, scrollbar, shadow;
+    int space[5], radius[3], duration_ms[4];
+    fdk_type_style type[5]; /* caption, body, heading, title, display */
+    fdk_elevation elevation[4];
+    fdk_curve standard, decelerate, accelerate;
+    bool reduce_motion;
+    double desktop_scale;
+} fdk_design;
+
+/* accent == 0 selects the style default. Current reads desktop preferences
+ * on the UI thread. Load applies .fdktheme overrides to an initialized design. */
+FDK_API void fdk_design_init(fdk_design *out, fdk_style style, fdk_color accent);
+FDK_API void fdk_design_current(fdk_design *out);
+FDK_API int fdk_design_load(fdk_design *out, const char *path);
+
 /* widget callbacks: fire from fdk_widget_dispatch and fdk_widget_frame */
 typedef struct {
     void (*on_click)(fdk_widget *w, void *user);   /* button         */
