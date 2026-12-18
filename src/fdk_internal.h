@@ -27,6 +27,7 @@ struct fdk_canvas {
     int dmg_n;
     bool dmg_all;         /* everything is damaged (alloc, clear...) */
     fdk_rect dmg[64];
+    struct fdk_effects *effects;
 };
 
 /* Allocate/resize/free the pixel buffer of a canvas. Realloc returns -1 on
@@ -39,6 +40,8 @@ void *fdk__mem_grow(void *p, size_t n, size_t elem);
 
 int fdk__canvas_alloc(fdk_canvas *cv, int w, int h);
 void fdk__canvas_free(fdk_canvas *cv);
+void fdk__effects_free(fdk_canvas *cv);
+void fdk__clip_limit(fdk_canvas *cv);
 
 /* Mark a rectangle damaged (clipped to the canvas; w or h <= 0 marks
  * everything). Overlapping rectangles merge. render.c. */

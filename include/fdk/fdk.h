@@ -438,11 +438,39 @@ FDK_API void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
 FDK_API void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
                             fdk_color color);
 
-/* Vector shapes with fractional coordinates, anti-aliased by the same
- * exact-coverage rasterizer as text, so every edge in a window gets the
- * same shading. A ring is `stroke` wide around the circle of radius r; a
- * rounded rectangle's radius is capped at half its smaller side; a line
- * has round ends. */
+/* Fractional pixel coordinates. Corner radii run clockwise from top
+ * left and are clamped to half the smaller dimension. Stroke zero
+ * fills a box, positive widths stroke it from the inside. */
+typedef struct {
+    double x, y, w, h;
+    double radius[4];
+} fdk_round_box;
+
+FDK_API void fdk_canvas_paint_box(fdk_canvas *cv, fdk_round_box box,
+                                  double stroke, fdk_color color);
+FDK_API bool fdk_box_contains(fdk_round_box box, double x, double y);
+/* Pair every successful push with a pop before reading or presenting
+ * the canvas. A rounded clip masks the composed group once, at pop. */
+FDK_API bool fdk_canvas_push_clip(fdk_canvas *cv, fdk_round_box box);
+FDK_API bool fdk_canvas_pop_clip(fdk_canvas *cv);
+
+/* Gradient endpoints are in canvas coordinates. Radial gradients
+ * use the first point as centre and the distance between points as
+ * radius. Stops are interpolated in premultiplied linear sRGB. */
+typedef struct {
+    double x0, y0, x1, y1;
+    fdk_color from, to;
+    bool radial;
+} fdk_gradient;
+FDK_API void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box box,
+                                  fdk_gradient gradient);
+/* Three separable box passes. Blur is the total support radius, 0..128.
+ * Outer shadows include the area beneath the box. Paint the box last. */
+FDK_API bool fdk_canvas_shadow(fdk_canvas *cv, fdk_round_box box,
+                              int dx, int dy, int blur, bool inner,
+                              fdk_color color);
+
+/* A ring is stroke pixels wide around r. Line caps are round. */
 FDK_API void fdk_canvas_fill_disc(fdk_canvas *cv, double cx, double cy, double r,
                           fdk_color color);
 FDK_API void fdk_canvas_draw_ring(fdk_canvas *cv, double cx, double cy, double r,

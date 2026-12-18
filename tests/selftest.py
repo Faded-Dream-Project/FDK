@@ -2887,6 +2887,26 @@ def suite_install():
     return ok
 
 
+def suite_effects():
+    exe = os.path.join(BUILD, "effects_test")
+    cc = subprocess.run(
+        ["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
+         "-I" + os.path.join(ROOT, "include"), "-I" + os.path.join(ROOT, "src"),
+         os.path.join(ROOT, "tests", "effects_test.c"),
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o", exe],
+        capture_output=True, text=True)
+    if cc.returncode:
+        blocked("effects probe compile", cc.stderr)
+    modes = ["x11", "wayland"]
+    for mode in modes:
+        with scenario("effects " + mode):
+            result = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "tests", "effects_check.py"), exe, mode],
+                capture_output=True, text=True, timeout=90)
+            report("effects " + mode + " " + " ".join(result.stdout.splitlines()),
+                   result.returncode == 0, result.stderr)
+
+
 def suite_design():
     exe = os.path.join(BUILD, "design_test")
     cc = subprocess.run(
@@ -2940,7 +2960,7 @@ def run_all(private):
                       FDK_NO_SYSTEM_FONTS="1", FDK_FONT_PATH=fonts)
     suites = (suite_fuzz_build, suite_canvas, suite_foundation, suite_openuri,
               suite_wl_clash, suite_exports, suite_drag, suite_keymap, suite_cursor,
-              suite_glyph, suite_bidi, suite_design, suite_x11, suite_x11_csd, live_resize_check,
+              suite_glyph, suite_bidi, suite_design, suite_effects, suite_x11, suite_x11_csd, live_resize_check,
               suite_unicode, suite_shaping, suite_i18n, suite_font_speed,
               suite_cff_fonts, suite_wayland, suite_async_wayland, suite_install)
     for suite in suites:
