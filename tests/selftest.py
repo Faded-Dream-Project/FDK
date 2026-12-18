@@ -2898,6 +2898,11 @@ def suite_effects():
     if cc.returncode:
         blocked("effects probe compile", cc.stderr)
     modes = ["x11", "wayland"]
+    try:
+        ctypes.CDLL("libGL.so.1")
+        modes.append("glx")
+    except OSError:
+        print("[unavailable] GLX readback requires libGL")
     for mode in modes:
         with scenario("effects " + mode):
             result = subprocess.run(

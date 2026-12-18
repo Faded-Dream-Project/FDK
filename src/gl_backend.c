@@ -541,7 +541,7 @@ void fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n)
     gl.Viewport(0, 0, cv->w, cv->h);
     gl.MatrixMode(FDK_GL_MATRIXMODE_PROJECTION);
     gl.LoadIdentity();
-    gl.Ortho(0.0, 1.0, 1.0, 0.0, -1.0, 1.0);
+    gl.Ortho(0.0, cv->w, cv->h, 0.0, -1.0, 1.0);
     gl.MatrixMode(FDK_GL_MATRIXMODE_MODELVIEW);
     gl.LoadIdentity();
     gl.Enable(0x0DE1);
