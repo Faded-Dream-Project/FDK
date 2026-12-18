@@ -33,7 +33,7 @@ toolkit, in raw C:
   (vendered) and deflate, own CRC, Adam7, every colour type/depth.
 - Font stack: TrueType + CFF parsing, glyph rasterisation, optional
   HarfBuzz shaping (hbshape.c — dlopen'd, graceful without it).
-- X11 via xcb only; Wayland via libwayland-client only (the protocol
+- X11 via Xlib/libX11 (the xcb port is a pending owner decision); Wayland via libwayland-client only (the protocol
   is marshalled by hand in platform_wayland.c/wayland_client.h —
   including the xdg_toplevel_icon_v1 tables for window icons).
 
@@ -191,3 +191,20 @@ three items above. KNOWN-ISSUES.md keeps the resolved debugging history
 (the four numbered issues, all closed); PLAN.md was removed in favour
 of this file — everything it tracked is either in the DONE list or in
 the gaps above.
+
+## State notes (updated after the Phase 1-8 hardening pass)
+
+- **Windows**: BUILDS and LINKS through mingw-w64 (all 50
+  Windows-capable examples, -Werror) and CI enforces it - but it has
+  NOT been run on a real Windows machine. Treat it as "builds,
+  untested at runtime".
+- **X11 backend**: implemented with Xlib (libX11), not xcb. The
+  xcb-only port is a pending decision (two options with effort
+  estimates were presented to the owner).
+- **wayland font_browser scroll gutter check**: a report of 4 dirty
+  pixels at x=450 y=281..283 on another machine could NOT be
+  reproduced (the scenario pins its font set; the suite passes here).
+  The mock now prints diagnostic column info when it fails - if it
+  reproduces for you, open an issue with that output.
+- **Version**: ONE source of truth - fdk.h (FDK_VERSION_*), 0.3.0;
+  SONAME, fdk.pc and README derive from it.

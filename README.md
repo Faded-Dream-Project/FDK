@@ -36,7 +36,7 @@ callback, the click fires on_activate). With session 9's window_ext
 surface this completes the Windows API surface; what remains is
 runtime verification on an actual Windows machine (documented honestly
 in KNOWN.md — nothing runs Windows here). The mingw gate is now
-0 errors over all of src/ and the suite stays 140 passed, 0 failed.
+0 errors over all of src/ and the suite stays see `make check` for the live count.
 
 Session 9: the Windows backend's window_ext surface is implemented
 (fullscreen, min/max size, transient, opacity, outputs, set_icon,
@@ -63,7 +63,7 @@ faces verified in the suite. fdk_system_theme_get reads the root's
 _NET_WM_COLOR_SCHEME (prefer-dark/prefer-light; unknown honest).
 Wayland windows get icons through xdg_toplevel_icon_v1 (one-shot
 shm pool, add_buffer, set_icon; the honest failure when the
-compositor lacks the protocol) — 140 passed, 0 failed.
+compositor lacks the protocol) — see `make check` for the live count.
 
 Session 7: the tray's property service is real (GetAll answers
 a{sv} with the marshalled IconPixmap a(iiay); single Get answers a
