@@ -100,7 +100,7 @@ int main(int argc, char **argv)
                fails ? "FAILED" : "ok", fails);
         return fails ? 1 : 0;
     }
-    test_common(true, f);
+    test_common(hb, f);
     fdk_font_destroy(f);
     printf("harfbuzz available: %d\n", hb ? 1 : 0);
     if (!hb)
