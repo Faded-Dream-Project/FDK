@@ -86,6 +86,11 @@ int main(void)
     fdk_widget_set_scroll(sc, 40); /* public; clamped to [0, max] */
     printf("set_scroll(40) accepted\n");
     fdk_canvas_write_ppm(fdk_window_canvas(win), "/tmp/layout_probe.ppm");
+    /* More bytes need not mean more pixels. In the fixture C is
+     * wider than y, and the widest line is the second one. */
+    fdk_widget_set_text(tall, "yyyy\nCCC");
+    fdk_widget_frame(win);
+    rect_of(tall, "variable advances");
     fdk_window_destroy(win);
     fdk_shutdown();
     return 0;
