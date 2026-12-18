@@ -49,10 +49,19 @@ if [ -z "$CC" ]; then
 fi
 
 echo "win32 cross-build with: $CC"
+"$CC" --version
+"$CC" -v 2>&1 | grep 'Thread model:'
+# Exercise the same stdio mode as the standalone Makefile, including
+# size_t on toolchains that otherwise check MSVCRT format strings.
+stdio=-D__USE_MINGW_ANSI_STDIO=1
+"$CC" -std=c17 -Wall -Wextra -Werror "$stdio" -x c -c -o /dev/null - <<'EOF'
+#include <stdio.h>
+int probe(size_t n) { return printf("%zu", n); }
+EOF
 # the real gate: compile AND link the library and every example —
 # any undefined reference or warning-as-error fails here
 make -f Makefile.mingw clean
-make -f Makefile.mingw -j"$(nproc 2>/dev/null || echo 1)" CC="$CC" >/dev/null
+make -f Makefile.mingw -j"$(nproc 2>/dev/null || echo 1)" CC="$CC" MINGW_STDIO="$stdio" >/dev/null
 
 # belt and braces: every example really produced an .exe (the four
 # Xlib/POSIX-driven probes have no Windows build — same list as
