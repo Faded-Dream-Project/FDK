@@ -596,101 +596,176 @@ static bool tray_prop_variant(wbuf *out, fdk_tray_icon *t, const char *key)
     return wb_variant_s(out, v ? v : "");
 }
 
-/* the SECOND string in a Get call's body is the property name (the
- * first is the interface). Strings in the body are u32-length +
- * bytes + NUL, each 4-aligned. Return a pointer into buf (NUL-
- * terminated in place) or NULL. */
-static const char *second_body_string(const unsigned char *buf,
-                                      size_t got)
+/* ------------------------------------------------------------ parsing ---
+ * Incoming messages are UNTRUSTED (any client on the bus can reach
+ * this socket once the watcher has our name), so the header is parsed
+ * structurally — endianness byte, message type, then the typed fields
+ * — never with substring scans over the raw bytes: a signal whose
+ * body merely contained the text "GetAll" was once answered as a
+ * property call, and any "Activate" inside "SecondaryActivate" fired
+ * the click. Strings are handed out only as pointers whose in-place
+ * NUL terminator has been verified, and every length field is checked
+ * against the received bytes (and capped) before it is walked. */
+
+/* caps on the fixed header's length fields: every message this client
+ * legitimately receives (property calls, gestures, bus signals) is a
+ * few hundred bytes; anything past these is junk, not a message */
+#define DBUS_FIELDS_MAX 4096u
+#define DBUS_BODY_MAX (64u * 1024u)
+
+typedef struct {
+    const unsigned char *p; /* the message bytes */
+    size_t len;             /* received bytes, the message included */
+    int be;                 /* endianness byte 'B' or 'l' */
+    unsigned type;          /* message type from byte 1 */
+    uint32_t serial;        /* fixed header, offset 8 */
+    uint32_t body_len;      /* fixed header, offset 4 */
+    uint32_t fields_len;    /* fixed header, offset 12 */
+    size_t total;           /* 8-aligned header + body */
+} dbus_hdr;
+
+/* a u32 at `off`, in the message's own byte order */
+static uint32_t rd_u32(const dbus_hdr *m, size_t off)
 {
-    /* the body starts at the first 8-boundary after the fields; walk
-     * the two body strings generically by scanning for the first two
-     * 4-aligned u32 lengths followed by printable bytes is fragile —
-     * instead walk the fields array to find where the body begins */
-    if (got < 16)
-        return NULL;
-    size_t fields_len = (size_t)buf[12] | ((size_t)buf[13] << 8)
-                        | ((size_t)buf[14] << 16)
-                        | ((size_t)buf[15] << 24);
-    size_t body_at = 16 + fields_len;
-    body_at = (body_at + 7) & ~(size_t)7;
-    /* first string: interface */
-    size_t p = body_at;
-    for (int str = 0; str < 2; str++) {
-        if (p + 4 > got)
-            return NULL;
-        uint32_t n;
-        memcpy(&n, buf + p, 4);
-        if (n > got || p + 4 + n + 1 > got)
-            return NULL;
-        if (str == 1) {
-            /* the property name — return it NUL-terminated in place */
-            return (const char *)(buf + p + 4);
-        }
-        p += 4 + n + 1;
-        p = (p + 3) & ~(size_t)3;
-    }
-    return NULL;
+    const unsigned char *p = m->p + off;
+    if (m->be)
+        return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16
+               | (uint32_t)p[2] << 8 | (uint32_t)p[3];
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8
+           | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-/* the SENDER field (code 6, 's') of an incoming call: the caller's
+/* validate the fixed header; false when malformed, truncated past
+ * the caps, or claiming more bytes than were received */
+static bool dbus_msg_parse(dbus_hdr *m, const unsigned char *p,
+                           size_t len)
+{
+    m->p = p;
+    m->len = len;
+    if (len < 16)
+        return false;
+    if (p[0] == 'B') {
+        m->be = 1; /* big-endian senders exist: byte-swap, don't
+                    * misparse their lengths as little-endian */
+    } else if (p[0] == 'l') {
+        m->be = 0;
+    } else {
+        return false;
+    }
+    m->type = p[1];
+    m->body_len = rd_u32(m, 4);
+    m->serial = rd_u32(m, 8);
+    m->fields_len = rd_u32(m, 12);
+    if (m->fields_len > DBUS_FIELDS_MAX || m->body_len > DBUS_BODY_MAX)
+        return false;
+    if (16 + (size_t)m->fields_len > len)
+        return false;
+    size_t head = 16 + (size_t)m->fields_len;
+    m->total = head + ((8 - head % 8) % 8) + (size_t)m->body_len;
+    if (m->total > len)
+        return false;
+    return true;
+}
+
+/* One header field's STRING value ('s' or 'o' signature). The fields
+ * array is a chain of 8-aligned (code, 'g' signature, value)
+ * structs; the value is skipped with its own alignment so the walk
+ * stays on real field boundaries. On a match *out points into the
+ * message at a VERIFIED NUL-terminated string. */
+static bool dbus_field_str(const dbus_hdr *m, unsigned code,
+                           const char **out)
+{
+    size_t end = 16 + (size_t)m->fields_len;
+    size_t i = 16;
+    while (i + 2 <= end) {
+        i = (i + 7) & ~(size_t)7; /* every field starts 8-aligned */
+        if (i + 2 > end || i + 2 > m->len)
+            break;
+        unsigned fcode = m->p[i];
+        size_t slen = m->p[i + 1];
+        if (i + 2 + slen + 1 > end || i + 2 + slen + 1 > m->len)
+            break;
+        size_t after = i + 2 + slen + 1; /* past the signature + NUL */
+        const unsigned char *sig = m->p + i + 2;
+        if (slen == 1 && (sig[0] == 's' || sig[0] == 'o')) {
+            /* a string value: align 4, u32 length, bytes, NUL */
+            size_t at = (after + 3) & ~(size_t)3;
+            if (at + 4 > m->len)
+                return false;
+            uint32_t n = rd_u32(m, at);
+            /* the string must fit INSIDE the fields array and end
+             * with its real NUL before an in-place pointer is legal */
+            if ((size_t)n > m->fields_len
+                || at + 4 + (size_t)n + 1 > end
+                || m->p[at + 4 + n] != 0)
+                return false;
+            if (fcode == code) {
+                *out = (const char *)(m->p + at + 4);
+                return true;
+            }
+            i = at + 4 + (size_t)n + 1;
+        } else if (slen == 1 && sig[0] == 'u') {
+            size_t at = (after + 3) & ~(size_t)3;
+            if (at + 4 > m->len)
+                return false;
+            i = at + 4;
+        } else {
+            /* 'g' signature values (and anything else) are 1-aligned
+             * length-prefixed byte strings */
+            i = after;
+        }
+    }
+    return false;
+}
+
+/* the SECOND string in a Get call's body is the property name (the
+ * first is the interface). Body strings are u32-length + bytes + NUL,
+ * each 4-aligned from the message start. Verified NUL or NULL. */
+static bool second_body_string(const dbus_hdr *m, const char **out)
+{
+    size_t head = 16 + (size_t)m->fields_len;
+    size_t p = head + ((8 - head % 8) % 8);
+    for (int str = 0; str < 2; str++) {
+        if (p + 4 > m->len)
+            return false;
+        uint32_t n = rd_u32(m, p);
+        if ((size_t)n > m->body_len || p + 4 + (size_t)n + 1 > m->len)
+            return false;
+        if (str == 1) {
+            if (m->p[p + 4 + n] != 0)
+                return false; /* the NUL must really be there */
+            *out = (const char *)(m->p + p + 4);
+            return true;
+        }
+        p += 4 + (size_t)n + 1;
+        p = (p + 3) & ~(size_t)3;
+    }
+    return false;
+}
+
+/* the SENDER field (code 7, 's') of an incoming call: the caller's
  * unique bus name, needed to route our reply — this dbus-daemon does
  * not auto-route a reply from reply_serial alone (verified against a
  * live daemon: the same reply with an explicit DESTINATION field is
  * delivered, without it is dropped silently). */
-static const char *call_sender(const unsigned char *msg, size_t len)
+static const char *call_sender(const dbus_hdr *m)
 {
-    if (len < 16)
-        return NULL;
-    size_t fields_len = (size_t)msg[12] | ((size_t)msg[13] << 8)
-                        | ((size_t)msg[14] << 16)
-                        | ((size_t)msg[15] << 24);
-    /* walk the fields properly: every field is an 8-aligned struct of
-     * (code, 'g' signature, value); the value must be SKIPPED with
-     * its own alignment before the next field starts */
-    size_t i = 16;
-    while (i + 4 < 16 + fields_len && i + 4 < len) {
-        i = (i + 7) & ~(size_t)7;
-        if (i >= 16 + fields_len || i + 2 > len)
-            break;
-        unsigned code = msg[i];
-        size_t slen = msg[i + 1];
-        if (i + 2 + slen + 1 > len)
-            break;
-        const unsigned char *sig = msg + i + 2;
-        size_t after = i + 2 + slen + 1; /* past the sig + NUL */
-        if (slen == 1 && (sig[0] == 's' || sig[0] == 'o')) {
-            /* a string value: align 4, u32 length, bytes, NUL */
-            size_t at = (after + 3) & ~(size_t)3;
-            if (at + 4 > len)
-                return NULL;
-            uint32_t n;
-            memcpy(&n, msg + at, 4);
-            if (at + 4 + n + 1 > len)
-                return NULL;
-            if (code == 7)  /* SENDER — the caller's unique name */
-                return (const char *)(msg + at + 4);
-            i = at + 4 + n + 1;
-        } else if (slen == 1 && sig[0] == 'u') {
-            size_t at = (after + 3) & ~(size_t)3;
-            if (at + 4 > len)
-                return NULL;
-            i = at + 4;
-        } else {
-            /* 'g' signature values (and anything else) are 1-aligned
-             * byte strings: len + chars + NUL */
-            i = after;
-        }
-    }
-    return NULL;
+    const char *sender = NULL;
+    dbus_field_str(m, 7, &sender);
+    return sender;
 }
 
 /* answer the shell's method calls:
- *   Activate(x,y) / SecondaryActivate / Scroll — the click gestures
- *   org.freedesktop.DBus.Properties.Get / GetAll on /StatusNotifierItem
+ *   org.kde.StatusNotifierItem Activate(x,y) — the click gesture
+ *   org.freedesktop.DBus.Properties Get / GetAll on /StatusNotifierItem
  *     — the property service the shells poll before trusting the
  *       New* signals (some shells ask once at registration and never
  *       again: without these answers the icon shows up blank).
+ *
+ * Dispatch reads INTERFACE, MEMBER and PATH from the typed header
+ * fields and compares the EXACT names — a signal carrying the text
+ * "GetAll" in its body, or a SecondaryActivate, is not a property
+ * call and must not be answered.
  *
  * One read() can deliver SEVERAL queued messages at once (the New*
  * signals we emitted plus the shell's call). Each is handled on its
@@ -699,20 +774,28 @@ static const char *call_sender(const unsigned char *msg, size_t len)
  * and the daemon silently discards such a reply; found by watching a
  * live daemon drop the reply while the bytes were individually valid.
  */
-static void tray_answer_call(fdk_tray_icon *t, const unsigned char *msg,
-                             size_t len)
+static void tray_answer_call(fdk_tray_icon *t, const dbus_hdr *m)
 {
-    /* the caller's serial: fixed header, offset 8 */
-    uint32_t call_serial = 0;
-    if (len >= 12)
-        memcpy(&call_serial, msg + 8, 4);
-    if (!call_serial)
+    if (m->type != 1) /* METHOD_CALL only */
         return;
+    if (!m->serial)
+        return; /* the daemon requires an echoable serial */
 
-    bool is_getall = memmem(msg, len, "GetAll", 6) != NULL;
-    bool is_get = !is_getall && memmem(msg, len, "Get", 3) != NULL;
+    const char *iface = NULL, *member = NULL, *path = NULL;
+    dbus_field_str(m, 2, &iface);  /* INTERFACE */
+    dbus_field_str(m, 3, &member); /* MEMBER */
+    dbus_field_str(m, 1, &path);   /* PATH */
+
+    bool is_getall = iface && member && path
+                     && strcmp(iface, "org.freedesktop.DBus.Properties") == 0
+                     && strcmp(member, "GetAll") == 0
+                     && strcmp(path, "/StatusNotifierItem") == 0;
+    bool is_get = !is_getall && iface && member && path
+                  && strcmp(iface, "org.freedesktop.DBus.Properties") == 0
+                  && strcmp(member, "Get") == 0
+                  && strcmp(path, "/StatusNotifierItem") == 0;
     if (!is_getall && !is_get)
-        return; /* not a property call — nothing to answer */
+        return; /* not a property call on our item — nothing to answer */
 
     wbuf body = { 0 };
     bool ok;
@@ -722,8 +805,9 @@ static void tray_answer_call(fdk_tray_icon *t, const unsigned char *msg,
     } else {
         /* Get: find the property name (the SECOND string in the body)
          * and answer with its variant */
-        const char *key = second_body_string(msg, len);
-        ok = key ? tray_prop_variant(&body, t, key) : false;
+        const char *key = NULL;
+        ok = second_body_string(m, &key) && key
+             && tray_prop_variant(&body, t, key);
     }
     if (!ok) {
         free(body.p);
@@ -733,59 +817,76 @@ static void tray_answer_call(fdk_tray_icon *t, const unsigned char *msg,
     /* the METHOD_RETURN: REPLY_SERIAL(5,'u') echoes the call's serial,
      * DESTINATION(6,'s') names the caller (this daemon drops a reply
      * without it), and the signature names the reply body's shape */
-    const char *caller = call_sender(msg, len);
+    const char *caller = call_sender(m);
     wbuf f = { 0 };
-    ok = wb_field_u32(&f, 5, call_serial);
+    ok = wb_field_u32(&f, 5, m->serial);
     if (ok && caller)
         ok = wb_field_str(&f, 6, caller);
     if (ok)
         ok = wb_field_sig(&f, 8, is_getall ? "a{sv}" : "v");
-    wbuf m = { 0 };
+    wbuf m2 = { 0 };
     if (ok) {
-        ok = wb_put(&m, "l", 1) && wb_put(&m, "\x02", 1)
-             && wb_put(&m, "\x00", 1) && wb_put(&m, "\x01", 1)
-             && wb_u32(&m, (uint32_t)body.n) && wb_u32(&m, ++t->serial)
-             && wb_u32(&m, (uint32_t)f.n) && wb_put(&m, f.p, f.n);
+        ok = wb_put(&m2, "l", 1) && wb_put(&m2, "\x02", 1)
+             && wb_put(&m2, "\x00", 1) && wb_put(&m2, "\x01", 1)
+             && wb_u32(&m2, (uint32_t)body.n)
+             && wb_u32(&m2, ++t->serial)
+             && wb_u32(&m2, (uint32_t)f.n) && wb_put(&m2, f.p, f.n);
         if (ok) {
             static const char zero[8] = { 0 };
-            size_t pad = (8 - (m.n & 7)) & 7;
-            ok = wb_put(&m, zero, pad) && wb_put(&m, body.p, body.n);
+            size_t pad = (8 - (m2.n & 7)) & 7;
+            ok = wb_put(&m2, zero, pad) && wb_put(&m2, body.p, body.n);
         }
     }
     free(body.p);
     free(f.p);
     if (ok)
-        tray_send(t, &m);
-    free(m.p);
+        tray_send(t, &m2);
+    free(m2.p);
 }
 
 static void tray_handle_read(fdk_tray_icon *t)
 {
     unsigned char buf[4096];
     ssize_t got = read(t->fd, buf, sizeof(buf) - 1);
-    if (got <= 0)
+    if (got < 0) {
+        if (errno != EINTR) {
+            /* a read error other than a stray signal means the bus is
+             * gone — the same dead state a lost socket produces */
+            close(t->fd);
+            t->fd = -1;
+        }
         return;
-    buf[got] = 0;
+    }
+    if (got == 0) { /* EOF: the daemon closed the connection */
+        close(t->fd);
+        t->fd = -1;
+        return;
+    }
 
-    /* walk the queued messages on their real boundaries */
+    /* walk the queued messages on their real boundaries: every header
+     * is validated first (endianness byte, bounded fields/body
+     * lengths against the received bytes) and only the complete
+     * messages are dispatched; a malformed or truncated one stops the
+     * walk — its bytes are never re-interpreted mid-stream */
     size_t pos = 0;
     while (pos + 16 <= (size_t)got) {
-        uint32_t body_len, fields_len;
-        memcpy(&body_len, buf + pos + 4, 4);
-        memcpy(&fields_len, buf + pos + 12, 4);
-        size_t head = 16 + (size_t)fields_len;
-        size_t total = head + ((8 - head % 8) % 8) + body_len;
-        if (pos + total > (size_t)got)
-            break; /* truncated tail — wait for the next read */
-        const unsigned char *msg = buf + pos;
-
-        if (memmem(msg, total, "Activate", 8)) {
-            if (t->on_activate)
-                t->on_activate(t->user);
-        } else {
-            tray_answer_call(t, msg, total);
+        dbus_hdr m;
+        if (!dbus_msg_parse(&m, buf + pos, (size_t)got - pos))
+            break;
+        if (m.type == 1 /* METHOD_CALL */) {
+            const char *iface = NULL, *member = NULL;
+            dbus_field_str(&m, 2, &iface);
+            dbus_field_str(&m, 3, &member);
+            if (iface && member
+                && strcmp(iface, "org.kde.StatusNotifierItem") == 0
+                && strcmp(member, "Activate") == 0) {
+                if (t->on_activate)
+                    t->on_activate(t->user);
+            } else {
+                tray_answer_call(t, &m);
+            }
         }
-        pos += total;
+        pos += m.total;
     }
 }
 

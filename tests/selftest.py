@@ -1026,6 +1026,57 @@ def suite_x11():
                     _tr_daemon.wait(timeout=5)
                 except Exception:
                     _tr_daemon.kill()
+
+        # --- the D-Bus hardening round: a mock bus (the watcher script
+        # itself speaking SASL, no daemon) throws malformed, truncated,
+        # oversized and big-endian frames and decoy signals straight
+        # at the client. It must survive, answer the big-endian GetAll
+        # and answer NOTHING to the decoys (a real daemon would reject
+        # the malformed frames before delivery, so they go direct).
+        if os.environ.get("FDK_TRAY_HOSTILE", "1") != "0":
+            import tempfile as _th_tf
+            _th_rt = _th_tf.mkdtemp(prefix="fdk-hostile-")
+            _th_sock = os.path.join(_th_rt, "mockbus.sock")
+            _th_w = subprocess.Popen(
+                [sys.executable,
+                 os.path.join(ROOT, "tests", "fake_sni_watcher.py"),
+                 "--hostile", _th_sock],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True)
+            try:
+                for _ in range(100):  # wait for the mock bus to listen
+                    if os.path.exists(_th_sock):
+                        break
+                    if _th_w.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                _th_penv = dict(env, DBUS_SESSION_BUS_ADDRESS=
+                                f"unix:path={_th_sock}")
+                _th_pr = subprocess.run(
+                    [tray, "--bus-ok", "--activate"], env=_th_penv,
+                    capture_output=True, text=True, timeout=90)
+                try:
+                    _th_w.wait(timeout=10)
+                    _th_wout = _th_w.stdout.read()
+                except Exception:
+                    _th_w.kill()
+                    _th_wout = ""
+                ok = (_th_pr.returncode == 0
+                      and "tray: activated=1" in _th_pr.stdout
+                      and "tray: PASS" in _th_pr.stdout
+                      and "[hostile] PASS" in _th_wout
+                      and "survived malformed frames" in _th_wout
+                      and "big-endian GetAll answered" in _th_wout
+                      and "signal with GetAll text ignored" in _th_wout
+                      and "signal with Activate text ignored" in _th_wout)
+                if not report(
+                        "tray hardening: malformed/truncated/oversized/"
+                        "big-endian frames + decoy signals (mock bus)",
+                        ok, _th_pr.stdout + _th_pr.stderr + _th_wout):
+                    return False
+            finally:
+                if _th_w.poll() is None:
+                    _th_w.kill()
         dialog = os.path.join(BUILD, "examples", "stdlib_dialog_probe")
         dr = subprocess.run([dialog, "--dir", str(ROOT), "--cancel"],
                             env=env, capture_output=True, text=True,
