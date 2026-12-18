@@ -39,3 +39,16 @@ the resulting pixels and clipped damage.
 These measurements cover the example workloads. They do not measure display
 latency, compositor presentation pacing, physical GPU work or desktop power
 consumption.
+
+## Rounded coverage and image sampling
+
+With candidate `5d81ed3` and the same baseline, the paired Xvfb experiment
+gave the following costs. The moving discs in `perf_anim` can reuse cached
+masks when their pixel coordinates change by whole numbers.
+
+| Median cost | Baseline | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Animation, µs/frame | 90.2503 | 51.4999 | −42.94% |
+| Fill, ms/Mpix | 0.1085 | 0.1085 | 0.00% |
+| Text, ms/kstrings | 0.0460 | 0.0460 | 0.00% |
+| Horizontal lines, ms/Mpix | 3.6644 | 0.1173 | −96.80% |
