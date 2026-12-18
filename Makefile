@@ -8,6 +8,10 @@
 CC       ?= cc
 AR       ?= ar
 PREFIX   ?= /usr/local
+# the ONE version source is fdk.h (FDK_VERSION_*); the Makefile reads
+# it from there — README, the pkg-config file and the SONAME all
+# derive from these three numbers
+FDK_VERSION := $(shell sed -n 's/^#define FDK_VERSION_\(MAJOR\|MINOR\|PATCH\) \([0-9]*\)$$/\2./p' include/fdk/fdk.h | tr -d '\n' | sed 's/\.$$//')
 
 WARN     := -Wall -Wextra -Werror
 CSTD     := -std=c17
@@ -109,10 +113,56 @@ check: all
 	@tests/check_win32.sh
 	@python3 tests/selftest.py
 
+# ------------------------------------------------------------- the fuzzer ---
+# A sanitizer-built copy of the library + tools/fuzz.c, run against the
+# generated fixtures (every PNG colour type/depth, the 1/4-bpp BMP
+# stride cases, the hostile headers, the generated font) and a system
+# TTF. Iters are overridable: `make fuzz ITERS=10000`.
+FUZZ_DIR  := $(BUILD)/fuzz
+FUZZ_OBJS := $(SRCS:src/%.c=$(FUZZ_DIR)/%.o)
+FUZZ_FLAGS := $(CSTD) $(WARN) $(OPT) -fsanitize=address,undefined \
+               -fno-omit-frame-pointer -g -fno-strict-aliasing \
+               -fPIC -Iinclude -Ivendor -D_GNU_SOURCE
+FUZZ_ITERS ?= 3000
+
+.PHONY: fuzz
+fuzz: $(BUILD)/fdk_fuzz
+	@mkdir -p $(BUILD)/fuzz-seeds
+	@python3 tests/gen_test_images.py $(BUILD)/fuzz-seeds >/dev/null
+	@python3 tests/gen_test_font.py $(BUILD)/fuzz-seeds >/dev/null 2>&1 || true
+	@seeds="$(BUILD)/fuzz-seeds/*"; 	ttf=$$(ls /usr/share/fonts/truetype/*/*.ttf 2>/dev/null | head -1); 	[ -n "$$ttf" ] && seeds="$$seeds $$ttf"; 	ASAN_OPTIONS=halt_on_error=1:detect_leaks=0 \
+	UBSAN_OPTIONS=halt_on_error=1 \
+	$(BUILD)/fdk_fuzz --iters $(FUZZ_ITERS) $$seeds
+
+$(BUILD)/fdk_fuzz: tools/fuzz.c $(FUZZ_OBJS) $(LIB_HEADERS) | $(BUILD)
+	$(CC) $(FUZZ_FLAGS) tools/fuzz.c $(FUZZ_OBJS) $(THREAD_FLAGS) \
+	    $(BACKEND_LIBS) $(LIBM) -o $@
+
+$(FUZZ_DIR)/%.o: src/%.c $(LIB_HEADERS) | $(FUZZ_DIR)
+	@mkdir -p $(FUZZ_DIR)
+	$(CC) $(FUZZ_FLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -c $< -o $@
+
 clean:
 	rm -rf $(BUILD)
 
+# install the full public header set (fdk.h, fdk_unicode.h,
+# fdk_compose.h, fdk_i18n.h — everything include/fdk/ ships), the
+# static lib, and a VERSIONED shared lib with a SONAME:
+#   libfdk.so.0.0.3  the real file
+#   libfdk.so.0      the SONAME link (what apps record)
+#   libfdk.so         the linker-time link
+# plus libfdk.pc so pkg-config consumers get the flags right.
+FDK_MAJOR := $(shell sed -n 's/^#define FDK_VERSION_MAJOR \([0-9]*\)$$/\1/p' include/fdk/fdk.h)
 install: $(LIB_A) $(LIB_SO)
-	mkdir -p $(DESTDIR)$(PREFIX)/include/fdk $(DESTDIR)$(PREFIX)/lib
-	cp include/fdk/fdk.h $(DESTDIR)$(PREFIX)/include/fdk/
-	cp $(LIB_A) $(LIB_SO) $(DESTDIR)$(PREFIX)/lib/
+	mkdir -p $(DESTDIR)$(PREFIX)/include/fdk $(DESTDIR)$(PREFIX)/lib/pkgconfig
+	cp include/fdk/fdk.h include/fdk/fdk_unicode.h \
+	   include/fdk/fdk_compose.h include/fdk/fdk_i18n.h \
+	   $(DESTDIR)$(PREFIX)/include/fdk/
+	cp $(LIB_A) $(DESTDIR)$(PREFIX)/lib/
+	$(CC) -shared -Wl,-soname,libfdk.so.$(FDK_MAJOR) -o \
+	    $(DESTDIR)$(PREFIX)/lib/libfdk.so.$(FDK_VERSION) $(OBJS) \
+	    $(THREAD_FLAGS) $(BACKEND_LIBS) $(LIBM)
+	ln -sf libfdk.so.$(FDK_VERSION) $(DESTDIR)$(PREFIX)/lib/libfdk.so.$(FDK_MAJOR)
+	ln -sf libfdk.so.$(FDK_VERSION) $(DESTDIR)$(PREFIX)/lib/libfdk.so
+	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
+	    fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc

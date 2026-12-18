@@ -86,6 +86,8 @@ ZXDG_DECORATION_MODE_CLIENT = 2
 
 Iface = str  # role marker
 
+client_out = ""  # the client's stdout, parsed by the scroll check
+
 
 class ProtocolError(Exception):
     pass
@@ -1471,6 +1473,7 @@ def main():
     server = Server(log, scenario)
     server.start(conn)
 
+    global client_out
     client_out = ""
     try:
         server.run()
@@ -1968,9 +1971,22 @@ def main():
         def px(d, x, y):
             o = (y * w + x) * 3
             return (d[o], d[o + 1], d[o + 2])
+        # The gutter columns are font_browser's own compile-time
+        # layout (COL_*: family ends 270, style ends 446, path starts
+        # 456). The scenario pins its font set (FDK_FONT_PATH -> the
+        # generated fixtures), so the render is deterministic here; a
+        # reported gutter-dirt failure on another machine that could
+        # not be reproduced is tracked in KNOWN.md.
+        gxs = (272, 450, 452)
         gutters = all(
             all(px(d1, gx, y) == bbg for y in range(80, h - 60))
-            for gx in (272, 450, 452))
+            for gx in gxs)
+        # diagnostic: which columns the page-0 render shows as clean
+        # band gaps, for anyone debugging a gutter failure
+        dbg = [x for x in range(20, w - 12)
+               if all(px(d0, x, y) == bbg for y in (120, 180, 240))]
+        print(f"scroll: page-0 background columns: {len(dbg)} "
+              f"(first {dbg[:6]}, last {dbg[-6:]})")
         margin = all(px(d1, gx, y) == bbg
                     for gx in (w - 10, w - 5) for y in range(20, h - 20))
         ok = diff > 5000 and gutters and margin and rc == 0

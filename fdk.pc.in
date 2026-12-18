@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: fdk
+Description: FDK - Faded Dream Toolkit (raw C17 GUI toolkit)
+Version: @VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -lfdk -lm
