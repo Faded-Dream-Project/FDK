@@ -17,7 +17,7 @@ cmap covers 0x21-0x3A, 'A'-'C', 0x44-0x7A. kern: 'A'|'C' = -15.
 OS/2 carries weight/fsSelection derived from the style name, hhea has a
 line gap so line-height math is observable.
 
-Usage: python3 tests/gen_test_font.py OUT.ttf [family] [style]
+Usage: python3 tests/gen_test_font.py OUT.ttf [family] [style] [--ui]
 """
 import struct
 import sys
@@ -120,6 +120,10 @@ def build_os2(style):
 
 
 def build():
+    # Keep the pixel-reference font unchanged. UI probes need taller
+    # line metrics and ink for their Hebrew, Arabic and Cyrillic rows.
+    ui = "--ui" in sys.argv
+
     glyphs = [b"" for _ in range(6)]
     for gid, cont in GLYPHS.items():
         glyphs[gid] = glyf_entry(cont)
@@ -152,7 +156,7 @@ def build():
     hhea = struct.pack(
         ">IhhhHhhhhhhhhhhhH",
         0x00010000,  # version
-        80, -20, 20,  # ascender, descender, lineGap (gap is observable)
+        *((93, -24, 0) if ui else (80, -20, 20)),  # ascent, descent, gap
         85,          # advanceWidthMax
         10, -45, 60,  # minLSB, minRSB, xMaxExtent
         1, 0, 0,      # caret slope rise/run, caret offset
@@ -164,6 +168,11 @@ def build():
 
     # cmap: format 4 with delta and glyphIdArray (idRangeOffset) segments
     segs = CMAP_SEGMENTS
+    if ui:
+        segs = segs + [(0x400, 0x52F, "array", 4),
+                       (0x590, 0x6FF, "array", 4),
+                       (0x6F22, 0x6F22, "array", 4),
+                       (0xFE70, 0xFEFF, "array", 4)]
     seg_count = len(segs) + 1  # + 0xFFFF sentinel segment
     sr = 2
     while sr * 2 <= seg_count * 2:

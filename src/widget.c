@@ -541,17 +541,17 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         for (;;) {
             const char *nl = strchr(line, '\n');
             size_t len = nl ? (size_t)(nl - line) : strlen(line);
-            if ((int)len > widest)
-                widest = (int)len;
+            int width = len ? fdk_text_width(f, line, (int)len) : 0;
+            if (width > widest)
+                widest = width;
             lines++;
             if (!nl)
                 break;
             line = nl + 1;
         }
-        /* per-character width of the widest line: wrapping happens at
-         * the assigned size, the natural size is the unwrapped hint */
-        *mw = fdk_text_width(f, w->text, widest > 0 ? widest : 1)
-              + t->pad * 2;
+        /* Wrapping happens at the assigned size. Natural width is
+         * the widest unwrapped line, measured without its newline. */
+        *mw = widest + t->pad * 2;
         *mh = lines * line_height(t, f) + t->pad * 2;
         break;
     }

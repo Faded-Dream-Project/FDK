@@ -620,7 +620,13 @@ def suite_x11():
         # --- A3: layout additions — margin, max size, expand weights,
         # overlay, flow, the ScrolledContainer
         lp = os.path.join(BUILD, "examples", "layout_probe")
-        pr = subprocess.run([lp, "--backend", "x11"], env=env,
+        ui_fonts = os.path.join(tmp, "ui")
+        os.makedirs(ui_fonts)
+        subprocess.run([sys.executable, os.path.join(ROOT, "tests", "gen_test_font.py"),
+                        os.path.join(ui_fonts, "ui.ttf"), "FDK Sans", "Regular", "--ui"],
+                       check=True, capture_output=True)
+        layout_env = dict(env, FDK_NO_SYSTEM_FONTS="1", FDK_FONT_PATH=ui_fonts)
+        pr = subprocess.run([lp, "--backend", "x11"], env=layout_env,
                             capture_output=True, text=True, timeout=60)
         out = pr.stdout
         checks = [
@@ -630,12 +636,15 @@ def suite_x11():
             ("overlay centered fixed child", "o2 centered 60x20: 70,240 60x20"),
             ("flow first child", "F0: 0,130 40x20"),
             ("scrolled viewport rect", "scrolled viewport: 0,330 200x50"),
-            ("scrolled content natural size", "tall content: 8,338 62x130"),
+            # 16px em, 60/100 advance, 15+4 line height and 8px pads.
+            ("scrolled content natural size", "tall content: 8,338 64x130"),
+            ("widest line by pixels", "variable advances: 8,298 57x54"),
             ("scrolled range", "scroll_max=84"),
         ]
         bad = [n for n, s in checks if s not in out]
         if not report("A3 layout: margin/max/weights/overlay/flow/"
-                      "scrolled", not bad, "; ".join(bad)):
+                      "scrolled", pr.returncode == 0 and not bad,
+                      "; ".join(bad) + "\n" + out + pr.stderr):
             return False
 
         # --- B1: the entry's interactions through the probe
