@@ -34,6 +34,100 @@ def u32(b, o):
     return struct.unpack_from("<I", b, o)[0]
 
 
+def fields(m):
+    i, end = 16, 16 + u32(m, 12)
+    out = {}
+    while i < end:
+        i = (i + 7) & ~7
+        code, kind = m[i], m[i+2]
+        i += 4
+        if kind == ord('u'):
+            out[code] = u32(m, i)
+            i += 4
+        else:
+            if kind == ord('g'):
+                n = m[i]
+                i += 1
+            else:
+                n = u32(m, i)
+                i += 4
+            out[code] = m[i:i+n]
+            i += n + 1
+    return out
+
+
+def payload(m):
+    return m[(23 + u32(m, 12)) & ~7:]
+
+
+def method_return(serial, call, sig=b"", body=b"", dest="", order="<"):
+    pack = lambda n: struct.pack(order + "I", n)
+    f = b"\x05\x01u\0" + pack(u32(call, 8))
+    if dest:
+        f += b"\x06\x01s\0" + wstr(dest)
+    if sig:
+        f += bytes(-len(f) % 8) + b"\x08\x01g\0\x01" + sig + b"\0"
+    return ((b"l" if order == "<" else b"B") + b"\x02\0\x01"
+            + pack(len(body)) + pack(serial) + pack(len(f))
+            + f + bytes(-len(f) % 8) + body)
+
+
+def exercise_replies(exe, env, notify):
+    import subprocess
+    import tempfile
+    for mode in ("bytes", "pair", "short", "huge", "bad-signature"):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as server:
+            path = tmp + "/bus"
+            server.bind(path)
+            server.listen()
+            server.settimeout(5)
+            good = mode in ("bytes", "pair")
+            args = ["--timeout", "50"] if notify else [
+                "--bus-ok" if good else "--no-bus"]
+            proc = subprocess.Popen([exe] + args, stdout=subprocess.PIPE,
+                                    env=dict(env, DBUS_SESSION_BUS_ADDRESS="unix:path=" + path))
+            try:
+                bus = MockBus(server)
+                with bus.sock:
+                    bus.sasl()
+                    hello = bus.recv_msg()
+                    assert fields(hello)[3] == b"Hello"
+                    signal = le_msg(1, 4, "Changed", wstr(":1.999"), sig="s")
+                    def deliver(reply):
+                        if mode == "bytes":
+                            for byte in reply:
+                                bus.sock.sendall(bytes([byte]))
+                                time.sleep(0.001)
+                        else:
+                            bus.sock.sendall(signal + reply)
+                    if mode == "huge":
+                        bus.sock.sendall(b"l\x02\0\x01" + struct.pack("<III", 0, 1, 0xffffffff))
+                    elif mode == "bad-signature":
+                        deliver(method_return(2, hello, b"o", wstr(":1.77")))
+                    else:
+                        deliver(method_return(2, hello, b"s", bwstr(":1.77"), order=">"))
+                        call = bus.recv_msg()
+                        if notify:
+                            assert fields(call)[3] == b"Notify"
+                            assert fields(call)[8] == b"susssasa{sv}i"
+                            reply = method_return(3, call, b"u", struct.pack("<I", 17))
+                        else:
+                            assert fields(call)[3] == b"RegisterItem"
+                            assert payload(call) == wstr(":1.77")
+                            reply = method_return(3, call)
+                        deliver(reply[:-1] if mode == "short" else reply)
+                    out, _ = proc.communicate(timeout=6)
+                    assert proc.returncode == 0, (mode, out)
+                    if notify:
+                        assert (b"rc=0" if good else b"rc=-1") in out, (mode, out)
+                    else:
+                        assert b"tray: PASS" in out, (mode, out)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+
 class Bus:
     def __init__(self, well_known):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -52,9 +146,10 @@ class Bus:
         self.send(msg=1, member="Hello", path="/org/freedesktop/DBus",
                   iface="org.freedesktop.DBus", dest="org.freedesktop.DBus")
         self.sock.settimeout(0.2)
-        self.unique = self.wait_for(lambda m: b":1." in m, 2.0)
-        if self.unique is None:
+        hello = self.wait_for(lambda m: m[1] == 2 and fields(m).get(5) == 1, 2.0)
+        if not hello or fields(hello).get(8) != b"s":
             raise RuntimeError("no unique name after Hello")
+        self.unique = payload(hello)[4:-1].decode()
         if well_known:
             # pad the string's NUL so the flags u32 lands 4-aligned
             head = wstr(well_known)
@@ -65,7 +160,9 @@ class Bus:
                       iface="org.freedesktop.DBus",
                       dest="org.freedesktop.DBus", sig="su")
             # PRIMARY_OWNER = 1: the method return's u32
-            self.wait_for(lambda m: b"\x08\x01g\x00\x01u" in m, 2.0)
+            reply = self.wait_for(lambda m: m[1] == 2 and fields(m).get(5) == 2, 2.0)
+            if not reply or fields(reply).get(8) != b"u" or u32(payload(reply), 0) != 1:
+                raise RuntimeError("RequestName failed")
 
     # -- io -----------------------------------------------------------
     def line(self):
@@ -308,26 +405,15 @@ def hostile_session(path):
     bus.sasl()
     print("[hostile] SASL done", flush=True)
 
-    # Hello: answer with a METHOD_RETURN carrying our unique name; the
-    # client scans the stream for ":1."
-    name_body = wstr(":1.77")
-    fields = bytearray()
-    fields.extend(b"\x05\x01g\x00u")             # REPLY_SERIAL variant 'u'
-    fields.extend(b"\0" * 3)
-    fields.extend(struct.pack("<I", 1))
-    hdr = (b"l" + bytes([2, 0, 1])
-           + struct.pack("<III", len(name_body), 1, len(fields)))
-    m = hdr + bytes(fields)
-    m += b"\0" * ((8 - len(m) % 8) % 8)
-    bus.sock.sendall(m + name_body)
-
+    hello = bus.recv_msg()
+    bus.sock.sendall(method_return(1, hello, b"s", wstr(":1.77")))
     register = bus.wait_for(lambda m: b"RegisterItem" in m, 10.0)
     if register is None:
         print("[hostile] FAIL: no RegisterItem arrived", flush=True)
         return 1
-    i = register.find(b":1.")
-    item = register[i:register.find(b"\0", i)].decode()
+    item = payload(register)[4:-1].decode()
     print(f"[hostile] RegisterItem from {item}", flush=True)
+    bus.sock.sendall(method_return(2, register))
     bus.drain(0.2)
 
     fails = 0
@@ -455,9 +541,11 @@ def main():
     if register is None:
         print("[watcher] no RegisterItem arrived", flush=True)
         return 1
-    i = register.find(b":1.")
-    item = register[i:register.find(b"\0", i)].decode()
+    item = payload(register)[4:-1].decode()
     print(f"[watcher] RegisterItem from {item}", flush=True)
+
+    bus.serial += 1
+    bus.sock.sendall(method_return(bus.serial, register, dest=item))
 
     # the property service: shells query GetAll right after the
     # registration; the item must answer with its marshalled a{sv} set
