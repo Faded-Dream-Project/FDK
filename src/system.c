@@ -14,6 +14,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #ifndef _WIN32
+#include <errno.h>
+#include <pthread.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #else
@@ -23,6 +26,32 @@
 #endif
 
 /* ------------------------------------------------------------ open_uri */
+
+#ifndef _WIN32
+extern char **environ;
+
+typedef struct {
+    pthread_mutex_t ready;
+    pid_t pid;
+} opener_job;
+
+/* Reserve the waiter before spawning. Even a thread creation failure
+ * must not leave the UI responsible for waiting on a live child. */
+static void *reap_opener(void *arg)
+{
+    opener_job *job = arg;
+    pthread_mutex_lock(&job->ready);
+    pid_t pid = job->pid;
+    pthread_mutex_unlock(&job->ready);
+    pthread_mutex_destroy(&job->ready);
+    free(job);
+    if (pid > 0) {
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+            continue;
+    }
+    return NULL;
+}
+#endif
 
 int fdk_open_uri(const char *uri)
 {
@@ -36,48 +65,28 @@ int fdk_open_uri(const char *uri)
                                 SW_SHOWNORMAL);
     return (INT_PTR)r > 32 ? 0 : -1;
 #else
-    pid_t pid = fork();
-    if (pid < 0)
+    opener_job *job = malloc(sizeof *job);
+    if (!job)
         return -1;
-    if (pid == 0) {
-        /* the middleman: it execs nothing, so it can fork again. The
-         * OPENER is the grandchild — when the middleman exits, init
-         * inherits the still-running opener and reaps it there; THIS
-         * process never holds a zombie for a window it stopped
-         * watching (the old code left the opener as an unreaped child
-         * the moment it outlived the 300 ms poll). */
-        pid_t g = fork();
-        if (g < 0)
-            _exit(126);
-        if (g == 0) {
-            /* "--" ends the options: a URI beginning with '-' must
-             * never become one (xdg-open takes exactly one operand) */
-            execlp("xdg-open", "xdg-open", "--", uri, (char *)NULL);
-            _exit(127); /* no opener on this system */
-        }
-        /* relay a fast exec failure (127) to the app; a real opener
-         * runs long, so the wait here gives up after 100 ms and the
-         * grandchild goes on as init's child */
-        int st = 0;
-        for (int i = 0; i < 10; i++) {
-            pid_t r = waitpid(g, &st, WNOHANG);
-            if (r == g) {
-                if (WIFEXITED(st) && WEXITSTATUS(st) == 127)
-                    _exit(127); /* no opener: tell the app */
-                _exit(0);       /* it ran and finished quickly */
-            }
-            usleep(10 * 1000);
-        }
-        _exit(0); /* still running after 100 ms: that is success */
+    if (pthread_mutex_init(&job->ready, NULL) != 0) {
+        free(job);
+        return -1;
     }
-    /* the middleman always exits within ~100 ms, so this reaps it
-     * immediately — the "no xdg-open" failure surfaces as 127 the
-     * same way the old 300 ms poll detected it */
-    int status = 0;
-    if (waitpid(pid, &status, 0) == pid
-        && WIFEXITED(status) && WEXITSTATUS(status) == 127)
+    pthread_mutex_lock(&job->ready);
+    pthread_t waiter;
+    if (pthread_create(&waiter, NULL, reap_opener, job) != 0) {
+        pthread_mutex_unlock(&job->ready);
+        pthread_mutex_destroy(&job->ready);
+        free(job);
         return -1;
-    return 0;
+    }
+    pthread_detach(waiter);
+    char *args[] = { "xdg-open", "--", (char *)uri, NULL };
+    int rc = posix_spawnp(&job->pid, args[0], NULL, NULL, args, environ);
+    if (rc)
+        job->pid = -1;
+    pthread_mutex_unlock(&job->ready);
+    return rc ? -1 : 0;
 #endif /* _WIN32 */
 }
 

@@ -2816,7 +2816,7 @@ def suite_exports():
 # --------------------------------------------------- open_uri (system)
 
 def suite_openuri():
-    """fdk_open_uri: the opener is launched through a double fork (no
+    """fdk_open_uri: the opener is reaped asynchronously (no
     zombie left in this process once it exits) and receives '--'
     before the URI, so a leading '-' can never become an option. A
     fake xdg-open first on PATH logs its argv and outlives the call."""
@@ -2826,7 +2826,7 @@ def suite_openuri():
     os.makedirs(binp, exist_ok=True)
     xdg = os.path.join(binp, "xdg-open")
     with open(xdg, "w") as f:
-        f.write('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$FDK_XDG_LOG"\nsleep 1\n')
+        f.write('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$FDK_XDG_LOG"\necho $$ > "$FDK_XDG_LOG.pid"\nsleep 1\n')
     os.chmod(xdg, 0o755)
     log = os.path.join(tmp, "argv.log")
     src = os.path.join(ROOT, "tests", "openuri_test.c")
@@ -2844,7 +2844,7 @@ def suite_openuri():
                FDK_XDG_LOG=log)
     pr = subprocess.run([exe], env=env, capture_output=True, text=True,
                         timeout=90)
-    return report("fdk_open_uri: '--' before the URI + double-forked "
+    return report("fdk_open_uri: '--' before the URI + asynchronously reaped "
                   "opener (no zombie)", pr.returncode == 0
                   and "RESULT: PASS" in pr.stdout, pr.stdout + pr.stderr)
 
