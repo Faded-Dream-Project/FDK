@@ -3,11 +3,13 @@
  * graphemes and a base-LTR visual reorder, all over the generated
  * tables in ucd_tables.h. No ICU, no libc locale tables.
  */
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "fdk/fdk_unicode.h"
+#include "fdk_internal.h" /* the checked product allocations */
 #include "ucd_tables.h"
 #ifdef FDK_BIDI_DEBUG
 #include <stdio.h>
@@ -1000,9 +1002,9 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
      * (and with no odd level at all, nothing reverses — Latin in an
      * RTL paragraph reads left to right). */
     int front = -1, rear = -1; /* removed chains with no live slot */
-    int *order = malloc((size_t)(m > 0 ? m : 1) * sizeof(*order));
-    int *att = malloc((size_t)(m > 0 ? m : 1) * sizeof(*att));
-    int *rnext = malloc((size_t)n * sizeof(*rnext));
+    int *order = fdk__mem_alloc((size_t)(m > 0 ? m : 1), sizeof(*order));
+    int *att = fdk__mem_alloc((size_t)(m > 0 ? m : 1), sizeof(*att));
+    int *rnext = fdk__mem_alloc((size_t)n, sizeof(*rnext));
     if (!order || !att || !rnext) {
         free(order);
         free(att);
@@ -1202,9 +1204,9 @@ size_t fdk_shape_arabic(const char *utf8, char *out, size_t cap)
         return 0;
     /* code points + consumed flags: the alef of a lam-alef ligature
      * is consumed by the lam */
-    uint32_t *cps = malloc((len + 1) * sizeof(uint32_t));
+    uint32_t *cps = fdk__mem_alloc(len + 1, sizeof(uint32_t));
     uint8_t *skip = calloc(len + 2, 1);
-    uint32_t *shaped = malloc((len + 1) * sizeof(uint32_t));
+    uint32_t *shaped = fdk__mem_alloc(len + 1, sizeof(uint32_t));
     if (!cps || !skip || !shaped) {
         free(cps);
         free(skip);
@@ -1424,8 +1426,11 @@ size_t fdk_utf8_normalize(const char *utf8, char *out, size_t cap,
     if (!utf8 || !out || cap == 0)
         return 0;
     size_t len = strlen(utf8);
-    int max_cp = len * 4 + 8; /* decomposition expands */
-    uint32_t *work = malloc((size_t)max_cp * sizeof(uint32_t));
+    /* decomposition expands: check before the multiply */
+    if (len > (SIZE_MAX / 4) - 8)
+        return 0;
+    size_t max_cp = len * 4 + 8;
+    uint32_t *work = fdk__mem_alloc(max_cp, sizeof(uint32_t));
     if (!work)
         return 0;
     /* pass 1: fully decompose each code point */
@@ -1434,7 +1439,8 @@ size_t fdk_utf8_normalize(const char *utf8, char *out, size_t cap,
         uint32_t cp = fdk_utf8_next(utf8, &i);
         uint32_t d[8];
         int dn = ucd_decompose(cp, d, 8);
-        if (dn <= 0 || n + dn > max_cp) {
+        if (dn <= 0 || (size_t)n + (size_t)dn > max_cp
+            || (size_t)n + (size_t)dn > (size_t)INT_MAX - 1) {
             free(work);
             return 0;
         }
@@ -1657,9 +1663,9 @@ size_t fdk_utf8_case(const char *utf8, char *out, size_t cap, int mode)
     size_t len = strlen(utf8);
     int base_mode = mode & 0xFF;
     bool turkish = (mode & FDK_CASE_TURKISH) != 0;
-    uint32_t *cps = malloc((len + 1) * sizeof(uint32_t));
+    uint32_t *cps = fdk__mem_alloc(len + 1, sizeof(uint32_t));
     int max_out = (int)len * 3 + 8;
-    uint32_t *work = malloc((size_t)max_out * sizeof(uint32_t));
+    uint32_t *work = fdk__mem_alloc((size_t)max_out, sizeof(uint32_t));
     if (!cps || !work) {
         free(cps);
         free(work);
@@ -1799,7 +1805,7 @@ size_t fdk_shape_indic(const char *utf8, char *out, size_t cap)
     size_t len = strlen(utf8);
     if (len + 1 > cap)
         return 0;
-    uint32_t *cps = malloc((len + 1) * sizeof(uint32_t));
+    uint32_t *cps = fdk__mem_alloc(len + 1, sizeof(uint32_t));
     if (!cps)
         return 0;
     int n = 0;

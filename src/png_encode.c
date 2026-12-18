@@ -99,7 +99,7 @@ static unsigned char *filter_image(const fdk_image *img)
     int w = img->w, h = img->h;
     int bpp = 4; /* colour type 6 */
     size_t rowbytes = (size_t)w * 4;
-    unsigned char *out = malloc((rowbytes + 1) * (size_t)h);
+    unsigned char *out = fdk__mem_alloc(rowbytes + 1, (size_t)h);
     if (!out)
         return NULL;
     unsigned char *prev = calloc(rowbytes, 1);

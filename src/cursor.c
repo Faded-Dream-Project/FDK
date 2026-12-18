@@ -100,7 +100,7 @@ static fdk_cursor_image *xcursor_parse(const uint8_t *data, size_t n,
     fdk_cursor_image *img = malloc(sizeof(*img));
     if (!img)
         return NULL;
-    img->argb = malloc((size_t)w * h * 4u);
+    img->argb = fdk__mem_alloc((size_t)w * (size_t)h, 4u);
     if (!img->argb) {
         free(img);
         return NULL;

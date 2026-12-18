@@ -115,7 +115,8 @@ fdk_catalog *fdk_catalog_load(const char *path)
         }
         if (c->n == cap) {
             cap = cap ? cap * 2 : 32;
-            fdk_msg *grown = realloc(c->msgs, (size_t)cap * sizeof(*grown));
+            fdk_msg *grown = fdk__mem_grow(c->msgs, (size_t)cap,
+                                           sizeof(*grown));
             if (!grown) {
                 fdk_catalog_destroy(c);
                 fclose(fp);

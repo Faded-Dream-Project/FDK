@@ -964,7 +964,7 @@ static void found_push(found_paths *f, const char *path)
 {
     if (f->n == f->cap) {
         int cap = f->cap ? f->cap * 2 : 256;
-        char **p = realloc(f->paths, (size_t)cap * sizeof(char *));
+        char **p = fdk__mem_grow(f->paths, (size_t)cap, sizeof(char *));
         if (!p)
             return;
         f->paths = p;
@@ -1218,7 +1218,8 @@ static int font_apply_size(fdk_font *f, double px)
     font_clear_cache(f);
 
     /* one advance table per size: layout never touches hmtx again */
-    int *adv = realloc(f->adv, (size_t)f->sf.num_glyphs * sizeof(int));
+    int *adv = fdk__mem_grow(f->adv, (size_t)f->sf.num_glyphs,
+                             sizeof(int));
     if (!adv) {
         fdk__set_error("font: out of memory");
         return -1;

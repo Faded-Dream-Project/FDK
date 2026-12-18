@@ -2783,6 +2783,42 @@ def suite_exports():
                   n > 0)
 
 
+# --------------------------------------------------- open_uri (system)
+
+def suite_openuri():
+    """fdk_open_uri: the opener is launched through a double fork (no
+    zombie left in this process once it exits) and receives '--'
+    before the URI, so a leading '-' can never become an option. A
+    fake xdg-open first on PATH logs its argv and outlives the call."""
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="fdk-openuri-")
+    binp = os.path.join(tmp, "bin")
+    os.makedirs(binp, exist_ok=True)
+    xdg = os.path.join(binp, "xdg-open")
+    with open(xdg, "w") as f:
+        f.write('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$FDK_XDG_LOG"\nsleep 1\n')
+    os.chmod(xdg, 0o755)
+    log = os.path.join(tmp, "argv.log")
+    src = os.path.join(ROOT, "tests", "openuri_test.c")
+    exe = os.path.join(BUILD, "openuri_test")
+    libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
+    libs = libs + ["-lm"]
+    cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
+                         "-I" + os.path.join(ROOT, "include"), src,
+                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                        capture_output=True, text=True)
+    if cc.returncode != 0:
+        return report("openuri test (compile)", False, cc.stderr)
+    env = dict(os.environ,
+               PATH=binp + os.pathsep + os.environ.get("PATH", ""),
+               FDK_XDG_LOG=log)
+    pr = subprocess.run([exe], env=env, capture_output=True, text=True,
+                        timeout=90)
+    return report("fdk_open_uri: '--' before the URI + double-forked "
+                  "opener (no zombie)", pr.returncode == 0
+                  and "RESULT: PASS" in pr.stdout, pr.stdout + pr.stderr)
+
+
 def main():
     if not os.path.exists(os.path.join(BUILD, "libfdk.a")):
         print("selftest: run `make` first", file=sys.stderr)
@@ -2791,6 +2827,7 @@ def main():
     ok = True
     ok &= suite_canvas()
     ok &= suite_foundation()
+    ok &= suite_openuri()
     ok &= suite_wl_clash()
     ok &= suite_exports()
     ok &= suite_drag()

@@ -140,7 +140,7 @@ int fdk_clipboard_set_image(const fdk_image *img)
         return -1;
     }
     size_t npx = (size_t)img->w * (size_t)img->h;
-    uint32_t *px = malloc(npx * sizeof(uint32_t));
+    uint32_t *px = fdk__mem_alloc(npx, sizeof(uint32_t));
     if (!px)
         return -1;
     memcpy(px, img->pixels, npx * sizeof(uint32_t));
@@ -200,8 +200,12 @@ static size_t uri_provider(const char *mime, void *user, unsigned char **out)
     uri_clip *uc = user;
     /* total size: each "file://" + path + "\r\n" */
     size_t total = 0;
-    for (int i = 0; i < uc->n_paths; i++)
-        total += 7 + strlen(uc->paths[i]) + 2;
+    for (int i = 0; i < uc->n_paths; i++) {
+        size_t one = strlen(uc->paths[i]);
+        if (total > SIZE_MAX - 16 || one > SIZE_MAX - 16 - total)
+            return 0; /* the sum would wrap */
+        total += 7 + one + 2;
+    }
     unsigned char *buf = malloc(total + 1);
     if (!buf)
         return 0;
@@ -284,7 +288,8 @@ unsigned char *fdk_clipboard_get_file_list(char ***out_paths, int *out_n,
             line += 7;
             len -= 7;
         }
-        char **grown = realloc(list, (size_t)(count + 1) * sizeof(char *));
+        char **grown = fdk__mem_grow(list, (size_t)(count + 1),
+                                     sizeof(char *));
         if (!grown)
             break;
         list = grown;

@@ -40,10 +40,17 @@ typedef struct {
 
 static bool wb_put(wbuf *b, const void *d, size_t n)
 {
+    if (n > SIZE_MAX - b->n)
+        return false; /* the buffer size itself would wrap */
     if (b->n + n > b->cap) {
         size_t cap = b->cap ? b->cap : 256;
-        while (cap < b->n + n)
+        while (cap < b->n + n) {
+            if (cap > SIZE_MAX / 2) { /* the doubling would wrap */
+                cap = b->n + n;
+                break;
+            }
             cap *= 2;
+        }
         unsigned char *p = realloc(b->p, cap);
         if (!p)
             return false;

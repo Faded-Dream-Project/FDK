@@ -32,6 +32,11 @@ struct fdk_canvas {
 /* Allocate/resize/free the pixel buffer of a canvas. Realloc returns -1 on
  * allocation failure and keeps the old buffer valid in that case. A
  * (re)allocation damages the whole canvas. */
+/* checked product allocations (foundation.c): a wrapped byte count
+ * silently under-allocates — see the Phase 7c audit */
+void *fdk__mem_alloc(size_t n, size_t elem);
+void *fdk__mem_grow(void *p, size_t n, size_t elem);
+
 int fdk__canvas_alloc(fdk_canvas *cv, int w, int h);
 void fdk__canvas_free(fdk_canvas *cv);
 

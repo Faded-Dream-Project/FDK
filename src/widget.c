@@ -425,7 +425,8 @@ static bool children_reserve(fdk_widget *w, int need)
     int cap = w->cap_children ? w->cap_children * 2 : 8;
     while (cap < need)
         cap *= 2;
-    fdk_widget **c = realloc(w->children, (size_t)cap * sizeof *c);
+    fdk_widget **c = fdk__mem_grow(w->children, (size_t)cap,
+                                   sizeof *c);
     if (!c) {
         fdk__set_error("widget: out of memory for children");
         return false;
