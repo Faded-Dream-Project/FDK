@@ -126,11 +126,13 @@ FUZZ_FLAGS := $(CSTD) $(WARN) $(OPT) -fsanitize=address,undefined \
                -fPIC -Iinclude -Ivendor -D_GNU_SOURCE
 FUZZ_ITERS ?= 3000
 
-.PHONY: fuzz
-fuzz: $(BUILD)/fdk_fuzz
+.PHONY: fuzz fuzz-seeds
+fuzz-seeds:
 	@mkdir -p $(BUILD)/fuzz-seeds
 	@python3 tests/gen_test_images.py $(BUILD)/fuzz-seeds >/dev/null
-	@python3 tests/gen_test_font.py $(BUILD)/fuzz-seeds >/dev/null 2>&1 || true
+	@python3 tests/gen_test_font.py $(BUILD)/fuzz-seeds/fixture.ttf >/dev/null
+
+fuzz: $(BUILD)/fdk_fuzz fuzz-seeds
 	@seeds="$(BUILD)/fuzz-seeds/*"; 	ttf=$$(ls /usr/share/fonts/truetype/*/*.ttf 2>/dev/null | head -1); 	[ -n "$$ttf" ] && seeds="$$seeds $$ttf"; 	ASAN_OPTIONS=halt_on_error=1:detect_leaks=0 \
 	UBSAN_OPTIONS=halt_on_error=1 \
 	$(BUILD)/fdk_fuzz --iters $(FUZZ_ITERS) $$seeds

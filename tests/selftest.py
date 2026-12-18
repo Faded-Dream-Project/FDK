@@ -138,6 +138,13 @@ def suite_fuzz_build():
             ["make", "-n", "BUILD=" + os.path.join(tmp, "build"), "fuzz"],
             cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             text=True, timeout=30)
+        seeds = subprocess.run(
+            ["make", "BUILD=" + tmp, "fuzz-seeds"], cwd=ROOT,
+            capture_output=True, text=True, timeout=30)
+        font = os.path.join(tmp, "fuzz-seeds", "fixture.ttf")
+        report("fuzz seeds include generated TrueType face",
+               seeds.returncode == 0 and os.path.isfile(font)
+               and os.path.getsize(font) > 0, seeds.stderr)
     return report("make fuzz resolves from a clean tree",
                   result.returncode == 0, result.stderr)
 
