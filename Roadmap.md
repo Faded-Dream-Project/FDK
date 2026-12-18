@@ -4,8 +4,7 @@ FDK is built to be a complete replacement for GTK and Qt — windows, input,
 2D rendering, text, widgets, i18n, CPU and GPU acceleration, and the
 application-level APIs needed to build complex apps — as **one raw C
 library** that sustains itself without dragging a hundred dependencies into
-your project. Windows and macOS are planned **last**: Linux/X11 and
-Wayland come first, and every phase lands on a green `make check`.
+your project. Run `make check` for the current self-test totals.
 
 ## Guiding principles (apply to every phase)
 
@@ -87,7 +86,7 @@ modifiers arrive with Phase 2); single-threaded; no GPU path; damage is
 full-window.
 
 **Verified (2026-11-29):** builds clean with gcc 14 / clang-class strictness
-(`-Wall -Wextra -Werror`, C17); `make check` green 9/9 — canvas unit test,
+(`-Wall -Wextra -Werror`, C17); `make check` — canvas unit test,
 X11 examples under Xvfb with point-by-point pixel verification and a
 simulated 60-step animation, X11 resize + WM_DELETE_WINDOW close, Wayland
 protocol + pixels conformance against `tests/mock_compositor.py`; the raw
@@ -131,7 +130,7 @@ wire encoder is byte-compared against reference libwayland
 - Examples: `text_hello`, `font_browser`, `keymap_probe`, `clipboard_demo`,
   `cursor_demo` ✅ all shipped
 
-**Verified (2026-11-30):** `make check` green 26/26 — loader unit test
+**Verified (2026-11-30):** `make check` — loader unit test
 (generated Xcursor theme: sizes, hotspots, pixels, `Inheritance=`,
 missing-theme fallback; also loads the installed Adwaita theme), X11
 cursor demo render check, and a mock-compositor cursor scenario that
@@ -139,7 +138,7 @@ drives the pointer through all 12 zones and verifies every
 `wl_pointer.set_cursor` (serial, hotspot, premultiplied ARGB image
 bytes, hidden cursor with a NULL surface).
 
-**Verified (2026-12-01):** `make check` green 77/77 — `glyph_test`
+**Verified (2026-12-01):** `make check` — `glyph_test`
 (LCD render against exact numbers for RGB and BGR, the blit over opaque
 and transparent pixels, the diagonal stroke rule on a synthetic V: one
 row width down both strokes, the exact width for a face without a stem
@@ -202,7 +201,7 @@ glyphs with steep parallel diagonals.
       immediate-execution arithmetic), `theme_preview` (menu, list +
       scrollbar, text view, metric scale toggle) ✅ all shipped
 
-**Verified (2026-12-02):** `make check` green 78/78 — the full UAX #9
+**Verified (2026-12-02):** `make check` — the full UAX #9
 suite (`tests/bidi_test.c`: known vectors for the paragraph base,
 embeddings, overrides, isolates, numbers, bracket pairs, mirroring and
 cluster safety, plus the committed conformance subset of Unicode's
@@ -210,7 +209,7 @@ BidiCharacterTest.txt — 5921 official vectors; the full file passes
 87835 of 91704), and the widget display pipeline reorders on each
 line's own paragraph base.
 
-**Verified (2026-11-30):** `make check` green 39/39 — gallery pixel
+**Verified (2026-11-30):** `make check` — gallery pixel
 checks on X11 (buttons, entry, borders, layout), a `.fdktheme` color
 override run, a metric-scale run (1.5x grows every natural-sized
 widget), and four mock-compositor scenarios asserting every callback
@@ -512,19 +511,10 @@ no Vulkan ones. FDK's GPU path must run where its users are.
       `notify_probe`; the suite drives all of them with synthetic
       events and chrome gestures
 
-Scoped remainder (declared but not yet implemented, next slice): the
-FDK_W_MENUBAR widget with its menu_add/menu_item API (the editor uses a
-toolbar until it lands); `fdk_image_load` (PNG/BMP/TGA/PPM decoders in
-raw C, no libpng); the tray icons (X11 XEmbed, Wayland
-StatusNotifierItem); the freedesktop file-chooser portal path of the
-dialogs (the FDK chooser answers for now, on every desktop); the
-`image_viewer` and `file_manager` examples. Phase 8 (Windows) and
-Phase 9 (macOS) need their native toolchains and machines — no
-Windows/macOS exists in this development sandbox, so nothing there can
-be built or honestly tested from here.
+## Phase 8 — Windows
 
-## Phase 8 — Windows (in progress: backend implemented, MinGW build path
-## now warning-clean; run on a real machine still pending)
+Windows builds and links under mingw-w64. Runtime behaviour on real
+Windows is unverified.
 
 - [x] Win32 windowing/input backend (src/platform_win32.c, inside
       #ifdef _WIN32): the message loop translated to FDK events, GDI
@@ -533,7 +523,7 @@ be built or honestly tested from here.
       driving Win32 moves directly with SetCapture — no window manager
       protocol, so the Openbox class of bugs cannot exist here
 - [x] The build path: Makefile.mingw (plain make + mingw-w64, links
-      gdi32/user32 only), windows/BUILD-WINDOWS.md with the exact
+      gdi32, user32, shell32, ole32 and uuid), windows/BUILD-WINDOWS.md with the exact
       commands and the testing checklist
 - [x] The MinGW `-Werror` breakage fixed at the source: async.c's
       pool-only helpers are guarded behind FDK_HAVE_THREADS (the
@@ -587,7 +577,7 @@ be built or honestly tested from here.
   dependencies during 1.x — and in 2.0, none at all
 
 
-## Session status (this commit: 8a2ac27; make check 124 passed, 0 failed)
+## Session status
 
 Done and test-verified (each its own green commit):
 - A1 heap text; A2 dynamic children + enumeration/getters/user_data;
@@ -612,7 +602,7 @@ Not done (honest):
   colour/font choosers and dialogs documented as unimplemented.
 
 
-## Session 3 status (this commit; make check 126 passed, 0 failed)
+## Session 3 status
 
 Done and test-verified (each its own green commit):
 - The Wayland "marshal race" ROOT-CAUSED and fixed in FDK (d291024):
@@ -622,10 +612,7 @@ Done and test-verified (each its own green commit):
   discards in-flight requests); fix = flush + roundtrip before
   disconnect + an EAGAIN-correct flush helper at interactive sites
   + the cursor double-buffering (a real protocol violation found on
-  the way). The selftest retry loop was REMOVED (no longer needed:
-  25/25 wm runs green). The 'x11 csd live resize' load failures were
-  my own test-env artifact (accumulated `yes` burners; controlled
-  load: 4/4 green).
+  the way).
 - The standard dialogs (240c8e2): message/confirm/About/colour/font
   in src/dialogs.c — the fdk.h claims are now true. Found+fixed:
   set_handlers overwrites the whole struct (the font table's
@@ -647,7 +634,7 @@ Not done, and why (honest):
   self-drawn chooser is used and the portal is NOT wired.
 
 
-## Session 4 status (final: 129 passed, 0 failed)
+## Session 4 status
 
 Done and test-verified:
 - Tray stubs (a3482e6): fdk_tray_icon_create/set_icon/destroy link
@@ -685,7 +672,7 @@ Not done, and why:
   IME state exposure): untouched.
 
 
-## Session 5 status (final: 132 passed, 0 failed)
+## Session 5 status
 
 Done and test-verified:
 - Item 1 (12b0ae8): the XDND crash root-caused from the core dump
@@ -707,7 +694,7 @@ Done and test-verified:
   widget; text/uri-list onto any entry = the file chooser's name
   field) and the drag-out (selection snapshotted at press because the
   entry's own press clears it; list rows too). fdk_widget_get_image
-  added (public, additive). dnd_widgets_probe: 7/7 PASS in the suite.
+  added (public, additive). `dnd_widgets_probe` runs in the suite.
 
 Partly done (item 3): wl_drag_start (the wl_data_source + start_drag
 source half, dnd events wired) and wl_dnd_maybe_drop (the target
@@ -723,12 +710,7 @@ Not done, and why:
   from session 4 remain the honest state.
 - Item 6 gaps: not started.
 
-Suite runs this session: three full runs — 131/0 (after item 1; the
-cross-process test failed once on the window-shadowing bug, fixed and
-re-run), 132/0 (item 2), 132/0 (final with the committed tree).
-
-
-## Session 6 status (final: 136 passed, 0 failed)
+## Session 6 status
 
 Done and test-verified:
 - KNOWN-ISSUES #3 closed — the Wayland DnD TARGET side. Root cause was
@@ -761,7 +743,7 @@ Done and test-verified:
 - Corrupt-PNG fixtures (session 5's item 4): bad signature,
   truncated IDAT, wrong CRC, missing IEND, unknown critical chunk —
   the decoder must reject each cleanly (tests/gen_test_images.py
-  generates them; the suite asserts 5/5 rejections).
+  generates them; the suite checks every rejection).
 - PLAN.md added at the repo root: the dependency rule (xcb/wayland/
   mesa-nvidia only, everything else in-toolkit) and the session plan.
 
@@ -804,7 +786,7 @@ Done and test-verified:
   PLAN.md removed (fully superseded).
 - The stale "PARTIALLY IMPLEMENTED" DnD comment in fdk.h corrected
   to the real state: both Linux backends done and suite-covered,
-  Windows pending.
+  Windows runtime verification pending.
 
 Not done, and why (honest):
 - The six gaps in KNOWN.md (Windows completeness, darwin, CFF-OTF
@@ -855,12 +837,9 @@ until a live desktop can drive it.
 Done and verified (suite green (see make check) locally + the new gate):
 - The whole library cross-compiles clean under mingw-w64
   `-Wall -Wextra -Werror` for `_WIN32`. tests/check_win32.sh is the
-  gate: it syntax-checks every src/*.c with the mingw toolchain when
+  gate: it builds the library and links Windows-capable examples with the mingw toolchain when
   one is present (skips honestly otherwise), runs as part of
-  `make check`, and has its own CI step. The sandbox got the
-  toolchain without root: `apt-get download` + `dpkg-deb -x` into a
-  user-local prefix (/home/z/mingw-root) — a trick worth keeping for
-  future sandboxes.
+  `make check`, and has its own CI step.
 - Three real cross-compile bugs found by the first sweep, all fixed:
   tray.c included <poll.h>/sys/*.h unconditionally (now inside
   #ifndef _WIN32 with the implementation); platform_x11.c's and
@@ -887,15 +866,10 @@ Done and verified (suite green (see make check) locally + the new gate):
 - window_ext.c dispatches all of these under #ifdef _WIN32 by
   backend_name "win32" — same pattern as the Wayland branches.
 
-Honest limits (unchanged): nothing RUNS on Windows in this sandbox
-— the behaviour follows the documented Win32 semantics and is
-compile-verified only. Still missing on Windows: DnD (drag_start),
-the tray, and multi-format clipboard. macOS stays last (Phase 9).
+## Session 10 Windows implementation notes
 
+These describe the cross-compiled code. Windows runtime verification is pending.
 
-## Session 10 status (the Windows surface completed)
-
-Done and verified (suite green (see make check); mingw sweep 0 errors):
 - Multi-format clipboard (D3): win32_clipboard_set_formats registers
   the mimes (text/plain→CF_UNICODETEXT, image/png→"PNG",
   text/uri-list and the rest through RegisterClipboardFormat), then

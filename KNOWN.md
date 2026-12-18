@@ -8,10 +8,9 @@ an app needs, that is a BUG, not a limitation.** The first release
 must be 100% working, so every gap below is a to-do, never a "won't
 do".
 
-Last full `make check`: **140 passed, 0 failed** (plus the Win32
-cross-compile gate: every src/*.c builds clean under mingw-w64
-`-Wall -Wextra -Werror` — tests/check_win32.sh, run by `make check`
-when a toolchain is present, and by CI).
+Run `make check` for current results. The self-test prints the totals.
+Windows builds and links under mingw-w64. Runtime behaviour on real
+Windows is unverified.
 
 ## The dependency rule (the project's law)
 
@@ -55,9 +54,8 @@ toolkit, in raw C:
   cursor-shape, outputs, and window icons through
   xdg_toplevel_icon_v1 (one-shot shm pool + add_buffer + set_icon;
   the honest failure when the compositor lacks the protocol)
-- Windows backend (platform_win32.c, 771 lines): GDI window + paint,
-  clipboard text, CSD drag; compiled with Makefile.mingw
-  (never compiled here — no mingw in the sandbox)
+- Windows cross-build with `Makefile.mingw` and `tests/check_win32.sh`.
+  The gate links the library and Windows-capable examples.
 
 ### Rendering
 - CPU software rasteriser with SIMD (simd.c), GPU path (gl_backend.c)
@@ -111,7 +109,7 @@ overlay. Layout engine + themes + a11y outline traversal
 
 ## The test harness
 
-- `make check` runs tests/selftest.py: 136 checks over the unit
+- `make check` runs `tests/selftest.py`, covering the unit
   tests (canvas/foundation/glyph/hbshape/compose/keymap/i18n/ucd/
   bidi/drag/cursor/x11-bitmap), the probes under Xvfb (widgets,
   dialogs, DnD both backends, clipboard formats, tray E2E with a
@@ -131,20 +129,8 @@ overlay. Layout engine + themes + a11y outline traversal
 
 Priority order for the next sessions:
 
-1. **Windows runtime verification** — everything is now
-   implemented and compile-verified under mingw-w64 `-Werror`
-   (tests/check_win32.sh): the D2 window_ext surface (session 9),
-   and as of session 10 the multi-format clipboard (registered
-   formats + WM_RENDERFORMAT delayed render), drag-and-drop (an
-   IDataObject served from the clipboard provider through
-   DoDragDrop on a dedicated COM thread), and the tray
-   (Shell_NotifyIcon with a message-only sink window; the click
-   fires on_activate). Nothing RUNS on Windows here: no machine
-   exists in this sandbox, so the behaviour is per the documented
-   Win32/OLE semantics, not test-observed. The remaining honest
-   refinement list for a Windows machine: run the suite, check the
-   drag cursor/feedback corner cases, and the tray's Explorer
-   quirks (NIM_SETVERSION's NOTIFYICON_VERSION_4 context menus).
+1. **Windows runtime verification** remains open. Test the clipboard,
+   drag feedback, tray activation and Explorer context menus on Windows.
 2. **macOS backend** — platform_darwin.c is a 65-line skeleton by
    design (Phase 9, last): every function returns a failure with
    fdk_last_error(). The header comment contains the full plan
@@ -161,50 +147,12 @@ Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get
 with the honest fallback). All three are in the DONE inventory above
 and suite-covered.
 
-Session 10: the last three Windows surface gaps closed in code —
-the multi-format clipboard (well-known mimes map to CF ids, the rest
-RegisterClipboardFormat; the payloads render on WM_RENDERFORMAT/
-WM_RENDERALLFORMATS through fdk__clipboard_provide, the same
-provider path the X11 backend serves its own offers through),
-drag-and-drop (the OLE route: an IDataObject whose GetData calls the
-provider, a minimal IDropSource, DoDragDrop on a worker thread so the
-modal loop never freezes the app's windows), and the tray (the
-Shell_NotifyIcon bridge in tray.c's _WIN32 branch replacing the old
-NULL stub). All compile-verified: the mingw sweep is 0 errors over
-src/, and `make check` stays 140/0.
-
-Session 9: the Windows backend's window_ext surface implemented
-(fullscreen via the monitor's rcMonitor + WS_POPUP, min/max size
-through WM_GETMINMAXINFO with the chrome-inflated limits, transient
-through GWLP_HWNDPARENT, opacity through SetLayeredWindowAttributes
-LWA_ALPHA, outputs through EnumDisplayMonitors, set_icon through
-CreateIconIndirect + WM_SETICON ICON_BIG/SMALL with ownership
-tracking, position/on-top through SetWindowPos) — and the whole
-library now cross-compiles clean under mingw-w64 -Werror
-(tests/check_win32.sh; three real cross-compile bugs fixed on the
-way: tray.c's unix includes, and the D2 helper tails of
-platform_x11.c/platform_wayland.c sitting outside their guards).
-
-Nothing else is stubbed: the sweep (TODO/FIXME/not-implemented/\
-honest-failure greps over src/ and include/) is clean apart from the
-three items above. KNOWN-ISSUES.md keeps the resolved debugging history
-(the four numbered issues, all closed); PLAN.md was removed in favour
-of this file — everything it tracked is either in the DONE list or in
-the gaps above.
-
 ## State notes (updated after the Phase 1-8 hardening pass)
 
-- **Windows**: BUILDS and LINKS through mingw-w64 (all 50
-  Windows-capable examples, -Werror) and CI enforces it - but it has
-  NOT been run on a real Windows machine. Treat it as "builds,
-  untested at runtime".
 - **X11 backend**: implemented with Xlib (libX11), not xcb. The
   xcb-only port is a pending decision (two options with effort
   estimates were presented to the owner).
-- **wayland font_browser scroll gutter check**: a report of 4 dirty
-  pixels at x=450 y=281..283 on another machine could NOT be
-  reproduced (the scenario pins its font set; the suite passes here).
-  The mock now prints diagnostic column info when it fails - if it
-  reproduces for you, open an issue with that output.
-- **Version**: ONE source of truth - fdk.h (FDK_VERSION_*), 0.3.0;
-  SONAME, fdk.pc and README derive from it.
+- The Wayland font browser scroll test checks all three gutter columns
+  over the full height of both captured pages.
+- **Version**: The Makefile reads `FDK_VERSION_*` from `fdk.h` for the shared
+  library and pkg-config metadata.

@@ -3,7 +3,7 @@
 FDK is a fast, reliable GUI toolkit for apps and software, built with minimal
 dependencies. It is a from-scratch alternative to GTK and Qt: one plain C
 library that lets you open a window, react to input and render a UI on X11
-and Wayland today — with Windows and macOS planned as the last platforms.
+and Wayland.
 
 The rule that shapes every design decision: **link FDK, and your app works
 without a hitch.** No grabbing 100 libraries along with it. FDK is a single
@@ -23,130 +23,19 @@ GTK/Qt". If FDK can do it itself, FDK does it itself. And at the
 server and the Wayland compositor directly over the socket
 ([Roadmap.md](Roadmap.md), "Version strategy").
 
-## Status: Phases 1–7 + widget-system, window-management, standard dialogs, tab overflow, clipboard formats + primary, Wayland DnD target, SNI tray (0.3.0); Windows backend pending a real machine
+## Build and test status
 
-Session 10: the last three Windows surface gaps are implemented and
-compile-verified — the multi-format clipboard (registered formats with
-WM_RENDERFORMAT delayed rendering through the app's provider),
-drag-and-drop (OLE: an IDataObject served from the clipboard-formats
-provider, a minimal IDropSource, DoDragDrop on a dedicated COM thread
-so the modal loop cannot freeze the app), and the tray (the
-Shell_NotifyIcon bridge: a message-only sink window, NIF_MESSAGE
-callback, the click fires on_activate). With session 9's window_ext
-surface this completes the Windows API surface; what remains is
-runtime verification on an actual Windows machine (documented honestly
-in KNOWN.md — nothing runs Windows here). The mingw gate is now
-0 errors over all of src/ and the suite stays see `make check` for the live count.
+Run `make check` for current results. The self-test prints the totals.
+Windows builds and links under mingw-w64. Runtime behaviour on real
+Windows is unverified. Run `tests/check_win32.sh --require` to cross-link
+the library and Windows-capable examples.
 
-Session 9: the Windows backend's window_ext surface is implemented
-(fullscreen, min/max size, transient, opacity, outputs, set_icon,
-position, always-on-top — the Win32-native routes: WM_GETMINMAXINFO,
-GWLP_HWNDPARENT, SetLayeredWindowAttributes, EnumDisplayMonitors,
-CreateIconIndirect/WM_SETICON), and the entire library now
-cross-compiles clean under mingw-w64 `-Wall -Wextra -Werror`
-(tests/check_win32.sh, wired into `make check` and CI). Three real
-cross-compile bugs fell out of the first sweep: tray.c's unix-only
-includes, and the D2 helper tails of platform_x11.c and
-platform_wayland.c sitting outside their backend guards. What is NOT
-claimed: Windows runtime behaviour — no Windows machine exists in
-this sandbox, so the implementation follows the documented Win32
-semantics and is compile-verified only; the KNOWN.md gap list says
-so explicitly.
+## Linux features
 
-Session 8: three more KNOWN.md gaps closed. CFF (OTF) fonts load
-and rasterise — the Type 2 charstring decoder had two bugs: the
-ok-flag gating the run loop was never set true (no charstring ever
-executed), and the operand stack was per-call so subroutines never
-saw the caller's arguments (Type2 requires a shared stack; the width
-allowance is consumed once, top-level only) — all 35 urw-base35
-faces verified in the suite. fdk_system_theme_get reads the root's
-_NET_WM_COLOR_SCHEME (prefer-dark/prefer-light; unknown honest).
-Wayland windows get icons through xdg_toplevel_icon_v1 (one-shot
-shm pool, add_buffer, set_icon; the honest failure when the
-compositor lacks the protocol) — see `make check` for the live count.
-
-Session 7: the tray's property service is real (GetAll answers
-a{sv} with the marshalled IconPixmap a(iiay); single Get answers a
-variant) — the shells that poll properties instead of trusting the
-New* signals now see a working icon. The reply's DESTINATION field
-routing and the queued-message walk were the last two wire bugs
-(both found against a live dbus-daemon with the test-side watcher).
-KNOWN.md added at the repo root as the permanent state file (the
-done-inventory + the honest gaps for the 1.0 rule); PLAN.md retired.
-The stale "PARTIALLY IMPLEMENTED" DnD comment in fdk.h corrected —
-both Linux backends are done and suite-covered.
-
-Session 6: the Wayland DnD TARGET side landed (KNOWN-ISSUES #3
-root-caused: the test mock announced its drag offer with a server
-object id outside libwayland's map rules — the connection died
-mid-dispatch before any FDK code ran; with a spec-legal id FDK's
-drop path works as written: receive, pipe read, widget delivery —
-the dnd scenario is in the suite). The tray's StatusNotifierItem
-client is REAL now (src/tray.c: the toolkit's own raw-C D-Bus —
-Hello, RegisterItem, the New* signals, Activate dispatched on the
-app's main thread), verified end to end against a live dbus-daemon
-by a test-side fake watcher; the wire rules it now encodes (fields
-are 8-aligned structs, 'g' signatures, the SASL reply must be
-consumed before BEGIN, Hello precedes every other call) also fixed
-the same latent bugs in notify.c's client. Corrupt-PNG fixtures
-(bad signature, truncated IDAT, wrong CRC, missing IEND, unknown
-critical chunk) assert the decoder rejects them cleanly — 136
-passed, 0 failed.
-
-Session 5: XDND v5 finished end to end (the KNOWN-ISSUES #1 crash
-root-caused: set_formats read past the caller's mime array; plus the
-full protocol: XdndAware, the Enter flags, root->local translation,
-the tree-walk target search, the first-type selection request) with
-one-process and CROSS-PROCESS probes in the suite, and the widget
-hooks (built-in drops for entry/textedit/textview/image/chooser +
-the selection drag-out) — 132 passed, 0 failed.
-
-Session 4: the PNG ENCODER (round-trip exact through FDK's own
-decoder — it exposed and fixed a real off-by-one in the decoder's
-inter-row filters), the multi-format clipboard (images as PNG, file
-lists as text/uri-list, arbitrary mimes through one provider
-callback; X11 TARGETS/INCR — 70KB through the chunked path in the
-two-process probe; Wayland multi-mime sources + per-mime pipe reads
-against the mock), and the PRIMARY selection (set/get + entry hooks:
-select sets it, middle-click pastes). DnD's widget API and the X11
-XDND v5 protocol code are in but the drop path is NOT working
-(KNOWN-ISSUES.md); the session bus work (E) is not started. The tray
-stubs return NULL with an honest error until E lands.
-
-Since the last status: the standard dialogs (message box with
-button sets, confirm, About, colour chooser with RGB sliders + hex +
-live preview, font chooser over the font enumeration in a sortable
-table — src/dialogs.c, real widgets, keyboard-driven, modal
-transients); tab-strip overflow scrolling (into-view on select,
-wheel, end arrows); and two real Wayland protocol fixes — the
-shutdown now flushes + roundtrips before disconnect (closing with
-unread server data got an RST that discarded the client's own
-just-flushed requests), and the cursor pool is double-buffered with
-per-buffer release tracking (writing an attached wl_buffer in place
-tore pixels under load — a genuine wl_buffer contract violation).
-Drag-and-drop (D3), clipboard formats beyond UTF-8, the
-primary-selection API, the session-bus tray and the file-chooser
-portal are NOT implemented — see Roadmap.md.
-
-Newest beyond the phases: heap (unlimited) widget text, dynamic
-children with child enumeration/getters/user_data; layout with margins,
-min/max sizes, expand weights, overlay/flow containers and a
-ScrolledContainer; the entry's full interaction set (caret-by-click,
-drag/double-click selection, clipboard, undo/redo, password,
-placeholder, on_activate); the list's item management, keyboard
-navigation, multi-select and built-in scrollbars; explicit radio
-groups; the C widget set (slider, progress, spin, combo, switch,
-spinner, separator, group box, status bar, toolbar, expander, link,
-tooltips, split pane, tree view, sortable table, calendar) — all in
-examples/widget_gallery.c; window management (fullscreen, icon,
-min/max size, position, transient parent, opacity, outputs, honest
-Wayland limits); focus/enter/leave events, click counts and key-repeat
-flags. Drag-and-drop, clipboard image formats, the primary-selection
-API, the session-bus tray and the file-chooser portal are NOT
-implemented — see Roadmap.md.
-
-Working **today**, in this repository:
-
+- **Desktop integration** includes XDND, Wayland drops, multi-format
+  clipboard transfers, primary selection and a StatusNotifierItem tray.
+  The tests exercise registration and property queries on a session bus
+  and fragmented replies on simulated tray and notification services.
 - **Windows** on X11 and Wayland with one API (`fdk_window_create`, present, close,
   resize), CSD chrome, minimize/maximize, DPI/fractional scale (see Roadmap.md)
 - **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles,
@@ -164,18 +53,11 @@ Working **today**, in this repository:
   or self-drawn toast), `fdk_open_uri`, settings store, async jobs/timers
 - **Acceleration**: SIMD kernels with runtime dispatch, optional OpenGL
   present path (GLX/EGL, runtime-loaded, automatic CPU fallback)
-- **Wayland through libwayland-client** — runtime-loaded
-  (`src/wayland_client.h`); the wire conventions are verified against the
-  reference implementation (`tools/wire_check*.py`,
-  `tools/wl_commit_check.py`), and the wl_surface request table was
-  byte-verified against a real weston 14.0.2 headless compositor
-- **Examples for every app**: everything FDK can do is a runnable example
-  in `examples/`
+- **Wayland** uses a runtime-loaded client library. Tests exercise the
+  protocol with a mock compositor and check the marshalled surface requests.
 
-Planned next (details, acceptance criteria and progress: [Roadmap.md](Roadmap.md)):
-text via system fonts and a built-in TrueType rasterizer, the widget system, i18n,
-CPU (SIMD) and GPU (OpenGL-first) acceleration, the application APIs, then Windows and
-macOS last.
+See [Roadmap.md](Roadmap.md) for the platform plans and [KNOWN.md](KNOWN.md)
+for verification gaps.
 
 ## Design rules
 
