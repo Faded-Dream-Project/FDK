@@ -1489,6 +1489,7 @@ FDK_API int fdk_notify(fdk_window *parent, const char *summary, const char *body
 
 /* Hand a URI (or a path) to the desktop's handler — xdg-open, started
  * detached. Returns 0 when it was started, -1 when there is none. */
+FDK_API int fdk_open_uri(const char *uri);
 
 
 /* A system-tray icon: X11's freedesktop tray (XEmbed) or, on Wayland,

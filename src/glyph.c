@@ -14,6 +14,7 @@
  *
  * Grid fitting: see fdk_font.h (fdk_zones).
  */
+#include "fdk_internal.h"
 #include "fdk_font.h"
 
 #include <limits.h>
@@ -51,7 +52,7 @@ bool fdk__outline_push(fdk_outline *o, double x, double y, bool on)
 {
     if (o->n == o->cap) {
         int cap = o->cap ? o->cap * 2 : 8;
-        fdk_contour *c = realloc(o->c, (size_t)cap * sizeof(*c));
+        fdk_contour *c = fdk__mem_grow(o->c, (size_t)cap, sizeof(*c));
         if (!c)
             return false;
         memset(c + o->cap, 0, (size_t)(cap - o->cap) * sizeof(*c));
@@ -71,7 +72,7 @@ bool fdk__outline_pt(fdk_outline *o, double x, double y, bool on)
     fdk_contour *ct = &o->c[o->n - 1];
     if (ct->n == ct->cap) {
         int cap = ct->cap ? ct->cap * 2 : 8;
-        fdk_gpoint *p = realloc(ct->pts, (size_t)cap * sizeof(*p));
+        fdk_gpoint *p = fdk__mem_grow(ct->pts, (size_t)cap, sizeof(*p));
         if (!p)
             return false;
         ct->pts = p;
@@ -280,8 +281,8 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
     avail -= instr_len;
 
     uint8_t *flags = malloc((size_t)npts);
-    int32_t *xs = malloc((size_t)npts * sizeof(int32_t));
-    int32_t *ys = malloc((size_t)npts * sizeof(int32_t));
+    int32_t *xs = fdk__mem_alloc((size_t)npts, sizeof(int32_t));
+    int32_t *ys = fdk__mem_alloc((size_t)npts, sizeof(int32_t));
     if (!flags || !xs || !ys)
         goto fail;
 
@@ -1901,8 +1902,8 @@ static double face_width(const fdk_sfnt *sf, double scale,
         if (!start || !pl || !pr || !ps || npts == 0)
             goto next;
         if (vertical) {
-            vedge *e = malloc((size_t)npts * sizeof(*e));
-            vstem *st = malloc((size_t)npts * sizeof(*st));
+            vedge *e = fdk__mem_alloc((size_t)npts, sizeof(*e));
+            vstem *st = fdk__mem_alloc((size_t)npts, sizeof(*st));
             if (e && st) {
                 int pairs;
                 int ns = find_vstems(&o, ppem, e, st, start, pl, pr, ps,
@@ -1914,9 +1915,9 @@ static double face_width(const fdk_sfnt *sf, double scale,
             free(e);
             free(st);
         } else {
-            hedge *e = malloc((size_t)npts * sizeof(*e));
-            int *pk = malloc((size_t)npts * 2 * sizeof(*pk));
-            double *pw = malloc((size_t)npts * sizeof(*pw));
+            hedge *e = fdk__mem_alloc((size_t)npts, sizeof(*e));
+            int *pk = fdk__mem_alloc((size_t)npts * 2, sizeof(*pk));
+            double *pw = fdk__mem_alloc((size_t)npts, sizeof(*pw));
             if (e && pk && pw) {
                 int ne = collect_hedges(&o, e, start);
                 int np = pair_strokes(&o, e, ne, ppem, pk, pw);
@@ -1971,13 +1972,13 @@ static uint8_t *render_bitmap(const fdk_outline *o, const fdk_zones *zf,
         return NULL;
 
     /* scaled copies of the points, y-down, shifted by the subpixel phase */
-    double *px = malloc((size_t)npts * sizeof(double));
-    double *py = malloc((size_t)npts * sizeof(double));
+    double *px = fdk__mem_alloc((size_t)npts, sizeof(double));
+    double *py = fdk__mem_alloc((size_t)npts, sizeof(double));
     bool *on = malloc((size_t)npts);
-    int *cstart = malloc((size_t)o->n * sizeof(int));
-    int *ccount = malloc((size_t)o->n * sizeof(int));
-    int *X = malloc((size_t)npts * sizeof(int));
-    int *Y = malloc((size_t)npts * sizeof(int));
+    int *cstart = fdk__mem_alloc((size_t)o->n, sizeof(int));
+    int *ccount = fdk__mem_alloc((size_t)o->n, sizeof(int));
+    int *X = fdk__mem_alloc((size_t)npts, sizeof(int));
+    int *Y = fdk__mem_alloc((size_t)npts, sizeof(int));
     if (!px || !py || !on || !cstart || !ccount || !X || !Y)
         goto out;
 
@@ -2009,14 +2010,15 @@ static uint8_t *render_bitmap(const fdk_outline *o, const fdk_zones *zf,
         /* grid fitting works on an fdk_outline; wrap the scaled points */
         fdk_outline tmp = { NULL, 0, 0, false };
         tmp.cubic = o->cubic;
-        tmp.c = malloc((size_t)ncont * sizeof(fdk_contour));
+        tmp.c = fdk__mem_alloc((size_t)ncont, sizeof(fdk_contour));
         if (!tmp.c)
             goto out;
         tmp.n = ncont;
         for (int c = 0; c < ncont; c++) {
             tmp.c[c].n = ccount[c];
             tmp.c[c].cap = ccount[c];
-            tmp.c[c].pts = malloc((size_t)ccount[c] * sizeof(fdk_gpoint));
+            tmp.c[c].pts = fdk__mem_alloc((size_t)ccount[c],
+                                         sizeof(fdk_gpoint));
             if (!tmp.c[c].pts) {
                 tmp.n = c;
                 fdk__outline_free(&tmp);
@@ -2075,7 +2077,7 @@ static uint8_t *render_bitmap(const fdk_outline *o, const fdk_zones *zf,
         if (!lcd) {
             bitmap = cov;
         } else {
-            bitmap = malloc((size_t)bw * (size_t)bh * 3);
+            bitmap = fdk__mem_alloc((size_t)bw * (size_t)bh, 3);
             if (bitmap) {
                 for (int y = 0; y < bh; y++) {
                     const uint8_t *srow = cov + (size_t)y * (size_t)rw;

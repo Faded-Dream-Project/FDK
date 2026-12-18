@@ -94,7 +94,12 @@ static int huff_decode(inflate_state *s, const huff_table *t)
 static bool if_push(inflate_state *s, unsigned char c)
 {
     if (s->out_n == s->out_cap) {
-        size_t cap = s->out_cap ? s->out_cap * 2 : 4096;
+        size_t cap = s->out_cap
+                         ? (s->out_cap > SIZE_MAX / 2
+                                ? SIZE_MAX /* doubling wraps: the
+                                            * realloc fails below */
+                                : s->out_cap * 2)
+                         : 4096;
         unsigned char *o = realloc(s->out, cap);
         if (!o) {
             s->err = true;
@@ -517,8 +522,13 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
                 return false;
             if (idat_n + blen > idat_cap) {
                 idat_cap = idat_cap ? idat_cap * 2 : 4096;
-                while (idat_n + blen > idat_cap)
+                while (idat_n + blen > idat_cap) {
+                    if (idat_cap > SIZE_MAX / 2) { /* wraps: fail */
+                        idat_cap = SIZE_MAX;
+                        break;
+                    }
                     idat_cap *= 2;
+                }
                 unsigned char *nd = realloc((void *)(idat ? (unsigned char *)idat : NULL), idat_cap);
                 if (!nd) {
                     free((void *)idat);
@@ -546,7 +556,7 @@ static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
 
     out->w = pi.w;
     out->h = pi.h;
-    out->pixels = malloc((size_t)pi.w * pi.h * 4);
+    out->pixels = fdk__mem_alloc((size_t)pi.w * (size_t)pi.h, 4);
     if (!out->pixels) {
         free(raw);
         return false;
@@ -776,7 +786,7 @@ static bool bmp_decode(const unsigned char *p, size_t n, fdk_image *out)
         return false;
     out->w = w;
     out->h = h_raw;
-    out->pixels = malloc((size_t)w * h_raw * 4);
+    out->pixels = fdk__mem_alloc((size_t)w * (size_t)h_raw, 4);
     if (!out->pixels)
         return false;
     for (int32_t y = 0; y < h_raw; y++) {
@@ -866,7 +876,7 @@ static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
     const unsigned char *pix;
     if (rle) {
         size_t ppix = (size_t)(depth / 8);
-        plain = malloc(px_n * ppix);
+        plain = fdk__mem_alloc(px_n, ppix);
         if (!plain)
             return false;
         size_t rd = 0, wr = 0;
@@ -905,7 +915,7 @@ static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
 
     out->w = w;
     out->h = h;
-    out->pixels = malloc(px_n * 4);
+    out->pixels = fdk__mem_alloc(px_n, 4);
     if (!out->pixels) {
         free(plain);
         return false;
@@ -997,7 +1007,7 @@ static bool ppm_decode(const unsigned char *p, size_t n, fdk_image *out)
         return false;
     out->w = w;
     out->h = h;
-    out->pixels = malloc((size_t)w * h * 4);
+    out->pixels = fdk__mem_alloc((size_t)w * (size_t)h, 4);
     if (!out->pixels)
         return false;
     const unsigned char *d = p + i;

@@ -13,15 +13,42 @@
 
 #include "fdk/fdk_unicode.h"
 
+/* ---------------------------------------------------------------- alloc ---
+ * Checked allocations: every malloc/realloc of a product whose factors
+ * come from parsed files, the display server or user sizes goes
+ * through these — a multiplication that wraps size_t asks for a tiny
+ * "successful" allocation and the writes then overrun the heap. */
+
+void *fdk__mem_alloc(size_t n, size_t elem)
+{
+    if (elem != 0 && n > SIZE_MAX / elem)
+        return NULL;
+    return malloc(n * elem);
+}
+
+void *fdk__mem_grow(void *p, size_t n, size_t elem)
+{
+    if (elem != 0 && n > SIZE_MAX / elem)
+        return NULL;
+    return realloc(p, n * elem);
+}
+
 /* ---------------------------------------------------------------- str */
 
 static int str_reserve(fdk_str *s, size_t cap)
 {
+    if (cap == SIZE_MAX)
+        return -1; /* cap + 1 would wrap */
     if (s->cap >= cap + 1)
         return 0;
     size_t ncap = s->cap ? s->cap : 32;
-    while (ncap < cap + 1)
+    while (ncap < cap + 1) {
+        if (ncap > SIZE_MAX / 2) { /* the doubling would wrap */
+            ncap = cap + 1;
+            break;
+        }
         ncap *= 2;
+    }
     char *p = realloc(s->data, ncap);
     if (!p)
         return -1;
@@ -295,9 +322,22 @@ int fdk_vec_reserve(fdk_vec *v, size_t cap)
 {
     if (v->cap >= cap)
         return 0;
+    if (v->elem == 0)
+        return -1; /* an uninitialised vector cannot reserve */
     size_t ncap = v->cap ? v->cap : 8;
-    while (ncap < cap)
+    while (ncap < cap) {
+        if (ncap > SIZE_MAX / 2) {
+            /* the doubling would wrap size_t: fall back to the exact
+             * capacity, checked below */
+            ncap = cap;
+            break;
+        }
         ncap *= 2;
+    }
+    /* ncap * elem must never wrap: a wrapped byte count asks for a
+     * tiny "successful" allocation and then overflows the heap */
+    if (ncap > SIZE_MAX / v->elem)
+        return -1;
     void *p = realloc(v->data, ncap * v->elem);
     if (!p)
         return -1;

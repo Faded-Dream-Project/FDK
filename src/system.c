@@ -40,22 +40,43 @@ int fdk_open_uri(const char *uri)
     if (pid < 0)
         return -1;
     if (pid == 0) {
-        execlp("xdg-open", "xdg-open", uri, (char *)NULL);
-        _exit(127); /* no opener on this system */
-    }
-    /* a 300 ms window catches the common "xdg-open is not installed"
-     * failure; a successfully launched opener keeps running and the
-     * wait simply times out (that is success from here) */
-    int status = 0;
-    for (int i = 0; i < 30; i++) {
-        pid_t r = waitpid(pid, &status, WNOHANG);
-        if (r == pid) {
-            if (WIFEXITED(status) && WEXITSTATUS(status) == 127)
-                return -1;
-            return 0;
+        /* the middleman: it execs nothing, so it can fork again. The
+         * OPENER is the grandchild — when the middleman exits, init
+         * inherits the still-running opener and reaps it there; THIS
+         * process never holds a zombie for a window it stopped
+         * watching (the old code left the opener as an unreaped child
+         * the moment it outlived the 300 ms poll). */
+        pid_t g = fork();
+        if (g < 0)
+            _exit(126);
+        if (g == 0) {
+            /* "--" ends the options: a URI beginning with '-' must
+             * never become one (xdg-open takes exactly one operand) */
+            execlp("xdg-open", "xdg-open", "--", uri, (char *)NULL);
+            _exit(127); /* no opener on this system */
         }
-        usleep(10 * 1000);
+        /* relay a fast exec failure (127) to the app; a real opener
+         * runs long, so the wait here gives up after 100 ms and the
+         * grandchild goes on as init's child */
+        int st = 0;
+        for (int i = 0; i < 10; i++) {
+            pid_t r = waitpid(g, &st, WNOHANG);
+            if (r == g) {
+                if (WIFEXITED(st) && WEXITSTATUS(st) == 127)
+                    _exit(127); /* no opener: tell the app */
+                _exit(0);       /* it ran and finished quickly */
+            }
+            usleep(10 * 1000);
+        }
+        _exit(0); /* still running after 100 ms: that is success */
     }
+    /* the middleman always exits within ~100 ms, so this reaps it
+     * immediately — the "no xdg-open" failure surfaces as 127 the
+     * same way the old 300 ms poll detected it */
+    int status = 0;
+    if (waitpid(pid, &status, 0) == pid
+        && WIFEXITED(status) && WEXITSTATUS(status) == 127)
+        return -1;
     return 0;
 #endif /* _WIN32 */
 }
@@ -119,7 +140,8 @@ static void populate(dialog_state *d)
             fdk_str_free(&path);
             if (n == cap) {
                 cap = cap ? cap * 2 : 64;
-                char (*r)[1024] = realloc(names, cap * sizeof(*r));
+                char (*r)[1024] =
+                    fdk__mem_grow(names, cap, sizeof(*r));
                 if (!r)
                     break;
                 names = r;

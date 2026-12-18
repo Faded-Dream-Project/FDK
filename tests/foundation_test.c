@@ -86,6 +86,23 @@ int main(void)
         CHECK(*(int *)fdk_vec_at(&v, i - 1) <= *(int *)fdk_vec_at(&v, i));
     fdk_vec_free(&v);
 
+    /* ---- vec: capacity arithmetic must fail clean, not wrap ----
+     * a hostile/buggy reserve that would overflow ncap*elem (or the
+     * doubling loop itself) has to return -1, never hand back a
+     * wrapped "small" allocation the writes would then overrun */
+    fdk_vec big;
+    fdk_vec_init(&big, sizeof(void *));
+    CHECK(fdk_vec_reserve(&big, SIZE_MAX / 2) == -1);
+    CHECK(fdk_vec_reserve(&big, SIZE_MAX / 2 + 1) == -1);
+    CHECK(fdk_vec_reserve(&big, SIZE_MAX) == -1);
+    /* the vector stays usable after the refused reserve */
+    void *p = (void *)(uintptr_t)0x1234;
+    CHECK(fdk_vec_push(&big, &p) == 0 && big.len == 1);
+    fdk_vec_free(&big);
+    /* an uninitialised (elem 0) vector refuses too */
+    fdk_vec zero = { 0 };
+    CHECK(fdk_vec_reserve(&zero, 8) == -1);
+
     /* ---- map: set/get/remove/rehash, foreach ---- */
     fdk_map *m = fdk_map_create();
     CHECK(m != NULL);

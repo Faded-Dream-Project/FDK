@@ -47,10 +47,17 @@ typedef struct {
 
 static bool wb_put(wbuf *b, const void *d, size_t n)
 {
+    if (n > SIZE_MAX - b->n)
+        return false; /* the buffer size itself would wrap */
     if (b->n + n > b->cap) {
         size_t cap = b->cap ? b->cap : 256;
-        while (cap < b->n + n)
+        while (cap < b->n + n) {
+            if (cap > SIZE_MAX / 2) { /* the doubling would wrap */
+                cap = b->n + n;
+                break;
+            }
             cap *= 2;
+        }
         unsigned char *p = realloc(b->p, cap);
         if (!p)
             return false;
@@ -974,7 +981,7 @@ void fdk_tray_icon_set_icon(fdk_tray_icon *tray, const fdk_canvas *icon)
     free(tray->pixels);
     tray->pw = icon->w;
     tray->ph = icon->h;
-    tray->pixels = malloc((size_t)icon->w * icon->h * 4);
+    tray->pixels = fdk__mem_alloc((size_t)icon->w * (size_t)icon->h, 4);
     if (tray->pixels)
         memcpy(tray->pixels, icon->pixels,
                (size_t)icon->w * icon->h * 4);

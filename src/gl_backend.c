@@ -487,7 +487,7 @@ static bool ensure_texture(fdk_window *win, fdk_gl *g)
     gl.TexImage2D(0x0DE1, 0, GL_RGBA, cv->w, cv->h, 0,
                   GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     free(g->swz);
-    g->swz = malloc((size_t)cv->w * (size_t)cv->h * 4u);
+    g->swz = fdk__mem_alloc((size_t)cv->w * (size_t)cv->h, 4u);
     g->tex_w = cv->w;
     g->tex_h = cv->h;
     g->stale = true;
