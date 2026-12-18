@@ -32,6 +32,12 @@ import sys
 import tempfile
 import time
 
+_scratch = tempfile.TemporaryDirectory(prefix="fdk-mock-")
+
+
+def scratch(name):
+    return os.path.join(_scratch.name, name)
+
 # hello_window layout (keep in sync with examples/hello_window.c)
 BG = 0xFF14141E
 RED = 0xFFE0533F
@@ -706,20 +712,20 @@ class Server:
         elif self.scenario == "csd":
             pass  # the gestures are time-driven (see _run_loop's settle)
         elif self.scenario == "ime" and self.buf_frames == 2:
-            self.dump_buffer_ppm("/tmp/fdk-mock-ime.ppm")
+            self.dump_buffer_ppm(scratch("fdk-mock-ime.ppm"))
             self.log("-> ime window dumped")
             self.event_toplevel_close(self.toplevel)
         elif self.scenario == "async" and self.buf_frames == 10:
             # ten frames reached the compositor with no input sent at
             # all: the timer's ticks drew them. Snapshot, then close.
-            self.dump_buffer_ppm("/tmp/fdk-mock-async.ppm")
+            self.dump_buffer_ppm(scratch("fdk-mock-async.ppm"))
             self.event_toplevel_close(self.toplevel)
             self.log("-> async buffer dumped at frame 10, close")
         elif self.scenario in ("text", "text_lcd") and self.buf_frames == 1:
             # dump what the compositor actually sees: the attached buffer
-            self.dump_buffer_ppm("/tmp/fdk-mock-text.ppm"
+            self.dump_buffer_ppm(scratch("fdk-mock-text.ppm")
                                  if self.scenario == "text"
-                                 else "/tmp/fdk-mock-text-lcd.ppm")
+                                 else scratch("fdk-mock-text-lcd.ppm"))
             self.event_toplevel_close(self.toplevel)
             self.log("-> text buffer dumped, close")
         elif self.scenario == "scroll" and self.buf_frames == 1:
@@ -854,7 +860,7 @@ xkb_keymap {
         self.send(kb, 0, struct.pack("<II", 1, len(data)), fd=f.fileno())
         f.close()
         self.send(kb, 1, struct.pack("<III", ser, self.surface, 0))
-        self.dump_buffer_ppm("/tmp/fdk-mock-scroll0.ppm")
+        self.dump_buffer_ppm(scratch("fdk-mock-scroll0.ppm"))
         self.log("-> scroll page 0 dumped")
 
         def key(code):
@@ -881,7 +887,7 @@ xkb_keymap {
             elif f <= 15:
                 self.run_calc_step(f)
             else:
-                self.dump_buffer_ppm("/tmp/fdk-mock-calc.ppm")
+                self.dump_buffer_ppm(scratch("fdk-mock-calc.ppm"))
                 self.log("-> calc window dumped")
                 self.event_toplevel_close(self.toplevel)
         elif self.scenario == "theme":
@@ -890,7 +896,7 @@ xkb_keymap {
             elif f <= 19:
                 self.run_theme_step(f)
             else:
-                self.dump_buffer_ppm("/tmp/fdk-mock-theme.ppm")
+                self.dump_buffer_ppm(scratch("fdk-mock-theme.ppm"))
                 self.log("-> theme window dumped")
                 self.event_toplevel_close(self.toplevel)
         elif self.scenario == "widgets":
@@ -901,7 +907,7 @@ xkb_keymap {
             elif f <= 21:
                 pass  # let the last edit's frames land before the dump
             else:
-                self.dump_buffer_ppm("/tmp/fdk-mock-widgets.ppm")
+                self.dump_buffer_ppm(scratch("fdk-mock-widgets.ppm"))
                 self.log("-> widgets window dumped")
                 self.event_toplevel_close(self.toplevel)
 
@@ -942,7 +948,7 @@ xkb_keymap {
         elif f == 12:
             self.event_pointer_button(False)  # -> unset_maximized
         elif f == 13:
-            self.dump_buffer_ppm("/tmp/fdk-mock-csd.ppm")
+            self.dump_buffer_ppm(scratch("fdk-mock-csd.ppm"))
             self.log("-> csd buffer dumped (chrome + content)")
         elif f == 14:
             self.event_pointer_motion(B_CLOSE, 17)  # the close button
@@ -1007,7 +1013,7 @@ xkb_keymap {
             # the popup just opened: snapshot it — its padding and
             # item gaps must be a solid panel (the content behind the
             # menu once showed through: 'something behind the box')
-            self.dump_buffer_ppm("/tmp/fdk-mock-popup-open.ppm")
+            self.dump_buffer_ppm(scratch("fdk-mock-popup-open.ppm"))
         if frame == 10:
             self.event_pointer_axis(-2)  # two notches down
             return
@@ -1016,7 +1022,7 @@ xkb_keymap {
             # already be gone (they once stayed on screen until an
             # unrelated repaint); taken at the 1.0x layout, before the
             # scale toggle reflows everything
-            self.dump_buffer_ppm("/tmp/fdk-mock-theme-popup.ppm")
+            self.dump_buffer_ppm(scratch("fdk-mock-theme-popup.ppm"))
         motions = {
             2: None,          # press "Choose..." (at the enter point)
             4: (185, 107),    # popup item "Ink (dark accent)"
@@ -1250,13 +1256,13 @@ xkb_keymap {
         space) — dump what landed and close."""
         self.log("-> settled: no commits for 0.8 s")
         if self.settle_scenario == "scroll":
-            self.dump_buffer_ppm("/tmp/fdk-mock-scroll1.ppm")
+            self.dump_buffer_ppm(scratch("fdk-mock-scroll1.ppm"))
             self.log("-> scrolled buffer dumped")
         elif self.settle_scenario == "cursor":
-            self.dump_buffer_ppm("/tmp/fdk-mock-cursor.ppm")
+            self.dump_buffer_ppm(scratch("fdk-mock-cursor.ppm"))
             self.log("-> cursor window dumped")
         elif self.settle_scenario == "csd":
-            self.dump_buffer_ppm("/tmp/fdk-mock-csd.ppm")
+            self.dump_buffer_ppm(scratch("fdk-mock-csd.ppm"))
             self.log("-> csd buffer dumped (settle)")
         try:
             self.event_toplevel_close(self.toplevel)
@@ -1388,12 +1394,8 @@ def main():
         log_lines.append(msg)
         print(f"  [mock] {msg}", flush=True)
 
-    runtime = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-    # a fresh sandbox (or CI container) may not have the runtime dir yet
-    os.makedirs(runtime, exist_ok=True)
-    sock_path = os.path.join(runtime, "fdk-mock")
-    if os.path.exists(sock_path):
-        os.unlink(sock_path)
+    runtime = _scratch.name
+    sock_path = scratch("fdk-mock")
 
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(sock_path)
@@ -1449,17 +1451,16 @@ def main():
         fdir = _tf.mkdtemp(prefix="fdk-mock-scrollfonts-")
         gen = os.path.join(root, "tests", "gen_test_font.py")
         # enough faces that the list is longer than one page
-        for i in range(8):
-            for j, sty in enumerate(("Regular", "Bold", "Bold Italic")):
-                subprocess.run(
-                    [sys.executable, gen,
-                     os.path.join(fdir, f"f{i}-{j}.ttf"), f"Fam {i:02d}",
-                     sty], check=True, capture_output=True)
+        from gen_test_font import build
+        for i in range(24):
+            for j, sty in enumerate(("Regular", "Bold", "Bold Italic" * (1 + i % 4))):
+                with open(os.path.join(fdir, f"f{i}-{j}.ttf"), "wb") as file:
+                    file.write(build(f"Family {i:02d}" + " Wide" * (i % 5), sty))
         ttf = os.path.join(fdir, "f0-0.ttf")
         extra = ["--font", ttf]
         env = dict(env, FDK_FONT_PATH=fdir)
     dump_arg = (dump if scenario not in ("text", "text_lcd")
-                else "/tmp/fdk-mock-text-client.ppm")
+                else scratch("fdk-mock-text-client.ppm"))
     errf = open(os.environ.get("FDK_MOCK_CLIENT_ERR", "/dev/null"), "wb")
     if os.environ.get("FDK_MOCK_PRELOAD"):
         env["LD_PRELOAD"] = os.environ["FDK_MOCK_PRELOAD"]
@@ -1559,7 +1560,7 @@ def main():
         check("no compositor close: the app closed itself on the button",
               not server.tl_close_sent)
         check("client exited cleanly", rc == 0)
-        w, h, px = load_ppm("/tmp/fdk-mock-csd.ppm")
+        w, h, px = load_ppm(scratch("fdk-mock-csd.ppm"))
         def gp(x, y):
             o = (y * w + x) * 3
             return (px[o], px[o + 1], px[o + 2])
@@ -1625,7 +1626,7 @@ def main():
                     "edit: H\u00e9llo"]
         missing = [l for l in expected if l not in client_out]
         ok = not missing and rc == 0
-        with open("/tmp/fdk-mock-ime.ppm", "rb") as f:
+        with open(scratch("fdk-mock-ime.ppm"), "rb") as f:
             assert f.readline().strip() == b"P6"
             line = f.readline()
             while line.startswith(b"#"):
@@ -1652,7 +1653,7 @@ def main():
         m_ticks = re.search(r"async: ticks (\d+)", client_out)
         ticks = int(m_ticks.group(1)) if m_ticks else -1
         job_done = "148933 primes below 2000000" in client_out
-        with open("/tmp/fdk-mock-async.ppm", "rb") as f:
+        with open(scratch("fdk-mock-async.ppm"), "rb") as f:
             assert f.readline().strip() == b"P6"
             line = f.readline()
             while line.startswith(b"#"):
@@ -1687,7 +1688,7 @@ def main():
         # clicks build "12", the keyboard appends 3, -, 1, = -> 123-1
         expected = ["= 122"]
         missing = [l for l in expected if l not in client_out]
-        with open("/tmp/fdk-mock-calc.ppm", "rb") as f:
+        with open(scratch("fdk-mock-calc.ppm"), "rb") as f:
             assert f.readline().strip() == b"P6"
             line = f.readline()
             while line.startswith(b"#"):
@@ -1734,7 +1735,7 @@ def main():
 
         # final frame (scale 1.5 reflowed everything: sample a point
         # that is window background at both scales)
-        ww, hh, data = read_ppm("/tmp/fdk-mock-theme.ppm")
+        ww, hh, data = read_ppm(scratch("fdk-mock-theme.ppm"))
 
         def px(x, y):
             o = (y * ww + x) * 3
@@ -1747,7 +1748,7 @@ def main():
         # point over the list where the popup's item fill was, and one
         # over the bare window where its first item row was (the popup
         # once stayed on screen until an unrelated repaint)
-        pw, ph, pdata = read_ppm("/tmp/fdk-mock-theme-popup.ppm")
+        pw, ph, pdata = read_ppm(scratch("fdk-mock-theme-popup.ppm"))
 
         def ppx(x, y):
             o = (y * pw + x) * 3
@@ -1760,7 +1761,7 @@ def main():
         # the popup-open snapshot: the menu is a solid panel — the left
         # padding at the title's text rows must be panel fill, and the
         # panel has a border
-        ow, oh, odata = read_ppm("/tmp/fdk-mock-popup-open.ppm")
+        ow, oh, odata = read_ppm(scratch("fdk-mock-popup-open.ppm"))
 
         def opx(x, y):
             o = (y * ow + x) * 3
@@ -1845,7 +1846,7 @@ def main():
             "toggle: medium = 1",
         ]
         missing = [l for l in expected if l not in client_out]
-        with open("/tmp/fdk-mock-widgets.ppm", "rb") as f:
+        with open(scratch("fdk-mock-widgets.ppm"), "rb") as f:
             assert f.readline().strip() == b"P6"
             line = f.readline()
             while line.startswith(b"#"):
@@ -1961,8 +1962,8 @@ def main():
                 data = f.read(w * h * 3)
             return w, h, data
 
-        w, h, d0 = read_ppm_rgb("/tmp/fdk-mock-scroll0.ppm")
-        _, _, d1 = read_ppm_rgb("/tmp/fdk-mock-scroll1.ppm")
+        w, h, d0 = read_ppm_rgb(scratch("fdk-mock-scroll0.ppm"))
+        _, _, d1 = read_ppm_rgb(scratch("fdk-mock-scroll1.ppm"))
         bbg = (0x12, 0x12, 0x1A)
         diff = sum(
             1 for o in range(0, len(d0), 3)
@@ -1995,8 +1996,8 @@ def main():
         return 0 if ok else 1
 
     if scenario in ("text", "text_lcd"):
-        text_ppm = ("/tmp/fdk-mock-text.ppm" if scenario == "text"
-                    else "/tmp/fdk-mock-text-lcd.ppm")
+        text_ppm = (scratch("fdk-mock-text.ppm") if scenario == "text"
+                    else scratch("fdk-mock-text-lcd.ppm"))
 
         def read_ppm_rgb(path):
             with open(path, "rb") as f:
