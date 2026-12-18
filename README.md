@@ -5,23 +5,10 @@ dependencies. It is a from-scratch alternative to GTK and Qt: one plain C
 library that lets you open a window, react to input and render a UI on X11
 and Wayland.
 
-The rule that shapes every design decision: **link FDK, and your app works
-without a hitch.** No grabbing 100 libraries along with it. FDK is a single
-library (`libfdk.a` / `libfdk.so`), written in raw C, that sustains itself:
-
-| Platform | Dependencies of FDK |
-| --- | --- |
-| X11 | `libX11` only (the display-server client library) |
-| Wayland | `libwayland-client` only (runtime-loaded via dlopen — the compositor's own client library) |
-
-Both are the platform's own client libraries — nothing beyond them, and
-nothing at build time. Everything else — windowing, the event loop, the 2D
-renderer — is built in raw C inside the one library. Not "avoid
-dependencies at all costs", just "never the dependency avalanche of
-GTK/Qt". If FDK can do it itself, FDK does it itself. And at the
-**FDK 2.0** milestone both drop away entirely: FDK will talk to the X
-server and the Wayland compositor directly over the socket
-([Roadmap.md](Roadmap.md), "Version strategy").
+The X11 backend currently links Xlib (`libX11`). The migration target
+is xcb. During the planned port, Xlib will remain available behind a
+build flag until xcb passes the full X11 suite. The Wayland backend
+loads `libwayland-client` at runtime.
 
 ## Build and test status
 
@@ -63,11 +50,9 @@ for verification gaps.
 
 1. **Raw C only — no C++.** The whole toolkit, including future backends, is C17.
    No exceptions, no ABI pitfalls, bindings stay trivial for any language.
-2. **One library, minimal dependencies.** X11: `libX11`. Wayland:
-   `libwayland-client`, loaded at runtime. No pthread requirement, no
-   fontconfig, no xkbcommon, no glib, no ICU — ever. Capabilities that
-   would normally be a dependency (font rendering, keymaps, Unicode, text
-   shaping) get built into FDK instead.
+2. **One library, minimal dependencies.** The display client targets
+   are xcb and `libwayland-client`. X11 currently requires `libX11`.
+   The renderer and font parser are part of FDK.
 3. **No bundled fonts.** FDK ships no fonts of its own; it renders with the
    fonts already installed on the user's system.
 4. **Every app is an example.** Each capability FDK gains lands together with a

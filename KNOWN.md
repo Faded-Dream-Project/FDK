@@ -12,11 +12,12 @@ Run `make check` for current results. The self-test prints the totals.
 Windows builds and links under mingw-w64. Runtime behaviour on real
 Windows is unverified.
 
-## The dependency rule (the project's law)
+## Display dependencies
 
-The whitelist stays: **xcb, libwayland-client, and the mesa/NVIDIA
-GL/EGL drivers only.** Everything else is implemented inside the
-toolkit, in raw C:
+The target display libraries are xcb and `libwayland-client`. X11
+currently links Xlib (`libX11`). The planned migration keeps Xlib behind
+a build flag until the xcb backend passes the entire X11 suite.
+GPU presentation uses optional GL drivers.
 
 - D-Bus (notify.c, tray.c): hand-marshalled wire protocol over the
   session socket — no libdbus, no glib. The wire rules live in the
@@ -32,7 +33,7 @@ toolkit, in raw C:
   (vendered) and deflate, own CRC, Adam7, every colour type/depth.
 - Font stack: TrueType + CFF parsing, glyph rasterisation, optional
   HarfBuzz shaping (hbshape.c — dlopen'd, graceful without it).
-- X11 via Xlib/libX11 (the xcb port is a pending owner decision); Wayland via libwayland-client only (the protocol
+- Wayland via libwayland-client (the protocol
   is marshalled by hand in platform_wayland.c/wayland_client.h —
   including the xdg_toplevel_icon_v1 tables for window icons).
 
@@ -149,9 +150,6 @@ and suite-covered.
 
 ## State notes (updated after the Phase 1-8 hardening pass)
 
-- **X11 backend**: implemented with Xlib (libX11), not xcb. The
-  xcb-only port is a pending decision (two options with effort
-  estimates were presented to the owner).
 - The Wayland font browser scroll test checks all three gutter columns
   over the full height of both captured pages.
 - **Version**: The Makefile reads `FDK_VERSION_*` from `fdk.h` for the shared

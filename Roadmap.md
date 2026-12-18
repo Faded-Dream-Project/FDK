@@ -10,11 +10,9 @@ your project. Run `make check` for the current self-test totals.
 
 1. **Raw C only, no C++.** All of FDK, including all backends, is C17. A C
    ABI is the only ABI worth keeping stable for decades.
-2. **One library, minimal dependencies.** FDK itself must keep running with
-   at most the platform's display-server client libraries (X11: `libX11`;
-   Wayland: `libwayland-client`, loaded at runtime). Anything that would
-   normally be a third-party dependency — font parsing, keymaps, Unicode
-   tables, text shaping — is built into FDK as raw C code instead.
+2. **One library, minimal dependencies.** The target display clients
+   are xcb and `libwayland-client`. The current X11 backend links
+   Xlib (`libX11`).
 3. **No bundled fonts, ever.** FDK ships no fonts. It renders text with the
    fonts already installed on the user's system, discovered on its own
    (standard system font directories, `XDG_DATA_DIRS`, environment override).
@@ -31,12 +29,11 @@ your project. Run `make check` for the current self-test totals.
 
 ## Version strategy
 
-- **FDK 1.x (now):** the pragmatic phase. FDK allows exactly the two
-  platform client libraries as dependencies — `libX11` on X11 and
-  `libwayland-client` on Wayland (runtime-loaded, see
-  `src/wayland_client.h`) — because they are the compositor's/server's own
-  libraries and are present wherever the platform is. Everything else stays
-  built in.
+- **Planned X11 migration.** Port `src/platform_x11.c` and
+  `src/window_ext.c` to xcb. Cover keyboard mapping, input, display
+  configuration and synchronization, including a replacement for XIM.
+  Keep Xlib behind a build flag during the port. Remove it only after
+  xcb passes the full X11 suite. Wayland retains `libwayland-client`.
 - **FDK 2.0.0 (the "self-sustaining" milestone):** FDK talks to both the
   Wayland compositor and the X server **directly over the socket** — no
   `libwayland-client`, no `libX11`, nothing but libc. The Phase 1 raw
@@ -744,8 +741,7 @@ Done and test-verified:
   truncated IDAT, wrong CRC, missing IEND, unknown critical chunk —
   the decoder must reject each cleanly (tests/gen_test_images.py
   generates them; the suite checks every rejection).
-- PLAN.md added at the repo root: the dependency rule (xcb/wayland/
-  mesa-nvidia only, everything else in-toolkit) and the session plan.
+
 
 Not done, and why (honest):
 - The X11 XEmbed tray protocol: deliberately not implemented — every

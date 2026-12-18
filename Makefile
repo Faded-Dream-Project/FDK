@@ -28,7 +28,8 @@ LIB_A    := $(BUILD)/libfdk.a
 LIB_SO   := $(BUILD)/libfdk.so
 
 # --- backend selection ---------------------------------------------------
-# X11 needs the X11 client headers and links -lX11 (the display-server
+# Planned migration: keep Xlib behind a build flag until xcb passes
+# the full X11 suite. Today X11 needs the Xlib headers and links -lX11 (the display-server
 # client library). Wayland uses libwayland-client, loaded at runtime via
 # dlopen (see src/wayland_client.h), so only -ldl is needed here.
 # Backends activate automatically when their source is present.
