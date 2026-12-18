@@ -1360,7 +1360,11 @@ FDK_API const fdk_image *fdk_widget_get_image(const fdk_widget *w);
  * fdk_image_save writes the PNG to path. */
 FDK_API size_t fdk_png_encode(const fdk_image *img, unsigned char **out);
 FDK_API int fdk_image_save(const fdk_image *img, const char *path);
-/* Source-over blend, clipped; the scaled variants filter bilinearly. */
+/* Filter each axis in premultiplied colour. Enlargements use bilinear
+ * sampling, reductions average the source footprint. Fractional edges
+ * modulate coverage of the destination pixels. */
+FDK_API void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
+                                      double x, double y, double w, double h);
 FDK_API void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y);
 FDK_API void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, int x,
                                   int y, int w, int h);
