@@ -2819,6 +2819,48 @@ def suite_openuri():
                   and "RESULT: PASS" in pr.stdout, pr.stdout + pr.stderr)
 
 
+
+
+# ------------------------------------------------- install test (Phase 8b)
+
+def suite_install():
+    """make install into a temp prefix, then compile+link both sample
+    apps against ONLY the installed tree (pkg-config cflags before the
+    source, libs after it - the order the linker needs)."""
+    import shutil as _sh
+    import tempfile as _tf
+    tmp = _tf.mkdtemp(prefix="fdk-install-")
+    inst = subprocess.run(["make", "install", f"PREFIX={tmp}/usr"],
+                          cwd=ROOT, capture_output=True, text=True,
+                          timeout=300)
+    if inst.returncode != 0:
+        return report("make install (temp prefix)", False, inst.stderr)
+    pc = os.path.join(tmp, "usr", "lib", "pkgconfig", "fdk.pc")
+    have = sorted(os.listdir(os.path.join(tmp, "usr", "include", "fdk")))
+    if have != ["fdk.h", "fdk_compose.h", "fdk_i18n.h", "fdk_unicode.h"]:
+        return report("install: all four public headers", False,
+                      f"got {have}")
+    cflags = ["-I" + os.path.join(tmp, "usr", "include")]
+    ldflags = ["-L" + os.path.join(tmp, "usr", "lib"), "-lfdk", "-lm",
+               "-Wl,-rpath," + os.path.join(tmp, "usr", "lib")]
+    ok = True
+    for name in ("bidi_sample", "i18n_sample"):
+        exe = os.path.join(tmp, name)
+        cc = subprocess.run(
+            ["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *cflags,
+             os.path.join(ROOT, "examples", name + ".c"), "-o", exe,
+             *ldflags], capture_output=True, text=True)
+        ok &= report(f"install: {name} compiles+links against the "
+                     "installed headers", cc.returncode == 0, cc.stderr)
+    son = subprocess.run(
+        ["readelf", "-d", os.path.join(tmp, "usr", "lib",
+                                       "libfdk.so.0.3.0")],
+        capture_output=True, text=True)
+    ok &= report("install: the shared lib carries SONAME libfdk.so.0",
+                 "libfdk.so.0" in son.stdout, son.stdout[:300])
+    return ok
+
+
 def main():
     if not os.path.exists(os.path.join(BUILD, "libfdk.a")):
         print("selftest: run `make` first", file=sys.stderr)
@@ -2842,6 +2884,7 @@ def main():
     ok &= suite_font_speed(tmp)
     ok &= suite_cff_fonts()
     ok &= suite_wayland()
+    ok &= suite_install()
 
     print(f"\n{len(passed)} passed, {len(failed)} failed")
     if failed:

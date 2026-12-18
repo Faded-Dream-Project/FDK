@@ -59,7 +59,7 @@ extern "C" {
 /* ---------------------------------------------------------------- version */
 
 #define FDK_VERSION_MAJOR 0
-#define FDK_VERSION_MINOR 1
+#define FDK_VERSION_MINOR 3
 #define FDK_VERSION_PATCH 0
 
 /* "FDK 0.1.0 (x11)" style string, static storage. */

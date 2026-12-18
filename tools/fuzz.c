@@ -1,0 +1,145 @@
+/*
+ * fuzz.c — the mutation fuzzer for the image and font decoders
+ * (`make fuzz`).
+ *
+ * Seeds: the generated test fixtures (tests/gen_test_images.py — every
+ * PNG colour type/depth, the 1-bpp/4-bpp BMP stride cases, the hostile
+ * headers — and tests/gen_test_font.py) plus one system TTF. Each
+ * iteration applies 1-6 random mutations (byte flips, a truncation,
+ * or a header tweak) to a seed, writes it to a temp file and loads it
+ * through fdk_image_load / fdk_font_load, then frees the result.
+ *
+ * Built with -fsanitize=address,undefined against a sanitizer-built
+ * copy of the library (see the Makefile's fuzz target); any decoder
+ * error — overread, overflow, UB — is a crash, not a pass. It found
+ * the BMP header shift UB; the BMP stride fixtures extend the seed set
+ * through the new stride cases.
+ *
+ * Usage: build/fuzz [--iters N] seed-file...
+ * Deterministic per seed (the PRNG is seeded from the seed index and
+ * size), so a crash reproduces by re-running the same command.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "fdk/fdk.h"
+
+static unsigned long long rng_state = 88172645463325252ull;
+
+static unsigned long long rnd(void)
+{
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 7;
+    rng_state ^= rng_state << 17;
+    return rng_state;
+}
+
+int main(int argc, char **argv)
+{
+    long iters = 3000;
+    int first_seed = 1;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
+            iters = strtol(argv[++i], NULL, 10);
+            first_seed = i + 1;
+        }
+    }
+    if (argc - first_seed < 1) {
+        fprintf(stderr, "usage: %s [--iters N] seed-file...\n", argv[0]);
+        return 2;
+    }
+    const char *tmp = "/tmp/fdk-fuzz-input";
+    int total_finds = 0;
+    for (int s = first_seed; s < argc; s++) {
+        FILE *f = fopen(argv[s], "rb");
+        if (!f) {
+            perror(argv[s]);
+            return 2;
+        }
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz < 4 || sz > 16 * 1024 * 1024) {
+            fclose(f);
+            continue; /* skip empty/huge seeds */
+        }
+        unsigned char *seed = malloc((size_t)sz);
+        unsigned char *buf = malloc((size_t)sz);
+        if (!seed || !buf) {
+            fclose(f);
+            return 2;
+        }
+        if (fread(seed, 1, (size_t)sz, f) != (size_t)sz) {
+            fclose(f);
+            free(seed);
+            free(buf);
+            return 2;
+        }
+        fclose(f);
+        /* deterministic per seed */
+        rng_state = 88172645463325252ull
+                    ^ (unsigned long long)(s - first_seed) * 1000003ull
+                    ^ (unsigned long long)sz;
+
+        char name[512];
+        snprintf(name, sizeof(name), "%s", argv[s]);
+        const char *base = strrchr(name, '/');
+        base = base ? base + 1 : name;
+
+        int loads = 0, accepted = 0;
+        for (long it = 0; it < iters; it++) {
+            size_t n = (size_t)sz;
+            memcpy(buf, seed, n);
+            int muts = 1 + (int)(rnd() % 6);
+            for (int m = 0; m < muts; m++) {
+                switch (rnd() % 4) {
+                case 0: /* flip a byte */
+                    if (n)
+                        buf[rnd() % n] ^= (unsigned char)(1 + rnd() % 255);
+                    break;
+                case 1: /* set a byte 0x00/0xFF */
+                    if (n)
+                        buf[rnd() % n] =
+                            (rnd() & 1) ? 0x00 : 0xFF;
+                    break;
+                case 2: /* truncate the tail */
+                    n = 1 + (size_t)(rnd() % n);
+                    break;
+                case 3: /* header tweak: first 32 bytes */
+                    if (n > 32)
+                        buf[rnd() % 32] ^= (unsigned char)(1 + rnd() % 255);
+                    break;
+                }
+            }
+            FILE *out = fopen(tmp, "wb");
+            if (!out)
+                return 2;
+            fwrite(buf, 1, n, out);
+            fclose(out);
+
+            /* image decode: accepted or rejected, never a crash */
+            fdk_image img;
+            if (fdk_image_load(tmp, &img) == 0) {
+                accepted++;
+                fdk_image_free(&img);
+            }
+            loads++;
+            /* font decode on the same mutated bytes */
+            fdk_font *font = fdk_font_load(tmp, 0, 16);
+            if (font) {
+                accepted++;
+                fdk_font_destroy(font);
+            }
+            loads++;
+        }
+        printf("fuzz: %-24s %5ld iterations, %d loads, "
+               "%d decoded clean\n", base, iters, loads, accepted);
+        total_finds += accepted;
+        free(seed);
+        free(buf);
+    }
+    remove(tmp);
+    printf("fuzz: done (%d accepted decodes, no crashes)\n", total_finds);
+    return 0;
+}
