@@ -132,13 +132,6 @@ static void draw(fdk_canvas *cv, fdk_font *font, int total_files,
 
 int main(int argc, char **argv)
 {
-    /* the suite derives the gutter columns from this line
-     * (mock_compositor.py parses it) instead of hard-coding
-     * pixel constants that break when the layout changes */
-    printf("columns: %d %d %d\n",
-           COL_FAMILY_X + COL_FAMILY_W + 2,
-           COL_STYLE_X + COL_STYLE_W + 4,
-           COL_STYLE_X + COL_STYLE_W + 6);
     fdk_example_args args;
     if (!fdk_example_parse(&args, argc, argv))
         return 1;
@@ -155,6 +148,10 @@ int main(int argc, char **argv)
         total = MAX_LIST;
     build_rows(total);
     printf("fonts: %d files, %d faces\n", total, n_rows);
+    printf("columns: %d %d %d\n",
+           COL_FAMILY_X + COL_FAMILY_W + 2,
+           COL_STYLE_X + COL_STYLE_W + 4,
+           COL_STYLE_X + COL_STYLE_W + 6);
     for (int i = 0; i < n_rows && i < 32; i++)
         printf("  %s | %s | %s\n", rows[i].info->family, rows[i].info->style,
                rows[i].info->path);
