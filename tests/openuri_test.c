@@ -1,19 +1,6 @@
-/*
- * openuri_test — the fdk_open_uri regression driver.
- *
- * The selftest puts a fake xdg-open first on PATH (it logs its argv
- * to $FDK_XDG_LOG and stays alive for a second — long enough to
- * outlive the launcher's watching window). Two properties:
- *
- *   1. a URI beginning with '-' must arrive AFTER a "--"
- *      end-of-options marker, never as an option of its own;
- *   2. the opener must be launched through a double fork: once the
- *      fake opener exits, THIS process must have no unreaped child
- *      for it (the old code left a zombie behind for every opener
- *      that outlived the 300 ms poll).
- *
- * No display needed — this is a pure system-integration unit test.
- */
+/* Verify spawn errors, argv and child reaping with a delayed opener. */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,9 +21,11 @@ static void check(const char *name, int ok)
 int main(void)
 {
     /* 1. the opener receives "--" then the leading-'-' URI */
-    int rc = fdk_open_uri("-fdk-evil-uri");
+    int rc = fdk_open_uri("-foo");
     check("fdk_open_uri returns 0 with the fake opener", rc == 0);
 
+    /* The opener writes asynchronously and exits after one second. */
+    sleep(2);
     const char *logpath = getenv("FDK_XDG_LOG");
     FILE *f = logpath && *logpath ? fopen(logpath, "r") : NULL;
     char lines[3][128] = { 0 };
@@ -51,15 +40,23 @@ int main(void)
     }
     check("the opener got exactly '--' then the URI",
           got == 2 && strcmp(lines[0], "--\n") == 0
-          && strcmp(lines[1], "-fdk-evil-uri\n") == 0);
+          && strcmp(lines[1], "-foo\n") == 0);
 
-    /* 2. no zombie: the fake opener exits ~1 s after the call. This
-     * process must never hold an unreaped child for it — reaping
-     * here finds nothing (the old code left one) */
-    sleep(2);
-    int st = 0;
-    pid_t z = waitpid(-1, &st, WNOHANG);
-    check("no zombie opener left behind", z <= 0);
+    char path[128];
+    snprintf(path, sizeof path, "%s.pid", logpath);
+    f = fopen(path, "r");
+    long pid = 0;
+    check("opener recorded its pid", f && fscanf(f, "%ld", &pid) == 1 && pid > 0);
+    if (f)
+        fclose(f);
+#ifdef __linux__
+    snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+    check("opener gone from proc", access(path, F_OK) < 0 && errno == ENOENT);
+#endif
+    check("no zombie opener left behind",
+          waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+    check("missing opener fails", setenv("PATH", "/dev/null", 1) == 0
+          && fdk_open_uri("-foo") == -1);
 
     printf("RESULT: %s\n", fails ? "FAIL" : "PASS");
     return fails != 0;
