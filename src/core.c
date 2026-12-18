@@ -42,10 +42,20 @@ void fdk__wake_drain(int fd)
 /* The wait the backend gets for the wait the application asked for:
  * clamped to the next due timer, and capped at 20 ms when a finishing
  * job cannot interrupt the poll (no wake hook) while jobs or timers are
- * pending. Nothing changes for an app that uses neither. */
+ * pending. Widget windows also poll for desktop preference changes. */
+static uint64_t next_preferences;
+
 static int wait_timeout(int timeout_ms)
 {
     int t = timeout_ms;
+    if (t < 0 || t > 200) {
+        for (fdk_window *w = fdk__window_list; w; w = w->next) {
+            if (w->widgets) {
+                t = 200;
+                break;
+            }
+        }
+    }
     int due = fdk__async_next_due();
     if (due >= 0 && (t < 0 || due < t))
         t = due;
@@ -68,7 +78,13 @@ void fdk__tray_pump(void);
 static void async_pump(int timeout_ms)
 {
     fdk__tray_pump();
-    if (fdk_async_poll() > 0) {
+    bool notify = fdk_async_poll() > 0;
+    uint64_t now = fdk_time_ms();
+    if (now >= next_preferences) {
+        next_preferences = now + 200;
+        notify |= fdk__design_refresh();
+    }
+    if (notify) {
         platform->pump(0);
         if (!fdk__events_pending()) {
             fdk_event tick = { .type = FDK_EVENT_TICK };
@@ -261,6 +277,8 @@ void fdk_shutdown(void)
      * job or callback could touch goes away; no one writes to the wake
      * pipe after this */
     fdk__async_shutdown();
+    fdk__portal_close();
+    next_preferences = 0;
     wake_pipe_close();
     while (fdk__window_list)
         fdk_window_destroy(fdk__window_list);

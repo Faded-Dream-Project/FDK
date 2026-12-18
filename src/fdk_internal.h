@@ -423,4 +423,22 @@ const fdk_backend *fdk__wayland_backend(void);
 const fdk_backend *fdk__win32_backend(void); /* Windows builds only */
 const fdk_backend *fdk__darwin_backend(void); /* macOS builds only */
 
+typedef struct {
+    fdk_system_theme scheme;
+    fdk_color accent;
+    int motion; /* 0 unknown, 1 reduced, 2 full */
+    int dpi, scale;
+} fdk_preferences;
+void fdk__desktop_read(fdk_preferences *prefs);
+bool fdk__xsettings(fdk_preferences *out, const unsigned char *data, size_t n);
+#ifndef _WIN32
+void fdk__portal_parse(fdk_preferences *prefs, unsigned *requests,
+                       const unsigned char *data, size_t size);
+#endif
+void fdk__portal_read(fdk_preferences *prefs);
+void fdk__portal_close(void);
+bool fdk__design_refresh(void);
+int fdk__theme_parse(fdk_theme *theme, fdk_design *design, const char *path);
+void fdk__design_accent(fdk_design *d, fdk_color accent);
+
 #endif /* FDK_INTERNAL_H */

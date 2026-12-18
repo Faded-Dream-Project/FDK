@@ -143,6 +143,11 @@ void fdk_theme_default(fdk_theme *t)
  * so themes can carry forward-looking values. Returns 0 on success. */
 int fdk_theme_load(fdk_theme *t, const char *path)
 {
+    return fdk__theme_parse(t, NULL, path);
+}
+
+int fdk__theme_parse(fdk_theme *t, fdk_design *d, const char *path)
+{
     if (!t || !path)
         return -1;
     FILE *fp = fopen(path, "r");
@@ -186,16 +191,37 @@ int fdk_theme_load(fdk_theme *t, const char *path)
             col = &t->text_dim;
         else if (strcmp(key, "accent") == 0)
             col = &t->accent;
-        else if (strcmp(key, "font_size") == 0)
-            t->font_size = atoi(val);
-        else if (strcmp(key, "pad") == 0)
-            t->pad = atoi(val);
-        else if (strcmp(key, "spacing") == 0)
-            t->spacing = atoi(val);
-        if (col && val[0] == '#' && strlen(val) >= 7)
-            *col = FDK_RGB((int)strtol(val + 1, NULL, 16) >> 16 & 0xFF,
-                           (int)strtol(val + 1, NULL, 16) >> 8 & 0xFF,
-                           (int)strtol(val + 1, NULL, 16) & 0xFF);
+        else if (strcmp(key, "font_size") == 0 || !strcmp(key, "pad")
+                 || !strcmp(key, "spacing")) {
+            long value = strtol(val, &end, 10);
+            if (end != val && value >= 0 && value <= 4096) {
+                if (!strcmp(key, "font_size") && value > 0)
+                    t->font_size = (int)value;
+                if (!strcmp(key, "pad"))
+                    t->pad = (int)value;
+                if (!strcmp(key, "spacing"))
+                    t->spacing = (int)value;
+            }
+        } else if (d) {
+            struct { const char *key; fdk_color *color; } extra[] = {
+                {"view_bg", &d->view_bg}, {"headerbar", &d->headerbar},
+                {"card", &d->card}, {"accent_fg", &d->accent_fg},
+                {"destructive", &d->destructive}, {"success", &d->success},
+                {"warning", &d->warning}, {"error", &d->error},
+                {"disabled", &d->disabled}, {"focus_ring", &d->focus_ring},
+                {"selection", &d->selection}, {"scrollbar", &d->scrollbar},
+                {"shadow", &d->shadow}, {"accent_hover", &d->accent_hover},
+                {"accent_active", &d->accent_active}
+            };
+            for (size_t i = 0; i < sizeof extra / sizeof *extra; i++)
+                if (!strcmp(key, extra[i].key))
+                    col = extra[i].color;
+        }
+        if (col && val[0] == '#' && strspn(val+1, "0123456789abcdefABCDEF") == 6) {
+            *col = 0xff000000u | (unsigned)strtoul(val+1, NULL, 16);
+            if (d && col == &t->accent)
+                fdk__design_accent(d, *col);
+        }
     }
     fclose(fp);
     return 0;
@@ -1499,7 +1525,10 @@ fdk_widget *fdk_widget_create(fdk_window *win)
         fdk__set_error("widget: out of memory");
         return NULL;
     }
-    fdk_theme_default(&ws->theme);
+    fdk_design design;
+    fdk_design_current(&design);
+    ws->theme = design.theme;
+    ws->reduce_motion = design.reduce_motion;
     /* a Wayland per-monitor scale grew the canvas: the tree grows with
      * it (fonts, pads, fixed sizes) so scale-2 surfaces render sharp */
     ws->scale = win->buffer_scale > 0 ? (double)win->buffer_scale : 1.0;
@@ -2022,6 +2051,7 @@ void fdk_widget_set_theme(fdk_window *win, const fdk_theme *theme)
     widget_win *ws = wstate(win);
     if (!ws || !theme)
         return;
+    ws->custom_theme = true;
     ws->theme = *theme;
     if (ws->root)
         mark_dirty(ws->root);
@@ -3868,4 +3898,28 @@ void fdk_radio_uncheck_group(fdk_window *win, int id, fdk_widget *keep)
         }
     }
     walk(ws->root);
+}
+
+bool fdk__design_refresh(void)
+{
+    bool changed = false;
+    fdk_design design;
+    bool read = false;
+    for (fdk_window *win = fdk__window_list; win; win = win->next) {
+        widget_win *ws = wstate(win);
+        if (!ws || !ws->root || ws->custom_theme)
+            continue;
+        if (!read) {
+            fdk_design_current(&design);
+            read = true;
+        }
+        if (ws->reduce_motion != design.reduce_motion
+            || memcmp(&ws->theme, &design.theme, sizeof ws->theme)) {
+            ws->reduce_motion = design.reduce_motion;
+            ws->theme = design.theme;
+            mark_dirty(ws->root);
+            changed = true;
+        }
+    }
+    return changed;
 }

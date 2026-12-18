@@ -2887,6 +2887,28 @@ def suite_install():
     return ok
 
 
+def suite_design():
+    exe = os.path.join(BUILD, "design_test")
+    cc = subprocess.run(
+        ["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE",
+         *SAN_FLAGS, "-I" + os.path.join(ROOT, "include"),
+         "-I" + os.path.join(ROOT, "src"), os.path.join(ROOT, "tests", "design_test.c"),
+         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o", exe],
+        capture_output=True, text=True)
+    if cc.returncode:
+        blocked("design probe compile", cc.stderr)
+    modes = ["palette", "xsettings", "x11", "wayland"]
+    if shutil.which("dbus-daemon"):
+        modes.append("dbus")
+    for mode in modes:
+        with scenario("design " + mode):
+            result = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "tests", "fake_portal.py"), exe, mode],
+                capture_output=True, text=True, timeout=45)
+            report("design " + mode + " " + result.stdout.strip(),
+                   result.returncode == 0, result.stderr)
+
+
 def main():
     if not os.path.exists(os.path.join(BUILD, "libfdk.a")):
         print("selftest: run `make` first", file=sys.stderr)
@@ -2911,13 +2933,14 @@ def run_all(private):
         with open(os.path.join(fonts, f"row{i}.ttf"), "wb") as face:
             face.write(build(f"Sample {i:02d}", ui=True))
     for key in ("DBUS_SESSION_BUS_ADDRESS", "FDK_TEXT_RGBA", "FDK_DEBUG_METRICS",
-                "FDK_WIDGET_DEBUG", "FDK_GPU", "FDK_SCALE", "FDK_THEME"):
+                "FDK_WIDGET_DEBUG", "FDK_GPU", "FDK_SCALE", "FDK_THEME",
+                "FDK_ACCENT", "FDK_REDUCE_MOTION"):
         os.environ.pop(key, None)
     os.environ.update(TMPDIR=private, XDG_RUNTIME_DIR=private,
                       FDK_NO_SYSTEM_FONTS="1", FDK_FONT_PATH=fonts)
     suites = (suite_fuzz_build, suite_canvas, suite_foundation, suite_openuri,
               suite_wl_clash, suite_exports, suite_drag, suite_keymap, suite_cursor,
-              suite_glyph, suite_bidi, suite_x11, suite_x11_csd, live_resize_check,
+              suite_glyph, suite_bidi, suite_design, suite_x11, suite_x11_csd, live_resize_check,
               suite_unicode, suite_shaping, suite_i18n, suite_font_speed,
               suite_cff_fonts, suite_wayland, suite_async_wayland, suite_install)
     for suite in suites:

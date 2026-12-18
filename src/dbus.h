@@ -376,7 +376,8 @@ static bool dbus_header(dbus_hdr *m, const unsigned char *p,
 
 /* Standard bus fields have one basic type per variant. Walk the full
  * array before trusting either REPLY_SERIAL or SIGNATURE. */
-static bool reply_fields(const dbus_hdr *m, uint32_t *serial, const char **sig)
+static bool message_fields(const dbus_hdr *m, uint32_t *serial, const char **sig,
+                           const char **strings)
 {
     size_t end = 16 + m->fields_len;
     unsigned seen = 0;
@@ -413,9 +414,16 @@ static bool reply_fields(const dbus_hdr *m, uint32_t *serial, const char **sig)
         }
         if (n >= end - i || m->p[i+n] || memchr(m->p + i, 0, n))
             return false;
+        if (strings)
+            strings[code] = (const char *)m->p + i;
         i += n + 1;
     }
-    return *serial != 0;
+    return true;
+}
+
+static bool reply_fields(const dbus_hdr *m, uint32_t *serial, const char **sig)
+{
+    return message_fields(m, serial, sig, NULL) && *serial != 0;
 }
 
 enum bus_result { BUS_INVALID = -1, BUS_ERROR, BUS_OK };

@@ -462,22 +462,34 @@ int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out)
     return -1;
 }
 
-fdk_system_theme fdk_system_theme_get(void)
+void fdk__desktop_read(fdk_preferences *prefs)
 {
-    /* X11 first: the EWMH color-scheme atom the modern shells set,
-     * then the classic XSETTINGS route. Wayland: the settings
-     * protocol is not yet exposed by the toolkit's compositor
-     * binding — UNKNOWN stays honest there. */
+    (void)prefs;
 #ifdef FDK_HAVE_X11
     if (x11_ready()) {
         Display *dpy = fdk__x11_display();
-        /* _NET_WM_COLOR_SCHEME / XSETTINGS colors: the EWMH draft's
-         * atom, set by KDE/GNOME shells to "prefer-dark"/"prefer-
-         * light"/"none"; the older xsettings managers serve the
-         * Gtk/Qt color-scheme key through the _XSETTINGS_S0 root
-         * property (an xsettings blob we are not parsing — the
-         * EWMH atom is the widely-set one; both routes stay behind
-         * the same probe). */
+        char selection[64];
+        snprintf(selection, sizeof selection, "_XSETTINGS_S%d", fdk__x11_screen());
+        Atom manager = XInternAtom(dpy, selection, True);
+        Atom settings = XInternAtom(dpy, "_XSETTINGS_SETTINGS", True);
+        if (manager != None && settings != None) {
+            /* Keep the owner alive between lookup and property read. */
+            XGrabServer(dpy);
+            Window owner = XGetSelectionOwner(dpy, manager);
+            if (owner != None) {
+                Atom actual;
+                int format;
+                unsigned long n, left;
+                unsigned char *data = NULL;
+                if (XGetWindowProperty(dpy, owner, settings, 0, 262144, False,
+                                       settings, &actual, &format, &n, &left,
+                                       &data) == Success && format == 8 && !left)
+                    fdk__xsettings(prefs, data, n);
+                XFree(data);
+            }
+            XUngrabServer(dpy);
+            XFlush(dpy);
+        }
         Atom scheme = XInternAtom(dpy, "_NET_WM_COLOR_SCHEME", True);
         if (scheme != None) {
             Atom actual;
@@ -496,11 +508,20 @@ fdk_system_theme fdk_system_theme_get(void)
                     t = FDK_THEME_LIGHT;
                 XFree(data);
                 if (t != FDK_THEME_UNKNOWN)
-                    return t;
+                    prefs->scheme = t;
             }
         }
     }
 #endif
+}
+
+fdk_system_theme fdk_system_theme_get(void)
+{
+    fdk_preferences prefs = {0};
+    fdk__desktop_read(&prefs);
+    fdk__portal_read(&prefs);
+    if (prefs.scheme != FDK_THEME_UNKNOWN)
+        return prefs.scheme;
     fdk__set_error("system theme: no color-scheme preference exposed "
                    "by this desktop");
     return FDK_THEME_UNKNOWN;
