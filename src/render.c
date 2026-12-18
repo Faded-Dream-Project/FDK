@@ -451,6 +451,19 @@ void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
 {
     if (!cv)
         return;
+    if (y0 == y1) {
+        /* Bound the inclusive endpoints before computing width, even
+         * when the original coordinates span the entire int range. */
+        if (y0 < 0 || y0 >= cv->h)
+            return;
+        int left = x0 < x1 ? x0 : x1;
+        int right = x0 < x1 ? x1 : x0;
+        if (left < 0) left = 0;
+        if (right >= cv->w) right = cv->w - 1;
+        if (right >= left)
+            fdk_canvas_fill_rect(cv, left, y0, right - left + 1, 1, color);
+        return;
+    }
     /* Bresenham, all octants (the endpoints are the box to damage) */
     int ox0 = x0, oy0 = y0, ox1 = x1, oy1 = y1;
     int dx = x1 > x0 ? x1 - x0 : x0 - x1;

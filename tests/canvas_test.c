@@ -76,6 +76,19 @@ int main(void)
     CHECK(fdk__canvas_take_damage(cv, taken, 8) == 1);
     CHECK(fdk_canvas_damage_count(cv) == 0);
 
+    /* A reversed horizontal line includes both endpoints and damages
+     * only its visible span. A fully clipped line presents nothing. */
+    fdk_canvas_set_clip(cv, 20, 20, 10, 10);
+    fdk_canvas_draw_line(cv, 90, 21, -10, 21, FDK_RGBA(255, 0, 0, 128));
+    for (int col = 0; col < 200; col++)
+        CHECK(fdk_canvas_pixels(cv)[21 * 200 + col]
+              == (col >= 20 && col <= 29 ? FDK_RGB(128, 0, 0) : FDK_RGB(0, 0, 0)));
+    CHECK(fdk__canvas_take_damage(cv, taken, 8) == 1);
+    CHECK(taken[0].x == 20 && taken[0].y == 21 && taken[0].w == 10 && taken[0].h == 1);
+    fdk_canvas_draw_line(cv, 0, 10, 199, 10, FDK_RGB(1, 2, 3));
+    CHECK(fdk_canvas_damage_count(cv) == 0);
+    fdk_canvas_set_clip(cv, 0, 0, 0, 0);
+
     fdk_canvas_fill_rect(cv, 10, 10, 20, 10, FDK_RGB(9, 9, 9));
     CHECK(fdk_canvas_damage_count(cv) == 1);
     fdk_canvas_damage_rect(cv, 0, &x, &y, &w, &h);
