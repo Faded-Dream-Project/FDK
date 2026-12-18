@@ -893,6 +893,13 @@ void fdk__widgets_resize(fdk_window *win)
 
 /* ---------------------------------------------------------------- paint --- */
 
+/* the last text an ellipsized label painted (prefix + "..."). Test
+ * state only: examples/ellipsis_probe.c reads it through this hidden
+ * symbol to assert the clipped text is valid UTF-8, a prefix of the
+ * label, and within the ebuf bound — the checks that caught the
+ * strcat overflow and the split multi-byte characters. */
+char fdk__last_ellipsis[520];
+
 /* display text for labels, buttons, list rows and text view lines:
  * RTL runs reorder for rendering (Phase 4's base-LTR rule). The entry
  * keeps logical order — its caret and editing move on logical bytes.
@@ -1115,19 +1122,39 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
             int max_w = w->w - t->pad * 2;
             int full = fdk_text_width(font, w->text, -1);
             if (full > max_w) {
-                /* clip with a drawn ellipsis */
+                /* clip with a drawn ellipsis. Step WHOLE UTF-8
+                 * characters (fdk_utf8_next) so a multi-byte code
+                 * point is never cut in half, and stop before the
+                 * buffer can overflow: n bytes + "..." + NUL must
+                 * fit. The old byte-counted loop let n land on
+                 * 509..511 and strcat() then wrote past ebuf's end
+                 * (an ASan stack-buffer-overflow), and a CJK
+                 * character could be split mid-byte-sequence. */
                 const char *s = w->text;
-                int n = 0;
-                while (s[n]
-                       && fdk_text_width(font, s, n + 1)
-                              + fdk_text_width(font, "...", -1) <= max_w)
-                    n++;
                 char ebuf[512];
-                if ((size_t)n + 1 > sizeof ebuf)
-                    n = (int)sizeof ebuf - 4;
-                memcpy(ebuf, s, (size_t)n);
-                ebuf[n] = '\0';
-                strcat(ebuf, "...");
+                int ell = fdk_text_width(font, "...", -1);
+                size_t cap = sizeof ebuf - 4;
+                size_t n = 0;
+                while (s[n]) {
+                    size_t adv = 0;
+                    (void)fdk_utf8_next(s + n, &adv);
+                    if (adv == 0)
+                        break; /* paranoia: always advances >= 1 */
+                    if (n + adv > cap)
+                        break;
+                    if (fdk_text_width(font, s, (int)(n + adv)) + ell
+                        > max_w)
+                        break;
+                    n += adv;
+                }
+                memcpy(ebuf, s, n);
+                memcpy(ebuf + n, "...", 4); /* the dots + NUL */
+                /* the regression suite (examples/ellipsis_probe.c)
+                 * reads this back to assert the clipped text is a
+                 * valid-UTF-8 prefix + "..." — a hidden symbol, test
+                 * state only */
+                snprintf(fdk__last_ellipsis, sizeof fdk__last_ellipsis,
+                         "%s", ebuf);
                 fdk_canvas_draw_text(cv, font, w->x + t->pad,
                                      w->y + t->pad + fdk_font_ascent(font),
                                      ebuf, -1, fg);

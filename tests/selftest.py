@@ -568,6 +568,23 @@ def suite_x11():
                       "500-key entry", ok, pr.stdout + pr.stderr):
             return False
 
+        # the label-ellipsis regression: the painted text must be a
+        # whole-UTF-8-character prefix + "..." at every width through
+        # the 509..511 byte zone where the old strcat wrote past
+        # ebuf[512] (ASan stack-buffer-overflow) and split multi-byte
+        # characters. The probe finds the zone itself, so no font or
+        # padding constants here; under the sanitizer build the same
+        # suite catches the memory error, and under the plain build
+        # the CJK/emoji cases catch a byte-cut prefix.
+        ep = os.path.join(BUILD, "examples", "ellipsis_probe")
+        pr = subprocess.run([ep], env=env,
+                            capture_output=True, text=True, timeout=120)
+        if not report("label ellipsis: prefix + '...' whole-UTF-8 "
+                      "through the 509..511 byte zone (ascii/cjk/emoji)",
+                      pr.returncode == 0 and "RESULT: PASS" in pr.stdout,
+                      pr.stdout + pr.stderr):
+            return False
+
         # --- A2: dynamic children, enumeration, getters, user_data
         ch = os.path.join(BUILD, "examples", "children_probe")
         pr = subprocess.run([ch, "--backend", "x11"], env=env,

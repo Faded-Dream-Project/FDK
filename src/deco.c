@@ -316,23 +316,25 @@ static void draw_title(fdk_canvas *cv, const fdk_font *font, int x, int y,
     }
     char buf[512];
     size_t len = strlen(title);
-    if (len >= sizeof(buf))
-        len = sizeof(buf) - 1;
+    /* keep at most a buffer minus the "…" + NUL. The old clamp
+     * (sizeof(buf) - 1) could still leave len on 509..511, where the
+     * loop's len + 3 >= sizeof(buf) guard bailed out early — a
+     * 509-byte title in a window wide enough to show it degraded to a
+     * bare "…" (no overflow, but wrong). */
+    if (len > sizeof(buf) - 4)
+        len = sizeof(buf) - 4;
     memcpy(buf, title, len);
     while (len > 0) {
         /* back up one UTF-8 character */
         do {
             len--;
         } while (len > 0 && ((unsigned char)buf[len] & 0xC0) == 0x80);
-        if (len + 3 >= sizeof(buf))
-            break;
         buf[len] = '\0';
-        strcat(buf, "…");
+        memcpy(buf + len, "…", 4); /* the 3-byte ellipsis + NUL */
         if (fdk_text_width(font, buf, -1) <= max_w) {
             fdk_canvas_draw_text(cv, font, x, y, buf, -1, color);
             return;
         }
-        buf[len] = '\0'; /* drop the ellipsis for the next round */
     }
     /* nothing fits: draw the ellipsis alone */
     fdk_canvas_draw_text(cv, font, x, y, "…", -1, color);
