@@ -76,6 +76,25 @@ static bool wb_string(wbuf *b, const char *s)
     return wb_put(b, s, n + 1);
 }
 
+/* write the whole buffer: loop over partial writes and EINTR (the
+ * same discipline tray.c keeps); false only on a hard error */
+static bool write_all_fd(int fd, const void *buf, size_t n)
+{
+    const unsigned char *p = buf;
+    while (n > 0) {
+        ssize_t w = write(fd, p, n);
+        if (w > 0) {
+            p += w;
+            n -= (size_t)w;
+        } else if (w < 0 && errno == EINTR) {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* the session bus address from $DBUS_SESSION_BUS_ADDRESS: the first
  * "unix:path=..." entry (guid parts are ignored) */
 static bool bus_socket_path(char *out, size_t cap)
@@ -129,17 +148,38 @@ static int bus_connect(void)
     n += hn;
     hello[n++] = '\r';
     hello[n++] = '\n';
-    if (write(fd, hello, (size_t)n) < 0) {
+    if (!write_all_fd(fd, hello, (size_t)n)) {
         close(fd);
         return -1;
     }
+    /* read the OK line fully (the daemon may split it): NUL-terminate
+     * what arrived and require the \r\n before trusting the start of
+     * the buffer — strncmp on unvalidated bytes is exactly the kind
+     * of "trust the peer" the tray parser gave up */
     char buf[256];
-    if (read(fd, buf, sizeof(buf) - 1) <= 0 ||
-        strncmp(buf, "OK", 2) != 0) {
+    size_t got = 0;
+    for (int try_ = 0; try_ < 50; try_++) {
+        ssize_t r = read(fd, buf + got, sizeof(buf) - 1 - got);
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            close(fd);
+            return -1;
+        }
+        if (r == 0) {
+            close(fd);
+            return -1;
+        }
+        got += (size_t)r;
+        buf[got] = '\0';
+        if (strstr(buf, "\r\n"))
+            break;
+    }
+    if (strncmp(buf, "OK", 2) != 0) {
         close(fd);
         return -1;
     }
-    if (write(fd, "BEGIN\r\n", 7) < 0) {
+    if (!write_all_fd(fd, "BEGIN\r\n", 7)) {
         close(fd);
         return -1;
     }
@@ -221,7 +261,7 @@ static bool dbus_notify(int fd, const char *summary, const char *body,
         ok = wb_put(&h, zero, pad) && wb_put(&h, body_b.p, body_b.n);
     }
     free(body_b.p);
-    if (!ok || write(fd, h.p, h.n) != (ssize_t)h.n) {
+    if (!ok || !write_all_fd(fd, h.p, h.n)) {
         free(h.p);
         return false;
     }
