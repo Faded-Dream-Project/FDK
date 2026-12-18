@@ -39,8 +39,14 @@ static int n_rows;
 static void draw_clipped(fdk_canvas *cv, fdk_font *font, int x, int y,
                          int wmax, const char *s, fdk_color col)
 {
+    if (wmax <= 0)
+        return;
+    int cx, cy, cw, ch;
+    fdk_canvas_get_clip(cv, &cx, &cy, &cw, &ch);
+    fdk_canvas_set_clip(cv, x, cy, wmax, ch);
     if (fdk_text_width(font, s, -1) <= wmax) {
         fdk_canvas_draw_text(cv, font, x, y, s, -1, col);
+        fdk_canvas_set_clip(cv, cx, cy, cw, ch);
         return;
     }
     static const char dots[] = "...";
@@ -48,8 +54,8 @@ static void draw_clipped(fdk_canvas *cv, fdk_font *font, int x, int y,
     int len = (int)strlen(s);
     int k = len;
     /* shrink to a UTF-8 boundary that fits together with the dots; the
-     * reserve absorbs per-glyph advance rounding so ink stays inside */
-    int budget = wmax - dw - 8;
+     * canvas clip also bounds glyph overhang and rounding */
+    int budget = wmax - dw;
     while (k > 0) {
         while (k > 0 && (s[k] & 0xC0) == 0x80)
             k--; /* skip continuation bytes: land on a boundary */
@@ -59,6 +65,7 @@ static void draw_clipped(fdk_canvas *cv, fdk_font *font, int x, int y,
     }
     int w = fdk_canvas_draw_text(cv, font, x, y, s, k, col);
     fdk_canvas_draw_text(cv, font, x + w, y, dots, -1, col);
+    fdk_canvas_set_clip(cv, cx, cy, cw, ch);
 }
 
 static int cmp_info(const void *a, const void *b)
@@ -99,10 +106,12 @@ static void draw(fdk_canvas *cv, fdk_font *font, int total_files,
         lh = 18;
 
     snprintf(line, sizeof(line),
-             "fonts: %d files, %d faces — Up/Down/PgUp/PgDn scroll",
+             "fonts: %d files, %d faces",
              total_files, n_rows);
-    draw_clipped(cv, font, COL_FAMILY_X, 40, w - COL_FAMILY_X - 16, line,
+    draw_clipped(cv, font, COL_FAMILY_X, 40, COL_FAMILY_W, line,
                  ACCENT);
+    draw_clipped(cv, font, COL_PATH_X, 40, w - COL_PATH_X - 16,
+                 "Up/Down/PgUp/PgDn scroll", ACCENT);
 
     int top = 40 + 2 * lh;
     int visible = (h - top - lh - 8) / lh;
@@ -118,15 +127,15 @@ static void draw(fdk_canvas *cv, fdk_font *font, int total_files,
         if (rows[i].first_of_family)
             draw_clipped(cv, font, COL_FAMILY_X, y, COL_FAMILY_W,
                          rows[i].info->family, FG);
-        fdk_canvas_draw_text(cv, font, COL_STYLE_X, y, rows[i].info->style,
-                             -1, DIM);
+        draw_clipped(cv, font, COL_STYLE_X, y, COL_STYLE_W,
+                     rows[i].info->style, DIM);
         draw_clipped(cv, font, COL_PATH_X, y, w - COL_PATH_X - 16,
                      rows[i].info->path, DIM);
         y += lh;
     }
 
     snprintf(line, sizeof(line), "Esc quits");
-    draw_clipped(cv, font, COL_FAMILY_X, h - 12, w - COL_FAMILY_X - 16,
+    draw_clipped(cv, font, COL_FAMILY_X, h - 12, COL_FAMILY_W,
                  line, DIM);
 }
 

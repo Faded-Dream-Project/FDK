@@ -1971,16 +1971,13 @@ def main():
         def px(d, x, y):
             o = (y * w + x) * 3
             return (d[o], d[o + 1], d[o + 2])
-        # The gutter columns are font_browser's own compile-time
-        # layout (COL_*: family ends 270, style ends 446, path starts
-        # 456). The scenario pins its font set (FDK_FONT_PATH -> the
-        # generated fixtures), so the render is deterministic here; a
-        # reported gutter-dirt failure on another machine that could
-        # not be reproduced is tracked in KNOWN.md.
         gxs = (272, 450, 452)
         gutters = all(
             all(px(d1, gx, y) == bbg for y in range(80, h - 60))
             for gx in gxs)
+        check("all gutters clear across both full pages",
+              all(px(page, gx, y) == bbg for page in (d0, d1)
+                  for gx in gxs for y in range(h)))
         # diagnostic: which columns the page-0 render shows as clean
         # band gaps, for anyone debugging a gutter failure
         dbg = [x for x in range(20, w - 12)
