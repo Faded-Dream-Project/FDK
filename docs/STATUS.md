@@ -14,15 +14,17 @@ from release gates. A green build alone cannot establish visual parity.
 | B0 Built-in styles and semantic tokens | DONE+VERIFIED | `tests/design_test.c` checks the three palettes, accent states and extended theme loading. The original widget theme remains ABI-compatible. |
 | B0 Live settings | DONE+VERIFIED | `tests/fake_portal.py` checks fragmented replies, live colour changes, environment overrides and window pixels on Xvfb and mock Wayland. A private dbus-daemon routes a second transcript. XSETTINGS tests cover selection ownership, truncation and both byte orders. |
 | B0 Desktop integration limits | PARTIAL | The test portal implements ReadOne and SettingChanged. No real desktop portal, service restart, or visual review on a physical monitor. Automatic metric scaling and application-wide restyling remain in B2 and B5. |
-| B1 Coverage, gradients, shadows, clips, images | NOT STARTED | Require analytic coverage, energy, endpoint and CPU/GPU pixel comparisons. |
-| B1 Damage, text, colour glyphs and markup | NOT STARTED | Require idle-present counts, glyph fixtures and markup tests. |
+| B1 Rounded coverage, gradients, shadows, clips, images | DONE+VERIFIED | [Drawing and limits](rendering.md). `tests/effects_check.py` compares analytic coverage, gradient endpoints, mask groups, blur energy, fractional image samples and RGB readback on Xvfb CPU, llvmpipe GLX and mock Wayland. |
+| B1 Render pipeline | PARTIAL | The new samplers use premultiplied intermediates. Existing canvas storage is straight ARGB. General stroke joins and caps, a standalone image blur and hardware GPU verification remain outstanding. |
+| B1 Damage | PARTIAL | `tests/effects_check.py` counts buffer commits after repeated idle presents. Animated widget damage still needs its own checks. |
+| B1 Text, colour glyphs and markup | NOT STARTED | Require glyph fixtures, selection and markup tests. |
 | B2 Scaling | NOT STARTED | Require live X11 changes and fractional Wayland sharpness measurements. |
 | B3 Clock, motion, keyboard and gestures | NOT STARTED | Require cadence, interruption, reduced motion, focus and synthetic gesture checks. |
 | B4 Chrome, menus and popups | NOT STARTED | Require geometry, input regions, edge placement and dismissal tests. |
 | B5 Controls, editing, symbols | NOT STARTED | Require state images, keyboard and IME sequences and icon parser tests. |
 | B5 AT-SPI bridge | NOT STARTED | Require a fake registry and interface tests. No screen reader tested. |
 | B6 Showcase applications | NOT STARTED | Require deterministic light and dark screenshots for each app. |
-| B7 CPU performance | DONE+VERIFIED | [Paired CPU comparison](performance.md) using `tools/compare_cpu.py` for the first design slice. Repeat for each subsequent slice. |
+| B7 CPU performance | DONE+VERIFIED | [Paired CPU comparison](performance.md) using `tools/compare_cpu.py` for the design and initial renderer slices. Repeat for each subsequent slice. |
 | B7 Parser fuzzing | PARTIAL | `make fuzz` includes theme files, XSETTINGS, portal signals and replies. Icon, markup and AT-SPI parsers remain outstanding. |
 | B7 Goldens and pacing | NOT STARTED | Require reviewed images, difference statistics and a cadence test. |
 | B8 Guides and scaffolding | NOT STARTED | Require building the generated project against an installed prefix. |
