@@ -131,6 +131,7 @@ fuzz-seeds:
 	@mkdir -p $(BUILD)/fuzz-seeds
 	@python3 tests/gen_test_images.py $(BUILD)/fuzz-seeds >/dev/null
 	@python3 tests/gen_test_font.py $(BUILD)/fuzz-seeds/fixture.ttf >/dev/null
+	@python3 tests/gen_design_seeds.py $(BUILD)/fuzz-seeds
 
 fuzz: $(BUILD)/fdk_fuzz fuzz-seeds
 	@seeds="$(BUILD)/fuzz-seeds/*"; 	ttf=$$(ls /usr/share/fonts/truetype/*/*.ttf 2>/dev/null | head -1); 	[ -n "$$ttf" ] && seeds="$$seeds $$ttf"; 	ASAN_OPTIONS=halt_on_error=1:detect_leaks=0 \

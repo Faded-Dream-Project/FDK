@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "fdk/fdk.h"
+#include "../src/fdk_internal.h"
 
 static unsigned long long rng_state = 88172645463325252ull;
 
@@ -118,6 +118,21 @@ int main(int argc, char **argv)
             fwrite(buf, 1, n, out);
             fclose(out);
 
+            if (strstr(base, ".fdktheme")) {
+                fdk_design design;
+                fdk_design_init(&design, FDK_STYLE_LIGHT, 0);
+                fdk_design_load(&design, tmp);
+                loads++;
+            } else if (strstr(base, ".xsettings")) {
+                fdk_preferences p = {0};
+                fdk__xsettings(&p, buf, n);
+                loads++;
+            } else if (strstr(base, ".portal")) {
+                fdk_preferences p = {0};
+                unsigned pending = 7;
+                fdk__portal_parse(&p, &pending, buf, n);
+                loads++;
+            }
             /* image decode: accepted or rejected, never a crash */
             fdk_image img;
             if (fdk_image_load(tmp, &img) == 0) {
