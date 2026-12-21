@@ -1,7 +1,16 @@
 # FDK Roadmap
 
-FDK aims to let developers build desktop applications with the capabilities
-they expect from GTK and Qt, using a C17 toolkit and a stable C ABI.
+FDK aims to support the full range of applications developers can build
+with GTK or Qt, from a small utility to an IDE, office suite, CAD workstation
+or scientific instrument console. The dependency limit applies to what FDK
+loads and links. It places no ceiling on toolkit features or application size.
+
+**Parity target.** Cover the union of public GTK and Qt capabilities,
+including obscure functions, extension points, tools and specialist modules.
+Expose equivalent behaviour through a C17 API. Existing applications may
+need source changes when ported. Record any behaviour a port cannot express
+as an open defect. Game development itself is outside the target. Keep
+graphics, physics, input and simulation capabilities used by applications.
 
 **Start here.** Use [Phase 0](#phase-0-correctness) for the next fixes.
 The [desktop report](docs/desktop-report.md) records the current implementation,
@@ -11,13 +20,15 @@ earlier milestones and session notes under their original numbering.
 
 ## Version strategy
 
-- **0.x** releases follow phases 0–8 below. Start accessibility and test
+- **0.x** releases follow phases 0–10 below. Start accessibility and test
   hooks in phase 1. Develop input and graphics together before expanding
   the widget set. Finish the core architecture before starting unrelated
   projects or new platforms.
-- **1.0** requires the in-scope capabilities below, stable public APIs and
-  showcase applications that use only public headers without workarounds.
-  Compare capabilities with upstream releases at each milestone.
+- **1.0** requires [the parity review](#phase-10-large-applications-and-release)
+  across all phases, stable public APIs and showcase applications that use
+  only public headers without workarounds. Start the inventory in phase 0,
+  build the applications throughout development and repeat the review at
+  every milestone. Phase numbers group work. They do not delay testing.
 - **2.0** is a longer-term proposal to speak both display protocols directly
   over sockets. The original Wayland wire client in commit `237484b` and
   `tools/wire_check*.py` provide starting points for comparison with the
@@ -37,6 +48,61 @@ earlier milestones and session notes under their original numbering.
 - Build with `-Wall -Wextra -Werror`. Run `make check`, `make fuzz` and
   ASan, UBSan and LSan after each phase. Run `make check-desktop` for the
   extended Linux checks. Record mock, cross-build and hardware results separately.
+
+## How to measure parity
+
+The 22 December 2026 planning pass sampled the official indexes below.
+These are counts of upstream records. They measure the size of the review.
+They give no percentage of FDK completion. Index entries can overlap,
+contain deprecated items or omit inherited and platform-specific members.
+
+| Reference | Snapshot | Work to reconcile |
+| --- | ---: | --- |
+| [GTK](https://docs.gtk.org/gtk4/), [GDK](https://docs.gtk.org/gdk4/), [GSK](https://docs.gtk.org/gsk4/) | 6,442 / 3,317 / 444 | Widgets, display, input and rendering |
+| [GLib](https://docs.gtk.org/glib/), [GObject](https://docs.gtk.org/gobject/), [GIO](https://docs.gtk.org/gio/) | 2,439 / 817 / 3,273 | Core types, runtime, application services and I/O |
+| [Pango](https://docs.gtk.org/Pango/) and [GdkPixbuf](https://docs.gtk.org/gdk-pixbuf/) | 597 / 173 | Text layout and image handling |
+| [Qt modules](https://doc.qt.io/qt-6/qtmodules.html) | 74 headings | Essentials, add-ons, previews, compatibility and commercial modules |
+| [Qt classes](https://doc.qt.io/qt-6/classes.html) and [QML types](https://doc.qt.io/qt-6/qmltypes.html) | 2,050 / 1,242 | Type pages. Member and overload counts remain open |
+
+GTK-family counts use each linked site's `index.json` symbols excluding
+`content`. The live GTK page reported 4.25.2. Separate development additions
+from the older release baseline below. Qt counts use module headings and
+distinct definition-list links in the Qt 6.12 indexes. Track updates to
+these moving references using versioned snapshots.
+
+- [ ] Create a machine-readable inventory under version control. Record
+  upstream project, release, module, stable symbol or signature, platform,
+  source URL, owning phase, FDK equivalent, status, test, example and docs.
+  Keep this file as the single roadmap. Generate audit tables from the data.
+- [ ] Enumerate constructors, overloads, methods, free functions, macros,
+  flags, enum values, properties, signals, slots, virtual hooks, interfaces,
+  boxed types, metadata, callbacks and backend-specific native interfaces.
+  Include QML attached and grouped properties, singleton types, value types,
+  imports, revisions and tooling. Follow inherited and extension APIs.
+- [ ] Reconcile the indexes with release headers, introspection metadata,
+  module manifests, tools, documentation and migration guides. Include
+  platform bindings, accessibility adapters, designer plugins, private
+  implementation behaviours exposed through public contracts and APIs
+  available only in particular build configurations.
+- [ ] Review older GTK 3 and Qt 5 workflows, deprecated functionality,
+  removed modules and preview APIs separately. Record a replacement for
+  every distinct behaviour. Preserve the history when a symbol disappears.
+- [ ] Track each mapping as unreviewed, missing, partial, blocked,
+  implemented or behaviourally verified. Many upstream calls can use one
+  FDK facility only when tests exercise every distinct contract. Record
+  defaults, null handling, ownership, cancellation, thread affinity,
+  notification order, errors and platform differences.
+- [ ] Compare small independent reference programs against FDK using
+  test-only upstream installations. Check results, signals, pixels,
+  accessibility trees and failure paths. Add regressions for every mismatch.
+  Report counts by release, module and platform. Flag new or unmapped
+  symbols, stale evidence and regressions in CI.
+
+For example, mapping a persistent model index requires inserting, moving,
+sorting, filtering and deleting rows while a view holds an index. Check
+that surviving items keep identity, removed items invalidate their indexes
+and selection changes reach observers in the documented order. A table
+that merely displays the same data leaves that mapping open.
 
 ## Audit baseline
 
@@ -116,6 +182,37 @@ Close this phase when tests establish a fix or rule out each reported fault.
 The public-header widget milestone is met. Custom allocation, layout managers,
 ABI design and the other open capabilities still need work.
 
+### Lifetimes, composition and concurrency
+
+- [ ] Add runtime type registration, interfaces, checked casts, reference
+  and weak handles, parent ownership, destruction notifications, deferred
+  disposal, safe reentrancy, scoped connections and per-object data.
+- [ ] Support typed values, variants, conversion and serialization, property
+  validation, grouped notifications, expressions, bidirectional bindings,
+  signal ordering, blocking, disconnection during delivery and queued calls.
+- [ ] Add a main-context API with custom event sources, priorities, idle
+  handlers, monotonic deadlines, nested dispatch, wakeups and thread affinity.
+  Support futures, progress, cancellation, task dependencies, parallel
+  map/reduce, locks, conditions, atomics and thread-local storage.
+- [ ] Provide application lifecycle hooks, command-line forwarding, document
+  activation, session recovery, inhibition, background holds, action groups,
+  undo stacks, command merging and hierarchical state machines with history.
+- [ ] Expose size requests in both directions, baselines, allocation, child
+  properties, constraints, custom layout managers, invalidation, picking,
+  event capture, target and bubble phases, and gesture arbitration.
+
+### Shared data models
+
+- [ ] Follow the [model and view contracts](https://doc.qt.io/qt-6/model-view-programming.html)
+  for flat, hierarchical and sparse data, typed roles, persistent indexes,
+  batched inserts, moves, removals, resets and independent selection models.
+- [ ] Compose filtering, sorting, slicing, joining, flattening, tree expansion,
+  section grouping and proxy mapping. Include incremental and asynchronous
+  updates, fetch-on-demand, stable identity, drag moves and edit transactions.
+- [ ] Support recycled item factories and delegates with bind, unbind and
+  teardown hooks, variable row heights and shared scroll anchors. Test
+  concurrent views while a background producer changes the model.
+
 ## Phase 2 Input, windows and display
 
 - [x] Switch between US, Russian, German and Romanian layouts on Xvfb
@@ -146,6 +243,28 @@ ABI design and the other open capabilities still need work.
 | Clipboard: any type, asynchronous, large transfers | 🟡 2,097,171-byte text transfer tested under Xvfb and Weston. Async API pending |
 | Drag and drop with actions and drag icons | 🟡 |
 | Cursors, custom and animated | 🟡 named theme cursors and hotspots tested |
+
+### Native integration and input edge cases
+
+- [ ] Expose seats, physical devices, axes, timestamps, serials, grabs,
+  pointer constraints, relative motion, button mapping, stylus tools,
+  erasers, tablet pads, gesture cancellation, momentum and high-rate input.
+- [ ] Support multi-stroke shortcuts, alternative bindings, application,
+  window and widget scope, conflicts, user remapping, keyboard navigation,
+  access keys, shortcut recording and platform-specific key names.
+- [ ] Handle surrounding text, deletion requests, preedit attributes,
+  selection and cursor offsets, reconversion, handwriting, virtual keyboards,
+  input hints, privacy modes and candidate geometry across scale changes.
+- [ ] Cover transient windows, window groups, embedded native children,
+  foreign handles, activation tokens, work areas, safe margins, stacking,
+  fullscreen on selected outputs, decorations, transparency, input regions,
+  system move and resize, occlusion and display reconnects.
+- [ ] Provide lazy MIME negotiation, stream backpressure, transfer cancellation,
+  clipboard ownership changes, primary selection, clipboard managers,
+  file promises, drag previews, copy/move/link negotiation and drop feedback.
+- [ ] Audit X11, Wayland, Win32 and macOS native access separately. Report
+  unavailable compositor operations through capability queries and tested
+  failure results. Track Wayland compositor and shell APIs in phase 9.
 
 ## Phase 3 Graphics, text and animation
 
@@ -190,6 +309,25 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   animations in [animation regression](tests/animation_regression.c).
 - [ ] Extend timer-driven curves and transitions with a frame clock, springs, property animation and state machines
 - [x] Respect reduced motion in the animation API
+
+### Rendering and document primitives
+
+- [ ] Add regions, path measurement, intersections and boolean operations,
+  text outlines, cosmetic strokes, patterns, projective transforms,
+  offscreen targets, recording and replay, raster operations and hit tests.
+- [ ] Provide retained render nodes, scene invalidation, batching, texture
+  atlases, render-thread synchronization, shader resources, offscreen effects,
+  shared contexts, texture import/export, DMA-BUF, fences, device loss and
+  readback. Test CPU fallback and mixed native and rendered content.
+- [ ] Cover colour profiles, linear compositing, transfer functions, alpha
+  conventions, high bit depths, orientation, metadata, incremental decoding,
+  animation disposal, vector export and image allocation limits.
+- [ ] Expose grapheme and word boundaries, script runs, glyph clusters,
+  font variation axes, language features, bidi caret affinity, selection
+  rectangles, hit testing, hyphenation, elision and precise font metrics.
+  Compare with [Pango](https://docs.gtk.org/Pango/) and Qt text layout.
+- [ ] Support animation groups, timelines, keyframes, interruption, reversal,
+  coordinated layout changes, vector animation and frame presentation feedback.
 
 ## Phase 4 Widgets
 
@@ -242,6 +380,27 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   replace in the [editor regression](tests/editor_regression.c).
 - [ ] Every widget: keyboard use, RTL, disabled/hover/focus states, scaling, accessibility, light, dark and high contrast.
 
+### Workspaces, editors and specialist controls
+
+- [ ] Implement detachable and nested docks, tab groups, pane restore,
+  floating tool palettes, command palettes, keyboard customization,
+  tear-off and overflow menus, native menu export and workspace persistence.
+- [ ] Add movable and grouped headers, frozen rows and columns, spanning
+  cells, rubber-band selection, editable delegates, tree navigation,
+  incremental search, accessible headers and spreadsheet clipboard formats.
+- [ ] Expose a document model with stable cursors, marks, tags, anchors,
+  embedded widgets, rich clipboard fragments, style inheritance, custom
+  object layout, page breaks, printing, revision tracking and grouped undo.
+- [ ] Cover password reveal policy, clear buttons, editable labels, token
+  entry, completion providers, input validation states, placeholder pages,
+  tooltips, help mode, split actions, system palettes and custom delegates.
+- [ ] Add scene items with spatial indexing, transforms, collision queries,
+  embedded controls, selection, zoom, multiple views and export. Exercise
+  diagrams, node editors, floor plans and GIS overlays.
+- [ ] Compare every control with [GTK widgets](https://docs.gtk.org/gtk4/)
+  and [Qt Widgets](https://doc.qt.io/qt-6/qtwidgets-index.html), including
+  factory, delegate, accessibility and subclass customization behaviour.
+
 ## Phase 5 Styling, accessibility and internationalization
 
 - [x] Check light, dark and high-contrast palette combinations and
@@ -258,6 +417,19 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 - [ ] Message context, extraction tool, gettext or XLIFF import 🟡
 - [ ] Locale-aware numbers, currency, dates, sorting; time zones
 - [ ] Automatic RTL mirroring of layouts
+
+### Desktop behaviour across languages and access methods
+
+- [ ] Cover style inheritance, pseudo-states, priorities, custom properties,
+  provider stacking, platform style metrics, proxy styles, icon variants,
+  cursor themes, symbolic palettes, dark mode and forced colours.
+- [ ] Implement accessible text boundaries, caret and selection updates,
+  value ranges, actions, focus, relationships, tables, virtual children,
+  hit testing, coordinate conversion and event ordering. Add UI Automation
+  and macOS accessibility alongside AT-SPI and test real assistive clients.
+- [ ] Support runtime language switching, fallback chains, plural and gender
+  choices, extraction and translation tools, mnemonic conflicts, calendars,
+  numbering systems, collation, segmentation and locale-sensitive search.
 
 ## Phase 6 Application platform
 
@@ -279,6 +451,29 @@ The roles of GLib/GIO and the non-widget Qt modules.
 - [ ] Printing through IPP, PDF output
 - [ ] Logging, resources, plugins
 
+### Data, services and long-running operations
+
+- [ ] Provide byte arrays, Unicode strings and views, container iterators,
+  regular expressions, pattern matching, URLs, MIME databases, timestamps,
+  UUIDs, streams, compression, checksums and versioned binary data.
+- [ ] Include mapped files, file descriptors, atomic replacement, permissions,
+  links, volumes, mounts, file metadata, remote locations, temporary files,
+  sandbox grants, async enumeration, change coalescing and copy progress.
+- [ ] Add subprocess environments, pipelines, standard stream redirection,
+  exit notifications, local sockets, shared memory, IPC and service lifetime.
+- [ ] Provide SQL connections, driver interfaces, prepared queries, bound
+  parameters, transactions, metadata, migrations and editable query models.
+  Track database engine and server protocol coverage independently.
+- [ ] Cover streaming XML, namespaces, DOM, JSON, CBOR, schema validation,
+  network proxies, DNS, HTTP client and server, caching, redirects, cookies,
+  authentication, offline handling and cancellable streaming requests.
+- [ ] Implement portal requests for files, settings, notifications, screenshots,
+  screen sharing, global shortcuts, opening URIs, printing and background use.
+  Test service loss, permission denial, restart and asynchronous replies.
+- [ ] Support printer discovery, capabilities, paper and margin negotiation,
+  page ranges, duplex, copies, preview, spool status, cancellation, IPP,
+  PDF export and custom print backends.
+
 ## Phase 7 Developer experience
 
 - [x] Index the public C declarations in the [API reference](docs/api-reference.md).
@@ -293,7 +488,26 @@ The roles of GLib/GIO and the non-widget Qt modules.
 - [ ] Expand the [API index](docs/api-reference.md) with ownership and error contracts, tutorials and GTK and Qt migration guides
 - [ ] Add distro and Flatpak packaging guides for the [tested project template](templates/desktop/README.md) and [tutorial](docs/getting-started.md)
 
-## Phase 8 Platforms and release
+### Declarative applications and tools
+
+- [ ] Cover reusable components, imports, versioned modules, object factories,
+  attached properties, binding loops, list models, asynchronous incubation,
+  state transitions, worker scripts and embedding between widget and
+  declarative views. Include expression debugging and source locations.
+- [ ] Provide resource compilation, UI validation, ahead-of-time compilation,
+  type metadata, a language server, formatter, linter, designer previews,
+  custom component plugins, live object inspection and binding profiling.
+- [ ] Support translation catalogs and editors, searchable offline help,
+  help collections, context IDs, API doc generation, migration tooling,
+  application templates, dependency inspection and deployment tools.
+- [ ] Add deterministic clocks, input recording and replay, signal spies,
+  model invariant checks, accessibility assertions, screenshot comparisons,
+  benchmarks, memory tracing and profiling for native and declarative apps.
+- [ ] Document plugin discovery, compatible ABI negotiation, extension
+  registration, unload safety, failure isolation and host-owned resources.
+  Keep toolkit implementations in C17. Bindings consume the C ABI.
+
+## Phase 8 Platforms and deployment
 
 - [x] Make xcb the default after both X11 suites pass. Confirm direct library dependencies with `readelf -d`.
 - [x] Cross-link the library and 58 Windows-capable examples with
@@ -304,47 +518,115 @@ The roles of GLib/GIO and the non-widget Qt modules.
 - [ ] Test matrix: GNOME, KDE Plasma, wlroots, Openbox; AMD, Intel, NVIDIA
 - [ ] Run all Windows examples natively. Cover IME preedit, per-monitor DPI, accessibility, WGL and settings under `%APPDATA%`
 - [ ] Implement the macOS backend in C17, including AppKit event handling, pasteboard and Retina scaling. Run all examples on macOS
-- [ ] Performance budgets: startup, memory, frame time, 1M-row list
-- [ ] Expand the text editor, file manager and settings workflows. Add a media viewer
-- [ ] Add an ABI checker in CI, freeze the API, publish a security policy and certify distribution packages
-- [ ] Generate the documentation site from tested examples
+- [ ] Cover platform menus, file associations, application identifiers,
+  open-document events, system trays, notifications, session management,
+  native dialogs, per-display metrics, input methods and accessibility.
+- [ ] Audit [Qt platform targets](https://doc.qt.io/qt-6/supported-platforms.html)
+  and GTK backends individually. Track Linux desktop and embedded displays,
+  BSD, Windows, macOS, Android, iOS, WebAssembly, remote browser displays,
+  embedded Linux, real-time operating systems and headless rendering.
+  Record toolchain, architecture, endianness and native runtime evidence.
+- [ ] Exercise mobile lifecycle, orientation, permissions, safe areas,
+  background tasks and soft keyboards. Document any native bridge that
+  cannot be implemented under the C17 and dependency rules as blocked.
+- [ ] Test cross-builds, relocatable installs, runtime discovery, static and
+  shared linking, bundles, packaging, upgrades and removal on each target.
+
+## Phase 9 Specialist application modules
+
+The [Qt module list](https://doc.qt.io/qt-6/qtmodules.html) extends beyond
+traditional widgets. Keep each area below on the roadmap even if its
+implementation needs a separate FDK module. Let applications select the
+features they use. Apply the same dependency rules to every module.
+
+| Area | Required application capabilities | Acceptance example |
+| --- | --- | --- |
+| Media and speech | Playback, capture, recording, camera controls, subtitles, codecs, device selection, audio routing, spatial audio, speech synthesis and synchronization | Accessible video editor with timeline scrubbing and device switching |
+| Web integration | Embedded browser views, profiles, navigation, downloads, permissions, script integration, native messaging, developer tools, PDF printing and offline content | Documentation browser with isolated profiles and application callbacks |
+| Documents | PDF loading, rendering, navigation, forms, search, selection, links, annotations and print preview | Review a long PDF with accessible search and page selection |
+| Charts and science | 2D and 3D graphs, axes, series, surfaces, themes, picking, legends, streaming updates and export | Live instrument dashboard with linked plots and data cursors |
+| Engineering visualization | 3D scenes, cameras, lights, materials, meshes, asset import, shaders, particles, animation, physics, spatial interaction and XR | CAD assembly viewer with measurements and simulation |
+| Mapping and positioning | Location providers, coordinate systems, geofencing, offline tiles, routes, geocoding, places and map item models | Field survey app with cached maps and recorded tracks |
+| Device integration | Bluetooth classic and LE, NFC, serial ports, sensors, hotplug, permissions, service discovery and device errors | Instrument console that reconnects without losing measurements |
+| Industrial control | Serial buses, CAN, Modbus, OPC UA, device descriptions, monitored values and alarms | Simulated plant console followed by real equipment tests |
+| Distributed apps | Remote objects, replicas, typed messaging, protobuf, gRPC, OpenAPI, HTTP services, WebSockets, MQTT, CoAP and network authorization | Multi-process dashboard with stream resumption and cancellation |
+| Automation and state | Hierarchical and parallel states, SCXML, history, timers, event queues, task graphs, automation objects and Windows COM integration | Workflow editor with persisted execution state |
+| Desktop shells | Wayland compositor roles, output and seat routing, shell extensions, virtual keyboards, input panels, remote displays and VNC serving | Multi-output kiosk shell and remote support session |
+| Application services | Offline help, plugin management, spelling services, opt-in diagnostics and user-controlled usage analytics | Extensible editor with searchable help and a visible privacy policy |
+
+- [ ] For each row, enumerate the actual public operations and platform
+  prerequisites, assign an owner phase to shared features, and add an
+  executable example with success, cancellation and failure tests.
+- [ ] Include compatibility, preview and commercial-only capabilities in
+  the comparison. Track older 3D, chart, data visualization, graphical
+  effects and core compatibility APIs alongside their successors.
+- [ ] Distinguish application-facing APIs from vendor-hosted services.
+  Document service contracts, permission requirements, offline behaviour
+  and what cannot be exercised without access to real devices or accounts.
+
+## Phase 10 Large applications and release
+
+Build these programs through the installed public interface from the start.
+Each workaround becomes a tracked toolkit requirement in the relevant phase.
+
+| Application | Required stress case |
+| --- | --- |
+| Editor and IDE | Multi-gigabyte document, incremental syntax and diagnostics, split views, coordinated undo, background indexing, debugger and workspace recovery |
+| File manager | Million-entry directory model, remote mounts, thumbnail cache, file watching, conflict resolution, cancellable transfers and trash recovery |
+| Settings and control centre | Searchable plugin pages, live previews, rollback, permissions, keyboard-only navigation, RTL and assistive technology |
+| Spreadsheet and office suite | Sparse million-row data, formulas, rich documents, synchronized views, clipboard formats, pagination and print fidelity |
+| Creative and scientific tools | Colour-managed high-resolution canvases, pressure-sensitive input, graphs, 3D data, independent windows and device recovery |
+| Enterprise operations console | Concurrent database views, live network feeds, reconnect, offline edits, accessible virtual tables and long-running background work |
+
+- [ ] Define reproducible budgets for cold start, peak and steady memory,
+  allocation count, input latency, frame-time percentiles, model updates,
+  text shaping and shutdown. Publish hardware, datasets and raw measurements.
+  Compare equivalent GTK, Qt and FDK workloads on the same machine.
+- [ ] Run long sessions with repeated document and plugin reloads, monitor
+  changes, concurrent windows, input bursts, resource exhaustion, simulated
+  allocation failures, interrupted saves and service loss. Check responsiveness,
+  data integrity, recovery, leaks and bounded queues.
+- [ ] Expand the text editor, file manager and settings workflows. Add a media viewer.
+- [ ] Add an ABI checker in CI, freeze the API, publish a security policy and certify distribution packages.
+- [ ] Generate the documentation site from tested examples.
+- [ ] Publish the [parity inventory](#how-to-measure-parity) for each target
+  release. Reconcile every public symbol and application workflow. Require
+  a documented C17 equivalent and behavioural evidence on every applicable
+  backend. Any unreviewed, partial, missing or blocked capability keeps the
+  full replacement claim open. A passing build cannot close a runtime gap.
 
 ## Dependency decisions
 
-The original audit identified the following scope questions. External
-backends and add-ons are proposals only. They do not authorize additional
-library dependencies, including libraries loaded at runtime.
+The feature target includes web, multimedia, databases, printing, secure
+networking and hardware access. A missing permitted implementation is a
+blocker to record, never a reason to delete the capability from the plan.
 
-| Area | Qt / GTK provide | Suggested choice |
-| --- | --- | --- |
-| Web view | Qt WebEngine, WebKitGTK (separate library) | Separate optional add-on; do not write a browser engine |
-| Audio and video | Qt Multimedia, GtkVideo via a backend | Optional runtime backend |
-| TLS | OpenSSL or similar | Optional system library; never write your own |
-| SQL | Qt SQL | Separate add-on |
-| Printing | CUPS | Speak IPP directly |
-| Spell check | External dictionaries and engines | Optional |
-| Bluetooth, serial, NFC, sensors, location | Qt add-ons | Out of scope for 1.0 |
-| 3D engine, physics, XR | Qt Quick 3D | Out of scope for 1.0 |
-| Charts, PDF viewing, maps | Qt add-ons | Separate add-ons |
-| Android, iOS, web, embedded | Qt, partly GTK | After 1.0, or state that 1.0 includes them |
+- [ ] For each backend and module, record direct links, runtime loads,
+  transitive requirements, native APIs, device permissions and service
+  protocols. Check release binaries and run with only permitted libraries.
+- [ ] Prefer built-in C17 implementations and documented service protocols
+  where feasible. Keep external comparison engines in test tools. An
+  optional runtime load still counts as a library dependency.
+- [ ] Track blockers explicitly for browser engines, codec support, secure
+  transports, native platform bridges and proprietary device SDKs. Do not
+  add prohibited libraries or invent a TLS implementation. Leave affected
+  functionality open until a permitted, independently validated route exists.
 
 ## Comparison sources
 
-- GTK API reference: https://docs.gtk.org/gtk4/
-- GTK 3 to 4 migration guide: https://docs.gtk.org/gtk4/migrating-3to4.html
-- GTK 4.24 overview: https://www.phoronix.com/news/GTK-4.24-Released
-- Qt modules: https://doc.qt.io/qt-6/qtmodules.html
-- What's new in Qt 6.12: https://doc.qt.io/qt-6/whatsnew612.html
-- Qt 6.12 release: https://www.qt.io/blog/qt-6.12-released
-
-The capability tables are a grouped summary, not a class-by-class list. Before
-closing a phase, compare it against the upstream API reference.
+Use the [index table](#how-to-measure-parity) as the starting point. Check
+[GTK migration guidance](https://docs.gtk.org/gtk4/migrating-3to4.html),
+[Qt 6.12 changes](https://doc.qt.io/qt-6/whatsnew612.html),
+[Qt Widgets](https://doc.qt.io/qt-6/qtwidgets-index.html) and the
+[Qt platform matrix](https://doc.qt.io/qt-6/supported-platforms.html)
+when refreshing the inventory. Preserve upstream release identifiers so
+future additions cannot silently change earlier results.
 
 ## Implementation history
 
 The following records use the original milestones 1–10. They describe
 the implementation at the time, including old test totals, dependency
-proposals and limitations that may have changed. Use phases 0–8 above
+proposals and limitations that may have changed. Use phases 0–10 above
 for current priorities and the development rules for all new work.
 
 <details>
