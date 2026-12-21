@@ -344,12 +344,13 @@ static struct {
 } egl;
 
 static bool egl_loaded;
+static unsigned egl_users;
 
-bool fdk_gl_init_wayland(fdk_window *win, void *wl_display,
-                         void *wl_surface)
+static bool init_egl(fdk_window *win, void *display, void *surface, bool xcb)
 {
+    void *(*lookup)(const char *);
     if (!egl_loaded) {
-        egl_loaded = true;
+
         egl.lib_egl = dlopen("libEGL.so.1", RTLD_LAZY | RTLD_LOCAL);
         if (!egl.lib_egl)
             return false;
@@ -375,8 +376,17 @@ bool fdk_gl_init_wayland(fdk_window *win, void *wl_display,
             !egl.eglCreateWindowSurface || !egl.eglCreateContext ||
             !egl.eglMakeCurrent || !egl.eglSwapBuffers)
             return false;
+        lookup=dlsym(egl.lib_egl,"eglGetProcAddress");
+        if (!lookup || !load_gl_functions(lookup)) return false;
         if (!egl.eglGetPlatformDisplayEXT)
+            egl.eglGetPlatformDisplayEXT=lookup("eglGetPlatformDisplayEXT");
+        if (!egl.eglGetPlatformDisplayEXT || !egl.eglTerminate ||
+            !egl.eglDestroyContext || !egl.eglDestroySurface || !egl.eglSwapInterval)
             return false;
+        egl_loaded=true;
+    }
+    lookup=dlsym(egl.lib_egl,"eglGetProcAddress");
+    if (!xcb && !egl.wl_egl_window_create) {
         egl.lib_wle = dlopen("libwayland-egl.so.1",
                              RTLD_LAZY | RTLD_LOCAL);
         if (!egl.lib_wle)
@@ -389,13 +399,11 @@ bool fdk_gl_init_wayland(fdk_window *win, void *wl_display,
             dlsym(egl.lib_wle, "wl_egl_window_destroy");
         if (!egl.wl_egl_window_create || !egl.wl_egl_window_destroy)
             return false;
-        if (!load_gl_functions((void *(*)(const char *))dlsym(
-                egl.lib_egl, "eglGetProcAddress")))
-            return false;
     }
-    /* EGL_PLATFORM_WAYLAND = 0x31DC (from eglext.h) */
-    EGLDisplay_ ed = egl.eglGetPlatformDisplayEXT(0x31DC, wl_display,
-                                                  NULL);
+    /* The fixed-function canvas renderer requires desktop OpenGL. */
+    EGLBoolean_ (*bind_api)(unsigned)=dlsym(egl.lib_egl,"eglBindAPI");
+    if (!bind_api || !bind_api(0x30A2)) return false;
+    EGLDisplay_ ed=egl.eglGetPlatformDisplayEXT(xcb ? 0x31DC : 0x31D8,display,NULL);
     if (!ed)
         return false;
     EGLint_ maj = 0, mi = 0;
@@ -403,7 +411,8 @@ bool fdk_gl_init_wayland(fdk_window *win, void *wl_display,
         return false;
     EGLint_ cattrs[] = {
         0x3024 /* EGL_RED_SIZE */, 8, 0x3023 /* EGL_GREEN_SIZE */, 8,
-        0x3022 /* EGL_BLUE_SIZE */, 8, 0x3021 /* EGL_ALPHA_SIZE */, 8,
+        0x3022 /* EGL_BLUE_SIZE */, 8, 0x3021 /* EGL_ALPHA_SIZE */, xcb ? 0 : 8,
+        0x3040 /* EGL_RENDERABLE_TYPE */, 8 /* EGL_OPENGL_BIT */,
         0x3033 /* EGL_SURFACE_TYPE */, 0x0004 /* EGL_WINDOW_BIT */,
         0x3038 /* EGL_NONE */, 0
     };
@@ -411,29 +420,30 @@ bool fdk_gl_init_wayland(fdk_window *win, void *wl_display,
     EGLint_ n = 0;
     if (!egl.eglChooseConfig(ed, cattrs, &cfg, 1, &n) || n < 1)
         return false;
-    void *wlew = egl.wl_egl_window_create(
-        wl_surface, win->canvas.w ? win->canvas.w : 1,
-        win->canvas.h ? win->canvas.h : 1);
-    if (!wlew)
-        return false;
-    EGLSurface_ surf =
-        egl.eglCreateWindowSurface(ed, cfg, wlew, NULL);
+    void *wlew=NULL;
+    EGLSurface_ surf=NULL;
+    if (xcb) {
+        EGLSurface_ (*create)(EGLDisplay_,void *,void *,const EGLint_ *)=
+            lookup("eglCreatePlatformWindowSurfaceEXT");
+        if (create) surf=create(ed,cfg,surface,NULL);
+    } else {
+        wlew=egl.wl_egl_window_create(surface,win->canvas.w,win->canvas.h);
+        if (wlew) surf=egl.eglCreateWindowSurface(ed,cfg,wlew,NULL);
+    }
     if (!surf) {
-        egl.wl_egl_window_destroy(wlew);
+        if (wlew) egl.wl_egl_window_destroy(wlew);
         return false;
     }
-    EGLint_ cattrs2[] = { 0x3040 /* EGL_CONTEXT_CLIENT_VERSION */, 2,
-                          0x3038 /* EGL_NONE */, 0 };
-    EGLContext_ ctx = egl.eglCreateContext(ed, cfg, NULL, cattrs2);
+    EGLContext_ ctx=egl.eglCreateContext(ed,cfg,NULL,NULL);
     if (!ctx) {
         egl.eglDestroySurface(ed, surf);
-        egl.wl_egl_window_destroy(wlew);
+        if (wlew) egl.wl_egl_window_destroy(wlew);
         return false;
     }
     if (!egl.eglMakeCurrent(ed, surf, surf, ctx)) {
         egl.eglDestroyContext(ed, ctx);
         egl.eglDestroySurface(ed, surf);
-        egl.wl_egl_window_destroy(wlew);
+        if (wlew) egl.wl_egl_window_destroy(wlew);
         return false;
     }
     egl.eglSwapInterval(ed, 1);
@@ -442,18 +452,30 @@ bool fdk_gl_init_wayland(fdk_window *win, void *wl_display,
         egl.eglMakeCurrent(ed, NULL, NULL, NULL);
         egl.eglDestroyContext(ed, ctx);
         egl.eglDestroySurface(ed, surf);
-        egl.wl_egl_window_destroy(wlew);
+        if (wlew) egl.wl_egl_window_destroy(wlew);
         return false;
     }
+    egl_users++;
     g->egl_dpy = ed;
     g->egl_surf = surf;
     g->egl_ctx = ctx;
     g->wl_egl_window = wlew;
+    if (gl.GetString) fprintf(stderr,"gpu: GL renderer %s\n",gl.GetString(GL_RENDERER));
     g->stale = true;
     win->gl_ctx = g;
     win->gpu = true;
     return true;
 }
+bool fdk_gl_init_wayland(fdk_window *win,void *display,void *surface)
+{
+    return init_egl(win,display,surface,false);
+}
+#ifdef FDK_HAVE_XCB
+bool fdk_gl_init_xcb(fdk_window *win,void *connection,uint32_t *id)
+{
+    return init_egl(win,connection,id,true);
+}
+#endif
 #endif /* FDK_HAVE_WAYLAND */
 
 /* --------------------------------------------------------------- present */
@@ -463,7 +485,7 @@ static bool ensure_texture(fdk_window *win, fdk_gl *g)
     fdk_canvas *cv = &win->canvas;
     if (g->tex && g->tex_w == cv->w && g->tex_h == cv->h)
         return true;
-    if (g->tex && gl.DeleteTextures)
+    if (g->tex && gl.DeleteTextures && fdk_window_gl_make_current(win))
         gl.DeleteTextures(1, &g->tex);
     if (!gl.GenTextures || !gl.TexImage2D)
         return false;
@@ -523,7 +545,7 @@ static void upload_rect(fdk_canvas *cv, const fdk_rect *r, fdk_gl *g)
 void fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n)
 {
     fdk_gl *g = win->gl_ctx;
-    if (!g || !gl.Begin)
+    if (!g || !gl.Begin || !fdk_window_gl_make_current(win))
         return;
     fdk_canvas *cv = &win->canvas;
     if (!ensure_texture(win, g))
@@ -598,7 +620,7 @@ void fdk_gl_teardown(fdk_window *win)
     fdk_gl *g = win->gl_ctx;
     if (!g)
         return;
-    if (g->tex && gl.DeleteTextures)
+    if (g->tex && gl.DeleteTextures && fdk_window_gl_make_current(win))
         gl.DeleteTextures(1, &g->tex);
     free(g->swz);
 #ifdef FDK_HAVE_X11
@@ -616,10 +638,57 @@ void fdk_gl_teardown(fdk_window *win)
             egl.eglDestroySurface(g->egl_dpy, g->egl_surf);
         if (g->wl_egl_window && egl.wl_egl_window_destroy)
             egl.wl_egl_window_destroy(g->wl_egl_window);
-        egl.eglTerminate(g->egl_dpy);
+        if (!--egl_users) egl.eglTerminate(g->egl_dpy);
     }
 #endif
     free(g);
     win->gl_ctx = NULL;
     win->gpu = false;
+}
+
+bool fdk_window_gl_make_current(fdk_window *win)
+{
+    fdk_gl *g = win ? win->gl_ctx : NULL;
+    if (!g) return false;
+#ifdef FDK_HAVE_X11
+    if (g->x_dpy) return glx.glXMakeCurrent(g->x_dpy, g->x_win, g->x_ctx);
+#endif
+#ifdef FDK_HAVE_WAYLAND
+    if (g->egl_dpy)
+        return egl.eglMakeCurrent(g->egl_dpy, g->egl_surf, g->egl_surf, g->egl_ctx);
+#endif
+    return false;
+}
+
+fdk_gl_proc fdk_window_gl_proc(fdk_window *win, const char *name)
+{
+    fdk_gl *g = win ? win->gl_ctx : NULL;
+    if (!g || !name || !*name) return NULL;
+#ifdef FDK_HAVE_X11
+    if (g->x_dpy) return (fdk_gl_proc)glx.glXGetProcAddress((const GLubyte *)name);
+#endif
+#ifdef FDK_HAVE_WAYLAND
+    if (g->egl_dpy) {
+        fdk_gl_proc (*lookup)(const char *) = dlsym(egl.lib_egl, "eglGetProcAddress");
+        if (lookup) return lookup(name);
+    }
+#endif
+    return NULL;
+}
+
+bool fdk_window_gl_swap(fdk_window *win)
+{
+    if (!fdk_window_gl_make_current(win)) return false;
+    fdk_gl *g = win->gl_ctx;
+    (void)g;
+#ifdef FDK_HAVE_X11
+    if (g->x_dpy) {
+        glx.glXSwapBuffers(g->x_dpy, g->x_win);
+        return true;
+    }
+#endif
+#ifdef FDK_HAVE_WAYLAND
+    if (g->egl_dpy) return egl.eglSwapBuffers(g->egl_dpy, g->egl_surf);
+#endif
+    return false;
 }

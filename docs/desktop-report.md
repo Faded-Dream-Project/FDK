@@ -1,0 +1,195 @@
+# Desktop implementation and test report
+
+This is a partial desktop implementation. X11 defaults to xcb after passing
+the existing X11 suite. Applications using XIM should build with
+`make X11=xlib`. The two builds share the public header and output directory.
+Use a clean checkout for each build when comparing results.
+
+## Reproduce the checks
+
+On Linux install a C17 compiler, make, binutils, pkg-config, libxcb and
+Xlib development files, libwayland-client, Python 3, Xvfb, Mesa software
+GL and EGL, D-Bus, gdbus and the AT-SPI registry. Install MinGW-w64 for
+the cross-link check. The extended desktop target also needs Weston with
+its X11 and headless backends and kiosk shell, xdotool, xwininfo, XTEST, setxkbmap,
+xkbcli, XKB layout data and a Noto Color Emoji font. All external test
+clients run outside the library.
+
+```sh
+make check
+make check-desktop
+make fuzz
+make X11=xlib check
+readelf -d build/libfdk.so | grep NEEDED   # compatibility build
+make X11=xcb
+readelf -d build/libfdk.so | grep NEEDED
+```
+
+Set `EMOJI_FONT` and `XKB_COMPILE` on the make command line if the font or
+keymap compiler is installed elsewhere. To instrument a clean tree, run
+the following once per backend, setting X11 to xcb or xlib.
+
+```sh
+export X11=xcb
+export CFLAGS='-fsanitize=address,undefined,leak -fno-omit-frame-pointer -g'
+export OPT=-O1
+reports=$(mktemp -d)
+export ASAN_OPTIONS="halt_on_error=1:detect_leaks=1:log_path=$reports/asan"
+export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1:log_path=$reports/ubsan"
+export LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp:print_suppressions=0"
+make all regressions build/editor_regression build/menu_regression
+python3 tests/selftest.py
+sh tests/desktop_apps.sh
+ls -la "$reports"
+```
+
+The existing LSan suppression matches Mesa's GLX module. No suppression
+was added. A clean run must also leave the reports directory empty.
+The early phase runs combined the full ordinary suite and fuzzing with
+instrumented C regressions (two, four and six respectively). The desktop
+pass expanded sanitizer testing to the full self-test and app runs.
+The 169 self-tests include a Wayland protocol simulator. That count
+does not measure hardware coverage. Fuzzing at 3,000 iterations per seed
+produced 5,329 accepted decodes and no crash. It covers the existing
+decoder and settings targets. SVG and AT-SPI still need fuzz targets.
+
+## 1. Input and shortcuts
+
+- The keyboard regression originally failed 13 fixture checks and 12
+  checks with a generated map. Wayland now binds seat version 4 when
+  available, handles repeat delay, rate and cancellation, reads latched
+  modifiers and layout groups, and uses Mod1 for Alt and Mod4 for Logo.
+  The generated keysym table is built into FDK. Only the generator needs
+  xkbcommon. The four-layout us,ru,de,ro test covers Cyrillic, Romanian,
+  AltGr, latched Shift, dead acute and composition. It feeds an actual
+  map into callbacks. XTEST on Xvfb separately produced a, ф, @ and ă.
+- A nested Weston server under Xvfb received held and released keys
+  through xdotool. The client saw repeat, release and modifier masks
+  4 and 8. This also exposed incorrect protocol metadata and an invalid
+  surface access on focus changes. The mock now follows the seat and
+  data-device wire layouts used by the real client.
+- Ctrl+W originally drew a label without dispatching the command.
+  Menu labels now bind exact-modifier shortcuts through widget dispatch.
+  A 90-byte simulated XIM commit originally yielded no text. The Xlib
+  path now retries lookup, emits UTF-8-safe IME chunks and handles inline
+  preedit in entries and text editors. A growing event queue preserves
+  bursts of 800 events and removes pending events for destroyed windows.
+- **Open work.** The keymap interpreter handles four groups and four
+  levels. It lacks arbitrary XKB type and action interpretation. XCB has
+  Compose but lacks a native XIM transport. The Xlib callback test does
+  not establish compatibility with a live input method. Test IBus or
+  Fcitx composition, cancellation, focus switches and candidate positioning.
+  The public inline event buffer limits preedit to 63 bytes. Enlarging
+  that field in place would change the ABI.
+
+## 2. Application APIs
+
+- [Custom meter](../examples/custom_meter.c) uses measure, draw, focus,
+  input and accessibility callbacks plus mutable table and tree models.
+  Model tests cover sorting, deletion, clearing, hidden tab focus and
+  1,000 FIFO callbacks posted from a worker. Cross-thread posting needs
+  the threaded implementation. The caller must stop producers before
+  shutdown.
+- The large transfer originally truncated or stalled. Independent clients
+  exchanged 2,097,171 bytes under Xvfb and Weston. X11 uses INCR and
+  Wayland drains pipes while servicing outgoing writes. Abandoning a
+  Wayland paste could terminate the owner with SIGPIPE. The cancellation
+  regression now survives. The allocating text reader returns memory
+  the caller frees. Lengths must fit an int. Parallel X11 INCR requests
+  and large PRIMARY selections lack comparable coverage. Wayland has 16
+  outgoing writer slots. Its local-owner round trip can exceed the
+  requested timeout if the server stalls.
+- [GL surface](../examples/gl_surface.c) uses a dedicated GPU window.
+  The Wayland EGL platform constant was wrong. Mesa llvmpipe now
+  returns a cyan pixel (0, 255, 255) under Xvfb and nested Weston.
+  This tests software rendering. A composited GL child widget and
+  context recovery after driver reset remain separate work.
+- [Events probe](../examples/events_probe.c) reports Wayland fractional
+  scrolling, touch, two-contact pan, pinch and rotation, and tablet
+  pressure, tilt and buttons. Only synthetic callback sequences cover
+  contacts and pen input. The implementation tracks up to 32 contacts.
+  X11 lacks XI2, so those device streams are unavailable there. Native
+  touchpad gesture protocols also remain open. A drag-source request
+  capture caught an invalid opcode and missing origin surface. The
+  corrected request uses a separate source. Real Wayland drag-out and
+  cancellation still need an independent target and pointer grab.
+
+## 3. Rendering, scale and accessibility
+
+- Wayland tracks up to eight outputs and uses fractional-scale and
+  viewporter when offered. X11 uses XSETTINGS for DPI. Tests cover
+  XSETTINGS and scale arithmetic, including 150/120. Headless Weston at 2× configured an 800×500 surface and the client allocated 1600×1000 buffers. Mixed-DPI output
+  transitions, physical sharpness and independent X11 per-output changes
+  remain unverified. Test dragging between 100%, 125%, 150% and 200%
+  monitors while resizing and using pointer input.
+- [Transition](../examples/transition.c) exercises timer-driven curves,
+  cancellation and reduced motion. The tests check callback behaviour.
+  Frame pacing needs measurements against an actual display clock.
+- [Typography](../examples/typography.c) shows styled text runs and
+  currentColor icons. The Noto font initially failed to load. Its pixel
+  test counted 2,069 coloured pixels and advance 60. The bitmap reader
+  supports CBLC index 1 and CBDT format 17 PNG. Other colour font tables,
+  automatic emoji fallback and full sequence shaping are incomplete.
+  Styled runs share one baseline. An editable, wrapping rich-text model
+  is still missing. SVG supports a bounded static subset documented in
+  the [API reference](api-reference.md). It lacks general transforms,
+  arcs, gradients, filters and full CSS.
+- Chrome metrics, switch styling, popup colours and menu contrast changed.
+  Selected menu text went from zero matching foreground pixels to 96 in
+  each of three palettes. Separator-only navigation previously timed out.
+  Full visual review, popup edge placement under desktop window managers
+  and per-control state goldens remain open.
+- [Accessibility outline](../examples/a11y_outline.c) exports one window
+  when supplied a Unix accessibility bus address. A private D-Bus session
+  with a real AT-SPI registry and gdbus checked registration, children,
+  roles, names, text ranges, clicking and checkbox activation. It lacks
+  comprehensive state and change events, Component, Selection, EditableText,
+  automatic discovery and simultaneous window exports. Test with Orca
+  after implementing those interfaces. Registry queries alone cannot
+  establish screen-reader usability.
+
+## 4. Backend, applications and audit
+
+Both X11 builds reached 169 passed and zero failed in the self-test.
+XCB progressed from 155 to 166 to 169. Tests use an independent Xlib
+connection for XCB pixel readback. The XCB shared object's dynamic
+dependencies from readelf were libxcb.so.1, libm.so.6 and libc.so.6.
+The archive contains platform_xcb.o and platform_wayland.o. Xlib remains
+in the compatibility build and test clients. Dynamic metadata excludes
+runtime loads, including Wayland, driver libraries and the pre-existing
+optional HarfBuzz bridge. No new external shaping dependency was added.
+Removing that bridge without a replacement would lose existing shaping
+capabilities. Other X11 visuals beyond the tested little-endian 32-bit
+pixel path and desktop window manager interactions still need coverage.
+
+The [tutorial](getting-started.md) uses an installed prefix and
+[project template](../templates/desktop). The header index matched all
+368 exported fdk functions. The static template originally failed with
+an unresolved xcb_intern_atom. Private pkg-config flags now carry backend
+and thread dependencies. The index links declarations and comments.
+Some older APIs still need individual error and ownership contracts.
+
+- The editor read only 262,143 of 440,000 bytes. It now reads a complete
+  file, rejects embedded NUL, saves via POSIX temporary file and rename,
+  prompts on dirty quit, and supports find, replace and tab renaming.
+  It retains eight tabs and 1,024-byte path storage. External edit
+  detection, preservation of extended metadata and crash recovery
+  remain open.
+- The file manager browses, sorts, opens and creates folders. Settings
+  persists wrapping and hidden-file preferences. Tests use isolated
+  directories and check on-disk results. These apps lack a background
+  file operation queue, trash and undo, filesystem watching and live
+  cross-process preference notifications. They exercise a limited set
+  of desktop workflows.
+- The audit added close cancellation, selection queries and replacement,
+  dynamic focus traversal, tab storage and event queue growth. Regressions
+  caught truncated 300,000-byte paste and cut, split UTF-8 selections and
+  byte limits, stale undo storage, multiple edit callbacks, reverse traversal
+  and password disclosure through accessible names. These cases now
+  have automated checks.
+- MinGW linked the library and 58 Windows-capable examples. No Windows
+  runtime was available to exercise clipboard, shell integration, DPI,
+  keyboard or GPU behaviour. macOS remains a stub because AppKit and a
+  macOS runtime were unavailable. Physical Mesa and NVIDIA testing,
+  real touch and pen devices, mixed-DPI displays and live desktop input
+  methods remain necessary before release.

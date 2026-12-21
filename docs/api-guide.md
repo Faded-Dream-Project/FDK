@@ -36,9 +36,9 @@ while (!fdk_window_should_close(win)) {
     case FDK_EVENT_KEY:        /* ev.as.key.sym / .codepoint / .down */
     case FDK_EVENT_POINTER_MOTION:
     case FDK_EVENT_POINTER_BUTTON:
-    case FDK_EVENT_POINTER_SCROLL:
-    case FDK_EVENT_TEXT:       /* committed UTF-8 (IME included) */
-    case FDK_EVENT_CLOSE:      /* fdk_window_set_should_close(win) */
+    case FDK_EVENT_POINTER_WHEEL:
+    case FDK_EVENT_IME:        /* check as.ime.kind for preedit or commit */
+    case FDK_EVENT_WINDOW_CLOSE:      /* fdk_window_set_should_close(win) */
         break;
     default: break;
     }
@@ -69,16 +69,15 @@ TOOLBAR, GROUPBOX, EXPANDER, LINK, IMAGE, SCROLLED, CALENDAR.
 ```c
 fdk_widget_set_layout(box, FDK_DIR_H, FDK_ALIGN_START, 4, 2);
 fdk_widget_set_size(child, 120, 30);       /* fixed wins over layout */
-fdk_widget_set_weight(child, 2.0);         /* shares the free space  */
+fdk_widget_set_expand_weight(child, 2);         /* shares the free space  */
 fdk_widget_set_margin(child, 6);
 fdk_widget_set_min_size(child, 40, 20);
 fdk_widget_set_max_size(child, 200, 40);
 ```
 
-`FDK_DIR_V/H` stack children; `FDK_ALIGN_FILL|START|CENTER|END`;
-overlay and flow layouts via `fdk_widget_set_overlay` /
-`fdk_widget_set_flow`. A SCROLLED widget takes a child and scrolls it
-(`fdk_widget_scroll_to`).
+Use `FDK_DIR_V` or `FDK_DIR_H` to stack children. Enable scrolling
+with `fdk_widget_set_scrolled(container, true)` and change the pixel
+offset with `fdk_widget_set_scroll`.
 
 ## 5. Text
 
@@ -102,10 +101,12 @@ Arabic shaping (`fdk_shape_arabic`). Long single-line labels:
 fdk_image img;
 if (fdk_image_load("pic.png", &img) == 0) {   /* PNG/BMP/TGA/PPM/PGM */
     fdk_canvas_draw_image(cv, &img, x, y);
+    unsigned char *png = NULL;
+    size_t n = fdk_png_encode(&img, &png);
+    if (n) free(png);
     fdk_image_free(&img);
 }
 fdk_canvas_write_ppm(cv, "dump.ppm");          /* screenshots */
-uint8_t *png = fdk_canvas_encode_png(cv, &n);  /* in-memory encode */
 ```
 
 The decoders are in-tree (own inflate; PNG all colour types/depths +
@@ -115,29 +116,29 @@ gen_test_images.py for the fixture set).
 ## 7. Clipboard
 
 ```c
-fdk_clipboard_set_text(win, "copied text");
-char buf[256];
-fdk_clipboard_get_text(win, buf, sizeof buf);
-/* provider-style: offer bytes for a mime when the peer asks */
-fdk_clipboard_set_provider(win, my_provider_cb, user);
+fdk_clipboard_set_text("copied text");
+char *text = fdk_clipboard_read_text(2000);
+if (text) {
+    fdk_widget_set_text(entry, text);
+    free(text);
+}
 ```
 
-Multi-format providers serve image/png, text/uri-list, custom bytes
-(`fdk_clipboard_formats.c`).
+Include `<stdlib.h>` for free. Keep the owner running and pumping events
+while another process reads the selection. For fixed buffers
+`fdk_clipboard_get_text(buf, sizeof buf, 2000)` returns bytes copied.
+For multiple representations use `fdk_clipboard_set_formats`.
 
 ## 8. Drag and drop
 
 ```c
-fdk_drag_desc d = { .mimes = (const char*[]){ "text/plain" },
-                   .n_mimes = 1, .provide = my_provide_cb, .user = p };
-fdk_drag_start(win, &d);
-/* the target side: */
-fdk_widget_handlers h = { .on_drop = my_drop_cb };
-fdk_widget_set_handlers(entry, &h, NULL);   /* built-in accept+insert */
+const char *types[] = {"text/plain;charset=utf-8"};
+fdk_widget_set_drop_mimes(entry, types, 1, my_drop_cb, user);
+fdk_widget_set_drag_source(source, types, 1, my_provider_cb, user);
 ```
 
-Both directions run on X11 (XDND v5) and Wayland (wl_data_device);
-Win32 uses OLE.
+See [the X11 widget probe](../examples/dnd_widgets_probe.c) for text,
+images and URI lists. The Wayland test exercises the receiving side.
 
 ## 9. Dialogs and system integration
 
@@ -145,7 +146,7 @@ Win32 uses OLE.
 char path[1024];
 fdk_dialog_desc d = { .title = "Open", .start_dir = "." };
 if (fdk_dialog_open_file(win, &d, path, sizeof path)) { /* use path */ }
-fdk_dialog_message(win, "Hi", "Body", FDK_DIALOG_INFO);
+fdk_dialog_message(win, "Hi", "Body", FDK_ICON_INFO);
 bool ok = fdk_dialog_confirm(win, "Delete", "Really?");
 fdk_notify(win, "Done", "It finished", 4000);
 fdk_open_uri("https://example.com");       /* xdg-open, detached */
@@ -156,15 +157,15 @@ fdk_tray_icon *tray = fdk_tray_icon_create(icon_canvas, "tip",
 ## 10. Async work off the main thread
 
 ```c
-fdk_job j = { .work = my_thread_fn, .done = my_mainthread_cb,
-              .user = ctx };
-fdk_async_post(&j);              /* runs on a worker thread pool */
-fdk_timer_add(500, my_tick_cb, user);   /* ms, main thread */
+fdk_job *job = fdk_job_run(my_thread_fn, my_mainthread_cb, ctx);
+fdk_timer timer = fdk_timer_every(500, my_tick_cb, user);
 ```
 
-Timers and job completions are delivered through `fdk_wait_event`, so
-everything stays on the app's main thread — the FDK rule.
+Check for a null job or a zero timer. The completion callback runs when
+the UI loop polls. FDK releases a job with a completion callback when
+that callback returns. Cancel the timer with `fdk_timer_cancel(timer)`.
+An existing worker can submit a callback with `fdk_post(fn, user)`.
+Join producers and drain posted work before destroying its UI context.
 
----
-Full surface: `include/fdk/fdk.h` (every function has a doc comment);
-worked programs: `examples/` (one self-contained app per file).
+See the [public API reference](api-reference.md) for signatures and
+the [project template](../templates/desktop/main.c) for a complete loop.

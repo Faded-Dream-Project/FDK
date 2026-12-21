@@ -1,7 +1,7 @@
 # Verification status
 
 Run `make check` for current results. The table distinguishes local checks
-from release gates. A green build alone cannot establish visual parity.
+from release gates. See the [desktop report](desktop-report.md) for scope and reproduction steps. A green build alone cannot establish visual parity.
 
 | Work | Status | Evidence or required check |
 | --- | --- | --- |
@@ -17,19 +17,19 @@ from release gates. A green build alone cannot establish visual parity.
 | B1 Rounded coverage, gradients, shadows, clips, images | DONE+VERIFIED | [Drawing and limits](rendering.md). `tests/effects_check.py` compares analytic coverage, gradient endpoints, mask groups, blur energy, fractional image samples and RGB readback on Xvfb CPU, llvmpipe GLX and mock Wayland. |
 | B1 Render pipeline | PARTIAL | The new samplers use premultiplied intermediates. Existing canvas storage is straight ARGB. General stroke joins and caps, a standalone image blur and hardware GPU verification remain outstanding. |
 | B1 Damage | PARTIAL | `tests/effects_check.py` counts buffer commits after repeated idle presents. Animated widget damage still needs its own checks. |
-| B1 Text, colour glyphs and markup | NOT STARTED | Require glyph fixtures, selection and markup tests. |
-| B2 Scaling | NOT STARTED | Require live X11 changes and fractional Wayland sharpness measurements. |
-| B3 Clock, motion, keyboard and gestures | NOT STARTED | Require cadence, interruption, reduced motion, focus and synthetic gesture checks. |
-| B4 Chrome, menus and popups | NOT STARTED | Require geometry, input regions, edge placement and dismissal tests. |
-| B5 Controls, editing, symbols | NOT STARTED | Require state images, keyboard and IME sequences and icon parser tests. |
-| B5 AT-SPI bridge | NOT STARTED | Require a fake registry and interface tests. No screen reader tested. |
-| B6 Showcase applications | NOT STARTED | Require deterministic light and dark screenshots for each app. |
+| B1 Text, colour glyphs and markup | PARTIAL | Noto Color Emoji pixel test and styled runs. No editable rich document model. |
+| B2 Scaling | PARTIAL | XSETTINGS checks and output selection arithmetic. Mixed-DPI physical output and sharpness checks remain open. |
+| B3 Clock, motion, keyboard and gestures | PARTIAL | Timer and reduced-motion tests, X11 layout changes and Weston repeat. Contact sequences use synthetic callbacks. |
+| B4 Chrome, menus and popups | PARTIAL | Xvfb CSD interactions and selected menu ink in three palettes. Desktop edge placement and visual review remain open. |
+| B5 Controls, editing, symbols | PARTIAL | Entry and textedit regressions, icon parser and pixel tests. XIM callbacks use simulated commits. |
+| B5 AT-SPI bridge | PARTIAL | Private accessibility bus and registry with live queries, text and actions. Screen-reader and event coverage remain open. |
+| B6 Showcase applications | PARTIAL | Three runnable apps with file and preference tests. No reviewed per-theme screenshots. |
 | B7 CPU performance | DONE+VERIFIED | [Paired CPU comparison](performance.md) using `tools/compare_cpu.py` for the design and initial renderer slices. Repeat for each subsequent slice. |
 | B7 Parser fuzzing | PARTIAL | `make fuzz` includes theme files, XSETTINGS, portal signals and replies. Icon, markup and AT-SPI parsers remain outstanding. |
 | B7 Goldens and pacing | NOT STARTED | Require reviewed images, difference statistics and a cadence test. |
-| B8 Guides and scaffolding | NOT STARTED | Require building the generated project against an installed prefix. |
-| C xcb migration | NOT STARTED | Keep Xlib until the complete X11, golden and sanitizer suites establish parity on both font configurations. Verify dependencies with `readelf -d build/libfdk.so`. |
+| B8 Guides and scaffolding | PARTIAL | [Guide](getting-started.md), [API index](api-reference.md) and installed prefix template build and launch. Detailed contracts still needed for some APIs. |
+| C xcb migration | PARTIAL | Both X11 builds pass the 169 self-tests. Default shared library links xcb. XIM requires the Xlib build. |
 
-No macOS, real Windows, physical GPU driver, desktop Wayland compositor or
-screen-reader validation was performed for this work. Xvfb and the Wayland
-mock exercise different paths from a desktop session.
+Windows cross-linking, Xvfb, the Wayland mock and nested Weston cover
+different paths. Native Windows and macOS, physical GPU drivers, mixed-DPI
+monitors and a screen reader still need testing.

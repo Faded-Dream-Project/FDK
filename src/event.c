@@ -5,11 +5,30 @@
 #include "fdk_internal.h"
 
 #include <time.h>
+#include <stdlib.h>
 
 #define FDK_EVENT_QUEUE 256
 
-static fdk_event queue[FDK_EVENT_QUEUE];
-static unsigned head, count;
+static fdk_event initial[FDK_EVENT_QUEUE];
+static fdk_event *queue=initial;
+static size_t head,count,capacity=FDK_EVENT_QUEUE;
+
+void fdk__events_forget(fdk_window *win)
+{
+    if (!win) {
+        if (queue!=initial) free(queue);
+        queue=initial;
+        capacity=FDK_EVENT_QUEUE;
+        head=count=0;
+        return;
+    }
+    size_t kept=0;
+    for (size_t i=0;i<count;i++) {
+        fdk_event *e=&queue[(head+i)%capacity];
+        if (e->window!=win) queue[(head+kept++)%capacity]=*e;
+    }
+    count=kept;
+}
 
 /* the platform input-method hook: no-op default (X11 keeps XIM on per
  * window; the built-in compose engine also needs no enabling);
@@ -36,12 +55,20 @@ void fdk__push_event(const fdk_event *ev)
 {
     if (!ev)
         return;
-    if (count == FDK_EVENT_QUEUE) {
-        /* full: drop the oldest event so the newest survives */
-        head = (head + 1) % FDK_EVENT_QUEUE;
-        count--;
+    if (count==capacity) {
+        fdk_event *next=capacity<=SIZE_MAX/2/sizeof *next ?
+            malloc(2*capacity*sizeof *next) : NULL;
+        if (!next) {
+            fdk__set_error("event queue: out of memory");
+            return;
+        }
+        for (size_t i=0;i<count;i++) next[i]=queue[(head+i)%capacity];
+        if (queue!=initial) free(queue);
+        head=0;
+        queue=next;
+        capacity*=2;
     }
-    unsigned tail = (head + count) % FDK_EVENT_QUEUE;
+    size_t tail=(head+count)%capacity;
     queue[tail] = *ev;
     count++;
 }
@@ -58,7 +85,7 @@ static bool pop(fdk_event *out)
     if (count == 0)
         return false;
     *out = queue[head];
-    head = (head + 1) % FDK_EVENT_QUEUE;
+    head = (head + 1) % capacity;
     count--;
     /* a close request takes effect when the app actually receives the
      * event, so events queued ahead of it are still delivered (backends

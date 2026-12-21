@@ -35,9 +35,9 @@
 #define DECO_CLOSE_HOVER FDK_RGB(0xC0, 0x45, 0x40) /* close button hover*/
 #define DECO_CLOSE_ACTIVE FDK_RGB(0xD9, 0x53, 0x4D)
 
-static int deco_scale(const fdk_window *win)
+static double deco_scale(const fdk_window *win)
 {
-    return win->buffer_scale > 0 ? win->buffer_scale : 1;
+    return fdk_window_scale(win);
 }
 
 void fdk__deco_metrics(const fdk_window *win, int *title_h, int *edge_w)
@@ -47,7 +47,7 @@ void fdk__deco_metrics(const fdk_window *win, int *title_h, int *edge_w)
         *edge_w = 0;
         return;
     }
-    int s = deco_scale(win);
+    double s = deco_scale(win);
     *title_h = FDK_DECO_TITLE_PX * s;
     *edge_w = (win->resizable ? FDK_DECO_EDGE_PX : FDK_DECO_EDGE_FIXED_PX) * s;
 }
@@ -75,7 +75,7 @@ int fdk__deco_zone_at(const fdk_window *win, int x, int y)
     fdk__deco_metrics(win, &th, &ew);
     if (th == 0)
         return FDK__DECO_NONE;
-    int s = deco_scale(win);
+    double s = deco_scale(win);
     int W = win->canvas.w, H = win->canvas.h;
     bool resizable = win->resizable;
 
@@ -165,7 +165,7 @@ bool fdk__deco_motion(fdk_window *win, int x, int y, fdk__deco_action *act)
          * matching resize (buttons just wait for the release) */
         int pz = win->deco_press_zone;
         if (pz == FDK__DECO_TITLE || pz >= FDK__DECO_EDGE_NW) {
-            int s = deco_scale(win);
+            double s = deco_scale(win);
             int dx = x - win->deco_press_x, dy = y - win->deco_press_y;
             if (dx * dx + dy * dy > 4 * s * 4 * s) {
                 win->deco_dragging = true;
@@ -242,7 +242,7 @@ bool fdk__deco_pointer(fdk_window *win, int x, int y, bool down, int button,
     if (zone == FDK__DECO_TITLE && win->resizable) {
         /* a second press on the bar within 400 ms toggles maximize */
         uint64_t now = fdk_time_ms();
-        int s = deco_scale(win);
+        double s = deco_scale(win);
         if (now - win->deco_last_click <= 400 &&
             abs(x - win->deco_last_x) <= 6 * s &&
             abs(y - win->deco_last_y) <= 6 * s) {
@@ -284,9 +284,9 @@ void fdk__deco_leave(fdk_window *win)
 /* the chrome's font: the system default at 13 logical px, one instance
  * per process re-fitted when a window of another scale presents */
 static fdk_font *deco_font;
-static int deco_font_scale;
+static double deco_font_scale;
 
-static void deco_ensure_font(int scale)
+static void deco_ensure_font(double scale)
 {
     if (deco_font && deco_font_scale == scale)
         return;
@@ -388,7 +388,7 @@ void fdk__deco_paint(fdk_window *win)
     if (!win->csd)
         return;
     fdk_canvas *cv = &win->canvas;
-    int s = deco_scale(win);
+    double s = deco_scale(win);
     int th, ew;
     fdk__deco_metrics(win, &th, &ew);
     int W = cv->w, H = cv->h;
@@ -396,18 +396,25 @@ void fdk__deco_paint(fdk_window *win)
         return;
     win->deco_sig = deco_signature(win);
 
+    fdk_design design;
+    fdk_design_current(&design);
+    bool themed = design.theme.window_bg == FDK_RGB(0xf6,0xf6,0xf8) ||
+                  design.theme.window_bg == FDK_RGB(0,0,0);
+    fdk_color header = themed ? design.headerbar : DECO_BG;
+    fdk_color title = themed ? design.theme.text : DECO_FG;
+    fdk_color edge = themed ? design.theme.border : DECO_EDGE_BG;
     /* the resize strips: left, right, bottom — tiled so they do not
      * overlap (two overlapping marks merge into their bounding box,
      * and left + bottom would box the whole canvas) */
     if (ew > 0) {
-        fdk_canvas_fill_rect(cv, 0, th, ew, H - th - ew, DECO_EDGE_BG);
-        fdk_canvas_fill_rect(cv, W - ew, th, ew, H - th - ew, DECO_EDGE_BG);
-        fdk_canvas_fill_rect(cv, 0, H - ew, W, ew, DECO_EDGE_BG);
+        fdk_canvas_fill_rect(cv, 0, th, ew, H - th - ew, edge);
+        fdk_canvas_fill_rect(cv, W - ew, th, ew, H - th - ew, edge);
+        fdk_canvas_fill_rect(cv, 0, H - ew, W, ew, edge);
     }
 
     /* the title bar */
-    fdk_canvas_fill_rect(cv, 0, 0, W, th, DECO_BG);
-    fdk_canvas_fill_rect(cv, 0, th - s, W, s, DECO_LINE);
+    fdk_canvas_fill_rect(cv, 0, 0, W, th, header);
+    fdk_canvas_fill_rect(cv, 0, th - s, W, s, themed ? edge : DECO_LINE);
 
     /* the buttons (min, max, close, left to right): a circular hover
      * pill in each slot, glyphs stroked with the vector engine so they
@@ -427,16 +434,17 @@ void fdk__deco_paint(fdk_window *win)
             fdk_color pill =
                 zone == FDK__DECO_BTN_CLOSE
                     ? (pressed ? DECO_CLOSE_ACTIVE : DECO_CLOSE_HOVER)
-                    : (pressed ? DECO_ACTIVE : DECO_HOVER);
+                    : themed ? (pressed ? design.theme.widget_bg_active : design.theme.widget_bg_hover)
+                             : (pressed ? DECO_ACTIVE : DECO_HOVER);
             fdk_canvas_fill_disc(cv, cx, cy, pill_r, pill);
         }
         fdk_color fg = zone == FDK__DECO_BTN_CLOSE && (hover || pressed)
                            ? FDK_RGB(0xFF, 0xF2, 0xF0)
-                           : DECO_FG;
+                           : title;
         fdk_color fg_dim =
             zone == FDK__DECO_BTN_CLOSE && (hover || pressed)
                 ? FDK_RGB(0xFF, 0xD9, 0xD6)
-                : DECO_FG_DIM;
+                : (themed ? title : DECO_FG_DIM);
 
         if (zone == FDK__DECO_BTN_MIN) {
             /* —  a bar in the lower third, like every toolkit's */
@@ -455,7 +463,7 @@ void fdk__deco_paint(fdk_window *win)
                                            1.6 * s, fg_dim);
                 fdk_canvas_fill_round_rect(cv, cx - 4.5 * s, cy - 1.5 * s,
                                            7.5 * s, 7.5 * s, 1.5 * s,
-                                           DECO_BG);
+                                           header);
                 fdk_canvas_draw_round_rect(cv, cx - 4.5 * s, cy - 1.5 * s,
                                            7.5 * s, 7.5 * s, 1.5 * s,
                                            1.8 * s, fg);
@@ -483,6 +491,6 @@ void fdk__deco_paint(fdk_window *win)
     if (avail > 20 * s) {
         int tw = fdk_text_width(deco_font, win->title, -1);
         int tx = left + (avail - tw > 0 ? (avail - tw) / 2 : 0);
-        draw_title(cv, deco_font, tx, baseline, avail, win->title, DECO_FG);
+        draw_title(cv, deco_font, tx, baseline, avail, win->title, title);
     }
 }

@@ -43,6 +43,7 @@ static const char *role_name(fdk_widget_type t)
     case FDK_W_TABLE: return "table";
     case FDK_W_CALENDAR: return "calendar";
     case FDK_W_TABS: return "tabs";
+    case FDK_W_CUSTOM: return "custom";
     }
     return "widget";
 }
@@ -174,6 +175,12 @@ int main(int argc, char **argv)
     fdk_widget *tv = fdk_widget_add(root, FDK_W_TEXTVIEW);
     fdk_widget_set_text(tv, "A read-only multi-line text view.\nLines wrap.");
 
+    if (getenv("AT_SPI_BUS_ADDRESS")) {
+        const char *name = fdk_atspi_export(win,getenv("AT_SPI_BUS_ADDRESS"));
+        if (!name) return 1;
+        printf("AT-SPI %s\n",name);
+        fflush(stdout);
+    }
     print_outline(win);
 
     char last_focus[288] = "";

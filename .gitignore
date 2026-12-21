@@ -19,3 +19,4 @@ tools/wire_probe3
 __pycache__/
 *.pyc
 wl_commit_check*
+build-xcb/

@@ -5,10 +5,12 @@ dependencies. It is a from-scratch alternative to GTK and Qt: one plain C
 library that lets you open a window, react to input and render a UI on X11
 and Wayland.
 
-The X11 backend currently links Xlib (`libX11`). The migration target
-is xcb. During the planned port, Xlib will remain available behind a
-build flag until xcb passes the full X11 suite. The Wayland backend
-loads `libwayland-client` at runtime.
+X11 defaults to xcb. Build with `make X11=xlib` for the compatibility
+backend with XIM. Wayland loads `libwayland-client` at runtime.
+
+Start with the [desktop tutorial](docs/getting-started.md), [C API
+reference](docs/api-reference.md) and [desktop test report and open
+issues](docs/desktop-report.md).
 
 ## Build and test status
 
@@ -35,7 +37,7 @@ the library and Windows-capable examples.
   TEXTEDIT editor (undo/redo, selection, clipboard), menus composed from
   popups — with keyboard navigation and an accessibility outline
 - **i18n**: message catalogs with plural rules, IME (Wayland text-input,
-  X11 XIM + built-in Compose)
+  X11 Compose and XIM on the Xlib build)
 - **System integration**: file dialogs, notifications (raw-C D-Bus client
   or self-drawn toast), `fdk_open_uri`, settings store, async jobs/timers
 - **Acceleration**: SIMD kernels with runtime dispatch, optional OpenGL
@@ -43,15 +45,15 @@ the library and Windows-capable examples.
 - **Wayland** uses a runtime-loaded client library. Tests exercise the
   protocol with a mock compositor and check the marshalled surface requests.
 
-See [Roadmap.md](Roadmap.md) for the platform plans and [KNOWN.md](KNOWN.md)
-for verification gaps.
+Use [Roadmap.md](Roadmap.md) for the active plan and [KNOWN.md](KNOWN.md)
+for implementation notes and verification gaps.
 
 ## Design rules
 
 1. **Raw C only — no C++.** The whole toolkit, including future backends, is C17.
    No exceptions, no ABI pitfalls, bindings stay trivial for any language.
 2. **One library, minimal dependencies.** The display client targets
-   are xcb and `libwayland-client`. X11 currently requires `libX11`.
+   are xcb and `libwayland-client`. The Xlib compatibility build requires `libX11`.
    The renderer and font parser are part of FDK.
 3. **No bundled fonts.** FDK ships no fonts of its own; it renders with the
    fonts already installed on the user's system.
@@ -63,8 +65,9 @@ for verification gaps.
 
 ## Quick start
 
-Requirements: a C17 compiler, `make`, and (only for the X11 backend) the X11
-client headers. Plain `make` — no cmake, no meson, no configuration step.
+Build with a C17 compiler, make and the libxcb development headers.
+The compatibility build and independent test clients use Xlib headers.
+See [test prerequisites](docs/desktop-report.md) for the extended suite.
 
 ```sh
 make            # -> build/libfdk.a, build/libfdk.so, all examples
@@ -123,6 +126,9 @@ returned, so clear your pointer inside the callback.
 | `draw_primitives` | every renderer primitive, blending, clipping, checkerboards |
 | `anim_bounce` | smooth animation, double buffering, frame timing |
 | `events_probe` | prints every event FDK delivers — input, resize, close — live |
+| `text_editor`, `file_manager`, `settings` | desktop apps with shared preferences |
+| `custom_meter`, `transition`, `typography` | custom input and drawing, motion, styled text and icons |
+| `gl_surface`, `large_clipboard` | GL rendering and large clipboard transfers |
 | `text_hello` | real text from the system fonts: metrics, kerning, UTF-8; keys 1-5 switch subpixel mode and gamma live |
 | `bidi_sample` | mixed-direction text: the full UAX #9 reorder + Arabic shaping; without test flags an interactive lab (edit the entry, flip the base direction) |
 | `font_browser` | font discovery: sorted, grouped, scrollable, clipped columns |
@@ -138,7 +144,7 @@ returned, so clear your pointer inside the callback.
 | `i18n_sample` | message catalogs + plural rules; keys r/e switch language, +/- shift the counts through the rule's boundaries |
 | `a11y_outline` | the accessibility tree + TAB cycling, with the focused widget echoed in the window |
 
-Run any of them with `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`,
+Examples using the common option parser accept `--frames N`, `--dump FILE.ppm`, `--backend x11|wayland`,
 `--wait-close` or `--csd 0|1` (used by the self-tests).
 
 ### Client-side decorations

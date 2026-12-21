@@ -8,16 +8,8 @@
  *   xkb_keycodes { <AD01> = 24; ... }
  *   xkb_symbols { key <AD01> { [ q, Q ] }; modifier_map Shift { ... }; }
  *
- * Levels are resolved for group 1: 2-level keys follow Shift (and Caps
- * Lock swaps case pairs), 4-level keys follow Shift + Level3 (the
- * modifier carrying ISO_Level3_Shift, Mod5 in practice). Modifier bits
- * use the canonical X11 order (Shift, Lock, Control, Mod1..Mod5), which
- * is what text keymaps built by xkbcommon use.
- *
- * Not handled (deliberately, later phases): dead keys, other groups,
- * actions like ISO_Next_Group. Wayland clients get the modifier state
- * from wl_keyboard.modifiers, so no key-press modifier tracking is
- * needed here.
+ * Resolve up to four groups, with Shift, Lock and Level3. The
+ * compositor supplies the effective layout and modifier states.
  */
 #include "fdk_internal.h"
 
@@ -33,7 +25,9 @@ typedef struct {
 } kkey;
 
 struct fdk_keymap {
-    kkey keys[256]; /* indexed by xkb keycode (evdev + 8), 0 = empty */
+    kkey keys[256][4]; /* indexed by xkb keycode (evdev + 8), 0 = empty */
+    unsigned groups[256];
+    bool no_repeat[256];
     int nkeys;
     uint32_t shift_mask;  /* canonical 0x01, overridable by keymap */
     uint32_t lock_mask;   /* 0x02 */
@@ -44,60 +38,40 @@ struct fdk_keymap {
 
 typedef struct {
     const char *name;
-    uint32_t sym;
+    uint32_t sym, unicode, upper;
 } ks_name;
 
 static const ks_name ks_names[] = {
-    { "Escape", 0xff1b },     { "Return", 0xff0d },
-    { "Tab", 0xff09 },        { "BackSpace", 0xff08 },
-    { "space", 0x20 },        { "Delete", 0xffff },
-    { "Insert", 0xff63 },
-    { "Shift_L", 0xffe1 },    { "Shift_R", 0xffe2 },
-    { "Caps_Lock", 0xffe5 },  { "Control_L", 0xffe3 },
-    { "Control_R", 0xffe4 },  { "Alt_L", 0xffe9 },
-    { "Alt_R", 0xffea },     { "Super_L", 0xffeb },
-    { "Super_R", 0xffec },   { "Meta_L", 0xffe7 },
-    { "Meta_R", 0xffe8 },    { "Num_Lock", 0xff7f },
-    { "ISO_Level3_Shift", 0xfe13 },
-    { "Home", 0xff50 },       { "Left", 0xff51 },
-    { "Up", 0xff52 },         { "Right", 0xff53 },
-    { "Down", 0xff54 },       { "Prior", 0xff55 },
-    { "Page_Up", 0xff55 },    { "Next", 0xff56 },
-    { "Page_Down", 0xff56 },  { "End", 0xff57 },
-    { "F1", 0xffbe },        { "F2", 0xffbf },
-    { "F3", 0xffc0 },        { "F4", 0xffc1 },
-    { "F5", 0xffc2 },        { "F6", 0xffc3 },
-    { "F7", 0xffc4 },        { "F8", 0xffc5 },
-    { "F9", 0xffc6 },        { "F10", 0xffc7 },
-    { "F11", 0xffc8 },       { "F12", 0xffc9 },
-    { "exclam", 0x21 },      { "quotedbl", 0x22 },
-    { "numbersign", 0x23 },  { "dollar", 0x24 },
-    { "percent", 0x25 },     { "ampersand", 0x26 },
-    { "apostrophe", 0x27 },  { "parenleft", 0x28 },
-    { "parenright", 0x29 },  { "asterisk", 0x2a },
-    { "plus", 0x2b },        { "comma", 0x2c },
-    { "minus", 0x2d },       { "period", 0x2e },
-    { "slash", 0x2f },       { "colon", 0x3a },
-    { "semicolon", 0x3b },   { "less", 0x3c },
-    { "equal", 0x3d },       { "greater", 0x3e },
-    { "question", 0x3f },    { "at", 0x40 },
-    { "bracketleft", 0x5b }, { "backslash", 0x5c },
-    { "bracketright", 0x5d }, { "asciicircum", 0x5e },
-    { "underscore", 0x5f },  { "grave", 0x60 },
-    { "braceleft", 0x7b },    { "bar", 0x7c },
-    { "braceright", 0x7d },  { "asciitilde", 0x7e },
-    { "Multi_key", 0xff20 }, { "NoSymbol", 0 },
+#include "keysym_data.inc"
 };
+
+static int compare_name(const void *key, const void *entry)
+{
+    return strcmp(key, ((const ks_name *)entry)->name);
+}
+
+uint32_t fdk__keysym_unicode(uint32_t sym)
+{
+    if (sym >= 32 && sym < 256) return sym;
+    if (sym >= 0x01000020 && sym <= 0x0110ffff) return sym & 0xffffff;
+    if (!sym || sym >= 0xfe00) return 0;
+    for (size_t i = 0; i < sizeof ks_names / sizeof *ks_names; i++)
+        if (ks_names[i].sym == sym) return ks_names[i].unicode;
+    return 0;
+}
 
 static uint32_t keysym_from_name(const char *name, size_t len)
 {
-    for (size_t i = 0; i < sizeof(ks_names) / sizeof(ks_names[0]); i++)
-        if (strlen(ks_names[i].name) == len &&
-            strncmp(ks_names[i].name, name, len) == 0)
-            return ks_names[i].sym;
+    char buf[128];
+    if (!len || len >= sizeof buf) return 0;
+    memcpy(buf, name, len);
+    buf[len] = 0;
+    const ks_name *entry = bsearch(buf, ks_names, sizeof ks_names / sizeof *ks_names,
+                                   sizeof *ks_names, compare_name);
+    if (entry) return entry->sym;
     if (len == 1) /* single-character names: digits, letters */
         return (uint8_t)name[0];
-    if (len > 1 && (name[0] == 'U' || name[0] == 'u')) {
+    if (len > 1 && len <= 7 && (name[0] == 'U' || name[0] == 'u')) {
         /* Uxxxx keysym names: Unicode codepoint 0x01000000 + hex */
         uint32_t v = 0;
         for (size_t i = 1; i < len; i++) {
@@ -112,7 +86,7 @@ static uint32_t keysym_from_name(const char *name, size_t len)
             else
                 return 0;
         }
-        if (v == 0 || v > 0x10FFFF)
+        if (v == 0 || (v >= 0xd800 && v <= 0xdfff) || v > 0x10FFFF)
             return 0;
         return 0x01000000u | v;
     }
@@ -333,37 +307,51 @@ static void parse_symbols(cursor_t *c, char aliases[][8],
                     break;
                 }
             }
-            /* scan to the first '[' and collect group 1 symbols */
-            int nsyms = 0;
-            while (c->p < c->end && *c->p != ';' && *c->p != '[')
-                c->p++;
-            if (c->p < c->end && *c->p == '[') {
-                c->p++;
-                while (c->p < c->end && *c->p != ']' &&
-                       nsyms < FDK_MAX_SYMS) {
+            unsigned group = 0;
+            while (c->p < c->end && *c->p != ';') {
+                if (word_is(c, "symbols")) {
+                    c->p += 7;
+                    if (eat(c, '[')) {
+                        skip_ws(c);
+                        if (word_is(c, "Group")) c->p += 5;
+                        unsigned index;
+                        if (!read_number(c, &index)) break;
+                        group = index - 1;
+                        if (!eat(c, ']')) break;
+                    }
+                    if (!eat(c, '=')) break;
+                } else if (word_is(c, "repeat")) {
+                    c->p += 6;
+                    if (eat(c, '=')) {
+                        skip_ws(c);
+                        km->no_repeat[code] = word_is(c, "no") || word_is(c, "false");
+                    }
+                    continue;
+                } else if (word_is(c, "type") || word_is(c, "actions")) {
+                    while (c->p < c->end && *c->p != ',' && *c->p != ';') c->p++;
+                    continue;
+                } else if (*c->p != '[') {
+                    c->p++;
+                    continue;
+                }
+                if (!eat(c, '[') || group >= 4) break;
+                kkey *key = &km->keys[code][group++];
+                while (c->p < c->end && *c->p != ']' && *c->p != ';') {
                     uint32_t sym;
                     if (read_sym(c, &sym)) {
-                        if (nsyms < FDK_MAX_SYMS)
-                            km->keys[code].syms[nsyms++] = sym;
-                        skip_ws(c);
-                        if (c->p < c->end && *c->p == ',')
-                            c->p++;
-                    } else if (c->p < c->end) {
+                        if (key->nsyms < FDK_MAX_SYMS)
+                            key->syms[key->nsyms++] = sym;
+                    } else if (c->p < c->end && *c->p != ']' && *c->p != ';')
                         c->p++;
-                    }
+                }
+                eat(c, ']');
+                if (code && key->nsyms && group > km->groups[code]) {
+                    if (!km->groups[code]) km->nkeys++;
+                    km->groups[code] = group;
                 }
             }
-            if (code >= 8) {
-                km->keys[code].nsyms = nsyms;
-                if (nsyms)
-                    km->nkeys++;
-            }
-            /* skip the rest of the key block (closing ']'s, further
-             * groups, '}' — nothing nests braces inside a key block) */
-            while (c->p < c->end && *c->p != ';')
-                c->p++;
-            if (c->p < c->end)
-                c->p++;
+            while (c->p < c->end && *c->p != ';') c->p++;
+            eat(c, ';');
         } else if (word_is(c, "modifier_map")) {
             c->p += 13;
             skip_ws(c);
@@ -424,6 +412,7 @@ fdk_keymap *fdk__keymap_parse(const char *text, size_t len)
             c.p++;
         }
     }
+    if (!km->level3_mask) km->level3_mask = 0x80;
     return km;
 }
 
@@ -439,38 +428,112 @@ int fdk__keymap_key_count(const fdk_keymap *km)
 
 static bool is_case_pair(uint32_t lo, uint32_t hi)
 {
-    if (lo < 'a' || lo > 'z' || hi < 'A' || hi > 'Z')
-        return false;
-    return hi == (uint32_t)(lo - 'a' + 'A');
+    if (lo == hi) return false;
+    for (size_t i = 0; i < sizeof ks_names / sizeof *ks_names; i++)
+        if (ks_names[i].sym == lo) return ks_names[i].upper == hi;
+    return false;
 }
 
-uint32_t fdk__keymap_lookup(const fdk_keymap *km, uint32_t evdev_keycode,
-                            uint32_t mods_depressed, uint32_t mods_locked)
+uint32_t fdk__keymap_resolve(const char *name)
 {
-    if (!km || evdev_keycode + 8 >= 256)
-        return 0;
-    const kkey *k = &km->keys[evdev_keycode + 8];
-    if (k->nsyms == 0)
-        return 0;
+    return keysym_from_name(name, strlen(name));
+}
 
-    bool shift = (mods_depressed & km->shift_mask) != 0;
-    bool lock = (mods_locked & km->lock_mask) != 0;
-    bool level3 = ((mods_depressed | mods_locked) & km->level3_mask) != 0;
+bool fdk__keymap_repeats(const fdk_keymap *km, unsigned key, unsigned sym)
+{
+    if (key >= 248 || (km && km->no_repeat[key + 8])) return false;
+    return sym && !(sym >= 0xffe1 && sym <= 0xffee) &&
+           !(sym >= 0xfe00 && sym <= 0xfeff) && sym != 0xff20 &&
+           sym != 0xff7f && sym != 0xff14;
+}
 
-    int level = 0;
-    if (k->nsyms >= 4) {
-        level = (shift ? 1 : 0) + (level3 ? 2 : 0);
-    } else if (k->nsyms >= 2) {
-        level = shift ? 1 : 0;
-        /* caps lock swaps case pairs (letters only) */
-        if (lock && level == 0 &&
-            is_case_pair(k->syms[0], k->syms[1]))
-            level = 1;
-        else if (lock && level == 1 &&
-                 is_case_pair(k->syms[0], k->syms[1]))
-            level = 0;
+uint32_t fdk__keymap_group(const fdk_keymap *km, unsigned key,
+                           unsigned mods, unsigned group)
+{
+    if (!km || key >= 248) return 0;
+    unsigned code = key + 8, count = km->groups[code];
+    if (!count) return 0;
+    const kkey *k = &km->keys[code][group % count];
+    unsigned level = k->nsyms >= 3 && (mods & km->level3_mask) ? 2 : 0;
+    if (level + 1 < (unsigned)k->nsyms) {
+        bool shift = (mods & km->shift_mask) != 0;
+        if ((mods & km->lock_mask) && is_case_pair(k->syms[level], k->syms[level+1]))
+            shift = !shift;
+        if (shift) level++;
     }
-    if (level >= k->nsyms)
-        level = 0;
     return k->syms[level];
+}
+
+uint32_t fdk__keymap_lookup(const fdk_keymap *km, uint32_t key,
+                            uint32_t depressed, uint32_t locked)
+{
+    return fdk__keymap_group(km, key, depressed | locked, 0);
+}
+
+/* X11-style keysym -> FDK symbol + printable codepoint */
+uint32_t fdk__keysym_key(uint32_t ks)
+{
+    switch (ks) {
+    case 0xff1b: return FDK_KEY_ESCAPE;
+    case 0xff0d: return FDK_KEY_ENTER;
+    case 0xff08: return FDK_KEY_BACKSPACE;
+    case 0xff09: return FDK_KEY_TAB;
+    case 0xff50: return FDK_KEY_HOME;
+    case 0xff57: return FDK_KEY_END;
+    case 0xff55: return FDK_KEY_PAGE_UP;
+    case 0xff56: return FDK_KEY_PAGE_DOWN;
+    case 0xffff: return FDK_KEY_DELETE;
+    case 0xff51: return FDK_KEY_LEFT;
+    case 0xff52: return FDK_KEY_UP;
+    case 0xff53: return FDK_KEY_RIGHT;
+    case 0xff54: return FDK_KEY_DOWN;
+    case 0xffbe: return FDK_KEY_F1;
+    case 0xffbf: return FDK_KEY_F2;
+    case 0xffc0: return FDK_KEY_F3;
+    case 0xffc1: return FDK_KEY_F4;
+    case 0xffc2: return FDK_KEY_F5;
+    case 0xffc3: return FDK_KEY_F6;
+    case 0xffc4: return FDK_KEY_F7;
+    case 0xffc5: return FDK_KEY_F8;
+    case 0xffc6: return FDK_KEY_F9;
+    case 0xffc7: return FDK_KEY_F10;
+    case 0xffc8: return FDK_KEY_F11;
+    case 0xffc9: return FDK_KEY_F12;
+    default: return FDK_KEY_NONE;
+    }
+}
+
+/* XKB GetMap with only KeySyms requested. Every map record describes
+ * one key, with the same padded width for each group. */
+fdk_keymap *fdk__keymap_xkb_symbols(const unsigned char *p,size_t bytes,
+                                     unsigned first,unsigned count)
+{
+    if (!p || first>=256 || count>256-first) return NULL;
+    fdk_keymap *map=calloc(1,sizeof *map);
+    if (!map) return NULL;
+    map->shift_mask=1;
+    map->lock_mask=2;
+    map->level3_mask=128;
+    for (unsigned key=first;key<first+count;key++) {
+        if (bytes<8) goto fail;
+        unsigned groups=p[4]&15,width=p[5];
+        uint16_t n;
+        memcpy(&n,p+6,2);
+        p+=8;
+        bytes-=8;
+        if (groups>4 || n!=groups*width || bytes<(size_t)n*4) goto fail;
+        map->groups[key]=groups;
+        for (unsigned g=0;g<groups;g++) {
+            kkey *k=&map->keys[key][g];
+            k->nsyms=width>FDK_MAX_SYMS ? FDK_MAX_SYMS : (int)width;
+            memcpy(k->syms,p+4*width*g,4*(size_t)k->nsyms);
+            while (k->nsyms && !k->syms[k->nsyms-1]) k->nsyms--;
+        }
+        p+=n*4;
+        bytes-=n*4;
+    }
+    return map;
+fail:
+    free(map);
+    return NULL;
 }

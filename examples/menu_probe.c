@@ -1,3 +1,4 @@
+/* Press Ctrl+N, Ctrl+O or Ctrl+Q with the File menu closed. */
 /*
  * menu_probe — a scripted driver for the FDK menu tests: it builds a
  * menu bar (File with separator + submenu, View with a check item) and

@@ -37,6 +37,9 @@ typedef struct {
 } widget_win;
 
 struct fdk_widget {
+    unsigned accessible_id;
+    fdk_custom_hooks custom;
+    void *custom_user;
     fdk_window *win;
     fdk_widget *parent;
     fdk_widget **children; /* heap-grown (A2); NULL until first child */
@@ -47,6 +50,7 @@ struct fdk_widget {
     int fixed_w, fixed_h; /* 0 = content size */
     bool expand;          /* shares the stack's leftover main-axis space */
     bool visible, enabled, dirty, hover, pressed, checked;
+    char *selection_copy;
     char *text;           /* heap text, unlimited length (A1) */
     int caret;            /* entry: byte offset into text */
     char preedit[64];     /* entry: the IME preedit at the caret */
@@ -105,7 +109,7 @@ struct fdk_widget {
     /* tabs (FDK_W_TABS): labels in items, pages alongside */
     fdk_widget **pages;    /* the page widget of each tab (or NULL) */
     int n_pages, cap_pages;
-    unsigned closable_mask; /* bit i: the tab's close box is shown */
+    bool *closable;
     int selected_tab;
     /* D3 drop target: the mimes this widget accepts + the callback */
     char drop_mimes[8][40];
@@ -165,6 +169,7 @@ struct fdk_widget {
  */
 
 /* per-window widget state, keyed off win->widgets */
+int fdk__append_item(fdk_widget *w, const char *utf8);
 widget_win *fdk__w_wstate(fdk_window *win);
 /* layout and paint see the theme with its metrics scaled */
 fdk_theme fdk__w_theme_of(widget_win *ws);

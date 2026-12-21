@@ -45,7 +45,9 @@ extern int fdk__win32_on_top(fdk_window *win, bool on_top);
 
 /* --------------------------- X11 implementation (EWMH/ICCCM) --------- */
 
-#ifdef FDK_HAVE_X11
+#ifdef FDK_HAVE_XCB
+#include "xcb_ext.h"
+#elif defined(FDK_HAVE_X11)
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
@@ -276,7 +278,7 @@ int fdk_window_fullscreen(fdk_window *win, bool fullscreen)
     if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
         return fdk__wl_window_fullscreen(win, fullscreen);
 #endif
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_fullscreen(win, fullscreen);
 #endif
@@ -302,7 +304,7 @@ int fdk_window_set_icon(fdk_window *win, const uint32_t *argb, int width,
         && strcmp(win->backend_name, "wayland") == 0)
         return fdk__wl_window_set_icon(win, argb, width, height);
 #endif
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_set_icon(win, argb, width, height);
 #endif
@@ -320,7 +322,7 @@ int fdk_window_set_min_size(fdk_window *win, int width, int height)
     if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
         return fdk__wl_window_min_size(win, width, height);
 #endif
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_size_hints(win, width, height, 0, 0);
 #endif
@@ -338,7 +340,7 @@ int fdk_window_set_max_size(fdk_window *win, int width, int height)
     if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
         return fdk__wl_window_max_size(win, width, height);
 #endif
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_size_hints(win, 0, 0, width, height);
 #endif
@@ -352,7 +354,7 @@ int fdk_window_set_max_size(fdk_window *win, int width, int height)
 
 int fdk_window_set_position(fdk_window *win, int x, int y)
 {
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_set_pos(win, x, y);
 #endif
@@ -367,7 +369,7 @@ int fdk_window_set_position(fdk_window *win, int x, int y)
 
 int fdk_window_get_position(const fdk_window *win, int *x, int *y)
 {
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_get_pos(win, x, y);
 #endif
@@ -381,7 +383,7 @@ int fdk_window_get_position(const fdk_window *win, int *x, int *y)
 
 int fdk_window_set_always_on_top(fdk_window *win, bool on_top)
 {
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_on_top(win, on_top);
 #endif
@@ -400,7 +402,7 @@ int fdk_window_set_transient_for(fdk_window *win, fdk_window *parent)
     if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
         return fdk__wl_window_transient(win, parent);
 #endif
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_transient(win, parent);
 #endif
@@ -414,7 +416,7 @@ int fdk_window_set_transient_for(fdk_window *win, fdk_window *parent)
 
 int fdk_window_set_opacity(fdk_window *win, double opacity)
 {
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_opacity(win, opacity);
 #endif
@@ -432,7 +434,7 @@ int fdk_window_output_count(const fdk_window *win)
     if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
         return fdk__wl_output_count();
 #endif
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_output_count(win);
 #endif
@@ -450,7 +452,7 @@ int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out)
     if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
         return fdk__wl_output_at(index, out);
 #endif
-#ifdef FDK_HAVE_X11
+#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_output_at(win, index, out);
 #endif
@@ -465,7 +467,9 @@ int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out)
 void fdk__desktop_read(fdk_preferences *prefs)
 {
     (void)prefs;
-#ifdef FDK_HAVE_X11
+#ifdef FDK_HAVE_XCB
+    fdk__xcb_preferences(prefs);
+#elif defined(FDK_HAVE_X11)
     if (x11_ready()) {
         Display *dpy = fdk__x11_display();
         char selection[64];

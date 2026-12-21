@@ -1201,6 +1201,24 @@ static int arabic_join(uint32_t cp)
     return f ? (int)f->join : 0;
 }
 
+/* joinable neighbours, looking through transparent marks */
+static int prev_join_left(const uint32_t *cps, int idx, int before) {
+    for (int j = idx - 1; j >= before; j--) {
+        if (arabic_transparent(cps[j]))
+            continue;
+        return (arabic_join(cps[j]) & 2) != 0;
+    }
+    return 0;
+}
+static int next_join_right(const uint32_t *cps, int n, int idx) {
+    for (int j = idx + 1; j < n; j++) {
+        if (arabic_transparent(cps[j]))
+            continue;
+        return (arabic_join(cps[j]) & 1) != 0;
+    }
+    return 0;
+}
+
 size_t fdk_shape_arabic(const char *utf8, char *out, size_t cap)
 {
     if (!utf8 || !out || cap == 0)
@@ -1225,31 +1243,13 @@ size_t fdk_shape_arabic(const char *utf8, char *out, size_t cap)
     for (int i = 0; i < n; i++)
         shaped[i] = cps[i];
 
-    /* joinable neighbours, looking through transparent marks */
-    int prev_join_left(int idx, int before) {
-        for (int j = idx - 1; j >= before; j--) {
-            if (arabic_transparent(cps[j]))
-                continue;
-            return (arabic_join(cps[j]) & 2) != 0;
-        }
-        return 0;
-    }
-    int next_join_right(int idx) {
-        for (int j = idx + 1; j < n; j++) {
-            if (arabic_transparent(cps[j]))
-                continue;
-            return (arabic_join(cps[j]) & 1) != 0;
-        }
-        return 0;
-    }
-
     for (int i = 0; i < n; i++) {
         if (cps[i] < 0x0600 || cps[i] > 0x06FF || skip[i])
             continue;
         int joins_prev = ((arabic_join(cps[i]) & 1) != 0)
-                          && prev_join_left(i, 0);
+                          && prev_join_left(cps, i, 0);
         int joins_next = ((arabic_join(cps[i]) & 2) != 0)
-                          && next_join_right(i);
+                          && next_join_right(cps, n, i);
         if (cps[i] == 0x0640)
             continue; /* tatweel: joins, never substitutes */
         /* lam + alef variant -> mandatory ligature */

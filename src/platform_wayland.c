@@ -17,6 +17,8 @@
  */
 #include "fdk_internal.h"
 #include "gl_backend.h"
+#include "fdk/fdk_compose.h"
+#include "fdk/fdk_unicode.h"
 
 #ifdef FDK_HAVE_WAYLAND
 
@@ -26,6 +28,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <limits.h>
+#include <signal.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -137,13 +142,13 @@ enum {
 };
 enum {
     DATA_DEVICE_SET_SELECTION = 1,
-    DATA_DEVICE_START_DRAG = 2,
+    DATA_DEVICE_START_DRAG = 0,
     DATA_DEVICE_EVENT_DATA_OFFER = 0,
-    DATA_DEVICE_EVENT_SELECTION = 1,
+    DATA_DEVICE_EVENT_SELECTION = 5,
 };
 enum {
-    DATA_OFFER_RECEIVE = 0,
-    DATA_OFFER_DESTROY = 1,
+    DATA_OFFER_RECEIVE = 1,
+    DATA_OFFER_DESTROY = 2,
     DATA_OFFER_EVENT_OFFER = 0,
 };
 
@@ -159,6 +164,10 @@ enum {
 /* -------------------------------------------- runtime library loading --- */
 
 static void *fdk_libwayland;
+union input_arg { int32_t i; uint32_t u; struct wl_proxy *object; };
+typedef int (*dispatch_fn)(const void *, void *, uint32_t, const struct wl_message *,
+                           union input_arg *);
+static int (*add_dispatcher)(struct wl_proxy *, dispatch_fn, const void *, void *);
 
 struct wl_display *(*fdk__wl_display_connect)(const char *name);
 void (*fdk__wl_display_disconnect)(struct wl_display *display);
@@ -218,6 +227,7 @@ int fdk__wayland_client_load(void)
     FDK_WL_SYM(fdk__wl_proxy_set_user_data, wl_proxy_set_user_data);
     FDK_WL_SYM(fdk__wl_proxy_get_user_data, wl_proxy_get_user_data);
     FDK_WL_SYM(fdk__wl_proxy_destroy, wl_proxy_destroy);
+    FDK_WL_SYM(add_dispatcher, wl_proxy_add_dispatcher);
 #undef FDK_WL_SYM
     return 0;
 }
@@ -372,8 +382,16 @@ static const struct wl_interface wl_output_interface = {
 static const struct wl_interface wl_region_interface = {
     "wl_region", 1, 0, NULL, 0, NULL,
 };
+static const struct wl_interface *touch_types[] = {
+    NULL, NULL, &wl_surface_interface, NULL, NULL, NULL
+};
+static const struct wl_message touch_requests[] = { {"release","3",NULL} };
+static const struct wl_message touch_events[] = {
+    {"down","uuoiff",touch_types}, {"up","uui",NULL},
+    {"motion","uiff",NULL}, {"frame","",NULL}, {"cancel","",NULL}
+};
 static const struct wl_interface wl_touch_interface = {
-    "wl_touch", 1, 0, NULL, 0, NULL,
+    "wl_touch", 4, 1, touch_requests, 5, touch_events,
 };
 
 /* wl_compositor */
@@ -431,11 +449,11 @@ static const struct wl_message seat_requests[] = {
     { "release", "", NULL },
 };
 static const struct wl_message seat_events[] = {
-    { "name", "s", NULL },
     { "capabilities", "u", NULL },
+    { "name", "2s", NULL },
 };
 static const struct wl_interface wl_seat_interface = {
-    "wl_seat", 1, 4, seat_requests, 2, seat_events,
+    "wl_seat", 4, 4, seat_requests, 2, seat_events,
 };
 
 /* wl_pointer (v1 events; the later event entries exist so the array is
@@ -464,7 +482,7 @@ static const struct wl_message pointer_events[] = {
     { "axis_discrete", "ui", NULL },
 };
 static const struct wl_interface wl_pointer_interface = {
-    "wl_pointer", 1, 2, pointer_requests, 9, pointer_events,
+    "wl_pointer", 4, 2, pointer_requests, 9, pointer_events,
 };
 
 /* wl_keyboard */
@@ -483,7 +501,7 @@ static const struct wl_message keyboard_events[] = {
     { "repeat_info", "ii", NULL },
 };
 static const struct wl_interface wl_keyboard_interface = {
-    "wl_keyboard", 1, 1, keyboard_requests, 6, keyboard_events,
+    "wl_keyboard", 4, 1, keyboard_requests, 6, keyboard_events,
 };
 
 /* xdg_wm_base */
@@ -688,28 +706,29 @@ static const struct wl_interface wl_data_source_interface = {
 };
 
 static const struct wl_interface *t_device_drag[] = {
-    &wl_surface_interface, &wl_surface_interface, &wl_seat_interface
+    &wl_data_source_interface, &wl_surface_interface, &wl_surface_interface, NULL
 };
 static const struct wl_interface *t_device_selection[] = {
-    &wl_data_source_interface
+    &wl_data_source_interface, NULL
 };
 static const struct wl_message data_device_requests[] = {
-    { "start_drag", "oo?ou", t_device_drag },
-    { "set_selection", "o?u", t_device_selection },
-    { "release", "", NULL },
+    { "start_drag", "?oo?ou", t_device_drag },
+    { "set_selection", "?ou", t_device_selection },
 };
-static const struct wl_interface *t_device_offer[] = {
-    &wl_data_offer_interface
-};
-static const struct wl_interface *t_device_selection_ev[] = {
-    &wl_data_offer_interface
+static const struct wl_interface *t_device_offer[] = { &wl_data_offer_interface };
+static const struct wl_interface *t_device_enter[] = {
+    NULL, &wl_surface_interface, NULL, NULL, &wl_data_offer_interface
 };
 static const struct wl_message data_device_events[] = {
-    { "data_offer", "na", t_device_offer },
-    { "selection", "o?", t_device_selection_ev },
+    { "data_offer", "n", t_device_offer },
+    { "enter", "uoff?o", t_device_enter },
+    { "leave", "", NULL },
+    { "motion", "uff", NULL },
+    { "drop", "", NULL },
+    { "selection", "?o", t_device_offer },
 };
 static const struct wl_interface wl_data_device_interface = {
-    "wl_data_device", 1, 3, data_device_requests, 2, data_device_events,
+    "wl_data_device", 1, 2, data_device_requests, 6, data_device_events,
 };
 
 /* zwp_primary_selection_device_manager_v1: the X11 PRIMARY equivalent.
@@ -765,6 +784,7 @@ static const struct wl_interface zwp_primary_selection_device_v1_interface = {
 
 
 static const struct wl_message data_offer_requests[] = {
+    { "accept", "u?s", NULL },
     { "receive", "sh", NULL },
     { "destroy", "", NULL },
     { "finish", "", NULL },
@@ -774,7 +794,7 @@ static const struct wl_message data_offer_events[] = {
     { "offer", "s", NULL },
 };
 static const struct wl_interface wl_data_offer_interface = {
-    "wl_data_offer", 1, 4, data_offer_requests, 1, data_offer_events,
+    "wl_data_offer", 1, 3, data_offer_requests, 1, data_offer_events,
 };
 
 /* ------------------------------------------------------------ state ------ */
@@ -810,6 +830,8 @@ typedef struct wl_window {
     fdk_wl_buffer *bufs[2];
     bool configured;
     int pending_w, pending_h;
+    unsigned entered, scale120, preferred, forced_scale;
+    struct wl_proxy *fractional, *viewport;
     int scale;              /* wl_surface buffer scale (>= 1) */
     int logical_w, logical_h; /* surface size in logical px */
     struct xdg_toplevel_icon_v1 *icon; /* set once; NULL until then */
@@ -824,6 +846,9 @@ static struct {
     struct wl_seat *seat;
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
+    struct wl_proxy *touch, *tablet_manager, *tablet_seat;
+    fdk_event contacts[32];
+    double axis_remainder[2];
     struct xdg_wm_base *wm_base;
     bool have_compositor, have_shm, have_wm_base, have_seat;
     bool fatal;
@@ -835,9 +860,10 @@ static struct {
     struct {
         struct wl_output *proxy;
         int x, y, w, h, scale;
+        uint32_t name;
     } outputs[8];
     int n_outputs;
-    int output_scale;          /* max wl_output.scale seen (>= 1) */
+    struct wl_proxy *scale_manager, *viewporter;
     int output_subpixel;       /* wl_output.geometry subpixel (0 unknown) */
     struct wl_data_device_manager *ddm;
     struct zwp_text_input_manager_v3 *ti_manager; /* input methods */
@@ -847,8 +873,14 @@ static struct {
     bool ime_enabled;
     fdk_window *ime_win; /* the window that enabled text input */
     struct wl_data_device *data_device;
+    struct wl_data_source *drag_source;
     struct wl_data_source *clip_source; /* our offered text or NULL */
     char *clip_text;                   /* owned copy of our offered text */
+    struct wl_data_offer *pending_offer, *drag_offer;
+    fdk_window *drag_focus;
+    uint32_t drag_serial;
+    int drag_x,drag_y,drag_offer_n_mimes,pending_count;
+    char pending_mimes[8][40],drag_offer_mimes[8][40];
     struct wl_data_offer *paste_offer; /* current selection, or NULL */
     bool paste_offer_is_text;          /* the offer has a text/plain mime */
     char paste_offer_mimes[8][40];     /* the selection's mimes (truncated) */
@@ -1083,6 +1115,10 @@ static bool ensure_pool(wl_window *st, int w, int h)
 
 /* ------------------------------------------------------------ xdg flow --- */
 
+static void copy_retire(void);
+static void fit_surface(fdk_window *win);
+#include "wayland_scale.inc"
+
 static void apply_configure(fdk_window *win, uint32_t serial)
 {
     wl_window *st = wl_state(win);
@@ -1097,10 +1133,16 @@ static void apply_configure(fdk_window *win, uint32_t serial)
         st->logical_h = st->pending_h;
     st->pending_w = st->pending_h = 0;
 
-    /* the canvas is device pixels: logical configure size x scale */
-    int nw = st->logical_w * st->scale;
-    int nh = st->logical_h * st->scale;
+    fit_surface(win);
+}
 
+static void fit_surface(fdk_window *win)
+{
+    wl_window *st = wl_state(win);
+    int nw = scaled_extent(st->logical_w, st->scale120);
+    int nh = scaled_extent(st->logical_h, st->scale120);
+    if (st->preferred)
+        fdk__wl_proxy_marshal(st->viewport, 2, st->logical_w, st->logical_h);
     bool size_changed = (nw != win->canvas.w || nh != win->canvas.h);
     bool first = !st->configured;
     st->configured = true;
@@ -1108,6 +1150,9 @@ static void apply_configure(fdk_window *win, uint32_t serial)
     if (first || size_changed || !st->pool) {
         /* fdk__window_resized pushes FDK_EVENT_WINDOW_RESIZE itself when
          * the size actually changes */
+        copy_retire();
+        st->queued_n = 0;
+        st->frame_queued = false;
         if (fdk__window_resized(win, nw, nh) != 0) {
             wl_fatal("wayland: canvas resize failed: %s", fdk_last_error());
             return;
@@ -1281,14 +1326,16 @@ static void pointer_axis(void *data, struct wl_pointer *proxy,
     (void)data;
     (void)proxy;
     (void)time;
-    /* the seat is bound at v1: no axis frame or discrete events, each
-     * axis event is one gesture; the value is wl_fixed (24.8) and 10
-     * pointer units = one wheel notch (dividing the raw fixed value
-     * once scrolled 512 notches per click) */
-    double units = (double)value / 256.0;
-    int notches = (int)(units < 0 ? units / 10 - 0.5 : units / 10 + 0.5);
-    if (notches == 0 || !wl.ptr_focus)
-        return;
+    if (!wl.ptr_focus || axis > 1 || !value) return;
+    double delta = (double)value / (axis ? 2560.0 : -2560.0);
+    fdk_event smooth = { .type = FDK_EVENT_SCROLL, .window = wl.ptr_focus };
+    if (axis) smooth.as.scroll.dx = (float)delta;
+    else smooth.as.scroll.dy = (float)delta;
+    fdk__push_event(&smooth);
+    wl.axis_remainder[axis] += delta;
+    int notches = (int)wl.axis_remainder[axis];
+    wl.axis_remainder[axis] -= notches;
+    if (!notches) return;
     fdk_event ev = { .type = FDK_EVENT_POINTER_WHEEL,
                      .window = wl.ptr_focus };
     if (axis == 0)
@@ -1328,12 +1375,13 @@ static void pointer_enter(void *data, struct wl_pointer *proxy,
     (void)data;
     (void)proxy;
     wl.last_serial = serial;
-    fdk_window *win = fdk__wl_proxy_get_user_data((struct wl_proxy *)surface);
+    fdk_window *win = surface ? fdk__wl_proxy_get_user_data((struct wl_proxy *)surface) : NULL;
+    memset(wl.axis_remainder, 0, sizeof wl.axis_remainder);
     wl.ptr_focus = win;
     if (win) {
-        int s = wl_state(win) ? wl_state(win)->scale : 1;
-        wl.ptr_x = fixed_to_int(sx) * s; /* logical -> device px */
-        wl.ptr_y = fixed_to_int(sy) * s;
+        double s = fdk_window_scale(win);
+        wl.ptr_x = (int)(sx / 256.0 * s);
+        wl.ptr_y = (int)(sy / 256.0 * s);
         fdk_event ev = { .type = FDK_EVENT_POINTER_MOTION, .window = win };
         ev.as.motion.x = wl.ptr_x;
         ev.as.motion.y = wl.ptr_y;
@@ -1369,9 +1417,9 @@ static void pointer_motion(void *data, struct wl_pointer *proxy,
     (void)proxy;
     (void)time;
     if (wl.ptr_focus) {
-        int s = wl_state(wl.ptr_focus) ? wl_state(wl.ptr_focus)->scale : 1;
-        wl.ptr_x = fixed_to_int(sx) * s; /* logical -> device px */
-        wl.ptr_y = fixed_to_int(sy) * s;
+        double s = fdk_window_scale(wl.ptr_focus);
+        wl.ptr_x = (int)(sx / 256.0 * s);
+        wl.ptr_y = (int)(sy / 256.0 * s);
         /* the chrome takes its motions first (hover states, cursors,
          * the title-bar drag threshold) */
         fdk__deco_action act = FDK__DECO_ACT_NONE;
@@ -1388,24 +1436,18 @@ static void pointer_motion(void *data, struct wl_pointer *proxy,
     }
 }
 
-/* the DnD TARGET side: a button release while a data offer is
- * pending (no selection event claimed it) is the drop — read the
- * offer's bytes through the pipe and deliver them to the widget under
- * the pointer. This is how simple compositors surface a drag to basic
- * clients (v3's wl_data_device motion/drop events carry it in full,
- * but the release works on every version). */
 static bool wl_dnd_maybe_drop(void)
 {
-    if (!wl.paste_offer || wl.paste_offer_n_mimes == 0)
+    if (!wl.drag_offer || wl.drag_offer_n_mimes == 0)
         return false;
     /* read the first mime the widget under the pointer accepts */
-    if (!wl.ptr_focus)
+    if (!wl.drag_focus)
         return false;
-    fdk_widget *hit = fdk__widget_at(wl.ptr_focus, wl.ptr_x, wl.ptr_y);
+    fdk_widget *hit = fdk__widget_at(wl.drag_focus, wl.drag_x, wl.drag_y);
     if (!hit)
         return false;
-    for (int i = 0; i < wl.paste_offer_n_mimes; i++) {
-        if (!fdk__dnd_accepts(hit, wl.paste_offer_mimes[i])) {
+    for (int i = 0; i < wl.drag_offer_n_mimes; i++) {
+        if (!fdk__dnd_accepts(hit, wl.drag_offer_mimes[i])) {
             /* also accept through the explicit app mimes */
             continue;
         }
@@ -1414,8 +1456,8 @@ static bool wl_dnd_maybe_drop(void)
             return false;
         int fl = fcntl(fds[0], F_GETFL);
         fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
-        fdk__wl_proxy_marshal((struct wl_proxy *)wl.paste_offer,
-                         DATA_OFFER_RECEIVE, wl.paste_offer_mimes[i],
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.drag_offer,
+                         DATA_OFFER_RECEIVE, wl.drag_offer_mimes[i],
                          fds[1]);
         wl__flush_requests();
         close(fds[1]);
@@ -1460,16 +1502,16 @@ static bool wl_dnd_maybe_drop(void)
         }
         close(fds[0]);
         if (len) {
-            fdk__dnd_deliver(hit, wl.paste_offer_mimes[i], buf, len,
-                             wl.ptr_x, wl.ptr_y);
+            fdk__dnd_deliver(hit, wl.drag_offer_mimes[i], buf, len,
+                             wl.drag_x, wl.drag_y);
             free(buf);
             /* retire the offer: the drop consumed it */
-            fdk__wl_proxy_marshal((struct wl_proxy *)wl.paste_offer,
+            fdk__wl_proxy_marshal((struct wl_proxy *)wl.drag_offer,
                              DATA_OFFER_DESTROY);
-            fdk__wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
-            wl.paste_offer = NULL;
-            wl.paste_offer_is_text = false;
-            wl.paste_offer_n_mimes = 0;
+            fdk__wl_proxy_destroy((struct wl_proxy *)wl.drag_offer);
+            wl.drag_offer = NULL;
+
+            wl.drag_offer_n_mimes = 0;
             return true;
         }
         free(buf);
@@ -1485,11 +1527,6 @@ static void pointer_button(void *data, struct wl_pointer *proxy,
     (void)proxy;
     (void)time;
     wl.last_serial = serial;
-    if (state == 0 && wl_dnd_maybe_drop()) {
-        /* the drag's release: the drop consumed it (the app sees the
-         * delivery; no ordinary click follows) */
-        return;
-    }
     if (wl.ptr_focus) {
         /* the chrome takes its buttons first */
         fdk__deco_action act = FDK__DECO_ACT_NONE;
@@ -1519,7 +1556,29 @@ static void pointer_button(void *data, struct wl_pointer *proxy,
 static struct {
     fdk_keymap *map;       /* parsed wl_keyboard.keymap text or NULL */
     uint32_t depressed, latched, locked; /* last modifiers event */
+    uint32_t group, repeating, interval, delay;
+    uint64_t due;
+    fdk_compose *compose;
+    bool tried_compose;
 } wl_kbd;
+
+static void keyboard_reset(void)
+{
+    wl_kbd.due = 0;
+    fdk_compose_close(wl_kbd.compose);
+    wl_kbd.compose = NULL;
+    wl_kbd.tried_compose = false;
+}
+
+static void keyboard_repeat_info(void *data, struct wl_keyboard *proxy,
+                                 int32_t rate, int32_t delay)
+{
+    (void)data;
+    (void)proxy;
+    wl_kbd.due = 0;
+    wl_kbd.interval = rate > 0 ? (rate > 1000 ? 1 : 1000 / rate) : 0;
+    wl_kbd.delay = delay > 0 ? (unsigned)delay : 0;
+}
 
 /* built-in base US table — the fallback for compositors that deliver no
  * keymap (rare, but must not leave the keyboard dead) */
@@ -1569,7 +1628,7 @@ static const wl_key_entry wl_keys[] = {
     { 110, FDK_KEY_DELETE, 0 },
 };
 
-static uint32_t keysym_to_fdk(uint32_t ks);
+
 
 static void keyboard_keymap(void *data, struct wl_keyboard *proxy,
                             uint32_t format, int32_t fd, uint32_t size)
@@ -1578,6 +1637,7 @@ static void keyboard_keymap(void *data, struct wl_keyboard *proxy,
     (void)proxy;
     if (fd < 0)
         return;
+    keyboard_reset();
     if (format == 1 && size > 0 && size < 32u * 1024u * 1024u) {
         void *mem = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
         if (mem != MAP_FAILED) {
@@ -1600,7 +1660,7 @@ static void keyboard_enter(void *data, struct wl_keyboard *proxy,
     (void)proxy;
     (void)keys;
     wl.last_serial = serial;
-    wl.kbd_focus = fdk__wl_proxy_get_user_data((struct wl_proxy *)surface);
+    wl.kbd_focus = surface ? fdk__wl_proxy_get_user_data((struct wl_proxy *)surface) : NULL;
     if (wl.kbd_focus) {
         fdk_event ev = { .type = FDK_EVENT_WINDOW_FOCUS_IN,
                           .window = wl.kbd_focus };
@@ -1620,6 +1680,7 @@ static void keyboard_leave(void *data, struct wl_keyboard *proxy,
                           .window = wl.kbd_focus };
         fdk__push_event(&ev);
     }
+    keyboard_reset();
     wl.kbd_focus = NULL;
 }
 
@@ -1634,28 +1695,39 @@ static void keyboard_key(void *data, struct wl_keyboard *proxy,
     if (!wl.kbd_focus)
         return;
 
-    uint32_t keysym = 0;
-    if (wl_kbd.map)
-        keysym = fdk__keymap_lookup(wl_kbd.map, key, wl_kbd.depressed,
-                                    wl_kbd.locked);
+    unsigned mods = wl_kbd.depressed | wl_kbd.latched | wl_kbd.locked;
+    uint32_t keysym = fdk__keymap_group(wl_kbd.map, key, mods, wl_kbd.group);
+    if (!state && key == wl_kbd.repeating)
+        wl_kbd.due = 0;
+    if (state == 1 && wl_kbd.interval && fdk__keymap_repeats(wl_kbd.map, key, keysym)) {
+        wl_kbd.repeating = key;
+        wl_kbd.due = fdk_time_ms() + wl_kbd.delay;
+    }
 
     fdk_event ev = { .type = FDK_EVENT_KEY, .window = wl.kbd_focus };
-    ev.as.key.sym = FDK_KEY_NONE;
-    ev.as.key.codepoint = 0;
-    ev.as.key.down = (state == 1);
-    ev.as.key.mods =
-        (unsigned)((wl_kbd.depressed & (1 << 0) ? FDK_MOD_SHIFT : 0) |
-                   (wl_kbd.depressed & (1 << 2) ? FDK_MOD_CTRL : 0) |
-                   (wl_kbd.depressed & (1 << 1) ? FDK_MOD_ALT : 0) |
-                   (wl_kbd.depressed & (1 << 3) ? FDK_MOD_LOGO : 0));
-
-    if (keysym) {
-        ev.as.key.sym = keysym_to_fdk(keysym);
-        /* Latin-1 keysyms are their own codepoint; 0x0100xxxx are Unicode */
-        if (keysym >= 0x20 && keysym < 0x100)
-            ev.as.key.codepoint = keysym;
-        else if ((keysym & 0xff000000u) == 0x01000000u)
-            ev.as.key.codepoint = keysym & 0x00ffffffu;
+    ev.as.key.down = state != 0;
+    ev.as.key.repeat = state == 2;
+    ev.as.key.mods = (mods & 1 ? FDK_MOD_SHIFT : 0) |
+                     (mods & 4 ? FDK_MOD_CTRL : 0) |
+                     (mods & 8 ? FDK_MOD_ALT : 0) |
+                     (mods & 64 ? FDK_MOD_LOGO : 0);
+    if (wl_kbd.map) {
+        ev.as.key.sym = fdk__keysym_key(keysym);
+        ev.as.key.codepoint = fdk__keysym_unicode(keysym);
+        if (state && keysym && !(keysym >= 0xffe1 && keysym <= 0xffee)) {
+            if (!wl_kbd.tried_compose && (keysym == 0xff20 ||
+                                          (keysym >= 0xfe50 && keysym <= 0xfe93))) {
+                wl_kbd.compose = fdk_compose_open(fdk__keymap_resolve);
+                wl_kbd.tried_compose = true;
+            }
+            char result[8];
+            int cr = fdk_compose_feed(wl_kbd.compose, keysym, result, sizeof result);
+            if (cr == FDK_COMPOSE_PARTIAL) return;
+            if (cr == FDK_COMPOSE_RESULT) {
+                size_t pos = 0;
+                ev.as.key.codepoint = fdk_utf8_next(result, &pos);
+            }
+        }
     } else {
         /* no keymap: built-in base US table */
         for (size_t i = 0; i < sizeof(wl_keys) / sizeof(wl_keys[0]); i++) {
@@ -1677,43 +1749,10 @@ static void keyboard_modifiers(void *data, struct wl_keyboard *proxy,
     (void)data;
     (void)proxy;
     (void)serial;
-    (void)group;
+    wl_kbd.group = group;
     wl_kbd.depressed = mods_depressed;
     wl_kbd.latched = mods_latched;
     wl_kbd.locked = mods_locked;
-}
-
-/* X11-style keysym -> FDK symbol + printable codepoint */
-static uint32_t keysym_to_fdk(uint32_t ks)
-{
-    switch (ks) {
-    case 0xff1b: return FDK_KEY_ESCAPE;
-    case 0xff0d: return FDK_KEY_ENTER;
-    case 0xff08: return FDK_KEY_BACKSPACE;
-    case 0xff09: return FDK_KEY_TAB;
-    case 0xff50: return FDK_KEY_HOME;
-    case 0xff57: return FDK_KEY_END;
-    case 0xff55: return FDK_KEY_PAGE_UP;
-    case 0xff56: return FDK_KEY_PAGE_DOWN;
-    case 0xffff: return FDK_KEY_DELETE;
-    case 0xff51: return FDK_KEY_LEFT;
-    case 0xff52: return FDK_KEY_UP;
-    case 0xff53: return FDK_KEY_RIGHT;
-    case 0xff54: return FDK_KEY_DOWN;
-    case 0xffbe: return FDK_KEY_F1;
-    case 0xffbf: return FDK_KEY_F2;
-    case 0xffc0: return FDK_KEY_F3;
-    case 0xffc1: return FDK_KEY_F4;
-    case 0xffc2: return FDK_KEY_F5;
-    case 0xffc3: return FDK_KEY_F6;
-    case 0xffc4: return FDK_KEY_F7;
-    case 0xffc5: return FDK_KEY_F8;
-    case 0xffc6: return FDK_KEY_F9;
-    case 0xffc7: return FDK_KEY_F10;
-    case 0xffc8: return FDK_KEY_F11;
-    case 0xffc9: return FDK_KEY_F12;
-    default: return FDK_KEY_NONE;
-    }
 }
 
 static const struct wl_keyboard_listener {
@@ -1732,14 +1771,25 @@ static const struct wl_keyboard_listener {
                         int32_t delay);
 } keyboard_listener_impl = { keyboard_keymap,    keyboard_enter,
                              keyboard_leave,     keyboard_key,
-                             keyboard_modifiers, NULL };
+                             keyboard_modifiers, keyboard_repeat_info };
 
 /* ----------------------------------------------------------------- seat --- */
+
+#include "wayland_input.inc"
 
 static void seat_capabilities(void *data, struct wl_seat *proxy,
                               uint32_t caps)
 {
     (void)data;
+    if ((caps & 4u) && !wl.touch) {
+        wl.touch = fdk__wl_proxy_marshal_constructor((struct wl_proxy *)proxy,
+                                                    2, &wl_touch_interface, NULL);
+        if (wl.touch) fdk__wl_proxy_add_listener(wl.touch, touch_listener, NULL);
+    } else if (!(caps & 4u) && wl.touch) {
+        touch_cancel(NULL,wl.touch);
+        fdk__wl_proxy_destroy(wl.touch);
+        wl.touch = NULL;
+    }
     if ((caps & 1u) && !wl.pointer) {
         wl.pointer = (struct wl_pointer *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)proxy, WL_SEAT_GET_POINTER,
@@ -1748,6 +1798,12 @@ static void seat_capabilities(void *data, struct wl_seat *proxy,
             fdk__wl_proxy_add_listener((struct wl_proxy *)wl.pointer,
                                   (void (**)(void))&pointer_listener_impl,
                                   NULL);
+    }
+    if (!(caps & 2u) && wl.keyboard) {
+        keyboard_reset();
+        wl.kbd_focus = NULL;
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.keyboard);
+        wl.keyboard = NULL;
     }
     if ((caps & 2u) && !wl.keyboard) {
         wl.keyboard = (struct wl_keyboard *)fdk__wl_proxy_marshal_constructor(
@@ -1760,10 +1816,17 @@ static void seat_capabilities(void *data, struct wl_seat *proxy,
     }
 }
 
+static void seat_name(void *data, struct wl_seat *proxy, const char *name)
+{
+    (void)data;
+    (void)proxy;
+    (void)name;
+}
+
 static const struct wl_seat_listener {
-    void (*name)(void *data, struct wl_seat *proxy, const char *name);
     void (*capabilities)(void *data, struct wl_seat *proxy, uint32_t caps);
-} seat_listener_impl = { NULL, seat_capabilities };
+    void (*name)(void *data, struct wl_seat *proxy, const char *name);
+} seat_listener_impl = { seat_capabilities, seat_name };
 
 /* -------------------------------------------------------------- registry --- */
 
@@ -1785,14 +1848,11 @@ static void output_scale(void *data, struct wl_output *proxy,
                           int32_t scale)
 {
     (void)data;
-    /* the buffer scale of the window is decided at creation (apps run
-     * per-window on one scale for now); the largest announced scale
-     * wins on multi-monitor setups */
-    if (scale > 0 && scale < 4 && scale > wl.output_scale)
-        wl.output_scale = scale;
     int slot = output_slot(proxy);
-    if (slot >= 0 && scale > 0)
-        wl.outputs[slot].scale = scale;
+    if (slot < 0 || scale <= 0 || scale > 4) return;
+    wl.outputs[slot].scale = scale;
+    for (fdk_window *win = fdk__window_list; win; win = win->next)
+        update_scale(win);
 }
 
 /* geometry carries the output's sub-pixel order (the text antialiasing
@@ -1878,14 +1938,23 @@ static void registry_global(void *data, struct wl_registry *proxy,
                                         &wl_data_device_manager_interface,
                                         name, "wl_data_device_manager", 1u,
                                         NULL);
-    } else if (strcmp(interface, "wl_output") == 0 && !wl.output) {
-        wl.output = (struct wl_output *)fdk__wl_proxy_marshal_constructor(
+    } else if (!strcmp(interface,"wp_fractional_scale_manager_v1") && !wl.scale_manager) {
+        wl.scale_manager = fdk__wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
+            WL_REGISTRY_BIND,&scale_manager_iface,name,interface,1u,NULL);
+    } else if (!strcmp(interface,"wp_viewporter") && !wl.viewporter) {
+        wl.viewporter = fdk__wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
+            WL_REGISTRY_BIND,&viewporter_iface,name,interface,1u,NULL);
+    } else if (!strcmp(interface,"wl_output") && wl.n_outputs < 8) {
+        struct wl_output *out = (struct wl_output *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
-            &wl_output_interface, name, "wl_output", 2u, NULL);
-        if (wl.output)
-            fdk__wl_proxy_add_listener((struct wl_proxy *)wl.output,
-                                  (void (**)(void))&wl_output_listener_impl,
-                                  NULL);
+            &wl_output_interface, name, interface, version < 2 ? version : 2u, NULL);
+        if (out) {
+            if (!wl.output) wl.output = out;
+            int slot = output_slot(out);
+            if (slot >= 0) wl.outputs[slot].name = name;
+            fdk__wl_proxy_add_listener((struct wl_proxy *)out,
+                                      (void (**)(void))&wl_output_listener_impl,NULL);
+        }
     } else if (strcmp(interface, "xdg_toplevel_icon_manager_v1") == 0
                && !wl.icon_mgr) {
         icon_types_fixup();
@@ -1927,10 +1996,14 @@ static void registry_global(void *data, struct wl_registry *proxy,
                 (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
                 &zwp_primary_selection_device_manager_v1_interface, name,
                 "zwp_primary_selection_device_manager_v1", 1u, NULL);
+    } else if (!strcmp(interface,"zwp_tablet_manager_v2") && !wl.tablet_manager) {
+        wl.tablet_manager = fdk__wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+            &zwp_tablet_manager_v2_interface, name, interface, 1u, NULL);
     } else if (strcmp(interface, "wl_seat") == 0 && !wl.seat) {
         wl.seat = (struct wl_seat *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
-            &wl_seat_interface, name, "wl_seat", 1u, NULL);
+            &wl_seat_interface, name, "wl_seat", version < 4 ? version : 4u, NULL);
         wl.have_seat = !!wl.seat;
         if (wl.seat)
             fdk__wl_proxy_add_listener((struct wl_proxy *)wl.seat,
@@ -2031,7 +2104,21 @@ static void registry_global_remove(void *data, struct wl_registry *proxy,
 {
     (void)data;
     (void)proxy;
-    (void)name;
+    for (int i = 0; i < wl.n_outputs; i++) {
+        if (wl.outputs[i].name != name) continue;
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.outputs[i].proxy);
+        int last = --wl.n_outputs;
+        wl.outputs[i] = wl.outputs[last];
+        wl.output = last ? wl.outputs[0].proxy : NULL;
+        for (fdk_window *win = fdk__window_list; win; win = win->next) {
+            wl_window *st = wl_state(win);
+            unsigned moved = (st->entered >> last) & 1;
+            st->entered &= ~((1u << i) | (1u << last));
+            if (i != last) st->entered |= moved << i;
+            update_scale(win);
+        }
+        break;
+    }
 }
 
 static const struct wl_registry_listener {
@@ -2057,36 +2144,70 @@ static void data_source_target(void *data, struct wl_data_source *proxy,
     (void)mime; /* someone is about to read our text; nothing to do */
 }
 
+/* Each receiver gets a snapshot. Slow or abandoned readers must not
+ * block dispatch or change the application's SIGPIPE disposition. */
+typedef struct {
+    unsigned char *data;
+    size_t off, size;
+    int fd;
+} wl_writer;
+static wl_writer writers[16];
+
+static void finish_writer(wl_writer *w)
+{
+    if (!w->data) return;
+    close(w->fd);
+    free(w->data);
+    w->data=NULL;
+}
+
+static void drain_writer(wl_writer *w)
+{
+    sigset_t set,old,pending;
+    sigemptyset(&set);
+    sigaddset(&set,SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK,&set,&old)) { finish_writer(w); return; }
+    bool had_pipe=sigpending(&pending)==0 && sigismember(&pending,SIGPIPE);
+    while (w->off<w->size) {
+        ssize_t n=write(w->fd,w->data+w->off,w->size-w->off);
+        if (n>0) { w->off+=(size_t)n; continue; }
+        if (n<0 && errno==EINTR) continue;
+        if (n<0 && errno==EAGAIN) break;
+        if (n<0 && errno==EPIPE && !had_pipe) {
+            struct timespec zero={0};
+            while (sigtimedwait(&set,NULL,&zero)<0 && errno==EINTR) {}
+        }
+        finish_writer(w);
+        break;
+    }
+    pthread_sigmask(SIG_SETMASK,&old,NULL);
+    if (w->off==w->size) finish_writer(w);
+}
+
 static void data_source_send(void *data, struct wl_data_source *proxy,
                              const char *mime, int32_t fd)
 {
     (void)data;
-    (void)proxy;
-    if (fd < 0)
+    if (fd<0) return;
+    int flags=fcntl(fd,F_GETFL);
+    if ((proxy!=wl.clip_source && proxy!=wl.drag_source) || flags<0 || fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0) {
+        close(fd);
         return;
-    const char *text = wl.clip_text;
-    unsigned char *bytes = NULL;
-    size_t len = 0;
-    if (!text && mime && fdk__clipboard_mime_offered(mime))
-        len = fdk__clipboard_provide(mime, &bytes);
-    else if (text)
-        len = strlen(text);
-    if (text && !bytes && mime && fdk__clipboard_mime_offered(mime)) {
-        /* the formats API is ALSO live: prefer the provider's render */
-        len = fdk__clipboard_provide(mime, &bytes);
     }
-    const unsigned char *src = bytes ? bytes : (const unsigned char *)text;
-    size_t off = 0;
-    while (src && off < len) {
-        ssize_t n = write(fd, src + off, len - off);
-        if (n <= 0) {
-            if (n < 0 && errno == EINTR)
-                continue;
-            break;
-        }
-        off += (size_t)n;
+    for (size_t i=0;i<sizeof writers/sizeof *writers;i++) {
+        if (writers[i].data) continue;
+        unsigned char *bytes=NULL;
+        size_t n=0;
+        if (proxy==wl.clip_source && wl.clip_text) {
+            bytes=(unsigned char *)strdup(wl.clip_text);
+            n=strlen(wl.clip_text);
+        } else if (mime && fdk__clipboard_mime_offered(mime))
+            n=fdk__clipboard_provide(mime,&bytes);
+        if (!bytes) break;
+        writers[i]=(wl_writer){bytes,0,n,fd};
+        drain_writer(&writers[i]);
+        return;
     }
-    free(bytes);
     close(fd);
 }
 
@@ -2112,7 +2233,12 @@ static const struct wl_data_source_listener {
 static void data_source_cancelled(void *data, struct wl_data_source *proxy)
 {
     (void)data;
-    if (wl.clip_source == proxy) {
+    if (wl.drag_source == proxy) {
+        fdk__wl_proxy_marshal((struct wl_proxy *)proxy, DATA_SOURCE_DESTROY);
+        fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
+        wl.drag_source = NULL;
+    } else if (wl.clip_source == proxy) {
+        fdk__wl_proxy_marshal((struct wl_proxy *)proxy, DATA_SOURCE_DESTROY);
         fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
         wl.clip_source = NULL;
     }
@@ -2135,91 +2261,107 @@ static void data_source_dnd_finished(void *data,
                                      struct wl_data_source *proxy)
 {
     (void)data;
-    if (wl.clip_source == proxy) {
-        fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
-        wl.clip_source = NULL;
-    }
+    data_source_cancelled(data,proxy);
 }
 
-static void data_offer_offer(void *data, struct wl_data_offer *proxy,
-                             const char *mime);
-
-static const struct wl_data_offer_listener {
-    void (*offer)(void *data, struct wl_data_offer *proxy, const char *mime);
-} data_offer_listener_impl = { data_offer_offer };
-
-static void data_offer_offer(void *data, struct wl_data_offer *proxy,
-                             const char *mime)
+static void retire_offer(struct wl_data_offer **offer)
 {
-    (void)data;
-    (void)proxy;
-    /* any text/plain variant is good for the Phase 2 text clipboard */
-    if (mime && strncmp(mime, "text/plain", 10) == 0)
-        wl.paste_offer_is_text = true;
+    if (!*offer) return;
+    fdk__wl_proxy_marshal((struct wl_proxy *)*offer,DATA_OFFER_DESTROY);
+    fdk__wl_proxy_destroy((struct wl_proxy *)*offer);
+    *offer=NULL;
 }
 
-static void data_device_data_offer(void *data, struct wl_data_device *proxy,
-                                   struct wl_data_offer *offer,
-                                   struct wl_array *mimes);
-
-static void data_device_selection(void *data,
-                                  struct wl_data_device *proxy,
-                                  struct wl_data_offer *offer);
-
-static const struct wl_data_device_listener {
-    void (*data_offer)(void *data, struct wl_data_device *proxy,
-                       struct wl_data_offer *offer, struct wl_array *mimes);
-    void (*selection)(void *data, struct wl_data_device *proxy,
-                      struct wl_data_offer *offer);
-} data_device_listener_impl = { data_device_data_offer,
-                                     data_device_selection };
-
-static void data_device_data_offer(void *data, struct wl_data_device *proxy,
-                                   struct wl_data_offer *offer,
-                                   struct wl_array *mimes)
+static void data_offer_offer(void *data,struct wl_data_offer *offer,const char *mime)
 {
     (void)data;
-    (void)proxy;
-    if (!offer)
-        return;
-    /* the new selection: drop the previous offer and watch this one */
-    if (wl.paste_offer && wl.paste_offer != offer) {
-        fdk__wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_DESTROY);
-        fdk__wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
-    }
-    wl.paste_offer = offer;
-    wl.paste_offer_is_text = false;
-    wl.paste_offer_n_mimes = 0;
+    if (offer==wl.pending_offer && mime && wl.pending_count<8 &&
+        strlen(mime)<sizeof wl.pending_mimes[0])
+        strcpy(wl.pending_mimes[wl.pending_count++],mime);
+}
+
+static const struct {
+    void (*offer)(void *,struct wl_data_offer *,const char *);
+} data_offer_listener_impl={data_offer_offer};
+
+static void device_offer(void *data,struct wl_data_device *device,struct wl_data_offer *offer)
+{
+    (void)data; (void)device;
+    retire_offer(&wl.pending_offer);
+    wl.pending_offer=offer;
+    wl.pending_count=0;
     fdk__wl_proxy_add_listener((struct wl_proxy *)offer,
-                          (void (**)(void))&data_offer_listener_impl, NULL);
-    /* mime types from the array, NUL separated — collect every one
-     * (the format getter matches them by name) and mark any text */
-    if (mimes && mimes->data) {
-        const char *p = (const char *)mimes->data;
-        const char *end = p + mimes->size;
-        while (p < end) {
-            if (*p && wl.paste_offer_n_mimes < 8)
-                snprintf(wl.paste_offer_mimes[wl.paste_offer_n_mimes++],
-                         sizeof wl.paste_offer_mimes[0], "%s", p);
-            if (strncmp(p, "text/plain", 10) == 0)
-                wl.paste_offer_is_text = true;
-            p += strlen(p) + 1;
+                              (void (**)(void))&data_offer_listener_impl,NULL);
+}
+
+static void device_selection(void *data,struct wl_data_device *device,struct wl_data_offer *offer)
+{
+    (void)data; (void)device;
+    retire_offer(&wl.paste_offer);
+    wl.paste_offer_is_text=false;
+    wl.paste_offer_n_mimes=0;
+    if (!offer || offer!=wl.pending_offer) return;
+    wl.paste_offer=offer;
+    wl.pending_offer=NULL;
+    wl.paste_offer_n_mimes=wl.pending_count;
+    memcpy(wl.paste_offer_mimes,wl.pending_mimes,sizeof wl.pending_mimes);
+    for (int i=0;i<wl.pending_count;i++)
+        if (!strncmp(wl.pending_mimes[i],"text/plain",10)) wl.paste_offer_is_text=true;
+}
+
+static void device_motion(void *data,struct wl_data_device *device,uint32_t time,int32_t x,int32_t y)
+{
+    (void)data; (void)device; (void)time;
+    if (!wl.drag_focus || !wl.drag_offer) return;
+    wl.drag_x=(int)input_coord(wl.drag_focus,x);
+    wl.drag_y=(int)input_coord(wl.drag_focus,y);
+    fdk_widget *hit=fdk__widget_at(wl.drag_focus,wl.drag_x,wl.drag_y);
+    const char *mime=NULL;
+    for (int i=0;hit && i<wl.drag_offer_n_mimes;i++) {
+        if (fdk__dnd_accepts(hit,wl.drag_offer_mimes[i])) {
+            mime=wl.drag_offer_mimes[i];
+            break;
         }
     }
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.drag_offer,0,wl.drag_serial,mime);
 }
 
-static void data_device_selection(void *data, struct wl_data_device *proxy,
-                                  struct wl_data_offer *offer)
+static void device_leave(void *data,struct wl_data_device *device)
 {
-    (void)data;
-    (void)proxy;
-    if (!offer) {
-        if (wl.paste_offer)
-            fdk__wl_proxy_destroy((struct wl_proxy *)wl.paste_offer);
-        wl.paste_offer = NULL;
-        wl.paste_offer_is_text = false;
-    }
+    (void)data; (void)device;
+    retire_offer(&wl.drag_offer);
+    wl.drag_focus=NULL;
+    wl.drag_offer_n_mimes=0;
 }
+
+static void device_enter(void *data,struct wl_data_device *device,uint32_t serial,
+                         struct wl_surface *surface,int32_t x,int32_t y,struct wl_data_offer *offer)
+{
+    device_leave(data,device);
+    if (!surface || !offer || offer!=wl.pending_offer) return;
+    wl.drag_offer=offer;
+    wl.pending_offer=NULL;
+    wl.drag_serial=serial;
+    wl.drag_offer_n_mimes=wl.pending_count;
+    memcpy(wl.drag_offer_mimes,wl.pending_mimes,sizeof wl.pending_mimes);
+    wl.drag_focus=fdk__wl_proxy_get_user_data((struct wl_proxy *)surface);
+    device_motion(data,device,0,x,y);
+}
+
+static void device_drop(void *data,struct wl_data_device *device)
+{
+    wl_dnd_maybe_drop();
+    device_leave(data,device);
+}
+
+static const struct {
+    void (*offer)(void *,struct wl_data_device *,struct wl_data_offer *);
+    void (*enter)(void *,struct wl_data_device *,uint32_t,struct wl_surface *,int32_t,int32_t,struct wl_data_offer *);
+    void (*leave)(void *,struct wl_data_device *);
+    void (*motion)(void *,struct wl_data_device *,uint32_t,int32_t,int32_t);
+    void (*drop)(void *,struct wl_data_device *);
+    void (*selection)(void *,struct wl_data_device *,struct wl_data_offer *);
+} data_device_listener_impl={device_offer,device_enter,device_leave,device_motion,device_drop,device_selection};
 
 static int wl_clipboard_set(const char *utf8, size_t len)
 {
@@ -2318,15 +2460,15 @@ static unsigned char *wl_clipboard_get_format(const char *mime,
             return NULL;
         wl_pump((int)(deadline - now));
     }
-    int found = -1;
-    for (int i = 0; i < wl.paste_offer_n_mimes; i++) {
-        if (strcmp(wl.paste_offer_mimes[i], mime) == 0) {
-            found = i;
-            break;
-        }
+    const char *chosen=NULL;
+    for (int i=0;i<wl.paste_offer_n_mimes;i++) {
+        const char *name=wl.paste_offer_mimes[i];
+        if (mime && !strcmp(name,mime)) { chosen=name; break; }
+        if (!mime && !strcasecmp(name,"text/plain;charset=utf-8")) { chosen=name; break; }
+        if (!mime && !strcmp(name,"text/plain")) chosen=name;
     }
-    if (found < 0)
-        return NULL; /* the selection does not offer this format */
+    if (!chosen) return NULL;
+    mime=chosen;
     int fds[2];
     if (pipe(fds) != 0)
         return NULL;
@@ -2336,53 +2478,35 @@ static unsigned char *wl_clipboard_get_format(const char *mime,
                      mime, fds[1]);
     wl__flush_requests();
     close(fds[1]);
-    /* re-arm the deadline for the read phase: the wait for the offer
-     * above already consumed most of the budget */
-    uint64_t read_deadline =
-        fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000 : timeout_ms);
-    /* grow a buffer while the peer writes the pipe */
-    size_t cap = 4096, len = 0;
-    unsigned char *buf = malloc(cap);
-    if (!buf) {
-        close(fds[0]);
-        return NULL;
-    }
-    for (;;) {
-        struct pollfd p = { .fd = fds[0], .events = POLLIN };
-        uint64_t now = fdk_time_ms();
-        if (now >= read_deadline)
-            break;
-        int rc = poll(&p, 1, (int)(read_deadline - now));
-        if (rc <= 0)
-            break;
-        if (p.revents & POLLIN) { /* drain whatever arrived first */
-            if (len + 4096 > cap) {
-            cap *= 2;
-            unsigned char *grown = realloc(buf, cap);
-            if (!grown) {
-                free(buf);
-                close(fds[0]);
-                return NULL;
-            }
-                buf = grown;
-            }
-            ssize_t n = read(fds[0], buf + len, cap - len);
-            if (n > 0)
-                len += (size_t)n;
-            else if (n == 0)
-                break;
-            else if (errno != EAGAIN)
-                break;
+    size_t cap=65536,len=0;
+    unsigned char *buf=malloc(cap);
+    while (buf) {
+        struct pollfd p={.fd=fds[0],.events=POLLIN};
+        uint64_t now=fdk_time_ms();
+        if (now>=deadline) break;
+        int rc=poll(&p,1,(int)(deadline-now));
+        if (rc<0 && errno==EINTR) continue;
+        if (rc<=0) break;
+        if (len==cap) {
+            if (cap>=INT_MAX) break;
+            cap=cap>INT_MAX/2 ? INT_MAX : cap*2;
+            unsigned char *next=realloc(buf,cap);
+            if (!next) break;
+            buf=next;
         }
-        if (p.revents & (POLLHUP | POLLERR)) {
-            /* the writer closed: one final drain, then done */
-            if (!(p.revents & POLLIN))
-                break;
+        ssize_t n=read(fds[0],buf+len,cap-len);
+        if (n<0 && (errno==EAGAIN || errno==EINTR)) continue;
+        if (n<0) break;
+        if (!n) {
+            close(fds[0]);
+            *out_len=len;
+            return buf;
         }
+        len+=(size_t)n;
     }
     close(fds[0]);
-    *out_len = len;
-    return buf;
+    free(buf);
+    return NULL;
 }
 
 /* ---- primary: zwp_primary_selection_device_v1 ---- */
@@ -2504,91 +2628,59 @@ static int wl_primary_get(char *buf, size_t cap, int timeout_ms)
 static int wl_drag_start(fdk_window *win, const char *const *mimes,
                          int n_mimes)
 {
-    (void)win; /* the drag is surface-less; the compositor tracks it */
-    if (!wl.ddm || !wl.seat || !wl.data_device)
+    wl_window *st = win ? wl_state(win) : NULL;
+    if (!st || !st->surface || !wl.last_serial || !wl.ddm || !wl.seat || !wl.data_device)
         return -1;
-    if (wl.clip_source) {
-        fdk__wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
-                         DATA_SOURCE_DESTROY);
-        fdk__wl_proxy_destroy((struct wl_proxy *)wl.clip_source);
-        wl.clip_source = NULL;
+    if (wl.drag_source) {
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.drag_source, DATA_SOURCE_DESTROY);
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.drag_source);
     }
-    free(wl.clip_text);
-    wl.clip_text = NULL;
-    wl.clip_source = (struct wl_data_source *)fdk__wl_proxy_marshal_constructor(
+    wl.drag_source = (struct wl_data_source *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)wl.ddm, DDM_CREATE_DATA_SOURCE,
         &wl_data_source_interface, NULL);
-    if (!wl.clip_source)
+    if (!wl.drag_source)
         return -1;
-    fdk__wl_proxy_add_listener((struct wl_proxy *)wl.clip_source,
+    fdk__wl_proxy_add_listener((struct wl_proxy *)wl.drag_source,
                           (void (**)(void))&data_source_listener_impl, NULL);
     for (int i = 0; i < n_mimes && mimes && mimes[i]; i++)
-        fdk__wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
+        fdk__wl_proxy_marshal((struct wl_proxy *)wl.drag_source,
                          DATA_SOURCE_OFFER, mimes[i]);
     /* the source's payload comes from the clipboard formats state
      * (fdk_drag_start's callers registered it) */
     fdk__wl_proxy_marshal((struct wl_proxy *)wl.data_device,
-                     DATA_DEVICE_START_DRAG, wl.clip_source, NULL,
-                     wl.last_serial);
+                     DATA_DEVICE_START_DRAG, wl.drag_source, st->surface,
+                     (struct wl_surface *)NULL, wl.last_serial);
     wl__flush_requests();
     return 0;
 }
 
-static int wl_clipboard_get(char *buf, size_t cap, int timeout_ms)
+static char *wl_read_text(int timeout_ms)
 {
-    buf[0] = '\0';
-    uint64_t deadline =
-        fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000 : timeout_ms);
-    while (!wl.paste_offer || !wl.paste_offer_is_text) {
-        if (wl.fatal)
-            return 0;
-        uint64_t now = fdk_time_ms();
-        if (now >= deadline) {
-            /* nobody else: our own text if we own the selection */
-            if (wl.clip_text) {
-                int n = (int)strlen(wl.clip_text);
-                if ((size_t)n >= cap)
-                    n = (int)cap - 1;
-                memcpy(buf, wl.clip_text, (size_t)n);
-                buf[n] = '\0';
-                return n;
-            }
-            return 0;
-        }
-        wl_pump((int)(deadline - now));
+    if (wl.clip_source && wl.clip_text) {
+        /* Process the compositor's selection/cancellation before deciding
+           whether the selection still belongs to this process. */
+        if (timeout_ms && fdk__wl_display_roundtrip(wl.display)<0) return NULL;
+        if (wl.clip_source && wl.clip_text) return strdup(wl.clip_text);
     }
-
-    int fds[2];
-    if (pipe(fds) != 0)
-        return 0;
-    int fl = fcntl(fds[0], F_GETFL);
-    fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
-    fdk__wl_proxy_marshal((struct wl_proxy *)wl.paste_offer, DATA_OFFER_RECEIVE,
-                     "text/plain;charset=utf-8", fds[1]);
-    fdk__wl_display_flush(wl.display);
-    close(fds[1]);
-
-    size_t total = 0;
-    while (total < cap - 1) {
-        struct pollfd pfd = { .fd = fds[0], .events = POLLIN };
-        uint64_t now = fdk_time_ms();
-        if (now >= deadline)
-            break;
-        int rc = poll(&pfd, 1, (int)(deadline - now));
-        if (rc < 0 && errno == EINTR)
-            continue;
-        if (rc <= 0)
-            break;
-        ssize_t n = read(fds[0], buf + total, cap - 1 - total);
-        if (n <= 0)
-            break; /* EOF (compositor closed) or nothing yet */
-        total += (size_t)n;
-    }
-    close(fds[0]);
-    buf[total] = '\0';
-    return (int)total;
+    size_t n=0;
+    unsigned char *raw=wl_clipboard_get_format(NULL,&n,timeout_ms);
+    if (!raw || !n || n>=INT_MAX) { free(raw); return NULL; }
+    char *text=realloc(raw,n+1);
+    if (!text) { free(raw); return NULL; }
+    text[n]=0;
+    return text;
 }
 
+static int wl_clipboard_get(char *buf,size_t cap,int timeout_ms)
+{
+    char *text=wl_read_text(timeout_ms);
+    size_t n=text ? strlen(text) : 0;
+    if (n>=cap) n=cap-1;
+    if (n) memcpy(buf,text,n);
+    buf[n]=0;
+    free(text);
+    return (int)n;
+}
 
 /* ------------------------------------------------- backend implementation --- */
 
@@ -2602,10 +2694,20 @@ static void disconnect_display(void)
         fdk__wl_proxy_destroy((struct wl_proxy *)buf->proxy);
         free(buf);
     }
+    while (devices) {
+        tablet_device *next = devices->next;
+        fdk__wl_proxy_destroy(devices->proxy);
+        free(devices);
+        devices = next;
+    }
+    for (int i = 0; i < wl.n_outputs; i++)
+        fdk__wl_proxy_destroy((struct wl_proxy *)wl.outputs[i].proxy);
     void *proxies[] = {
-        wl.text_input, wl.ti_manager, wl.paste_offer, wl.clip_source,
+        wl.scale_manager, wl.viewporter,
+        wl.touch, wl.tablet_seat, wl.tablet_manager,
+        wl.text_input, wl.ti_manager, wl.pending_offer, wl.drag_offer, wl.paste_offer, wl.clip_source, wl.drag_source,
         wl.data_device, wl.ddm, wl.primary_source, wl.primary_device,
-        wl.primary_mgr, wl.pointer, wl.keyboard, wl.seat, wl.output,
+        wl.primary_mgr, wl.pointer, wl.keyboard, wl.seat,
         wl.icon_mgr, wl.deco_mgr, wl.wm_base, wl.shm, wl.compositor,
         wl.registry
     };
@@ -2661,6 +2763,12 @@ static int wl_backend_init(void)
     fdk__wl_display_flush(wl.display);
     if (fdk__wl_display_roundtrip(wl.display) < 0)
         goto fail;
+    if (wl.tablet_manager && wl.seat) {
+        wl.tablet_seat = fdk__wl_proxy_marshal_constructor(wl.tablet_manager, 0,
+                            &zwp_tablet_seat_v2_interface, NULL, wl.seat);
+        if (wl.tablet_seat)
+            add_dispatcher(wl.tablet_seat, tablet_dispatch, &zwp_tablet_seat_v2_interface, NULL);
+    }
     if (wl.ddm && wl.seat) {
         wl.data_device =
             (struct wl_data_device *)fdk__wl_proxy_marshal_constructor(
@@ -2855,6 +2963,7 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
 
 static void wl_backend_shutdown(void)
 {
+    for (size_t i=0;i<sizeof writers/sizeof *writers;i++) finish_writer(&writers[i]);
     /* Order matters at shutdown: destroy requests go into the out
      * queue (cursor_pool_destroy marshals them), the FLUSH must
      * actually deliver them, and a ROUNDTRIP drains what the
@@ -2872,7 +2981,8 @@ static void wl_backend_shutdown(void)
         disconnect_display();
     }
     fdk__keymap_free(wl_kbd.map);
-    wl_kbd.map = NULL;
+    keyboard_reset();
+    memset(&wl_kbd, 0, sizeof wl_kbd);
     free(wl.clip_text);
     wl.clip_text = NULL;
     free(wl.primary_text);
@@ -2946,17 +3056,22 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
      * scale-2 surface renders sharp 2x pixels; input arrives logical
      * and is scaled to device on entry; FDK_SCALE overrides for
      * testing (no output scale event on some compositors) */
-    st->scale = wl.output_scale > 1 ? wl.output_scale : 1;
-    if (getenv("FDK_SCALE")) {
-        int force = atoi(getenv("FDK_SCALE"));
-        if (force >= 1 && force <= 4)
-            st->scale = force;
-    }
     st->logical_w = win->canvas.w;
     st->logical_h = win->canvas.h;
-    win->buffer_scale = st->scale; /* the widget layer reads it */
-    fdk__wl_proxy_marshal((struct wl_proxy *)st->surface,
-                     WL_SURFACE_SET_BUFFER_SCALE, st->scale);
+    if (getenv("FDK_SCALE")) {
+        int force = atoi(getenv("FDK_SCALE"));
+        if (force >= 1 && force <= 4) st->forced_scale = force;
+    }
+    fdk__wl_proxy_add_listener((struct wl_proxy *)st->surface, monitor_listener, win);
+    if (!st->forced_scale && wl.scale_manager && wl.viewporter) {
+        st->viewport = fdk__wl_proxy_marshal_constructor(wl.viewporter,1,
+                            &viewport_iface,NULL,st->surface);
+        st->fractional = fdk__wl_proxy_marshal_constructor(wl.scale_manager,1,
+                            &scale_iface,NULL,st->surface);
+        if (st->fractional)
+            fdk__wl_proxy_add_listener(st->fractional, preferred_listener, win);
+    }
+    update_scale(win);
 
     fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
                      win->title);
@@ -2994,16 +3109,24 @@ static void wl_window_destroy(fdk_window *win)
     wl_window *st = wl_state(win);
     if (!st)
         return;
+    if (wl.drag_focus == win) device_leave(NULL,NULL);
     if (wl.ptr_focus == win)
         wl.ptr_focus = NULL;
-    if (wl.kbd_focus == win)
+    for (int i = 0; i < 32; i++)
+        if (wl.contacts[i].window == win) wl.contacts[i].window = NULL;
+    for (tablet_device *d = devices; d; d = d->next)
+        if (d->event.window == win) d->event.window = NULL;
+    if (wl.kbd_focus == win) {
+        keyboard_reset();
         wl.kbd_focus = NULL;
+    }
     if (wl.display) {
         /* reap releases quickly so retirement can complete; a staged
          * copy for this window commits before its pool goes away */
         fdk__wl_display_dispatch_pending(wl.display);
         copy_retire();
         retire_buffers(st);
+        scale_destroy_window(st);
         if (st->icon)
             fdk__wl_proxy_destroy((struct wl_proxy *)st->icon);
         if (st->decoration) {
@@ -3411,6 +3534,14 @@ static void commit_staged(fdk_window *win, int idx, const fdk_rect *rects,
     fdk__wl_display_flush(wl.display);
 }
 
+static void keyboard_repeat(uint64_t now)
+{
+    if (wl_kbd.due && now >= wl_kbd.due && wl.kbd_focus) {
+        wl_kbd.due = now + wl_kbd.interval;
+        keyboard_key(NULL, wl.keyboard, wl.last_serial, 0, wl_kbd.repeating, 2);
+    }
+}
+
 static void wl_pump(int timeout_ms)
 {
     if (wl.fatal)
@@ -3435,7 +3566,7 @@ static void wl_pump(int timeout_ms)
     if (rc == -1 && errno != EAGAIN)
         goto err;
 
-    struct pollfd pfds[2];
+    struct pollfd pfds[2+sizeof writers/sizeof *writers];
     nfds_t nfds = 1;
     pfds[0].fd = fdk__wl_display_get_fd(wl.display);
     pfds[0].events = POLLIN;
@@ -3448,15 +3579,27 @@ static void wl_pump(int timeout_ms)
         pfds[1].revents = 0;
         nfds = 2;
     }
+    nfds_t first_writer=nfds;
+    for (size_t i=0;i<sizeof writers/sizeof *writers;i++)
+        if (writers[i].data) pfds[nfds++]=(struct pollfd){.fd=writers[i].fd,.events=POLLOUT};
+    if (wl_kbd.due) {
+        uint64_t now = fdk_time_ms();
+        int remaining = now >= wl_kbd.due ? 0 : (int)(wl_kbd.due - now);
+        if (timeout_ms < 0 || remaining < timeout_ms) timeout_ms = remaining;
+    }
     int pr = poll(pfds, nfds, timeout_ms < 0 ? -1 : timeout_ms);
     if (pr < 0) {
         if (errno == EINTR)
             return;
         goto err;
     }
-    if (pr == 0)
-        return; /* timeout */
-    if (nfds == 2 && (pfds[1].revents & POLLIN))
+    if (pr == 0) {
+        keyboard_repeat(fdk_time_ms());
+        return;
+    }
+    for (size_t i=0;i<sizeof writers/sizeof *writers;i++)
+        if (writers[i].data && pfds[first_writer++].revents) drain_writer(&writers[i]);
+    if (wl_wake_fd>=0 && (pfds[1].revents & POLLIN))
         fdk__wake_drain(wl_wake_fd); /* a job finished: the caller polls */
     /* only the display fd may send us into libwayland: its dispatch
      * blocks when nothing was read, and a wake byte is not protocol */
@@ -3464,6 +3607,7 @@ static void wl_pump(int timeout_ms)
         if (fdk__wl_display_dispatch(wl.display) == -1)
             goto err;
     }
+    keyboard_repeat(fdk_time_ms());
     if (pfds[0].revents & POLLOUT) {
         if (fdk__wl_display_flush(wl.display) == -1 && errno != EAGAIN)
             goto err;
@@ -3507,6 +3651,7 @@ static const fdk_backend wayland_backend = {
     .frame_pending = wl_frame_pending,
     .clipboard_set = wl_clipboard_set,
     .clipboard_get = wl_clipboard_get,
+    .clipboard_read = wl_read_text,
     .clipboard_set_formats = wl_clipboard_set_formats,
     .clipboard_get_format = wl_clipboard_get_format,
     .primary_set = wl_primary_set,

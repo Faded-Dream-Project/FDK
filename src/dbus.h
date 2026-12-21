@@ -118,9 +118,8 @@ static bool wb_field_path(wbuf *b, const char *path)
  * handshake notify.c performs (the leading NUL byte makes it
  * unprintable, so the bytes are spelled out). */
 
-static bool bus_socket_path(char *out, size_t cap)
+static bool bus_socket_path(char *out, size_t cap, const char *env)
 {
-    const char *env = getenv("DBUS_SESSION_BUS_ADDRESS");
     if (!env || strncmp(env, "unix:path=", 10) != 0)
         return false;
     const char *p = env + 10;
@@ -204,10 +203,10 @@ static bool auth_line(int fd, char *line, size_t cap)
     return false;
 }
 
-static int bus_connect(void)
+static int bus_connect_address(const char *address)
 {
     char path[108];
-    if (!bus_socket_path(path, sizeof(path)))
+    if (!bus_socket_path(path, sizeof(path), address))
         return -1;
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0)
@@ -250,6 +249,11 @@ static int bus_connect(void)
         return -1;
     }
     return fd;
+}
+
+static inline int bus_connect(void)
+{
+    return bus_connect_address(getenv("DBUS_SESSION_BUS_ADDRESS"));
 }
 
 /* --------------------------------------------------------------- message ---

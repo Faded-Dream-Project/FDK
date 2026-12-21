@@ -193,6 +193,8 @@ FDK_API void fdk_window_set_should_close(fdk_window *win);
 
 /* Ask the window to close, as if the user clicked the close button. */
 FDK_API void fdk_window_request_close(fdk_window *win);
+/* Clear a delivered close request after a cancelled confirmation. */
+FDK_API void fdk_window_cancel_close(fdk_window *win);
 
 /*
  * Minimize (iconify) the window, and maximize / un-maximize it — the
@@ -292,8 +294,9 @@ FDK_API int fdk_window_set_cursor(fdk_window *win, fdk_cursor cursor);
  * or resized (fetch it again after FDK_EVENT_WINDOW_RESIZE). */
 FDK_API fdk_canvas *fdk_window_canvas(fdk_window *win);
 
-/* Push the current canvas contents to the screen. Cheap to call often;
- * the whole canvas is flushed (fine-grained damage arrives in Phase 5). */
+/* Current display scale, including fractional Wayland preferences. */
+FDK_API double fdk_window_scale(const fdk_window *win);
+/* Push the current canvas contents to the screen. */
 FDK_API void fdk_window_present(fdk_window *win);
 
 /* ----------------------------------------------------------------- events */
@@ -322,7 +325,11 @@ typedef enum {
     /* D3: a drag-and-drop gesture ended (as.drag.cancelled: the user
      * dropped on nothing that accepts, or cancelled with Escape) */
     FDK_EVENT_DRAG_END,
+    FDK_EVENT_SCROLL, FDK_EVENT_TOUCH, FDK_EVENT_GESTURE, FDK_EVENT_TABLET,
 } fdk_event_type;
+
+typedef enum { FDK_CONTACT_BEGIN, FDK_CONTACT_UPDATE, FDK_CONTACT_END,
+               FDK_CONTACT_CANCEL } fdk_contact_phase;
 
 /* Normalized pointer buttons (X11 buttons and Wayland evdev codes map here). */
 enum {
@@ -393,6 +400,11 @@ typedef struct {
         struct { uint8_t kind; /* FDK_IME_PREEDIT / FDK_IME_COMMIT */
                  char utf8[64]; } ime; /* NUL-terminated */
         struct { bool cancelled; } drag; /* FDK_EVENT_DRAG_END */
+        struct { float dx, dy; } scroll; /* fractional notches, positive up/right */
+        struct { int32_t id; float x, y; fdk_contact_phase phase; } touch;
+        struct { float dx, dy, scale, rotation; } gesture; /* incremental, radians */
+        struct { float x, y, pressure, tilt_x, tilt_y; uint32_t tool, button;
+                 bool down, proximity, button_down; } tablet;
     } as;
 } fdk_event;
 
@@ -632,6 +644,19 @@ FDK_API bool fdk_harfbuzz_available(void);
 /* Advance width of UTF-8 text in pixels (no drawing). */
 FDK_API int fdk_text_width(const fdk_font *font, const char *utf8, int len);
 FDK_API int fdk_text_width_266(const fdk_font *font, const char *utf8, int len);
+/* One visual line, with each span shaped independently. */
+typedef struct {
+    const fdk_font *font;
+    const char *text;
+    fdk_color foreground, background;
+    bool underline, strike;
+} fdk_text_span;
+FDK_API int fdk_canvas_draw_spans(fdk_canvas *, int x, int baseline,
+                                  const fdk_text_span *, size_t count);
+/* Small, self-contained SVG icons. Supports viewBox, rect, circle,
+ * line and filled paths (M L H V Q C Z), with #RRGGBB and currentColor. Rejects unsupported elements. */
+FDK_API bool fdk_canvas_draw_svg(fdk_canvas *, int x, int y, int size,
+                                const char *svg, fdk_color current_color);
 
 /*
  * Antialiasing gamma correction. A 50% covered pixel of black text on
@@ -683,10 +708,10 @@ FDK_API fdk_subpixel fdk_text_subpixel(void);
 /* -------------------------------------------------------------- clipboard */
 
 /*
- * UTF-8 text clipboard. set_text makes FDK the selection owner (both the
- * CLIPBOARD and the X11 PRIMARY selection on X11); get_text reads the
- * current selection, waiting up to timeout_ms. Text is capped at
- * FDK_CLIPBOARD_MAX bytes (large transfers arrive with later phases).
+ * UTF-8 text clipboard. set_text claims CLIPBOARD. Use the dedicated
+ * PRIMARY API for X11 selection handling. get_text reads the
+ * current selection, waiting up to timeout_ms. Text can exceed
+ * FDK_CLIPBOARD_MAX, a legacy buffer size. Counts must fit in int.
  */
 #define FDK_CLIPBOARD_MAX (256 * 1024)
 
@@ -696,6 +721,8 @@ FDK_API int fdk_clipboard_set_text(const char *utf8);
 /* Copy the current selection into buf (NUL-terminated). Returns the byte
  * length copied, 0 when the clipboard is empty or unavailable. */
 FDK_API int fdk_clipboard_get_text(char *buf, size_t cap, int timeout_ms);
+/* A nonempty UTF-8 selection, or NULL. The caller must free the result. */
+FDK_API char *fdk_clipboard_read_text(int timeout_ms);
 
 /* ---------------------------------------------------------------- widgets ---
  * Phase 3: a retained widget tree with damage-driven redraw, a small
@@ -741,6 +768,7 @@ typedef enum {
     FDK_W_TABLE,    /* columns, sortable headers, resizable (C)      */
     FDK_W_CALENDAR, /* month grid + navigation (C)                  */
     FDK_W_TABS,      /* a row of tabs (fdk_widget_tabs_add)       */
+    FDK_W_CUSTOM,
 } fdk_widget_type;
 
 /* theme: the default is a clean flat theme; a .fdktheme file is
@@ -854,8 +882,23 @@ typedef struct {
     int x, y, w, h;       /* window geometry */
     int n_children;
 } fdk_a11y_node;
+/* Custom widget callbacks are copied. The user pointer is borrowed.
+ * Draw and input use window coordinates. Draw inside the supplied clip.
+ * Set the accessible name with set_text or fill the node in describe. */
+typedef struct {
+    void (*measure)(fdk_widget *, int *width, int *height, void *);
+    void (*draw)(fdk_widget *, fdk_canvas *, bool focused, void *);
+    bool (*input)(fdk_widget *, const fdk_event *, void *);
+    void (*describe)(fdk_widget *, fdk_a11y_node *, void *);
+} fdk_custom_hooks;
+FDK_API void fdk_widget_set_custom(fdk_widget *, const fdk_custom_hooks *, void *);
+FDK_API void fdk_widget_invalidate(fdk_widget *);
+
 
 /* node count (0..count-1 for fdk_a11y_get) */
+/* Export one window on the AT-SPI bus at a unix:path= address.
+ * Returns its borrowed bus name, or NULL. Stops on window destruction. */
+FDK_API const char *fdk_atspi_export(fdk_window *, const char *address);
 FDK_API int fdk_a11y_count(fdk_window *win);
 /* fetch one node; false when index is out of range */
 FDK_API bool fdk_a11y_get(fdk_window *win, int index, fdk_a11y_node *out);
@@ -930,6 +973,7 @@ FDK_API void fdk_widget_set_placeholder(fdk_widget *entry, const char *text);
 FDK_API void fdk_widget_set_password_mode(fdk_widget *entry, bool password);
 FDK_API void fdk_widget_set_max_length(fdk_widget *entry, int bytes);
 FDK_API void fdk_widget_entry_select(fdk_widget *entry, int from, int to);
+/* Borrowed until the next selection query on this entry or its destruction. */
 FDK_API const char *fdk_widget_entry_selected_text(fdk_widget *entry);
 FDK_API void fdk_widget_entry_clear_selection(fdk_widget *entry);
 FDK_API void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align,
@@ -1091,6 +1135,14 @@ FDK_API int fdk_widget_tree_row_add(fdk_widget *tree, int parent_row,
 FDK_API const char *fdk_widget_tree_row_text(fdk_widget *tree, int row);
 FDK_API bool fdk_widget_tree_row_expanded(fdk_widget *tree, int row);
 FDK_API void fdk_widget_tree_set_expanded(fdk_widget *tree, int row, bool open);
+/* Table edits use display order. Tree removal includes descendants and
+ * compacts flat indices. Clear retains table columns. */
+FDK_API bool fdk_widget_table_set_cell(fdk_widget *, int row, int col, const char *);
+FDK_API bool fdk_widget_table_remove_row(fdk_widget *, int row);
+FDK_API void fdk_widget_table_clear(fdk_widget *);
+FDK_API bool fdk_widget_tree_rename(fdk_widget *, int row, const char *);
+FDK_API bool fdk_widget_tree_remove(fdk_widget *, int row);
+FDK_API void fdk_widget_tree_clear(fdk_widget *);
 FDK_API int fdk_widget_table_add_column(fdk_widget *table, const char *title);
 FDK_API int fdk_widget_table_add_row(fdk_widget *table, ...);
 FDK_API const char *fdk_widget_table_cell(fdk_widget *table, int row, int col);
@@ -1147,6 +1199,12 @@ FDK_API unsigned long fdk_window_last_present_pixels(fdk_window *win);
  * environment variable FDK_GPU=1 is the process-wide equivalent. */
 FDK_API void fdk_set_gpu(int enable);
 FDK_API bool fdk_gpu_active(const fdk_window *win);
+/* Direct GL drawing on a GPU window. On the UI thread, make current,
+ * obtain functions, draw and swap. Use a dedicated window with CSD off. */
+typedef void (*fdk_gl_proc)(void);
+FDK_API bool fdk_window_gl_make_current(fdk_window *);
+FDK_API fdk_gl_proc fdk_window_gl_proc(fdk_window *, const char *name);
+FDK_API bool fdk_window_gl_swap(fdk_window *);
 
 /*
  * Frame pacing. A Wayland compositor reports every frame it shows; while
@@ -1283,6 +1341,10 @@ FDK_API void fdk_map_foreach(fdk_map *m, fdk_map_visit visit, void *user);
 typedef struct fdk_job fdk_job;
 typedef void (*fdk_job_fn)(void *user);     /* worker thread */
 typedef void (*fdk_job_done_fn)(void *user); /* main thread */
+/* Thread-safe FIFO submission. Poll on the UI thread, join producers
+ * and drain before shutdown. The caller owns user until delivery. */
+FDK_API bool fdk_post(void (*fn)(void *), void *user);
+
 /* Queue fn(user) on a worker; done (may be NULL) runs from fdk_async_poll()
  * once the work finished. Returns the job, NULL when nothing could be
  * queued (fdk_last_error()).
@@ -1310,6 +1372,23 @@ FDK_API fdk_timer fdk_timer_after(int delay_ms, void (*fn)(void *user), void *us
 FDK_API fdk_timer fdk_timer_every(int interval_ms, void (*fn)(void *user), void *user);
 /* Unknown and expired ids are ignored. */
 FDK_API void fdk_timer_cancel(fdk_timer id);
+/* Zero initialize and keep alive until completion or cancel. UI thread only.
+ * Starting again replaces a running animation. Each tick samples elapsed
+ * time, and reduced motion delivers the end value on the next poll. */
+typedef struct {
+    fdk_timer timer;
+    uint64_t start;
+    unsigned duration;
+    double from, to;
+    fdk_curve curve;
+    void (*update)(double value, bool finished, void *user);
+    void *user;
+} fdk_animation;
+FDK_API bool fdk_animation_start(fdk_animation *, double from, double to,
+                                 unsigned duration_ms, fdk_curve curve,
+                                 void (*update)(double, bool, void *), void *user);
+FDK_API void fdk_animation_cancel(fdk_animation *);
+FDK_API double fdk_curve_sample(fdk_curve curve, double progress);
 /* Run due timers (earliest first) and finished jobs' callbacks on the
  * calling thread. Returns how many ran. Never blocks. */
 FDK_API int fdk_async_poll(void);
@@ -1580,8 +1659,8 @@ FDK_API const fdk_image *fdk_widget_image(const fdk_widget *w);
 /* Menu bar: a horizontal bar of menus. fdk_widget_menu_add(bar, "File")
  * adds one and returns it; fdk_widget_menu_item(menu, "&Open…", "Ctrl+O")
  * appends an item and returns its index; choosing one fires the menu's
- * on_menu handler (fdk_widget_handlers) with that index. Items are
- * dispatched from fdk_widget_frame(), so no extra loop is needed. */
+ * on_menu handler (fdk_widget_handlers) with that index. Call
+ * fdk_widget_dispatch for key events to activate shortcuts. */
 FDK_API fdk_widget *fdk_widget_menu_add(fdk_widget *bar, const char *title);
 
 /* Menu item variants: separators draw a rule and never fire; check
@@ -1616,6 +1695,8 @@ FDK_API fdk_widget *fdk_menu_context(fdk_window *win, int x, int y,
  * highlighted; choosing one fires on_menu with its index; a tab's close
  * box (when closable) fires on_close with the index. */
 FDK_API int fdk_widget_tabs_add(fdk_widget *tabs, const char *label, bool closable);
+/* Replace the copied label, retaining page, order and close policy. */
+FDK_API bool fdk_widget_tabs_rename(fdk_widget *tabs, int index, const char *label);
 FDK_API void fdk_widget_tabs_select(fdk_widget *tabs, int index);
 FDK_API void fdk_widget_tabs_remove(fdk_widget *tabs, int index);
 FDK_API int fdk_widget_tabs_selected(const fdk_widget *tabs);
@@ -1631,6 +1712,11 @@ FDK_API void fdk_widget_tabs_set_page(fdk_widget *tabs, int index, fdk_widget *p
  * when the widget is not a textedit. */
 FDK_API const char *fdk_widget_textedit_text(fdk_widget *edit);
 FDK_API void fdk_widget_textedit_set_wrap(fdk_widget *edit, bool wrap);
+/* Clamp offsets to UTF-8 boundaries. Negative end selects through EOF.
+ * selection returns true for a nonempty range and writes sorted offsets.
+ * Replacement is a single undoable edit and copies the input string. */
+FDK_API bool fdk_widget_textedit_selection(const fdk_widget *edit, int *start, int *end);
+FDK_API bool fdk_widget_textedit_replace_selection(fdk_widget *edit, const char *utf8);
 FDK_API void fdk_widget_textedit_select(fdk_widget *edit, int start_byte, int end_byte);
 FDK_API void fdk_widget_textedit_caret(fdk_widget *edit, int *byte_pos, int *line, int *column);
 /* whether the text changed since the last save mark */

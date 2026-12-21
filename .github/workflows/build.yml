@@ -14,7 +14,7 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev xvfb dbus gcc-mingw-w64-x86-64-posix pkg-config
+          sudo apt-get install -y libx11-dev libxcb1-dev at-spi2-core libglib2.0-bin libgl1-mesa-dri libegl1 xvfb dbus gcc-mingw-w64-x86-64-posix pkg-config
 
       # --require: no silent skip in CI - a missing toolchain is a red
       # build. Builds AND links the library and every Windows-capable
@@ -34,6 +34,9 @@ jobs:
           mkdir -p /tmp/fdk-runtime
           XDG_RUNTIME_DIR=/tmp/fdk-runtime make check
 
+      - name: Xlib compatibility suite
+        run: make X11=xlib check
+
       - name: Fuzz the decoders (3000 iters/seed, ASan+UBSan)
         run: make clean && make fuzz
 
@@ -44,13 +47,13 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev xvfb dbus pkg-config
+          sudo apt-get install -y libx11-dev libxcb1-dev at-spi2-core libglib2.0-bin libgl1-mesa-dri libegl1 xvfb dbus pkg-config
       # the whole suite with the leak checker on: memory errors
       # surface here, not in users apps
       - name: Full suite under ASan+UBSan+LSan
         run: |
           make clean
-          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -g' OPT=-O1 make
+          CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -g' OPT=-O1 make all build/editor_regression build/menu_regression regressions
           reports=$(mktemp -d)
           export ASAN_OPTIONS="halt_on_error=1:detect_leaks=1:log_path=$reports/asan"
           export LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp:print_suppressions=0"
@@ -58,6 +61,7 @@ jobs:
           export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1:log_path=$reports/ubsan"
           status=0
           XDG_RUNTIME_DIR=/tmp/fdk-runtime python3 tests/selftest.py || status=$?
+          XDG_RUNTIME_DIR=/tmp/fdk-runtime sh tests/desktop_apps.sh || status=$?
           # Include subprocesses whose stderr is captured or whose failure is expected.
           if compgen -G "$reports/*" >/dev/null; then
             cat "$reports"/*

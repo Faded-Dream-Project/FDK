@@ -23,6 +23,8 @@ typedef struct {
     uint16_t num_hmetrics;
     int16_t loca_long; /* indexToLocFormat */
     int16_t ascender, descender, line_gap;
+    const uint8_t *cblc, *cbdt;
+    uint32_t cblc_len, cbdt_len;
     const uint8_t *glyf, *loca, *cmap, *hmtx, *kern;
     const uint8_t *cff; /* 'CFF ' table of an OpenType/CFF ('OTTO') font */
     uint32_t glyf_len, loca_len, cmap_len, hmtx_len, kern_len, cff_len;

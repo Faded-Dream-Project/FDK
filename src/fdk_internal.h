@@ -98,6 +98,7 @@ struct fdk_window {
     int min_w, min_h;
     bool csd;                /* FDK draws the window chrome (deco.c) */
     bool maximized;          /* platform-confirmed maximized state */
+    double pixel_scale;
     int buffer_scale;       /* Wayland wl_output scale (1 = none): the
                              * widget tree's metric scale starts at it */
     /* deco.c interaction state (chrome hover, press, drag, double click) */
@@ -257,7 +258,11 @@ void fdk__fill_span(fdk_color *dst, fdk_color c, int n);
 
 /* ------------------------------------------------------------------ events */
 
+bool fdk__png_decode(const unsigned char *, size_t, fdk_image *);
+void fdk__atspi_close(fdk_window *);
+void fdk__atspi_pump(void);
 void fdk__push_event(const fdk_event *ev);
+void fdk__events_forget(fdk_window *win);
 /* Whether any event is queued (core.c's pump reports a tick when its
  * callbacks ran and queued none). */
 bool fdk__events_pending(void);
@@ -274,8 +279,14 @@ void fdk__ime_notify(fdk_window *win, bool enable);
  * keycode+modifier state to keysyms. No libxkbcommon.
  */
 typedef struct fdk_keymap fdk_keymap;
+uint32_t fdk__keymap_group(const fdk_keymap *, unsigned, unsigned, unsigned);
+uint32_t fdk__keymap_resolve(const char *);
+uint32_t fdk__keysym_unicode(uint32_t);
+uint32_t fdk__keysym_key(uint32_t);
+bool fdk__keymap_repeats(const fdk_keymap *, unsigned, unsigned);
 
 fdk_keymap *fdk__keymap_parse(const char *text, size_t len);
+fdk_keymap *fdk__keymap_xkb_symbols(const unsigned char *,size_t,unsigned,unsigned);
 void fdk__keymap_free(fdk_keymap *km);
 /* evdev keycode (the raw wl_keyboard.key value); keysym or 0 */
 uint32_t fdk__keymap_lookup(const fdk_keymap *km, uint32_t evdev_keycode,
@@ -339,6 +350,7 @@ typedef struct fdk_backend {
     /* clipboard (optional; NULL when the backend cannot do it) */
     int (*clipboard_set)(const char *utf8, size_t len);
     int (*clipboard_get)(char *buf, size_t cap, int timeout_ms);
+    char *(*clipboard_read)(int timeout_ms);
     /* multi-format clipboard + primary selection (D3; NULL = not
      * supported: the public API reports it through fdk_last_error) */
     int (*clipboard_set_formats)(const char *const *mimes, int n_mimes);
@@ -442,6 +454,7 @@ void fdk__portal_read(fdk_preferences *prefs);
 void fdk__portal_close(void);
 bool fdk__design_refresh(void);
 int fdk__theme_parse(fdk_theme *theme, fdk_design *design, const char *path);
+fdk_color fdk__accent_ink(fdk_color accent);
 void fdk__design_accent(fdk_design *d, fdk_color accent);
 
 #endif /* FDK_INTERNAL_H */

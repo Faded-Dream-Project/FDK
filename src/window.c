@@ -127,6 +127,17 @@ fdk_window *fdk_window_create(const fdk_window_desc *desc)
     win->min_h = d.min_height;
     win->csd = csd_from_desc(d.csd);
     win->buffer_scale = 1;
+    win->pixel_scale = 1;
+    if (!strcmp(fdk__backend->name,"x11")) {
+        fdk_design design;
+        fdk_design_current(&design);
+        if (design.desktop_scale >= 1 && design.desktop_scale <= 4) {
+            win->pixel_scale = design.desktop_scale;
+            win->buffer_scale = (int)(design.desktop_scale + .5);
+            d.width = (int)(d.width * design.desktop_scale + .5);
+            d.height = (int)(d.height * design.desktop_scale + .5);
+        }
+    }
 
     /* the canvas holds the whole window: the app's content plus FDK's
      * chrome around it (desc width/height are content pixels; the
@@ -170,8 +181,10 @@ void fdk_window_destroy(fdk_window *win)
     if (win->next)
         win->next->prev = win->prev;
 
+    fdk__atspi_close(win);
     fdk__widgets_destroy(win);
     fdk__backend->window_destroy(win);
+    fdk__events_forget(win);
     fdk__canvas_free(&win->canvas);
     free(win->title);
     free(win);
@@ -406,4 +419,16 @@ int fdk__window_resized(fdk_window *win, int new_w, int new_h)
     ev.as.resize.height = new_h;
     fdk__push_event(&ev);
     return 0;
+}
+
+double fdk_window_scale(const fdk_window *win)
+{
+    if (!win) return 1;
+    if (win->pixel_scale > 0) return win->pixel_scale;
+    return win->buffer_scale > 0 ? win->buffer_scale : 1;
+}
+
+void fdk_window_cancel_close(fdk_window *win)
+{
+    if (win) win->should_close = false;
 }

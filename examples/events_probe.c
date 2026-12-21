@@ -21,6 +21,10 @@ static const char *type_name(fdk_event_type t)
     case FDK_EVENT_POINTER_WHEEL: return "POINTER_WHEEL";
     case FDK_EVENT_IME: return "IME";
     case FDK_EVENT_TICK: return "TICK";
+    case FDK_EVENT_TOUCH: return "TOUCH";
+    case FDK_EVENT_SCROLL: return "SCROLL";
+    case FDK_EVENT_GESTURE: return "GESTURE";
+    case FDK_EVENT_TABLET: return "TABLET";
     default: return "?";
     }
 }
@@ -65,6 +69,14 @@ int main(int argc, char **argv)
 
         printf("event=%s", type_name(ev.type));
         switch (ev.type) {
+        case FDK_EVENT_TOUCH:
+            printf(" id=%d phase=%d x=%g y=%g",ev.as.touch.id,ev.as.touch.phase,ev.as.touch.x,ev.as.touch.y); break;
+        case FDK_EVENT_SCROLL:
+            printf(" dx=%g dy=%g",ev.as.scroll.dx,ev.as.scroll.dy); break;
+        case FDK_EVENT_GESTURE:
+            printf(" scale=%g rotation=%g",ev.as.gesture.scale,ev.as.gesture.rotation); break;
+        case FDK_EVENT_TABLET:
+            printf(" x=%g y=%g pressure=%g",ev.as.tablet.x,ev.as.tablet.y,ev.as.tablet.pressure); break;
         case FDK_EVENT_WINDOW_RESIZE:
             printf(" width=%d height=%d", ev.as.resize.width,
                    ev.as.resize.height);
@@ -77,8 +89,8 @@ int main(int argc, char **argv)
                    ev.as.button.down ? 1 : 0, ev.as.button.x, ev.as.button.y);
             break;
         case FDK_EVENT_KEY:
-            printf(" sym=%u codepoint=%u down=%d", ev.as.key.sym,
-                   ev.as.key.codepoint, ev.as.key.down ? 1 : 0);
+            printf(" sym=%u codepoint=%u down=%d mods=%u repeat=%d", ev.as.key.sym,
+                   ev.as.key.codepoint, ev.as.key.down ? 1 : 0, ev.as.key.mods, ev.as.key.repeat);
             break;
         default:
             break;

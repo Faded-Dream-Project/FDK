@@ -292,12 +292,15 @@ void fdk__controls_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         break;
     }
     case FDK_W_SWITCH: {
-        fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h,
-                             w->checked ? t->accent : t->widget_bg);
-        fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
-        int knob = w->checked ? w->w - 18 : 2;
-        fdk_canvas_fill_rect(cv, w->x + knob, w->y + 2, 16, w->h - 4,
-                             t->text);
+        int width=w->w<2*w->h ? w->w : 2*w->h;
+        double r=(width< w->h ? width : w->h)/2.;
+        if (r<3) break;
+        double y=w->y+w->h/2.;
+        fdk_color track=w->checked ? t->accent : t->widget_bg;
+        fdk_canvas_fill_round_rect(cv,w->x,y-r,width,2*r,r,t->border);
+        fdk_canvas_fill_round_rect(cv,w->x+1,y-r+1,width-2,2*r-2,r-1,track);
+        fdk_canvas_fill_disc(cv,w->x+(w->checked ? width-r : r),y,r-2,
+                             w->checked ? fdk__accent_ink(track) : t->text);
         break;
     }
     case FDK_W_SPINNER: {

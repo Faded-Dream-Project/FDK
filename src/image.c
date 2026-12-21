@@ -461,7 +461,7 @@ static int png_sample16(const unsigned char *row, size_t idx)
     return row[idx * 2] << 8 | row[idx * 2 + 1];
 }
 
-static bool png_decode(const unsigned char *p, size_t n, fdk_image *out)
+bool fdk__png_decode(const unsigned char *p, size_t n, fdk_image *out)
 {
     png_info pi;
     memset(&pi, 0, sizeof pi);
@@ -1071,7 +1071,7 @@ int fdk_image_load(const char *path, fdk_image *out)
     }
     bool ok = false;
     if (n >= 8 && memcmp(buf, PNG_SIG, 8) == 0)
-        ok = png_decode(buf, n, out);
+        ok = fdk__png_decode(buf, n, out);
     else if (n >= 2 && buf[0] == 'B' && buf[1] == 'M')
         ok = bmp_decode(buf, n, out);
     else if (n >= 2 && (buf[0] == 'P' && (buf[1] == '5' || buf[1] == '6')))

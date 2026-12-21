@@ -95,10 +95,18 @@ static int desktop(const char *path)
     fdk_design_current(&design);
     CHECK(design.desktop_scale == 2 && design.reduce_motion
           && design.theme.accent == 0xff336699 && fdk_system_theme_get() == FDK_THEME_DARK);
+    fdk_window_desc desc = { .width=200, .height=100, .csd=FDK_CSD_OFF };
+    fdk_window *scaled = fdk_window_create(&desc);
+    CHECK(scaled && fdk_window_scale(scaled)==2);
+    CHECK(fdk_canvas_width(fdk_window_canvas(scaled))==400);
+    CHECK(fdk_widget_create(scaled));
     XDeleteProperty(d, w, prop);
     XSync(d, False);
     fdk_design_current(&design);
     CHECK(design.desktop_scale == 1 && !design.reduce_motion);
+    CHECK(fdk__design_refresh());
+    CHECK(fdk_window_scale(scaled)==1);
+    fdk_window_destroy(scaled);
     XCloseDisplay(d);
     fdk_shutdown();
     return 0;

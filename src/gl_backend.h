@@ -34,6 +34,9 @@ bool fdk_gl_init_x11(fdk_window *win, Display *dpy, Window xid,
                      void *state);
 #endif
 
+#ifdef FDK_HAVE_XCB
+bool fdk_gl_init_xcb(fdk_window *,void *,uint32_t *);
+#endif
 #ifdef FDK_HAVE_WAYLAND
 bool fdk_gl_init_wayland(fdk_window *win, void *wl_display,
                          void *wl_surface);

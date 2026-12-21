@@ -1,0 +1,17 @@
+#ifndef FDK_XCB_EXT_H
+#define FDK_XCB_EXT_H
+#include "fdk_internal.h"
+bool x11_ready(void);
+int x11_fullscreen(fdk_window *, bool);
+int x11_on_top(fdk_window *, bool);
+int x11_transient(fdk_window *, fdk_window *);
+int x11_opacity(fdk_window *, double);
+int x11_set_icon(fdk_window *, const uint32_t *, int, int);
+int x11_size_hints(fdk_window *, int, int, int, int);
+int x11_set_pos(fdk_window *, int, int);
+int x11_get_pos(const fdk_window *, int *, int *);
+int x11_output_count(const fdk_window *);
+int x11_output_at(const fdk_window *, int, fdk_output *);
+void fdk__xcb_preferences(fdk_preferences *);
+int fdk__xcb_drag(fdk_window *,const char *const *,int,fdk_clipboard_provider,void *,fdk_drag_end_cb);
+#endif

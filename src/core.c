@@ -78,6 +78,7 @@ void fdk__tray_pump(void);
 static void async_pump(int timeout_ms)
 {
     fdk__tray_pump();
+    fdk__atspi_pump();
     bool notify = fdk_async_poll() > 0;
     uint64_t now = fdk_time_ms();
     if (now >= next_preferences) {
@@ -285,6 +286,7 @@ void fdk_shutdown(void)
     if (fdk__backend && fdk__backend->shutdown)
         fdk__backend->shutdown();
     fdk__clipboard_formats_clear();
+    fdk__events_forget(NULL);
     fdk__cursor_shutdown();
     fdk__deco_shutdown(); /* the chrome's font */
     fdk__backend = NULL;
@@ -301,7 +303,7 @@ const char *fdk_backend_name(void)
  * Keep the library linkable when a backend is compiled out (the strong
  * definition in the backend object wins whenever it is linked in).
  */
-#if !defined(FDK_HAVE_X11)
+#if !defined(FDK_HAVE_X11) && !defined(FDK_HAVE_XCB)
 const fdk_backend *fdk__x11_backend(void) { return NULL; }
 #endif
 #if !defined(FDK_HAVE_WAYLAND)

@@ -23,6 +23,7 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* one menu item */
 typedef enum {
@@ -501,6 +502,67 @@ static void menu_fire(fdk_window *win, menu_state *m, int index)
     (void)win;
 }
 
+/* Match ASCII accelerator labels independently of the current font. */
+static bool accelerator(const char *label, const fdk_event *ev)
+{
+    if (!label || !*label) return false;
+    unsigned mods = 0;
+    for (;;) {
+        const char *plus = strchr(label, '+');
+        if (!plus || plus == label) break;
+        size_t len = plus - label;
+        unsigned bit = 0;
+#define TOKEN(s) (len == sizeof(s)-1 && !strncasecmp(label, s, len))
+        if (TOKEN("Ctrl") || TOKEN("Control")) bit = FDK_MOD_CTRL;
+        if (TOKEN("Alt")) bit = FDK_MOD_ALT;
+        if (TOKEN("Shift")) bit = FDK_MOD_SHIFT;
+        if (TOKEN("Logo") || TOKEN("Super")) bit = FDK_MOD_LOGO;
+#undef TOKEN
+        if (!bit || (mods & bit)) return false;
+        mods |= bit;
+        label = plus + 1;
+    }
+    if (mods != ev->as.key.mods || !*label) return false;
+    if (!label[1]) {
+        unsigned cp = ev->as.key.codepoint;
+        if ((mods & FDK_MOD_CTRL) && cp && cp <= 26) cp += 'a' - 1;
+        return cp >= 32 && cp < 127 &&
+               toupper((int)cp) == toupper((unsigned char)*label);
+    }
+    if (ev->as.key.sym >= FDK_KEY_F1 && ev->as.key.sym <= FDK_KEY_F12) {
+        char name[8];
+        snprintf(name, sizeof name, "F%u", ev->as.key.sym - FDK_KEY_F1 + 1);
+        return !strcasecmp(name, label);
+    }
+    static const struct { const char *name; unsigned key; } names[] = {
+        {"Enter", FDK_KEY_ENTER}, {"Delete", FDK_KEY_DELETE},
+        {"Tab", FDK_KEY_TAB}, {"Esc", FDK_KEY_ESCAPE},
+        {"Backspace", FDK_KEY_BACKSPACE}, {"Left", FDK_KEY_LEFT},
+        {"Right", FDK_KEY_RIGHT}, {"Up", FDK_KEY_UP}, {"Down", FDK_KEY_DOWN}
+    };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (names[i].key == ev->as.key.sym && !strcasecmp(names[i].name, label))
+            return true;
+    return false;
+}
+
+bool fdk__menu_accelerate(fdk_window *win, fdk_widget *w, const fdk_event *ev)
+{
+    if (!w->visible || !w->enabled) return false;
+    menu_state *m = w->type == FDK_W_MENUBAR ? menu_of(w) : NULL;
+    if (m) {
+        for (int i = 0; i < m->n_items; i++) {
+            if (accelerator(m->items[i].shortcut, ev)) {
+                if (!ev->as.key.repeat) menu_fire(win, m, i);
+                return true;
+            }
+        }
+    }
+    for (int i = 0; i < w->n_children; i++)
+        if (fdk__menu_accelerate(win, w->children[i], ev)) return true;
+    return false;
+}
+
 /* item under a y inside the popup (row walk; separators skipped) */
 static int menu_item_at(menu_state *m, const fdk_theme *t, fdk_font *f,
                         int py)
@@ -564,6 +626,7 @@ static void menu_paint_row(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     if (!f)
         return;
     menu_state *m = menu_of(w);
+    fdk_color ink=fdk__accent_ink(t->accent);
     bool is_bar = w->parent && w->parent->type != FDK_W_MENUBAR
                   && !w->popup;
     if (is_bar) {
@@ -580,12 +643,12 @@ static void menu_paint_row(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
             int lw = fdk_text_width(f, c->text, -1);
             bool open = cm->open;
             if (c->hover || open)
-                fdk_canvas_fill_rect(cv, tx - t->pad / 2, w->y + 1,
-                                     lw + t->pad, w->h - 2,
+                fdk_canvas_fill_round_rect(cv, tx - t->pad / 2, w->y + 1,
+                                     lw + t->pad, w->h - 2, t->pad*.6,
                                      open ? t->accent : t->widget_bg_hover);
             fdk_canvas_draw_text(cv, f, tx,
                                  w->y + t->pad / 2 + fdk_font_ascent(f),
-                                 c->text, -1, t->text);
+                                 c->text, -1, open ? ink : t->text);
             /* underline the mnemonic letter */
             char pre[64];
             int ul;
@@ -595,7 +658,7 @@ static void menu_paint_row(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                          - fdk_text_width(f, pre, ul);
                 int ux = tx + fdk_text_width(f, pre, ul);
                 fdk_canvas_fill_rect(cv, ux, w->y + w->h - 4,
-                                     uw > 0 ? uw : 4, 1, t->text);
+                                     uw > 0 ? uw : 4, 1, open ? ink : t->text);
             }
             tx += lw + t->pad * 3;
         }
@@ -620,33 +683,33 @@ static void menu_paint_row(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         }
         bool hov = i == m->hover_item;
         if (hov)
-            fdk_canvas_fill_rect(cv, w->x + 1, w->y + y, w->w - 2, rh,
+            fdk_canvas_fill_round_rect(cv, w->x + 3, w->y + y + 1, w->w - 6, rh-2, t->pad*.6,
                                  t->accent);
         int my = w->y + y + rh / 2;
         if (it->kind == MI_CHECK) {
             if (it->checked) {
                 fdk_canvas_draw_line(cv, mark_x, my, mark_x + 6, my + 6,
-                                     hov ? t->window_bg : t->text);
+                                     hov ? ink : t->text);
                 fdk_canvas_draw_line(cv, mark_x + 6, my + 6, mark_x + 12,
-                                     my - 6, hov ? t->window_bg : t->text);
+                                     my - 6, hov ? ink : t->text);
             }
         } else if (it->kind == MI_RADIO) {
             if (it->checked)
                 fdk_canvas_fill_circle(cv, mark_x + 6, my, 4,
-                                       hov ? t->window_bg : t->text);
+                                       hov ? ink : t->text);
             else
                 fdk_canvas_draw_circle(cv, mark_x + 6, my, 4,
-                                      hov ? t->window_bg : t->text);
+                                      hov ? ink : t->text);
         } else if (it->kind == MI_SUBMENU) {
             fdk_canvas_draw_line(cv, mark_x + 8, my - 4, mark_x + 12, my,
-                                 hov ? t->window_bg : t->text);
+                                 hov ? ink : t->text);
             fdk_canvas_draw_line(cv, mark_x + 12, my, mark_x + 8, my + 4,
-                                 hov ? t->window_bg : t->text);
+                                 hov ? ink : t->text);
         }
         char plain[W_TEXT_MAX];
         int ul;
         label_plain(it->label, plain, sizeof plain, &ul);
-        fdk_color fg = hov ? t->window_bg : t->text;
+        fdk_color fg = hov ? ink : t->text;
         int basey = w->y + y + (rh + fdk_font_ascent(f)
                                 - fdk_font_descent(f)) / 2;
         fdk_canvas_draw_text(cv, f, w->x + 22 + t->pad, basey,
@@ -662,7 +725,7 @@ static void menu_paint_row(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
             int sw = fdk_text_width(f, it->shortcut, -1);
             fdk_canvas_draw_text(cv, f, w->x + w->w - sw - t->pad - 8,
                                  basey, it->shortcut, -1,
-                                 hov ? t->window_bg : t->text_dim);
+                                 hov ? ink : t->text_dim);
         }
         y += rh;
     }
@@ -890,16 +953,13 @@ bool fdk__menubar_dispatch(fdk_window *win, fdk_widget *bar,
             if (getenv("FDK_MENU_DEBUG"))
                 fprintf(stderr, "key walk m=%p hover=%d dir=%d\n",
                         (void *)m, m->hover_item, dir);
-            int i = m->hover_item + dir;
-            for (;;) {
-                if (i < 0 || i >= m->n_items)
-                    i = dir > 0 ? 0 : m->n_items - 1;
-                if (m->items[i].kind != MI_SEPARATOR)
-                    break;
-                i += dir;
-                if (i == m->hover_item)
-                    break;
-            }
+            int i=m->hover_item;
+            int visited=0;
+            do {
+                if (visited++>=m->n_items) return true;
+                i+=dir;
+                if (i<0 || i>=m->n_items) i=dir>0 ? 0 : m->n_items-1;
+            } while (m->items[i].kind==MI_SEPARATOR);
             m->hover_item = i;
             /* submenu on the hovered row opens when walked onto it */
             if (m->items[i].kind == MI_SUBMENU && m->items[i].submenu) {

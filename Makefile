@@ -23,20 +23,29 @@ OPT      ?= -O2
 # once interposed libwayland-client and crashed wl_display_connect.
 CFLAGS   += $(CSTD) $(WARN) $(OPT) -fvisibility=hidden -fno-strict-aliasing -fPIC -Iinclude -Ivendor -D_GNU_SOURCE -MMD -MP
 
-BUILD    := build
+X11 ?= xcb
+BUILD ?= build
 LIB_A    := $(BUILD)/libfdk.a
 LIB_SO   := $(BUILD)/libfdk.so
 
 # --- backend selection ---------------------------------------------------
-# Planned migration: keep Xlib behind a build flag until xcb passes
-# the full X11 suite. Today X11 needs the Xlib headers and links -lX11 (the display-server
-# client library). Wayland uses libwayland-client, loaded at runtime via
-# dlopen (see src/wayland_client.h), so only -ldl is needed here.
-# Backends activate automatically when their source is present.
-HAVE_X11      := $(shell test -f src/platform_x11.c && test -e /usr/include/X11/Xlib.h && echo 1)
+# Use X11=xlib for the compatibility backend with XIM.
+ifeq ($(X11),xcb)
+HAVE_X11 := 1
+X11_FLAGS := -DFDK_HAVE_XCB=1
+X11_LIB := -lxcb
+X11_SRC := src/platform_xcb.c
+else ifeq ($(X11),xlib)
+HAVE_X11 := $(shell test -e /usr/include/X11/Xlib.h && echo 1)
+X11_FLAGS := -DFDK_HAVE_X11=1
+X11_LIB := -lX11
+X11_SRC := src/platform_x11.c
+else
+$(error X11 must be xlib or xcb)
+endif
 HAVE_WAYLAND  := $(shell test -f src/platform_wayland.c && echo 1)
-BACKEND_FLAGS := $(if $(HAVE_X11),-DFDK_HAVE_X11=1) $(if $(HAVE_WAYLAND),-DFDK_HAVE_WAYLAND=1)
-BACKEND_LIBS  := $(if $(HAVE_X11),-lX11) $(if $(HAVE_WAYLAND),-ldl)
+BACKEND_FLAGS := $(if $(HAVE_X11),$(X11_FLAGS)) $(if $(HAVE_WAYLAND),-DFDK_HAVE_WAYLAND=1)
+BACKEND_LIBS  := $(if $(HAVE_X11),$(X11_LIB)) $(if $(HAVE_WAYLAND),-ldl)
 # The async jobs (src/async.c) use C11 threads: in libc since glibc 2.34,
 # a separate library before; -pthread is harmless on either. Without
 # <threads.h> the jobs run inline on the main thread.
@@ -52,7 +61,7 @@ endif
 # Every src/*.c that is not a platform backend is core; a new source
 # file needs no registration (the same rule as examples/).
 CORE_SRCS := $(filter-out src/platform_%,$(wildcard src/*.c))
-PLAT_SRCS := $(if $(HAVE_X11),src/platform_x11.c) $(if $(HAVE_WAYLAND),src/platform_wayland.c)
+PLAT_SRCS := $(if $(HAVE_X11),$(X11_SRC)) $(if $(HAVE_WAYLAND),src/platform_wayland.c)
 SRCS      := $(CORE_SRCS) $(PLAT_SRCS)
 OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)
 
@@ -63,7 +72,7 @@ LIBM := -lm
 # Object files are compiled with the backend set; when that set changes
 # (a backend source appears or disappears) every object must rebuild, so
 # each object depends on a stamp named after the active backend set.
-BACKEND_STAMP := $(BUILD)/.flags$(if $(HAVE_X11),-x11)$(if $(HAVE_WAYLAND),-wayland)
+BACKEND_STAMP := $(BUILD)/.flags$(if $(HAVE_X11),-$(X11))$(if $(HAVE_WAYLAND),-wayland)
 
 # Every object and example also depends on both headers, not just on
 # the generated .d files: a build directory from before -MMD arrived
@@ -88,17 +97,22 @@ $(BUILD) $(BUILD)/examples:
 	mkdir -p $@
 
 $(BACKEND_STAMP): | $(BUILD)
+	rm -f $(BUILD)/.flags-*
 	touch $@
 
 $(BUILD)/%.o: src/%.c $(BACKEND_STAMP) $(LIB_HEADERS) | $(BUILD)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -c $< -o $@
 
 $(LIB_A): $(OBJS)
-	$(AR) rcs $@ $^
+	rm -f $@.tmp
+	$(AR) rcs $@.tmp $^
+	mv $@.tmp $@
 
 $(LIB_SO): $(OBJS)
 	$(CC) -shared -o $@ $^ $(THREAD_FLAGS) $(BACKEND_LIBS) $(LIBM)
 
+# Independent X11 peers in the conformance probes still use Xlib.
+$(addprefix $(BUILD)/examples/,dialog_probe dnd_probe dnd_widgets_probe stdlib_dialog_probe): BACKEND_LIBS += -lX11
 $(BUILD)/examples/%: examples/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/examples
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
@@ -110,9 +124,14 @@ $(BUILD)/examples/messages-ru.fdkmo: examples/messages-ru.fdkmo | $(BUILD)/examp
 -include $(OBJS:.o=.d) $(EXAMPLES:%=%.d)
 
 # the suite tests what is in build/: never run it on stale objects
-check: all
+check: all regressions $(BUILD)/editor_regression $(BUILD)/menu_regression
+ifeq ($(X11),xcb)
+	@readelf -d $(LIB_SO) | grep NEEDED
+	@if readelf -d $(LIB_SO) | grep -q libX11; then exit 1; fi
+endif
 	@tests/check_win32.sh
 	@python3 tests/selftest.py
+	@sh tests/desktop_apps.sh
 
 # ------------------------------------------------------------- the fuzzer ---
 # A sanitizer-built copy of the library + tools/fuzz.c, run against the
@@ -145,7 +164,7 @@ $(BUILD)/fdk_fuzz: tools/fuzz.c $(FUZZ_OBJS) $(LIB_HEADERS) | $(BUILD)
 $(FUZZ_DIR):
 	@mkdir -p $@
 
-$(FUZZ_DIR)/%.o: src/%.c $(LIB_HEADERS) | $(FUZZ_DIR)
+$(FUZZ_DIR)/%.o: src/%.c $(LIB_HEADERS) $(BACKEND_STAMP) | $(FUZZ_DIR)
 	$(CC) $(FUZZ_FLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -c $< -o $@
 
 clean:
@@ -171,4 +190,40 @@ install: $(LIB_A) $(LIB_SO)
 	ln -sf libfdk.so.$(FDK_VERSION) $(DESTDIR)$(PREFIX)/lib/libfdk.so.$(FDK_MAJOR)
 	ln -sf libfdk.so.$(FDK_VERSION) $(DESTDIR)$(PREFIX)/lib/libfdk.so
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
-	    fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
+	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
+
+REGRESSIONS := keyboard_regression input_regression model_regression contact_regression animation_regression art_regression
+.PHONY: regressions
+regressions: $(REGRESSIONS:%=$(BUILD)/%)
+	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done
+
+$(REGRESSIONS:%=$(BUILD)/%): $(BUILD)/%: tests/%.c $(LIB_A)
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+
+$(BUILD)/editor_regression: tests/editor_regression.c examples/text_editor.c $(LIB_A)
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+
+ifeq ($(X11),xcb)
+$(BUILD)/input_regression: private BACKEND_FLAGS += -DFDK_HAVE_X11
+$(BUILD)/input_regression: private BACKEND_LIBS += -lX11
+$(BUILD)/input_regression: private TEST_EXTRA = src/gl_backend.c
+endif
+
+$(BUILD)/menu_regression: tests/menu_regression.c $(LIB_A)
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+
+# Additional tests require a compositor, XTEST driver, external keymap
+# compiler and color font. These are never linked into libfdk.
+XKB_COMPILE ?= xkbcli compile-keymap
+EMOJI_FONT ?= /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf
+.PHONY: check-desktop
+check-desktop: all $(BUILD)/keyboard_regression $(BUILD)/emoji_test
+	$(XKB_COMPILE) --layout us,ru,de,ro >$(BUILD)/layouts.xkb
+	$(BUILD)/keyboard_regression $(BUILD)/layouts.xkb
+	$(BUILD)/emoji_test "$(EMOJI_FONT)"
+	sh tests/x11_groups.sh
+	sh tests/weston.sh
+	sh tests/weston_scale.sh
+
+$(BUILD)/emoji_test: tests/emoji_test.c $(LIB_A)
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@

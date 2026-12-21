@@ -141,8 +141,13 @@ int fdk__sfnt_parse(fdk_sfnt *t, uint8_t *data, size_t size, int face)
     } else {
         t->glyf = fdk__find_table(t, 0x676C7966u, &t->glyf_len); /* 'glyf' */
         t->loca = fdk__find_table(t, 0x6C6F6361u, &t->loca_len); /* 'loca' */
-        if (!t->glyf || !t->loca)
+        t->cblc = fdk__find_table(t,0x43424c43u,&t->cblc_len);
+        t->cbdt = fdk__find_table(t,0x43424454u,&t->cbdt_len);
+        if (!t->glyf || !t->loca) {
+            if (t->cblc && t->cbdt && t->cblc_len >= 8 && t->cbdt_len >= 4)
+                return 0;
             goto bad;
+        }
         if (t->loca_len <
             (uint32_t)(t->num_glyphs + 1) * (t->loca_long ? 4 : 2))
             goto bad;
@@ -625,11 +630,60 @@ static uint32_t utf8_next(const char **p, const char *end)
     return cp;
 }
 
+/* CBLC index subtable format 1, CBDT image format 17 (small metrics
+ * followed by a length-prefixed PNG). Offsets are relative to the table,
+ * the strike's index array, or the image data base, respectively. */
+static bool color_glyph(fdk_canvas *cv, fdk_font *f, uint32_t gid, double x, double y)
+{
+    const fdk_sfnt *sf = &f->sf;
+    const uint8_t *loc = sf->cblc;
+    if (!loc || !sf->cbdt || sf->cblc_len < 8) return false;
+    uint32_t count = fdk__be_u32(loc+4);
+    if (count > (sf->cblc_len-8)/48) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *strike = loc+8+i*48;
+        if (gid < fdk__be_u16(strike+40) || gid > fdk__be_u16(strike+42) ||
+            !strike[45]) continue;
+        uint32_t array = fdk__be_u32(strike);
+        uint32_t tables = fdk__be_u32(strike+8);
+        if (array > sf->cblc_len || tables > (sf->cblc_len-array)/8) return false;
+        for (uint32_t j = 0; j < tables; j++) {
+            const uint8_t *entry = loc+array+j*8;
+            uint32_t first = fdk__be_u16(entry);
+            if (gid < first || gid > fdk__be_u16(entry+2)) continue;
+            uint32_t off = fdk__be_u32(entry+4);
+            if (off > sf->cblc_len-array ||
+                sf->cblc_len-array-off < 16+4*(gid-first)) return false;
+            const uint8_t *sub = loc+array+off;
+            if (fdk__be_u16(sub)!=1 || fdk__be_u16(sub+2)!=17) continue;
+            uint32_t base = fdk__be_u32(sub+4);
+            uint32_t start = fdk__be_u32(sub+8+4*(gid-first));
+            uint32_t end = fdk__be_u32(sub+12+4*(gid-first));
+            if (base > sf->cbdt_len || end > sf->cbdt_len-base ||
+                start > end || end-start < 9) return false;
+            const uint8_t *record = sf->cbdt+base+start;
+            uint32_t n = fdk__be_u32(record+5);
+            if (n > end-start-9 || n < 24 ||
+                fdk__be_u32(record+25) != record[1] ||
+                fdk__be_u32(record+29) != record[0]) return false;
+            fdk_image img = {0};
+            if (!fdk__png_decode(record+9,n,&img)) return false;
+            double s = f->px/strike[45];
+            fdk_canvas_draw_image_at(cv,&img,x+s*(int8_t)record[2],y-s*(int8_t)record[3],
+                                     s*img.w,s*img.h);
+            fdk_image_free(&img);
+            return true;
+        }
+    }
+    return false;
+}
+
 /* one glyph at pen position gx266 (26.6 px), baseline y */
 static void draw_one(fdk_canvas *cv, fdk_font *f, int gx266, int y,
                      uint32_t gid, int yoff266, fdk_color color,
                      const uint8_t *lut)
 {
+    if (f->sf.cblc && color_glyph(cv,f,gid,gx266/64.,y-yoff266/64.)) return;
     fdk_subpixel sp = text_subpixel();
     const fdk_cached_glyph *g = font_glyph(f, gid, (gx266 >> 4) & 3, sp);
     if (!g->bitmap)

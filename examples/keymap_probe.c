@@ -64,6 +64,7 @@ int main(int argc, char **argv)
             break;
 
         if (ev.type == FDK_EVENT_KEY) {
+            fprintf(stderr, "mods=%u repeat=%d\n", ev.as.key.mods, ev.as.key.repeat);
             printf("key sym=0x%x codepoint=%u down=%d\n", ev.as.key.sym,
                    ev.as.key.codepoint, ev.as.key.down);
             fflush(stdout);

@@ -1,79 +1,384 @@
 # FDK Roadmap
 
-FDK is built to be a complete replacement for GTK and Qt — windows, input,
-2D rendering, text, widgets, i18n, CPU and GPU acceleration, and the
-application-level APIs needed to build complex apps — as **one raw C
-library** that sustains itself without dragging a hundred dependencies into
-your project. Run `make check` for the current self-test totals.
+FDK aims to let developers build desktop applications with the capabilities
+they expect from GTK and Qt, using a C17 toolkit and a stable C ABI.
 
-## Guiding principles (apply to every phase)
-
-1. **Raw C only, no C++.** All of FDK, including all backends, is C17. A C
-   ABI is the only ABI worth keeping stable for decades.
-2. **One library, minimal dependencies.** The target display clients
-   are xcb and `libwayland-client`. The current X11 backend links
-   Xlib (`libX11`).
-3. **No bundled fonts, ever.** FDK ships no fonts. It renders text with the
-   fonts already installed on the user's system, discovered on its own
-   (standard system font directories, `XDG_DATA_DIRS`, environment override).
-   If `fontconfig` happens to be installed FDK may *optionally* consult it,
-   but it is never required.
-4. **Every app is an example.** Each feature lands together with a runnable
-   program in `examples/`. FDK's own future tools (inspectors, font browser,
-   theme editor) are developed as examples first.
-5. **A phase is done when:** everything compiles clean with
-   `-Wall -Wextra -Werror`, `make check` is green (X11 under Xvfb, Wayland
-   against the `tests/mock_compositor.py` conformance harness), the docs are
-   updated, and the new capability has its example. No phase ships half a
-   feature.
+**Start here.** Use [Phase 0](#phase-0-correctness) for the next fixes.
+The [desktop report](docs/desktop-report.md) records the current implementation,
+tests and limitations. [Verification status](docs/STATUS.md) tracks release
+evidence. The [implementation history](#implementation-history) preserves
+earlier milestones and session notes under their original numbering.
 
 ## Version strategy
 
-- **Planned X11 migration.** Port `src/platform_x11.c` and
-  `src/window_ext.c` to xcb. Cover keyboard mapping, input, display
-  configuration and synchronization, including a replacement for XIM.
-  Keep Xlib behind a build flag during the port. Remove it only after
-  xcb passes the full X11 suite. Wayland retains `libwayland-client`.
-- **FDK 2.0.0 (the "self-sustaining" milestone):** FDK talks to both the
-  Wayland compositor and the X server **directly over the socket** — no
-  `libwayland-client`, no `libX11`, nothing but libc. The Phase 1 raw
-  Wayland wire client (git commit 237484b, byte-verified against reference
-  libwayland) is the starting point; the X11 wire protocol gets the same
-  treatment. Until then, `tools/wire_check*.py` keep documenting the wire
-  formats so the 2.0 client can be validated against the reference
-  implementations from day one.
+- **0.x** releases follow phases 0–8 below. Start accessibility and test
+  hooks in phase 1. Develop input and graphics together before expanding
+  the widget set. Finish the core architecture before starting unrelated
+  projects or new platforms.
+- **1.0** requires the in-scope capabilities below, stable public APIs and
+  showcase applications that use only public headers without workarounds.
+  Compare capabilities with upstream releases at each milestone.
+- **2.0** is a longer-term proposal to speak both display protocols directly
+  over sockets. The original Wayland wire client in commit `237484b` and
+  `tools/wire_check*.py` provide starting points for comparison with the
+  reference clients. Keep the 1.x backends working throughout.
 
----
+## Development rules
 
-## Phase 1 — Foundation ✅ (shipped)
+- Use raw C17 throughout the toolkit. Keep X11 as the baseline.
+- Limit new library dependencies to xcb, libwayland-client and Mesa or
+  NVIDIA driver libraries. External test tools are allowed. XCB is the
+  default. Keep `make X11=xlib` available for XIM until parity is established.
+  The existing optional HarfBuzz bridge still needs an internal replacement.
+- Discover system fonts. Do not bundle fonts, icon themes or theme engines.
+  Keep CPU rendering available and Vulkan optional.
+- Reproduce each bug with a failing test. Preserve existing assertions.
+  Add a test, runnable example in `examples/` and documentation for each feature.
+- Build with `-Wall -Wextra -Werror`. Run `make check`, `make fuzz` and
+  ASan, UBSan and LSan after each phase. Run `make check-desktop` for the
+  extended Linux checks. Record mock, cross-build and hardware results separately.
+
+## Audit baseline
+
+The 21 December 2026 audit of `4da93b9` used GTK 4.24.2 and Qt 6.12.1 LTS
+as comparison targets. The following results describe that commit.
+The checklist incorporates subsequent work in the desktop report.
+
+| Check | Result |
+| --- | --- |
+| Build with `-Wall -Wextra -Werror` | Clean |
+| `make check` | 169 passed, 0 failed |
+| Full suite under ASan + UBSan + LSan | 169 passed, no reports |
+| Fuzzer (2000 iterations, previous audit of the same commit) | No failures |
+| GCC `-fanalyzer` | Warnings, see Phase 0 |
+
+Not covered: a real Wayland desktop, physical GPUs, Windows, macOS, screen
+readers. The audit used targeted reading, probes and tools, not a line-by-line
+review of all ~36,000 lines.
+
+The tables use ✅ for an existing capability, 🟡 for partial support and
+❌ for missing work. Checked tasks cover the stated scope only. See the
+[desktop report](docs/desktop-report.md) for the limits of each test.
+A tick records the specific result described. No whole phase has met
+all its release requirements. The tables track broader capabilities.
+
+The latest audit reran `make regressions`, `make check-desktop` and
+`sh tests/desktop_apps.sh`. All passed. The previous full XCB and Xlib
+runs each passed 169 self-tests. Those totals exclude the extra checks.
+
+## Phase 0 Correctness
+
+The first six input and shortcut findings have regression tests in
+[the desktop report](docs/desktop-report.md#1-input-and-shortcuts).
+The XIM fix applies to the Xlib build. Native XCB input methods remain
+in phase 2.
+
+- [x] Correct Wayland Alt and Logo modifier masks, including latched modifiers.
+- [x] Bind a repeat-capable Wayland seat and implement repeat timing and cancellation.
+- [x] Resolve named keysyms including `abreve`, `scircumflex` and `Cyrillic_ef`.
+- [x] Honour Wayland keyboard layout groups for the tested four-layout map.
+- [x] Dispatch menu accelerators from shortcut labels.
+- [x] Preserve multi-character Xlib XIM commits and preedit updates in
+  [callback tests](tests/input_regression.c).
+- [ ] Verify inline preedit drawing, cancellation and candidate positioning with a live XIM server. The callback tests simulate lookup and check events.
+- [ ] Check the full chunk header length in `xcursor_parse` before reading its fields.
+- [ ] Add allocation-failure coverage for `fdk_widget_table_add_column`.
+  The code now stores the first successful reallocation before attempting
+  the second. Test retry and teardown after either allocation fails.
+- [ ] Triage the other analyzer warnings: possible NULL dereferences (`widget.c`, `widget_menu.c`, `platform_x11.c`), unchecked `fdopen` (`dnd.c`, `clipboard_formats.c`), possible leaks.
+- [ ] Add the cursor parser to the fuzzer and exercise allocation failures across parsers.
+
+Close this phase when tests establish a fix or rule out each reported fault.
+
+## Phase 1 Core architecture
+
+- [x] Build a focusable [custom meter](examples/custom_meter.c) with public
+  headers. Its test checks sizing, dispatched input, focus, accessible name
+  and model updates after drawing.
+- [x] Deliver 1,000 worker submissions in FIFO order on the polling thread
+  in a threaded build. See [model regression](tests/model_regression.c).
+
+| Capability | GTK / Qt equivalent | FDK |
+| --- | --- | --- |
+| Object lifetime, properties, signals with many listeners | GObject / QObject | ❌ one handler struct per widget |
+| Public custom widgets: measure, allocate, draw, input, focus | GtkWidget / QWidget | 🟡 custom hooks available, allocation API pending |
+| Layout manager interface | GtkLayoutManager / QLayout | ❌ built-in layouts only |
+| Actions and app shortcuts, mnemonics | GAction, GtkShortcutController / QAction, QShortcut | 🟡 menu accelerators and mnemonics available |
+| Event capture and bubbling, controllers, gestures | GtkEventController / event filters | 🟡 Wayland gesture events |
+| Application object, single instance, file opening | GtkApplication / QApplication | ❌ |
+| Main loop: watch file descriptors, post from threads | GMainContext / QEventLoop | 🟡 timers, jobs and thread-safe posting in threaded builds |
+| Non-blocking dialogs | GTK async dialogs / QDialog::open | ❌ dialogs run their own loop |
+| List and tree models, selection models, sort and filter | GListModel / Model-View | ❌ widgets own string copies |
+| Error and ownership conventions | GError / Qt conventions | 🟡 last-error string |
+
+- [ ] Write an ABI design document before implementing: opaque types, versioned structs.
+
+The public-header widget milestone is met. Custom allocation, layout managers,
+ABI design and the other open capabilities still need work.
+
+## Phase 2 Input, windows and display
+
+- [x] Switch between US, Russian, German and Romanian layouts on Xvfb
+  using [XTEST](tests/x11_groups.sh). Check AltGr, latched modifiers and
+  dead keys separately with a [generated keymap](tests/keyboard_regression.c).
+- [x] Transfer 2,097,171 bytes of text between independent clients on
+  [X11](tests/desktop_apps.sh) and [nested Weston](tests/weston.sh).
+- [x] Allocate 1600×1000 buffers for an 800×500 logical surface at 2×
+  under [headless Weston](tests/weston_scale.sh).
+- [ ] Test live changes across mixed-DPI displays and fractional sharpness.
+- [ ] Exercise touch, gestures and pen input on physical devices. The
+  [contact regression](tests/contact_regression.c) calls listeners directly.
+
+| Capability | FDK |
+| --- | --- |
+| Full XKB behaviour (layouts, latch, lock, AltGr, dead keys, compose) | 🟡 four groups and levels, limited XKB types and actions |
+| Input methods with inline preedit and candidate positioning (XIM plus IBus/Fcitx on X11, text-input on Wayland) | 🟡 XIM requires the Xlib build. XCB has Compose |
+| Touch, multi-touch gestures | 🟡 Wayland callbacks tested synthetically, X11 XI2 pending |
+| Tablet and pen pressure and tilt | 🟡 Wayland callbacks only |
+| Smooth and kinetic scrolling | 🟡 fractional Wayland scroll events |
+| Multiple windows, modality, parenting | 🟡 |
+| Popup surfaces that extend beyond the window, with edge placement | 🟡 popups exist inside the widget tree |
+| Window state events (minimized, maximized, tiled, focus) | 🟡 focus in/out events available |
+| Monitor hotplug and change events | ❌ |
+| Per-monitor scaling, fractional scaling, automatic X11 HiDPI | 🟡 Wayland output tracking and fractional viewport, X11 XSETTINGS. Mixed-DPI tests pending |
+| Blurred background protocol (GTK 4.24) | ❌ |
+| Session save and restore (planned for GTK 4.26, present in Qt) | ❌ |
+| Clipboard: any type, asynchronous, large transfers | 🟡 2,097,171-byte text transfer tested under Xvfb and Weston. Async API pending |
+| Drag and drop with actions and drag icons | 🟡 |
+| Cursors, custom and animated | 🟡 named theme cursors and hotspots tested |
+
+## Phase 3 Graphics, text and animation
+
+Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
+
+**2D drawing**
+- [x] Rectangles, rounded rectangles, circles, lines, gradients, shadows, images, clipping
+- [x] Fill static SVG paths including quadratic and cubic curves and
+  even-odd holes. See [art regression](tests/art_regression.c).
+- [ ] Expose general canvas paths, fill rules, stroke joins, caps and dashes
+- [x] Mask grouped content with rounded clips and draw blurred shadows.
+  See [rendering tests and limits](docs/rendering.md).
+- [ ] Add affine transforms, general layers, blend modes, arbitrary masks and standalone image blur
+- [ ] Retained scene graph with GPU drawing (today GL mainly presents a CPU canvas)
+- [x] Render directly into a [dedicated GL window](examples/gl_surface.c)
+  and read back cyan pixels on Xvfb and Weston with Mesa llvmpipe.
+- [ ] Add an embeddable GL area alongside the dedicated GL window. Keep Vulkan optional
+- [ ] Colour management, wide gamut, HDR
+- [ ] High-performance canvas comparable to Qt Canvas Painter
+
+**Text**
+- [x] TrueType/CFF, system font discovery, bidi, Arabic shaping, basic Indic, optional HarfBuzz
+- [ ] Own full shaping engine (HarfBuzz is outside the dependency rule)
+- [ ] Font fallback across scripts, verified with CJK and emoji
+- [x] Draw bitmap emoji from Noto Color Emoji with CBLC index 1 and
+  CBDT format 17. The [pixel test](tests/emoji_test.c) found 2,069 coloured pixels.
+- [x] Draw styled spans on one baseline with background and decoration
+  support. See [typography](examples/typography.c) and the art regression.
+- [ ] Extend colour emoji beyond CBLC index 1 and CBDT format 17. Add variable fonts and OpenType features
+- [ ] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
+
+**Images**
+- [x] PNG load and save; BMP, TGA, PPM
+- [ ] JPEG, GIF with animation, WebP, TIFF, ICO
+- [x] Recolour static SVG shapes and paths with `currentColor` in the art regression.
+- [ ] Extend the static SVG subset to full paths, transforms, animation and events
+- [ ] Add icon theme lookup and extend currentColor symbolic recolouring
+- [ ] Asynchronous loading, embedded resources
+
+**Animation**
+- [x] Sample timing curves and cancel or replace pending reduced-motion
+  animations in [animation regression](tests/animation_regression.c).
+- [ ] Extend timer-driven curves and transitions with a frame clock, springs, property animation and state machines
+- [x] Respect reduced motion in the animation API
+
+## Phase 4 Widgets
+
+| Family | Capability | FDK |
+| --- | --- | --- |
+| Display | Label, image, separator, progress, status bar | ✅ |
+| | Spinner | 🟡 implemented, dedicated example and animation check pending |
+| | Rich text label with links | ❌ |
+| | Picture with content fit | 🟡 natural size or stretch to widget bounds |
+| | Level bar, LCD-style number | ❌ |
+| | Info bar / banner | ❌ |
+| Buttons | Button, checkbox, radio, switch, link | ✅ |
+| | Toggle, menu button, split button, button box | ❌ |
+| | Colour, font, file picker buttons | ❌ |
+| Input | Entry with password and placeholder, spin, slider, combo | ✅ |
+| | Search field, completion, validators, input masks | ❌ |
+| | Date, time and date-time editors | ❌ |
+| | Dial, range slider, key sequence editor | ❌ |
+| | Calendar month navigation | ✅ [data probe](examples/data_probe.c) |
+| Text | Plain editor with selection, wrap and keyboard undo/redo | ✅ |
+| | Public undo and redo commands | ❌ |
+| | Large-file buffer, tags, marks, line numbers, find and replace | 🟡 find and replace in the example editor |
+| | Rich editor: lists, tables, images, Markdown and HTML subset | ❌ |
+| | Syntax highlighting, spell checking | ❌ |
+| Lists | String list, sortable string table, expandable tree | ✅ |
+| | Virtualized list, grid and column views with any widget in a cell | ❌ |
+| | In-place editing, delegates, column resize and reorder, lazy loading | ❌ table header clicks sort. Column resizing has no implementation in the input handler |
+| | Set cells, remove rows, rename or remove tree nodes, clear models | ✅ |
+| | Icon view, column browser | ❌ |
+| Containers | Box, grid, flow, split, overlay, tabs, expander, group box, scrolling | ✅ |
+| | Stack with switcher and sidebar, revealer | ❌ |
+| | Form, constraint, aspect-ratio and centre layouts | ❌ |
+| | Dock widgets, tool boxes, MDI area | ❌ |
+| Menus and bars | Menu bar shortcuts, mnemonics and submenus | ✅ |
+| | Context menu and toolbar | 🟡 in-window menu and toolbar container |
+| | Popover, popover menus from a model | 🟡 |
+| | Header bar, action bar, movable toolbars | ❌ |
+| Dialogs | Keyboard-driven message, confirm, about, colour and font dialogs | ✅ |
+| | Open and save | 🟡 chooser opening and cancellation tested |
+| | Folder and multi-file selection, portal file chooser | ❌ |
+| | Input, progress, wizard, app chooser, shortcuts window | ❌ |
+| | Print and page setup | ❌ |
+| Other | Graphics view: thousands of interactive items | ❌ |
+| | Video and media controls | ❌ |
+| | Emoji chooser | ❌ |
+
+- [x] Change and remove sorted table rows, rename and remove tree branches,
+  and clear both models in the [model regression](tests/model_regression.c).
+- [x] Read an entire 440,000-byte file, save it and exercise find and
+  replace in the [editor regression](tests/editor_regression.c).
+- [ ] Every widget: keyboard use, RTL, disabled/hover/focus states, scaling, accessibility, light, dark and high contrast.
+
+## Phase 5 Styling, accessibility and internationalization
+
+- [x] Check light, dark and high-contrast palette combinations and
+  XSETTINGS changes in [design tests](tests/design_test.c).
+- [x] Register one window on a real AT-SPI registry and query roles, names,
+  text ranges and button and checkbox actions in a [private session](tests/atspi.sh).
+- [x] Load message catalogs, choose plural forms and substitute counts
+  in [the translation example](examples/i18n_sample.c).
+- [ ] Full style system with selectors, states and transitions (GTK CSS / Qt style sheets). Today: a small key/value theme 🟡
+- [ ] Style classes and per-widget styling; live reload
+- [ ] Follow desktop settings: fonts, accent, contrast, animations 🟡
+- [ ] AT-SPI bridge with roles, states, relations, text interfaces, live announcements. Add multiple windows, automatic bus discovery and editable text support.
+- [ ] Screen reader test with Orca on a real desktop
+- [ ] Message context, extraction tool, gettext or XLIFF import 🟡
+- [ ] Locale-aware numbers, currency, dates, sorting; time zones
+- [ ] Automatic RTL mirroring of layouts
+
+## Phase 6 Application platform
+
+The roles of GLib/GIO and the non-widget Qt modules.
+
+- [x] Exercise strings, arenas, vectors, maps and file-backed settings.
+- [x] Run jobs, timers and UI callbacks in the threaded Linux build.
+- [x] Check notification fallback, tray registration and activation with a
+  test watcher, and URI opener arguments and process cleanup.
+  See [the self-test suite](tests/selftest.py).
+- [ ] Check notifications and tray interaction in real desktop sessions.
+- [ ] File abstraction, async I/O, file monitoring, MIME types, trash
+- [ ] Recent files, bookmarks
+- [ ] Subprocesses
+- [ ] General D-Bus client and server; portals
+- [ ] Typed settings schema with change signals
+- [ ] Sockets, HTTP, WebSocket (see [dependency decisions](#dependency-decisions))
+- [ ] JSON and XML
+- [ ] Printing through IPP, PDF output
+- [ ] Logging, resources, plugins
+
+## Phase 7 Developer experience
+
+- [x] Index the public C declarations in the [API reference](docs/api-reference.md).
+- [x] Build and run the [starter project](templates/desktop/README.md)
+  against both shared and archive-only installations using pkg-config.
+- [ ] Declarative UI format with a loader and data bindings (GtkBuilder / QML)
+- [ ] Scripting and hot reload for that format (Qt 6.12 has QML hot reload)
+- [ ] Visual designer
+- [ ] Runtime inspector
+- [ ] UI test library with synthetic input and screenshots
+- [ ] Introspection data and at least Python and Rust bindings
+- [ ] Expand the [API index](docs/api-reference.md) with ownership and error contracts, tutorials and GTK and Qt migration guides
+- [ ] Add distro and Flatpak packaging guides for the [tested project template](templates/desktop/README.md) and [tutorial](docs/getting-started.md)
+
+## Phase 8 Platforms and release
+
+- [x] Make xcb the default after both X11 suites pass. Confirm direct library dependencies with `readelf -d`.
+- [x] Cross-link the library and 58 Windows-capable examples with
+  [MinGW](tests/check_win32.sh). Native runtime checks remain below.
+- [x] Exercise editor operations, create a folder in the file manager and
+  persist both app preferences in [desktop app tests](tests/desktop_apps.sh).
+- [ ] Close XCB gaps in XIM, visuals and desktop integration before retiring Xlib.
+- [ ] Test matrix: GNOME, KDE Plasma, wlroots, Openbox; AMD, Intel, NVIDIA
+- [ ] Run all Windows examples natively. Cover IME preedit, per-monitor DPI, accessibility, WGL and settings under `%APPDATA%`
+- [ ] Implement the macOS backend in C17, including AppKit event handling, pasteboard and Retina scaling. Run all examples on macOS
+- [ ] Performance budgets: startup, memory, frame time, 1M-row list
+- [ ] Expand the text editor, file manager and settings workflows. Add a media viewer
+- [ ] Add an ABI checker in CI, freeze the API, publish a security policy and certify distribution packages
+- [ ] Generate the documentation site from tested examples
+
+## Dependency decisions
+
+The original audit identified the following scope questions. External
+backends and add-ons are proposals only. They do not authorize additional
+library dependencies, including libraries loaded at runtime.
+
+| Area | Qt / GTK provide | Suggested choice |
+| --- | --- | --- |
+| Web view | Qt WebEngine, WebKitGTK (separate library) | Separate optional add-on; do not write a browser engine |
+| Audio and video | Qt Multimedia, GtkVideo via a backend | Optional runtime backend |
+| TLS | OpenSSL or similar | Optional system library; never write your own |
+| SQL | Qt SQL | Separate add-on |
+| Printing | CUPS | Speak IPP directly |
+| Spell check | External dictionaries and engines | Optional |
+| Bluetooth, serial, NFC, sensors, location | Qt add-ons | Out of scope for 1.0 |
+| 3D engine, physics, XR | Qt Quick 3D | Out of scope for 1.0 |
+| Charts, PDF viewing, maps | Qt add-ons | Separate add-ons |
+| Android, iOS, web, embedded | Qt, partly GTK | After 1.0, or state that 1.0 includes them |
+
+## Comparison sources
+
+- GTK API reference: https://docs.gtk.org/gtk4/
+- GTK 3 to 4 migration guide: https://docs.gtk.org/gtk4/migrating-3to4.html
+- GTK 4.24 overview: https://www.phoronix.com/news/GTK-4.24-Released
+- Qt modules: https://doc.qt.io/qt-6/qtmodules.html
+- What's new in Qt 6.12: https://doc.qt.io/qt-6/whatsnew612.html
+- Qt 6.12 release: https://www.qt.io/blog/qt-6.12-released
+
+The capability tables are a grouped summary, not a class-by-class list. Before
+closing a phase, compare it against the upstream API reference.
+
+## Implementation history
+
+The following records use the original milestones 1–10. They describe
+the implementation at the time, including old test totals, dependency
+proposals and limitations that may have changed. Use phases 0–8 above
+for current priorities and the development rules for all new work.
+
+<details>
+<summary>Original milestones and implementation notes</summary>
+
+### Phase 1 — Foundation ✅ (shipped)
 
 **Goal:** FDK displays a window and renders something by itself, on X11 and
 Wayland, with zero or one dependency.
 
-- [x] Core: `fdk_init`/`fdk_shutdown`, platform auto-detection (`WAYLAND_DISPLAY`,
+- Core: `fdk_init`/`fdk_shutdown`, platform auto-detection (`WAYLAND_DISPLAY`,
       else X11; `FDK_BACKEND` override)
-- [x] Windows: create, show, title, app-id, min-size, resizable flag, close,
+- Windows: create, show, title, app-id, min-size, resizable flag, close,
       resize, `should_close`
-- [x] CPU 2D renderer on an ARGB8888 canvas: clear, fill_rect, draw_rect,
+- CPU 2D renderer on an ARGB8888 canvas: clear, fill_rect, draw_rect,
       draw_line (Bresenham), draw_circle, fill_circle, alpha blending,
       clip rect — all pure C, no system graphics calls
-- [x] Unified events: close, resize, expose, pointer motion, pointer buttons,
+- Unified events: close, resize, expose, pointer motion, pointer buttons,
       keys (keycode → FDK symbol + codepoint) — one struct, both backends
-- [x] X11 backend over `libX11`: XImage sharing the canvas memory, configure/
+- X11 backend over `libX11`: XImage sharing the canvas memory, configure/
       expose handling, WM_DELETE_WINDOW, keyboard via `XLookupString`
-- [x] Wayland backend on **libwayland-client** (runtime-loaded via dlopen,
+- Wayland backend on **libwayland-client** (runtime-loaded via dlopen,
       no link-time dependency, no build-time wayland headers needed) —
       registry, xdg-shell toplevel, wl_shm double buffering, frame
       callbacks, seat pointer/keyboard, ping/pong. Phase 1 shipped a raw
       wire-protocol client with zero dependencies; it moved to the 2.0
       milestone (see "Version strategy") and remains in git history
       (commit 237484b) as its starting point
-- [x] `examples/`: `hello_window`, `draw_primitives`, `anim_bounce`,
+- `examples/`: `hello_window`, `draw_primitives`, `anim_bounce`,
       `events_probe` — every app is an example
-- [x] Self-tests: `make check` — pixel-verified rendering under Xvfb; mock
+- Self-tests: `make check` — pixel-verified rendering under Xvfb; mock
       Wayland compositor verifies the protocol, the pixels, ping/pong,
       resize, frame callbacks and clean close
-- [x] Semi-open license (FDK-SOL v1.0): half open (all apps free, including
+- Semi-open license (FDK-SOL v1.0): half open (all apps free, including
       commercial), half proprietary (name, attribution removal, derived
       toolkits need permission)
 
@@ -90,21 +395,21 @@ protocol + pixels conformance against `tests/mock_compositor.py`; the raw
 wire encoder is byte-compared against reference libwayland
 (`tools/wire_check.py`).
 
-## Phase 2 — Text, fonts, input
+### Phase 2 — Text, fonts, input
 
 **Goal:** real text rendering with the user's system fonts, no new dependencies.
 
-- [x] Built-in TrueType/OpenType rasterizer in raw C (glyf outlines, gray
+- Built-in TrueType/OpenType rasterizer in raw C (glyf outlines, gray
       antialiasing, composite glyphs with the full transform set) — no
       FreeType; .ttc collections supported; CFF outlines refused with a
       clear error until Phase 4
-- [x] System font discovery (no fontconfig required): standard dirs,
+- System font discovery (no fontconfig required): standard dirs,
       `XDG_DATA_DIRS`, `FDK_FONT_PATH` override; preference-based default
       font that skips emoji/symbol/broken files
-- [x] Text API: draw text, measure text, font enumeration, kerning
+- Text API: draw text, measure text, font enumeration, kerning
       (kern format 0), per-size glyph cache; font fallback arrives with
       shaping
-- [x] Subpixel (LCD) text rendering: the glyph engine samples a pixel
+- Subpixel (LCD) text rendering: the glyph engine samples a pixel
       three times horizontally and applies FreeType's default filter;
       per-channel blending; the mode comes from the platform
       (`wl_output.geometry` subpixel layout, the `Xft.rgba` X resource —
@@ -114,13 +419,13 @@ wire encoder is byte-compared against reference libwayland
       strokes stay one width along their length: steep parallel diagonals
       (`V`, `W`, `w`, `7`) take the stems' width across the stroke and
       a vertex shared by two strokes keeps its place
-- [x] Built-in keymap compiler: parses the compositor-delivered XKB
+- Built-in keymap compiler: parses the compositor-delivered XKB
       keymap (keycodes, symbols, modifier_map), Shift/Caps Lock/Level3
       levels, Uxxxx keysyms — no libxkbcommon
-- [x] Clipboard (v1): copy/paste UTF-8 text on X11 (verified end-to-end)
+- Clipboard (v1): copy/paste UTF-8 text on X11 (verified end-to-end)
       and Wayland (wl_data_device; X11-style conformance scenario pending
       a mock-compositor server-id fix)
-- [x] Cursor shapes from system cursor themes (raw-C Xcursor loader:
+- Cursor shapes from system cursor themes (raw-C Xcursor loader:
       XCURSOR_THEME/XCURSOR_SIZE, `Inheritance=` chains, best-size pick;
       ARGB on Wayland, theme-shaped core cursors on X11, font-cursor
       fallback — no libXcursor)
@@ -149,29 +454,29 @@ switches to LCD with no flag at all. Regular faces render 0 of 62
 glyphs differently under the diagonal rule; bold faces change the 7
 glyphs with steep parallel diagonals.
 
-## Phase 3 — Widget system ✅ (shipped)
+### Phase 3 — Widget system ✅ (shipped)
 
 **Goal:** the first real applications become comfortable.
 
-- [x] Retained widget tree with damage-driven redraw (one root per
+- Retained widget tree with damage-driven redraw (one root per
       window; fdk_widget_dispatch feeds input, fdk_widget_frame
       repaints dirty rects with the canvas clip confined to them)
-- [x] Layout engine: stacks, boxes, grids, insets, alignment —
+- Layout engine: stacks, boxes, grids, insets, alignment —
       vertical/horizontal stacks and grids (natural sizes, fixed
       sizes, start/center/end/fill alignment; grid cells share extra
       space)
-- [x] Core widgets: button, label, entry (with IME-ready editor),
+- Core widgets: button, label, entry (with IME-ready editor),
       checkbox, radio, list (selectable rows), scrollbar (pointer
       grab), text view (word wrap, scroll) — a menu is composed, not
       a class: a button plus a popup container (absolute position,
       added last to paint on top, closes on an outside click). The
       entry edits on UTF-8 boundaries (insert, BackSpace, Delete,
       Left/Right/Home/End, caret at the insertion point)
-- [x] Theming: a default clean theme and the `.fdktheme` description
+- Theming: a default clean theme and the `.fdktheme` description
       format (`key = #rrggbb` over the defaults)
-- [x] Metric scaling: `fdk_widget_set_scale` (font size, padding,
+- Metric scaling: `fdk_widget_set_scale` (font size, padding,
       spacing; `FDK_WIDGET_SCALE=` in the examples)
-- [x] DPI / fractional scaling, per-monitor scale on Wayland
+- DPI / fractional scaling, per-monitor scale on Wayland
       (wl_output v2 scale → wl_surface.set_buffer_scale; the canvas
       allocates at scale × logical, the widget tree's metric scale
       follows (fonts, pads, fixed sizes render sharp), pointer input
@@ -216,8 +521,7 @@ keypad run → `= 15`, grid layout exactness), and theme_preview (menu
 popup open + theme switch with the new background pixels, list
 selection, scrollbar drag at 0.5, scale toggle to 1.5).
 
-## Phase 4 — i18n and accessibility (shipped: full Unicode, shaping,
-## bidi, catalogs, IME both backends, a11y fallback + tree surface)
+### Phase 4 — i18n and accessibility (shipped: full Unicode, shaping, bidi, catalogs, IME both backends, a11y fallback + tree surface)
 
 **Goal:** FDK apps are world-ready without ICU.
 
@@ -268,7 +572,7 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       sequential nested-pair step of N0 and the BD13/BD14
       isolating-run-sequence sos/eos edge cases — marks inside removed
       controls and deep bracket nesting))
-- [x] BiDi and complex text layout (built-in shaper: Arabic done with
+- BiDi and complex text layout (built-in shaper: Arabic done with
       tables derived from the presentation forms' own decompositions,
       Indic basics — the pre-base matras of the nine scripts reorder
       before their consonant clusters; HarfBuzz optional via dlopen,
@@ -283,14 +587,14 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       path runs in a child with FDK_DISABLE_HARFBUZZ=1; pure-ASCII
       keeps the byte-wise fast path). draw_text and the widget
       display pipeline use it end to end)
-- [x] Message catalogs and plural rules (`.fdkmo` format: key = value
+- Message catalogs and plural rules (`.fdkmo` format: key = value
       lines, `#` comments, an optional `lang = xx` picking the plural
       rule family — 1-form CJK, 2-form default, 3-form Slavic, 6-form
       Arabic — `|`-separated forms, `{n}` substitution;
       `include/fdk/fdk_i18n.h`, `examples/i18n_sample.c` +
       `examples/messages-ru.fdkmo`, unit-tested for all four rule
       families including the Russian one/few/many edges 11, 101, 111)
-- [x] IME on Wayland (text-input protocol) and X11 (X11: XIM when a
+- IME on Wayland (text-input protocol) and X11 (X11: XIM when a
       server is reachable — per-window input contexts, XFilterEvent,
       Xutf8LookupString — plus the built-in Compose engine
       (`src/compose.c`, parses the system Compose file into a trie and
@@ -307,7 +611,7 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       a mock-compositor `ime` scenario scripting the input method —
       enter, preedit batch, commit batch — asserting the printed
       preedit/commit/edit lines and the rendered entry pixels)
-- [x] Accessibility (the self-sufficient fallback shipped: keyboard
+- Accessibility (the self-sufficient fallback shipped: keyboard
       navigation everywhere — TAB cycles focus through the interactive
       widgets in layout order (wrapping), ENTER/SPACE work the focused
       button, checkbox and radio exactly like a click, so a keyboard
@@ -332,12 +636,12 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       plural counts through the rule's boundaries), `text_hello`
       (keys 1-5 switch subpixel mode and glyph gamma live) ✅
 
-## Window chrome — client-side decorations ✅ (shipped)
+### Window chrome — client-side decorations ✅ (shipped)
 
 **Goal:** FDK windows look like FDK everywhere, with or without a
 window manager's decorations.
 
-- [x] The chrome (src/deco.c, shared by both backends): a title bar
+- The chrome (src/deco.c, shared by both backends): a title bar
       with the title text (ellipsized when it does not fit) and
       minimize/maximize/close buttons drawn from primitives, hover and
       pressed states, double-click-to-maximize on the bar, drag-to-move
@@ -346,7 +650,7 @@ window manager's decorations.
       chrome paints over the canvas on every present — one composition
       path for both backends — and the widget root fills exactly the
       content rectangle below it (`fdk_window_content_rect()`).
-- [x] X11: the Motif no-decoration hints ask the WM to keep its chrome
+- X11: the Motif no-decoration hints ask the WM to keep its chrome
       (Openbox, mutter, kwin, labwc's X11 mode honor them); interactive
       move/resize goes through the EWMH `_NET_WM_MOVERESIZE` client
       message, with FDK's own grab-and-drag when no EWMH WM answers
@@ -354,19 +658,19 @@ window manager's decorations.
       maximize the `_NET_WM_STATE` message tracked back through
       PropertyNotify, and min sizes translate to window minima
       including the chrome.
-- [x] Wayland: `zxdg_decoration_manager_v1` binds and requests
+- Wayland: `zxdg_decoration_manager_v1` binds and requests
       CLIENT mode (the compositor's answer is recorded; FDK paints its
       chrome regardless); move/resize are `xdg_toplevel.move/resize`
       with the press serial, minimize/maximize the toplevel requests,
       the maximized state read back from the configure states; min
       sizes translate to logical surface minima including the chrome.
-- [x] API: `fdk_csd_mode` in `fdk_window_desc` (DEFAULT follows
+- API: `fdk_csd_mode` in `fdk_window_desc` (DEFAULT follows
       `FDK_CSD`, on unless it is "0"), `fdk_window_set_csd()` toggles
       at run time keeping the content size, `fdk_window_csd()`,
       `fdk_window_content_rect()`, `fdk_window_minimize()`,
       `fdk_window_set_maximized()`, `fdk_window_maximized()`; every
       example takes `--csd 0|1`.
-- [x] Tested end to end: the mock compositor drives a CSD window
+- Tested end to end: the mock compositor drives a CSD window
       (decoration bind + CLIENT mode, title drag → move with the press
       serial, edge drag → resize with the right edge bitmask, the three
       buttons → set_minimized / set_maximized+unset_maximized / a
@@ -377,12 +681,11 @@ window manager's decorations.
       restores, the close button closes cleanly, chrome pixels in the
       dump). `examples/csd_demo` is the human run-through.
 
-## Phase 5 — CPU acceleration (shipped: damage, SIMD fill, frame
-## pacing, worker pipeline)
+### Phase 5 — CPU acceleration (shipped: damage, SIMD fill, frame pacing, worker pipeline)
 
 **Goal:** the software path becomes a first-class fast path.
 
-- [x] Dirty-rectangle damage tracking through the whole stack: every
+- Dirty-rectangle damage tracking through the whole stack: every
       primitive marks the rectangle it touched (overlapping marks
       merge, 64 cap then a bounding box), present() takes the list and
       sends only those — X11: one XPutImage per rectangle; Wayland:
@@ -393,24 +696,24 @@ window manager's decorations.
       fdk_canvas_damage_rect / fdk_window_last_present_pixels report).
       The CSD chrome repaints only when its look changed or the app
       drew over it.
-- [x] SIMD fill kernel with runtime CPU dispatch from raw C
+- SIMD fill kernel with runtime CPU dispatch from raw C
       intrinsics (src/simd.c; SSE2/AVX2 on x86-64 via per-function
       target attributes, NEON on aarch64; FDK_SIMD=<name> pins one;
       fdk_cpu_features() names the choice). The glyph blend stays
       scalar by design — see simd.c's header note.
-- [x] Frame-callback-gated presentation on Wayland:
+- Frame-callback-gated presentation on Wayland:
       fdk_window_frame_pending(); a present made while a frame is
       still on its way is remembered (queued damage accumulates) and
       commits when that frame is shown.
-- [x] Worker-thread copy pipeline: fdk_set_render_threads(>0) moves
+- Worker-thread copy pipeline: fdk_set_render_threads(>0) moves
       the canvas→upload-buffer copy onto a worker (one frame deep;
       the next present or the next idle pump waits for it at most
       once); single-thread stays the default.
-- [x] Examples: `perf_flood` (fill/text/line throughput + the quiet
+- Examples: `perf_flood` (fill/text/line throughput + the quiet
       frame that sends nothing), `perf_anim` (moving balls: the
       damage stays a small fraction of the window; reports fps, the
       average sent area and deferred presents). Both take --threads.
-- [x] Suite: damage unit checks in canvas_test, perf_flood/perf_anim
+- Suite: damage unit checks in canvas_test, perf_flood/perf_anim
       scenarios on X11, the mock compositor scenarios converted to a
       time-driven cadence (a damage-driven app legitimately sends
       nothing when nothing changed, so per-commit stepping would
@@ -421,8 +724,7 @@ scenarios run on a time-driven cadence now (commit `de80131`), so the
 dump always lands after the client's last scripted present. The AT-SPI
 bridge (Phase 4) and AVX-512 dispatch stay scoped as before.
 
-## Phase 6 — GPU acceleration (shipped: GLX/EGL present path with
-## automatic CPU fallback)
+### Phase 6 — GPU acceleration (shipped: GLX/EGL present path with automatic CPU fallback)
 
 **Goal:** same API, GPU speed, on the widest possible hardware.
 
@@ -430,7 +732,7 @@ OpenGL first, deliberately: many perfectly capable machines — including
 long-supported GPUs and whole markets of desktops — have OpenGL drivers but
 no Vulkan ones. FDK's GPU path must run where its users are.
 
-- [x] OpenGL present backend — GLX on X11 (an RGBA8 double-buffered
+- OpenGL present backend — GLX on X11 (an RGBA8 double-buffered
       FBConfig visual chosen before the window exists, compatibility
       context, vsync through the swap interval), EGL on Wayland
       (EGL_PLATFORM_WAYLAND, wl_egl_window over the xdg surface,
@@ -439,34 +741,33 @@ no Vulkan ones. FDK's GPU path must run where its users are.
       Everything GL/GLX/EGL loads at runtime (dlopen +
       glXGetProcAddress + eglGetProcAddress): libfdk gains zero new
       link-time dependencies.
-- [x] Presentation model: the canvas is uploaded damage-aware into a
+- Presentation model: the canvas is uploaded damage-aware into a
       texture and composited each frame (X11: only the damaged
       rectangles cross the bus; Wayland: EGL owns the buffers, the
       swap is the commit). BGRA zero-copy uploads turned out to be
       rejected by current Mesa builds (GL_INVALID_OPERATION on every
       combination we tested — see gl_backend.c), so the upload
       swizzles into RGBA scratch; dmabuf zero-copy stays scoped.
-- [x] GPU-resident canvas abstraction: apps keep the same 2D API —
+- GPU-resident canvas abstraction: apps keep the same 2D API —
       gpu_hello's draw code is byte-identical to hello_window's; the
       canvas remains the pixel source of truth (dumps, damage checks
       and the widget layer need no GL awareness).
-- [x] Automatic GPU→CPU fallback: fdk_set_gpu(1) / FDK_GPU=1 asks for
+- Automatic GPU→CPU fallback: fdk_set_gpu(1) / FDK_GPU=1 asks for
       the GL path per new window; when no context can be created the
       window silently keeps the CPU present path (fdk_gpu_active()
       reports). The whole mock-compositor suite passes with FDK_GPU=1 —
       every scenario exercises the fallback.
-- [ ] Vulkan backend later, as an *optional* accelerator for machines that
+- Vulkan backend later, as an *optional* accelerator for machines that
       have it — never a requirement (see explicit non-goals)
 - Examples: `gpu_hello`, `gpu_anim` (same code as CPU, flipped backend)
 - Suite: gpu_hello's 14-point pixel check through the GL window, 60
   animated gpu_anim frames, and the mock-compositor FDK_GPU=1 run.
 
-## Phase 7 — Application APIs (shipped: foundation, settings, dialogs,
-## notifications, text editor, tabs; menubar/images/tray/portal scoped)
+### Phase 7 — Application APIs (shipped: foundation, settings, dialogs, notifications, text editor, tabs; menubar/images/tray/portal scoped)
 
 **Goal:** building a complex FDK app needs no second library.
 
-- [x] Foundation (fdk.h "foundation (7)" section, exactly as declared):
+- Foundation (fdk.h "foundation (7)" section, exactly as declared):
       the UTF-8 string (NULL-until-use, erase/insert/codepoint append),
       the chunked arena (create/destroy, 64-aligned usable starts, reset
       keeps the first chunk), the generic vector (reserve/insert/remove/
@@ -475,9 +776,9 @@ no Vulkan ones. FDK's GPU path must run where its users are.
       failing call returns 0/-1 and leaves the container unchanged.
       Key events now carry `mods` (FDK_MOD_SHIFT/CTRL/ALT/LOGO), filled
       by both platforms — the modifier-aware editing below needs it.
-- [x] Async: jobs, timers, a main-loop-integrated event system
+- Async: jobs, timers, a main-loop-integrated event system
       (`examples/async_demo`) — shipped in an earlier slice
-- [x] System integration, FDK-drawn:
+- System integration, FDK-drawn:
       - `fdk_dialog_open_file` / `fdk_dialog_save_file` (declared
         signatures: filters parsed from the "Name\t*.a;*.b" format,
         suggested name, out+cap) — a modal chooser window built on the
@@ -490,17 +791,17 @@ no Vulkan ones. FDK's GPU path must run where its users are.
         catches a missing opener
       - `fdk_window_set_should_close` — the programmatic close menus
         and notifications need
-- [x] Persistence: `fdk_settings_*` (declared opaque-handle API) at
+- Persistence: `fdk_settings_*` (declared opaque-handle API) at
       $XDG_CONFIG_HOME/<app_id>/settings.conf — hand-editable "key =
       value" lines, atomic saves (tmp + rename), int/double/bool/str,
       set(key, NULL/"") removes; close() saves per the contract
-- [x] The FDK_W_TEXTEDIT widget: heap-resident UTF-8 document (the
+- The FDK_W_TEXTEDIT widget: heap-resident UTF-8 document (the
       256-byte w->text stays for labels and entries; fdk_widget_text
       reads the document), soft wrap, caret, selection (Shift+arrows,
       Ctrl+A), clipboard cut/copy/paste, undo/redo (snapshot stacks),
       Home/End, word-wise Ctrl+arrows, IME commit, wheel scrolling and
       the declared textedit_caret/set_modified/modified/select/wrap API
-- [x] Tabs (fdk_widget_tabs_add/select/remove/selected/set_page): the
+- Tabs (fdk_widget_tabs_add/select/remove/selected/set_page): the
       strip paints labels with close boxes (on_close), pages are
       sibling widgets whose visibility follows the selection
 - Examples: `text_editor` (tabs + editor + dialogs + settings +
@@ -508,73 +809,65 @@ no Vulkan ones. FDK's GPU path must run where its users are.
       `notify_probe`; the suite drives all of them with synthetic
       events and chrome gestures
 
-## Phase 8 — Windows
+### Phase 8 — Windows
 
 Windows builds and links under mingw-w64. Runtime behaviour on real
 Windows is unverified.
 
-- [x] Win32 windowing/input backend (src/platform_win32.c, inside
+- Win32 windowing/input backend (src/platform_win32.c, inside
       #ifdef _WIN32): the message loop translated to FDK events, GDI
       presentation of the canvas through a DIB section (the damage
       paths included), CF_UNICODETEXT clipboard, and the CSD chrome
       driving Win32 moves directly with SetCapture — no window manager
       protocol, so the Openbox class of bugs cannot exist here
-- [x] The build path: Makefile.mingw (plain make + mingw-w64, links
+- The build path: Makefile.mingw (plain make + mingw-w64, links
       gdi32, user32, shell32, ole32 and uuid), windows/BUILD-WINDOWS.md with the exact
       commands and the testing checklist
-- [x] The MinGW `-Werror` breakage fixed at the source: async.c's
+- The MinGW `-Werror` breakage fixed at the source: async.c's
       pool-only helpers are guarded behind FDK_HAVE_THREADS (the
       no-threads build compiled with unused-variable/function errors),
       and gl_backend.c's GL loader is guarded behind the GLX/EGL
       backends. Every core source now compiles clean in the exact
       Makefile.mingw configuration (-std=c17 -Wall -Wextra -Werror,
       no threads, no X11, no Wayland)
-- [x] The CSD drag shares one geometry with X11 (src/drag.c) and
+- The CSD drag shares one geometry with X11 (src/drag.c) and
       repaints live during an interactive resize (the canvas follows
       the frame while the button is held, not on release)
-- [ ] **Compile and run on a real Windows machine** — the build is
+- **Compile and run on a real Windows machine** — the build is
       warning-clean in the MinGW flag configuration, but this sandbox
       has no Windows runtime, so the Win32 API calls themselves are
       still unexercised; the first real build+run will shake out the
       inevitable remaining mistakes
-- [ ] The GPU path through WGL (the Phase 6 backend's third platform)
-- [ ] IME preedit display, per-monitor DPI, the settings store's
+- The GPU path through WGL (the Phase 6 backend's third platform)
+- IME preedit display, per-monitor DPI, the settings store's
       %APPDATA% location
-- [ ] Windows examples run unchanged from the Linux ones (they are
+- Windows examples run unchanged from the Linux ones (they are
       built by the same wildcard rules already)
 
-## Phase 9 — macOS (planned last; skeleton only)
+### Phase 9 — macOS (planned last; skeleton only)
 
-- [x] The skeleton (src/platform_darwin.c): the backend contract, the
+- The skeleton (src/platform_darwin.c): the backend contract, the
       AppKit implementation plan written down (NSApplication pump, a
       flipped NSView blitting the canvas through a CGDataProvider, the
       CSD chrome unchanged), every entry returns failure until the
       ObjC layer lands — never compiled, no macOS in this sandbox
-- [ ] The AppKit backend (src/platform_darwin.m), the event stream,
+- The AppKit backend (src/platform_darwin.m), the event stream,
       the pasteboard, retina scaling
-- [ ] Full platform parity: every example runs on all three families
+- Full platform parity: every example runs on all three families
 
-## Phase 10 — 1.0
+### Phase 10 — 1.0
 
-- [ ] API freeze and stable ABI promise for `fdk/fdk.h`
-- [ ] Language bindings on top of the C ABI
-- [ ] Certified release builds, distribution packaging
-- [ ] Documentation site generated from the same examples
+- API freeze and stable ABI promise for `fdk/fdk.h`
+- Language bindings on top of the C ABI
+- Certified release builds, distribution packaging
+- Documentation site generated from the same examples
 
-## Explicit non-goals
+</details>
 
-- C++ — anywhere, in any form (bindings may exist, the toolkit stays C)
-- Bundling fonts, icon themes or theme engines
-- Pulling glib, Qt, Boost, ICU, HarfBuzz, FreeType, fontconfig or xkbcommon
-  as *required* dependencies
-- A Vulkan requirement: OpenGL (GLX/EGL) is the GPU baseline because much
-  still-capable hardware has OpenGL but no Vulkan support; Vulkan stays an
-  optional accelerator, never a prerequisite
-- More than the platform's own display-server client libraries as
-  dependencies during 1.x — and in 2.0, none at all
+<details>
+<summary>Session notes through the Windows cross-build</summary>
 
-
-## Session status
+### Session status
 
 Done and test-verified (each its own green commit):
 - A1 heap text; A2 dynamic children + enumeration/getters/user_data;
@@ -599,7 +892,7 @@ Not done (honest):
   colour/font choosers and dialogs documented as unimplemented.
 
 
-## Session 3 status
+### Session 3 status
 
 Done and test-verified (each its own green commit):
 - The Wayland "marshal race" ROOT-CAUSED and fixed in FDK (d291024):
@@ -631,7 +924,7 @@ Not done, and why (honest):
   self-drawn chooser is used and the portal is NOT wired.
 
 
-## Session 4 status
+### Session 4 status
 
 Done and test-verified:
 - Tray stubs (a3482e6): fdk_tray_icon_create/set_icon/destroy link
@@ -669,7 +962,7 @@ Not done, and why:
   IME state exposure): untouched.
 
 
-## Session 5 status
+### Session 5 status
 
 Done and test-verified:
 - Item 1 (12b0ae8): the XDND crash root-caused from the core dump
@@ -707,7 +1000,7 @@ Not done, and why:
   from session 4 remain the honest state.
 - Item 6 gaps: not started.
 
-## Session 6 status
+### Session 6 status
 
 Done and test-verified:
 - KNOWN-ISSUES #3 closed — the Wayland DnD TARGET side. Root cause was
@@ -758,7 +1051,7 @@ Not done, and why (honest):
   compositor remain the wired harnesses).
 
 
-## Session 7 status (the tray property service + KNOWN.md)
+### Session 7 status (the tray property service + KNOWN.md)
 
 Done and test-verified:
 - The tray's property service is complete: GetAll answers the full
@@ -791,7 +1084,7 @@ Not done, and why (honest):
   and darwin need toolchains/machines the sandbox lacks.
 
 
-## Session 8 status (CFF fonts + system theme + Wayland icons)
+### Session 8 status (CFF fonts + system theme + Wayland icons)
 
 Done and test-verified (suite green (see make check)):
 - CFF (OTF) fonts load and rasterise. The Type 2 charstring decoder
@@ -828,7 +1121,7 @@ desktop that the sandbox cannot verify — the honest UNKNOWN stands
 until a live desktop can drive it.
 
 
-## Session 9 status (Windows window_ext + the cross-compile gate)
+### Session 9 status (Windows window_ext + the cross-compile gate)
 
 Done and verified (suite green (see make check) locally + the new gate):
 - The whole library cross-compiles clean under mingw-w64
@@ -862,7 +1155,7 @@ Done and verified (suite green (see make check) locally + the new gate):
 - window_ext.c dispatches all of these under #ifdef _WIN32 by
   backend_name "win32" — same pattern as the Wayland branches.
 
-## Session 10 Windows implementation notes
+### Session 10 Windows implementation notes
 
 These describe the cross-compiled code. Windows runtime verification is pending.
 
@@ -899,3 +1192,5 @@ machine exists in this sandbox. The KNOWN.md refinement list names
 exactly what to check when one appears: run the suite, the drag
 cursor/feedback corner cases, Explorer's NOTIFYICON_VERSION_4 context
 menu quirks.
+
+</details>

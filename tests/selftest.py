@@ -48,6 +48,16 @@ _nm = _sp.run(["nm", os.path.join(BUILD, "libfdk.a")],
 SAN_FLAGS = (["-fsanitize=address,undefined"]
              if "asan_" in _nm.stdout or "ubsan_" in _nm.stdout else [])
 
+# Detect the archive that is actually under test. Keep Xlib for the
+# independent readback and input peers on either backend.
+ARCHIVE_LIBS = []
+if "platform_xcb.o:" in _nm.stdout:
+    ARCHIVE_LIBS.append("-lxcb")
+    SAN_FLAGS.append("-DFDK_TEST_XCB")
+    os.environ["X11"] = "xcb"
+else:
+    os.environ["X11"] = "xlib"
+
 
 def report(name, ok, detail=""):
     (passed if ok else failed).append(name)
@@ -158,7 +168,7 @@ def suite_canvas():
     libs = libs + ["-lm"]
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"), src,
-                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, *libs, "-o", exe],
                         capture_output=True, text=True)
     if cc.returncode != 0:
         return report("canvas unit test (compile)", False, cc.stderr)
@@ -175,7 +185,7 @@ def suite_foundation():
     libs = libs + ["-lm"]
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"), src,
-                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, *libs, "-o", exe],
                         capture_output=True, text=True)
     if cc.returncode != 0:
         return report("foundation unit test (compile)", False, cc.stderr)
@@ -196,7 +206,7 @@ def suite_drag():
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
-                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, *libs, "-o", exe],
                         capture_output=True, text=True)
     if cc.returncode != 0:
         return report("drag geometry unit test (compile)", False, cc.stderr)
@@ -212,7 +222,7 @@ def suite_keymap():
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
-                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, *libs, "-o", exe],
                         capture_output=True, text=True)
     if cc.returncode != 0:
         return report("keymap unit test (compile)", False, cc.stderr)
@@ -230,7 +240,7 @@ def suite_cursor():
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
-                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, *libs, "-o", exe],
                         capture_output=True, text=True)
     if cc.returncode != 0:
         return report("cursor unit test (compile)", False, cc.stderr)
@@ -262,7 +272,7 @@ def suite_bidi():
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
-                         os.path.join(BUILD, "libfdk.a"), *libs, "-ldl",
+                         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, *libs, "-ldl",
                          "-lm", "-pthread", "-o", exe],
                         capture_output=True, text=True)
     if cc.returncode != 0:
@@ -288,7 +298,7 @@ def suite_glyph():
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"),
                          "-I" + os.path.join(ROOT, "src"), src,
-                         os.path.join(BUILD, "libfdk.a"), *libs, "-lm",
+                         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, *libs, "-lm",
                          "-o", exe], capture_output=True, text=True)
     if cc.returncode != 0:
         return report("glyph unit test (compile)", False, cc.stderr)
@@ -334,7 +344,7 @@ def build_async_test():
     libs = libs + ["-ldl", "-lm"]
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-pthread", "-I" + os.path.join(ROOT, "include"), src,
-                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, *libs, "-o", exe],
                         capture_output=True, text=True)
     if cc.returncode != 0:
         report("async unit test (compile)", False, cc.stderr)
@@ -1610,7 +1620,7 @@ def suite_x11():
                 ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
                  "-DFDK_HAVE_X11=1", os.path.join(ROOT, "tests",
                                                   "x11_cursor_bitmap_test.c"),
-                 os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",
+                 os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-lm", "-o",
                  bmp_test], capture_output=True, text=True)
             if bcc.returncode != 0:
                 blocked("x11 cursor bitmap test (compile)",
@@ -1652,7 +1662,7 @@ def suite_x11():
             ccc = subprocess.run(
                 ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
                  os.path.join(ROOT, "tests", "compose_test.c"),
-                 os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-o",
+                 os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-o",
                  ctest], capture_output=True, text=True)
             if ccc.returncode != 0:
                 blocked("compose test (compile)", ccc.stderr)
@@ -1800,7 +1810,7 @@ def suite_x11():
                 fcc = subprocess.run(
                     ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
                      os.path.join(ROOT, "scripts", "theme_dbg.c"),
-                     os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm",
+                     os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-lm",
                      "-o", theme_dbg], capture_output=True, text=True)
                 if fcc.returncode != 0:
                     blocked("theme probe (compile)", fcc.stderr)
@@ -2223,7 +2233,7 @@ def suite_unicode():
     ucc = subprocess.run(
         ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "ucd_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",ucd_bin],
+         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-lm", "-o",ucd_bin],
         capture_output=True, text=True)
     if ucc.returncode != 0:
         return report("ucd test (compile)", False, ucc.stderr)
@@ -2239,7 +2249,7 @@ def suite_shaping():
     hcc = subprocess.run(
         ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "hbshape_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",hb_bin],
+         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-lm", "-o",hb_bin],
         capture_output=True, text=True)
     if hcc.returncode != 0:
         return report("hbshape test (compile)", False, hcc.stderr)
@@ -2258,7 +2268,7 @@ def suite_i18n():
     icc = subprocess.run(
         ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "i18n_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",i18n_bin],
+         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-lm", "-o",i18n_bin],
         capture_output=True, text=True)
     if icc.returncode != 0:
         return report("i18n test (compile)", False, icc.stderr)
@@ -2307,7 +2317,7 @@ def suite_font_speed(tmp):
     fcc = subprocess.run(
         ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
          os.path.join(ROOT, "tests", "font_speed_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o",fspeed],
+         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-lm", "-o",fspeed],
         capture_output=True, text=True)
     if fcc.returncode != 0:
         return report("font speed test (compile)", False, fcc.stderr)
@@ -2854,7 +2864,7 @@ def suite_openuri():
     libs = libs + ["-lm"]
     cc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
                          "-I" + os.path.join(ROOT, "include"), src,
-                         os.path.join(BUILD, "libfdk.a"), *libs, "-o", exe],
+                         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, *libs, "-o", exe],
                         capture_output=True, text=True)
     if cc.returncode != 0:
         return report("openuri test (compile)", False, cc.stderr)
@@ -2916,7 +2926,7 @@ def suite_effects():
         ["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
          "-I" + os.path.join(ROOT, "include"), "-I" + os.path.join(ROOT, "src"),
          os.path.join(ROOT, "tests", "effects_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o", exe],
+         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-lm", "-o", exe],
         capture_output=True, text=True)
     if cc.returncode:
         blocked("effects probe compile", cc.stderr)
@@ -2941,7 +2951,7 @@ def suite_design():
         ["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE",
          *SAN_FLAGS, "-I" + os.path.join(ROOT, "include"),
          "-I" + os.path.join(ROOT, "src"), os.path.join(ROOT, "tests", "design_test.c"),
-         os.path.join(BUILD, "libfdk.a"), "-lX11", "-ldl", "-lm", "-o", exe],
+         os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-lm", "-o", exe],
         capture_output=True, text=True)
     if cc.returncode:
         blocked("design probe compile", cc.stderr)

@@ -72,7 +72,7 @@ DDM_GET_DATA_DEVICE = 1
 DATA_SOURCE_OFFER = 0
 DATA_SOURCE_DESTROY = 1
 DATA_DEVICE_SET_SELECTION = 1
-DATA_OFFER_RECEIVE = 0
+DATA_OFFER_RECEIVE = 1
 XDG_WM_BASE_GET_XDG_SURFACE = 2
 XDG_WM_BASE_PONG = 4
 XDG_SURFACE_DESTROY = 0
@@ -213,7 +213,7 @@ class Server:
         self.send(toplevel, 1)
 
     def event_seat_caps(self, seat, caps):
-        self.send(seat, 1, struct.pack("<I", caps))
+        self.send(seat, 0, struct.pack("<I", caps))
 
     def event_pointer_enter(self, sx, sy):
         serial = self.next_serial
@@ -624,6 +624,7 @@ class Server:
                 if sid != self.clip_source:
                     raise ProtocolError("set_selection: unknown source")
                 self.log("set_selection -> mock takes over the selection")
+                self.send(sid, 2, b"")  # wl_data_source.cancelled
                 self.clipboard_takeover()
         elif role == "wl_data_offer":
             if opcode == DATA_OFFER_RECEIVE:
@@ -751,19 +752,17 @@ class Server:
             self.conn.settimeout(0.8)
 
     def drag_takeover(self):
-        """Announce a DRAG offer: data_offer(new_id, [mimes]) but NO
-        selection event — the clipboard takeover announces its own;
-        a drag offer stays pending until the target reads it at the
-        release (wl_data_device v1 has no drop event)."""
+        """Deliver the v1 data_offer, enter, motion and drop events."""
         if not self.data_device:
             raise ProtocolError("no data device")
         offer_id = self.server_next
         self.server_next += 1
-        mimes = b"text/plain;charset=utf-8\0"
-        arr = struct.pack("<I", len(mimes)) + mimes + b"\0" * (-len(mimes) % 4)
-        self.send(self.data_device, 0,
-                  struct.pack("<I", offer_id) + arr)
+        self.send(self.data_device, 0, struct.pack("<I", offer_id))
         self.roles[offer_id] = "wl_data_offer"
+        self.send(offer_id, 0, self.send_string_arg("text/plain;charset=utf-8"))
+        self.send(self.data_device, 1, struct.pack("<IIiiI", 42, self.surface, 150<<8, 15<<8, offer_id))
+        self.send(self.data_device, 3, struct.pack("<Iii", 100, 150<<8, 15<<8))
+        self.send(self.data_device, 4, b"")
         self.log("drag offer announced")
 
     def clipboard_takeover(self):
@@ -772,16 +771,13 @@ class Server:
         import tempfile
         if not self.data_device:
             raise ProtocolError("no data device")
-        # data_offer(new_id, [mimes]) then selection(offer)
         offer_id = self.server_next
         self.server_next += 1
-        mimes = (b"text/plain;charset=utf-8\0image/png\0"
-                 b"text/uri-list\0application/x-fdk-probe\0")
-        arr = struct.pack("<I", len(mimes)) + mimes + b"\0" * (-len(mimes) % 4)
-        self.send(self.data_device, 0,
-                  struct.pack("<I", offer_id) + arr)
+        self.send(self.data_device, 0, struct.pack("<I", offer_id))
         self.roles[offer_id] = "wl_data_offer"
-        self.send(self.data_device, 1, struct.pack("<I", offer_id))
+        for mime in ("text/plain;charset=utf-8","image/png","text/uri-list","application/x-fdk-probe"):
+            self.send(offer_id, 0, self.send_string_arg(mime))
+        self.send(self.data_device, 5, struct.pack("<I", offer_id))
         self.log("mock selection announced")
 
     # ---- keyboard scenario -----------------------------------------------
@@ -1015,7 +1011,7 @@ xkb_keymap {
             # menu once showed through: 'something behind the box')
             self.dump_buffer_ppm(scratch("fdk-mock-popup-open.ppm"))
         if frame == 10:
-            self.event_pointer_axis(-2)  # two notches down
+            self.event_pointer_axis(2)  # Wayland positive vertical axis is down
             return
         if frame == 7:
             # snapshot right after the popup closed: its pixels must

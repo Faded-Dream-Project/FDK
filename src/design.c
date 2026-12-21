@@ -38,10 +38,15 @@ static double contrast(fdk_color a, fdk_color b)
     return x > y ? x / y : y / x;
 }
 
+fdk_color fdk__accent_ink(fdk_color accent)
+{
+    return luminance(accent)>.179 ? 0xff000000 : 0xffffffff;
+}
+
 void fdk__design_accent(fdk_design *d, fdk_color accent)
 {
     const fdk_color black = 0xff000000, white = 0xffffffff;
-    fdk_color fg = luminance(accent) > .179 ? black : white;
+    fdk_color fg = fdk__accent_ink(accent);
     fdk_color end = fg == black ? white : black;
     d->theme.accent = d->selection = accent;
     d->accent_fg = fg;

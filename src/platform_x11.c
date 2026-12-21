@@ -23,6 +23,7 @@
 #include <X11/Xlocale.h>
 #include <poll.h>
 #include <unistd.h>
+#include <wchar.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -31,6 +32,7 @@ typedef struct {
     GC gc;
     XImage *img;        /* points at canvas memory (shared path) */
     uint32_t *convert;  /* scratch for visuals that need conversion */
+    char *preedit;
     XIC ic;             /* input context (IME via XIM; NULL = built-in) */
     int last_key_released;   /* D1: keycode of the last KeyRelease */
     Time last_release_time;  /* D1: for auto-repeat detection */
@@ -124,6 +126,7 @@ static void XGetAtomNameBuf(Atom a, char *buf, size_t cap)
     XFree(name);
 }
 static Window clip_win = None;
+static bool chunk_ready;
 static bool clip_got; /* SelectionNotify for our convert arrived */
 
 /* core's wake pipe (async jobs): polled next to the X connection so a
@@ -237,6 +240,10 @@ static Cursor x11_cursors[FDK_CURSOR_COUNT]; /* 0 = not created yet */
 
 static void x11_shutdown(void)
 {
+    fdk_compose_close(compose_engine);
+    compose_engine = NULL;
+    if (im) XCloseIM(im);
+    im = NULL;
     if (dpy) {
         for (int i = 0; i < FDK_CURSOR_COUNT; i++) {
             if (x11_cursors[i])
@@ -259,6 +266,112 @@ static void x11_shutdown(void)
 }
 
 /* ------------------------------------------------------------------ windows */
+
+/* XIM edits are indexed in characters. Keep the whole composition even
+ * when only its UTF-8 prefix fits in one public preedit event. */
+static size_t xim_offset(const char *s, int chars)
+{
+    size_t i = 0;
+    while (chars-- > 0 && s[i]) fdk_utf8_next(s, &i);
+    return i;
+}
+
+static size_t xim_emit(fdk_window *win, int kind, const char *s, size_t n)
+{
+    fdk_event e = { .type = FDK_EVENT_IME, .window = win };
+    e.as.ime.kind = kind;
+    if (n >= sizeof e.as.ime.utf8) {
+        n = sizeof e.as.ime.utf8 - 1;
+        while (n && ((unsigned char)s[n] & 0xc0) == 0x80) n--;
+    }
+    memcpy(e.as.ime.utf8, s, n);
+    fdk__push_event(&e);
+    return n;
+}
+
+static void xim_done(XIM imethod, XPointer client, XPointer call)
+{
+    (void)imethod;
+    (void)call;
+    fdk_window *win = (void *)client;
+    x11_window *st = win->backend;
+    free(st->preedit);
+    st->preedit = NULL;
+    xim_emit(win, FDK_IME_PREEDIT, "", 0);
+}
+
+static int xim_start(XIC context, XPointer client, XPointer call)
+{
+    (void)context;
+    xim_done(NULL, client, call);
+    return -1;
+}
+
+static void xim_caret(XIM method, XPointer client, XPointer call)
+{
+    (void)method;
+    (void)client;
+    (void)call;
+}
+
+static void xim_draw(XIM method, XPointer client, XPointer call)
+{
+    (void)method;
+    fdk_window *win = (void *)client;
+    x11_window *st = win->backend;
+    XIMPreeditDrawCallbackStruct *edit = (void *)call;
+    if (!edit || edit->chg_first < 0 || edit->chg_length < 0) return;
+    const char *old = st->preedit ? st->preedit : "";
+    size_t first = xim_offset(old, edit->chg_first);
+    const char *tail = old + first;
+    tail += xim_offset(tail, edit->chg_length);
+    XIMText *text = edit->text;
+    size_t capacity = text ? (size_t)text->length * MB_CUR_MAX : 0;
+    char *next = malloc(first + capacity + strlen(tail) + 1);
+    if (!next) return;
+    memcpy(next, old, first);
+    size_t pos = first;
+    if (text && text->encoding_is_wchar && text->string.wide_char) {
+        mbstate_t state = {0};
+        for (unsigned i = 0; i < text->length; i++) {
+            size_t n = wcrtomb(next + pos, text->string.wide_char[i], &state);
+            if (n == (size_t)-1) { free(next); return; }
+            pos += n;
+        }
+    } else if (text && text->string.multi_byte) {
+        size_t n = xim_offset(text->string.multi_byte, text->length);
+        if (n > capacity) { free(next); return; }
+        memcpy(next + pos, text->string.multi_byte, n);
+        pos += n;
+    }
+    strcpy(next + pos, tail);
+    free(st->preedit);
+    st->preedit = next;
+    xim_emit(win, FDK_IME_PREEDIT, next, strlen(next));
+}
+
+static XIC xim_create(fdk_window *win, Window xid)
+{
+    union { XICProc start; XIMProc callback; } fn = { .start = xim_start };
+    XIMCallback start = { (XPointer)win, fn.callback };
+    XIMCallback done = { (XPointer)win, xim_done };
+    XIMCallback draw = { (XPointer)win, xim_draw };
+    XIMCallback caret = { (XPointer)win, xim_caret };
+    XVaNestedList attrs = XVaCreateNestedList(0, XNPreeditStartCallback, &start,
+        XNPreeditDoneCallback, &done, XNPreeditDrawCallback, &draw,
+        XNPreeditCaretCallback, &caret, NULL);
+    XIC ic = NULL;
+    if (attrs) {
+        ic = XCreateIC(im, XNInputStyle, XIMPreeditCallbacks | XIMStatusNothing,
+                       XNClientWindow, xid, XNFocusWindow, xid,
+                       XNPreeditAttributes, attrs, NULL);
+        XFree(attrs);
+    }
+    if (!ic)
+        ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+                       XNClientWindow, xid, XNFocusWindow, xid, NULL);
+    return ic;
+}
 
 /* Whether an EWMH window manager is alive: the root advertises
  * _NET_SUPPORTING_WM_CHECK (pointing at a client window that points
@@ -398,11 +511,7 @@ static int x11_window_create(fdk_window *win, const fdk_window_desc *desc)
         fdk_gl_init_x11(win, dpy, st->xid, gl_state);
     st->gc = XCreateGC(dpy, st->xid, 0, NULL);
 
-    /* the input context: rootless preedit — the composed text arrives
-     * through Xutf8LookupString; the window keeps focus */
-    if (im)
-        st->ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
-                           XNClientWindow, st->xid, XNFocusWindow, st->xid, NULL);
+    if (im) st->ic = xim_create(win, st->xid);
 
     XStoreName(dpy, st->xid, win->title);
     /* XdndAware (XDND v5): peers may drag onto this window */
@@ -468,6 +577,8 @@ static void x11_window_destroy(fdk_window *win)
     }
     free(st->convert);
     if (dpy) {
+        if (st->ic) XDestroyIC(st->ic);
+        free(st->preedit);
         XFreeGC(dpy, st->gc);
         XDestroyWindow(dpy, st->xid);
         XFlush(dpy);
@@ -1062,6 +1173,32 @@ static void x11_resize_window(fdk_window *win, int w, int h)
     XFlush(dpy);
 }
 
+/* Each deletion acknowledges exactly one chunk, including the initial
+ * size hint. Do not overwrite another requestor's in-flight transfer. */
+static bool selection_send(XSelectionRequestEvent const *req, Atom property,
+                           const void *data, size_t n)
+{
+    if (n <= INCR_CHUNK) {
+        XChangeProperty(dpy, req->requestor, property, req->target, 8,
+                        PropModeReplace, data, (int)n);
+        return true;
+    }
+    if (incr_data || n > UINT32_MAX) return false;
+    incr_data = malloc(n);
+    if (!incr_data) return false;
+    memcpy(incr_data, data, n);
+    incr_len = n;
+    incr_off = 0;
+    incr_target = req->target;
+    incr_requestor = req->requestor;
+    incr_property = property;
+    XSelectInput(dpy, req->requestor, PropertyChangeMask);
+    unsigned long hint = n;
+    XChangeProperty(dpy, req->requestor, property, atom_incr, 32,
+                    PropModeReplace, (unsigned char *)&hint, 1);
+    return true;
+}
+
 static void handle_event(XEvent *ev)
 {
     fdk_window *win;
@@ -1102,23 +1239,23 @@ static void handle_event(XEvent *ev)
             x11_sync_maximized(win); /* the WM's maximize word */
         /* the INCR chunk loop: a requestor deleting the INCR property
          * asks for the next chunk */
+        if (ev->xproperty.window == clip_win && ev->xproperty.atom == atom_sel_prop &&
+            ev->xproperty.state == PropertyNewValue)
+            chunk_ready = true;
         if (incr_data && ev->xproperty.window == incr_requestor &&
             ev->xproperty.atom == incr_property &&
-            ev->xproperty.state == PropertyNewValue) {
+            ev->xproperty.state == PropertyDelete) {
             size_t take = incr_len - incr_off;
-            if (take > INCR_CHUNK)
-                take = INCR_CHUNK;
-            XChangeProperty(dpy, incr_requestor, incr_property,
-                            incr_target, 8, PropModeAppend,
-                            incr_data + incr_off, (int)take);
+            if (take > INCR_CHUNK) take = INCR_CHUNK;
+            XChangeProperty(dpy, incr_requestor, incr_property, incr_target,
+                            8, PropModeReplace, incr_data + incr_off, (int)take);
             incr_off += take;
-            if (incr_off >= incr_len) { /* done: a zero-size chunk ends it */
-                XChangeProperty(dpy, incr_requestor, incr_property,
-                                incr_target, 8, PropModeAppend,
-                                (unsigned char *)"", 0);
+            if (!take) {
+                if (incr_requestor != clip_win)
+                    XSelectInput(dpy, incr_requestor, NoEventMask);
                 incr_stash_free();
-                XSelectInput(dpy, incr_requestor, NoEventMask);
             }
+            XFlush(dpy);
         }
         break;
     case ClientMessage:
@@ -1269,19 +1406,7 @@ static void handle_event(XEvent *ev)
                     (unsigned char **)&freeme);
                 text = (const char *)freeme;
             }
-            if (text || freeme) {
-                XChangeProperty(dpy, req->requestor,
-                                reply.xselection.property, req->target, 8,
-                                PropModeReplace, (unsigned char *)text,
-                                (int)text_len);
-                served = true;
-            } else if (!text) {
-                XChangeProperty(dpy, req->requestor,
-                                reply.xselection.property, req->target, 8,
-                                PropModeReplace,
-                                (unsigned char *)"", 0);
-                served = true;
-            }
+            served = selection_send(req, reply.xselection.property, text, text_len);
             free(freeme);
         } else {
             /* a format target: the provider renders the mime bytes.
@@ -1294,38 +1419,13 @@ static void handle_event(XEvent *ev)
             if (fdk__clipboard_mime_offered(mime)) {
                 unsigned char *data = NULL;
                 size_t n = fdk__clipboard_provide(mime, &data);
-                if (!n) {
-                    reply.xselection.property = None;
-                } else if (n <= 900 * 1024) {
-                    XChangeProperty(dpy, req->requestor,
-                                    reply.xselection.property,
-                                    req->target, 8, PropModeReplace, data,
-                                    (int)n);
-                    free(data);
-                    served = true;
-                } else {
-                    /* INCR: the chunk series is driven by the
-                     * requestor's PropertyNotify deletes; the buffer
-                     * is stashed for the loop below */
-                    incr_stash_free();
-                    incr_data = data;
-                    incr_len = n;
-                    incr_off = 0;
-                    incr_target = req->target;
-                    incr_requestor = req->requestor;
-                    incr_property = reply.xselection.property;
-                    XSelectInput(dpy, req->requestor, PropertyChangeMask);
-                    XChangeProperty(dpy, req->requestor,
-                                    reply.xselection.property, atom_incr,
-                                    32, PropModeReplace,
-                                    (unsigned char *)&(long){ 0 }, 1);
-                    served = true;
-                }
+                served = n && selection_send(req, reply.xselection.property, data, n);
+                free(data);
             } else {
                 reply.xselection.property = None;
             }
         }
-        (void)served;
+        if (!served) reply.xselection.property = None;
         XSendEvent(dpy, req->requestor, False, NoEventMask, &reply);
         XFlush(dpy);
         break;
@@ -1493,6 +1593,9 @@ static void handle_event(XEvent *ev)
     case FocusOut: {
         win = find_by_xid(ev->xfocus.window);
         if (win) {
+            XIC ic = ((x11_window *)win->backend)->ic;
+            if (ic && ev->type == FocusIn) XSetICFocus(ic);
+            if (ic && ev->type == FocusOut) XUnsetICFocus(ic);
             fdk_event e = { .type = ev->type == FocusIn
                                    ? FDK_EVENT_WINDOW_FOCUS_IN
                                    : FDK_EVENT_WINDOW_FOCUS_OUT,
@@ -1517,15 +1620,30 @@ static void handle_event(XEvent *ev)
                 int status = 0;
                 n = Xutf8LookupString(xw->ic, &ev->xkey, buf, sizeof buf - 1,
                                       &sym, &status);
-                if (n > 0 && (status == XLookupChars || status == XLookupBoth)) {
-                    buf[n] = '\0';
-                    size_t k = 0;
-                    e.as.key.codepoint = fdk_utf8_next(buf, &k);
-                    if (buf[k])
-                        e.as.key.codepoint = 0; /* multi-char commit: none */
-                    else
-                        have_cp = true;
+                char *text = buf;
+                int cap = sizeof buf - 1;
+                if (status == XBufferOverflow && n > 0) {
+                    cap = n;
+                    text = malloc((size_t)cap + 1);
+                    if (!text) return;
+                    n = Xutf8LookupString(xw->ic, &ev->xkey, text, cap, &sym, &status);
                 }
+                if (n > 0 && n <= cap && (status == XLookupChars || status == XLookupBoth)) {
+                    text[n] = 0;
+                    size_t k = 0;
+                    e.as.key.codepoint = fdk_utf8_next(text, &k);
+                    if (k < (size_t)n) {
+                        for (size_t pos = 0; pos < (size_t)n;) {
+                            size_t sent = xim_emit(win, FDK_IME_COMMIT, text + pos, n - pos);
+                            if (!sent) break;
+                            pos += sent;
+                        }
+                        if (text != buf) free(text);
+                        return;
+                    }
+                    have_cp = true;
+                }
+                if (text != buf) free(text);
             } else if (ev->type == KeyPress) {
                 n = XLookupString(&ev->xkey, buf, sizeof(buf) - 1, &sym, NULL);
             } else {
@@ -1664,9 +1782,10 @@ static Window clip_window(void)
         return clip_win;
     XSetWindowAttributes attrs;
     attrs.override_redirect = True;
+    attrs.event_mask = PropertyChangeMask;
     clip_win = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, 1, 1, 0,
                              CopyFromParent, InputOnly, CopyFromParent,
-                             CWOverrideRedirect, &attrs);
+                             CWOverrideRedirect | CWEventMask, &attrs);
     XFlush(dpy);
     return clip_win;
 }
@@ -1689,51 +1808,19 @@ static int x11_clipboard_set(const char *utf8, size_t len)
     return 0;
 }
 
+static unsigned char *x11_clipboard_get_format(const char *, size_t *, int);
+
 static int x11_clipboard_get(char *buf, size_t cap, int timeout_ms)
 {
-    buf[0] = '\0';
-    if (XGetSelectionOwner(dpy, atom_clipboard) == None)
-        return 0; /* nobody owns it: empty clipboard */
-
-    /* Round-trip through the X server even when we own the selection —
-     * that exercises the same path real clients use. */
-    Window w = clip_window();
-    clip_got = false;
-    XConvertSelection(dpy, atom_clipboard, atom_utf8, atom_sel_prop, w,
-                      CurrentTime);
-    XFlush(dpy);
-
-    uint64_t deadline = fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000
-                                                          : timeout_ms);
-    while (!clip_got) {
-        uint64_t now = fdk_time_ms();
-        if (now >= deadline)
-            return 0;
-        x11_pump((int)(deadline - now));
-    }
-
-    Atom type;
-    int format;
-    unsigned long nitems, bytes_left;
-    unsigned char *data = NULL;
-    long offset = 0;
-    long length = FDK_CLIPBOARD_MAX / 4;
-    if (XGetWindowProperty(dpy, w, atom_sel_prop, offset, length, True,
-                          AnyPropertyType, &type, &format, &nitems,
-                          &bytes_left, &data) != Success) {
-        return 0;
-    }
-    int n = 0;
-    if (data && type == atom_utf8 && format == 8) {
-        n = (int)nitems;
-        if ((size_t)n >= cap)
-            n = (int)cap - 1;
-        memcpy(buf, data, (size_t)n);
-        buf[n] = '\0';
-    }
-    if (data)
-        XFree(data);
-    return n;
+    size_t n = 0;
+    unsigned char *data = x11_clipboard_get_format("UTF8_STRING", &n, timeout_ms);
+    if (!data) return 0;
+    if (n >= cap) n = cap - 1;
+    if (n > INT32_MAX) n = INT32_MAX;
+    memcpy(buf, data, n);
+    buf[n] = 0;
+    free(data);
+    return (int)n;
 }
 
 /* -------------------------------------------------- clipboard formats ---
@@ -1798,89 +1885,50 @@ static unsigned char *x11_clipboard_get_format(const char *mime,
             return NULL;
         x11_pump((int)(deadline - now));
     }
-    Atom type;
-    int fmt;
-    unsigned long nitems, left;
-    unsigned char *data = NULL;
-    if (XGetWindowProperty(dpy, w, atom_sel_prop, 0, 0, False,
-                           AnyPropertyType, &type, &fmt, &nitems, &left,
-                           &data) != Success) {
-        return NULL;
-    }
-    long n32 = (long)left + (nitems + 3) / 4; /* 32-bit units to read */
-    XFree(data);
-    data = NULL;
-    if (XGetWindowProperty(dpy, w, atom_sel_prop, 0, n32, True,
-                           AnyPropertyType, &type, &fmt, &nitems, &left,
-                           &data) != Success)
-        return NULL;
     unsigned char *out = NULL;
-    if (data && type == atom_incr) {
-        /* the owner insists on INCR: read the chunk series */
-        size_t total = (size_t)((data[0] | data[1] << 8 | data[2] << 16 |
-                                 (unsigned)data[3] << 24));
+    size_t used = 0;
+    bool incremental = false;
+    for (;;) {
+        Atom type;
+        int fmt;
+        unsigned long n, left;
+        unsigned char *data = NULL;
+        chunk_ready = false;
+        if (XGetWindowProperty(dpy, w, atom_sel_prop, 0, 0x1fffffffL, True,
+                               AnyPropertyType, &type, &fmt, &n, &left,
+                               &data) != Success || left || !data) {
+            XFree(data);
+            break;
+        }
+        if (!incremental && type == atom_incr && fmt == 32) {
+            incremental = true; /* the advertised length is only a hint */
+        } else {
+            if (fmt != 8 || type != target || n > SIZE_MAX - used - 1) {
+                XFree(data);
+                break;
+            }
+            unsigned char *next = realloc(out, used + n + 1);
+            if (!next) { XFree(data); break; }
+            out = next;
+            memcpy(out + used, data, n);
+            used += n;
+            if (!incremental || !n) {
+                XFree(data);
+                out[used] = 0;
+                *out_len = used;
+                return out;
+            }
+        }
         XFree(data);
-        out = malloc(total ? total : 1);
-        if (!out)
-            return NULL;
-        size_t got = 0;
-        clip_got = false;
-        XDeleteProperty(dpy, w, atom_sel_prop);
         XFlush(dpy);
-        for (;;) {
-            /* each PropertyNotify (our own delete) brings the next
-             * chunk onto the property */
+        while (!chunk_ready) {
             uint64_t now = fdk_time_ms();
-            if (now >= deadline) {
-                free(out);
-                return NULL;
-            }
+            if (now >= deadline) { free(out); return NULL; }
             x11_pump((int)(deadline - now));
-            if (!XPending(dpy))
-                continue;
-            XEvent ev;
-            XNextEvent(dpy, &ev);
-            if (ev.type != PropertyNotify ||
-                ev.xproperty.window != w ||
-                ev.xproperty.atom != atom_sel_prop)
-                continue;
-            Atom t2;
-            int f2;
-            unsigned long n2, l2;
-            unsigned char *chunk = NULL;
-            if (XGetWindowProperty(dpy, w, atom_sel_prop, 0,
-                                   (long)(total + 16), False,
-                                   AnyPropertyType, &t2, &f2, &n2, &l2,
-                                   &chunk) != Success)
-                continue;
-            if (chunk || l2 == 0) {
-                size_t take = n2;
-                if (got + take > total)
-                    take = total - got;
-                if (take)
-                    memcpy(out + got, chunk, take);
-                got += n2;
-                XFree(chunk);
-                XDeleteProperty(dpy, w, atom_sel_prop);
-                XFlush(dpy);
-                if (n2 == 0) { /* the zero chunk: end */
-                    *out_len = got;
-                    return out;
-                }
-            } else {
-                XFree(chunk);
-            }
         }
     }
-    if (data) {
-        out = malloc(nitems ? nitems : 1);
-        if (out) {
-            memcpy(out, data, nitems);
-            *out_len = nitems;
-        }
-        XFree(data);
-    }
-    return out;
+    free(out);
+    return NULL;
 }
 
 static int x11_primary_set(const char *utf8, size_t len)
@@ -1976,22 +2024,6 @@ static Cursor x11_font_cursor(fdk_cursor shape)
 /* pack a w*h bit-per-pixel plane; XCreateImage in XYBitmap format */
 /* Pure packing: a 1-bit plane into a scanline-padded XYBitmap buffer
  * at the server's bit order (testable without a display). */
-void fdk__x11_pack_bitmap(uint8_t *dst, int dst_stride, int order,
-                          const uint8_t *bits, int w, int h)
-{
-    for (int y = 0; y < h; y++) {
-        char *row = (char *)dst + (size_t)y * dst_stride;
-        for (int x = 0; x < w; x++) {
-            if (!bits[y * w + x])
-                continue;
-            if (order == LSBFirst)
-                row[x / 8] |= (char)(1u << (x % 8));
-            else
-                row[x / 8] |= (char)(0x80u >> (x % 8));
-        }
-    }
-}
-
 Pixmap fdk__x11_cursor_bitmap_from_plane(const uint8_t *bits, int w, int h)
 {
     /* Create the image FIRST: with bytes_per_line = 0 XCreateImage

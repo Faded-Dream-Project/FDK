@@ -166,6 +166,9 @@ void fdk_widget_entry_select(fdk_widget *entry, int from, int to)
         from = 0;
     if (to < 0 || to > len)
         to = len;
+    if (from>len) from=len;
+    while (from>0 && (entry->text[from]&0xc0)==0x80) from--;
+    while (to>0 && (entry->text[to]&0xc0)==0x80) to--;
     entry->esel_anchor = from;
     entry->caret = to;
     fdk__w_mark_dirty(entry);
@@ -179,13 +182,13 @@ const char *fdk_widget_entry_selected_text(fdk_widget *entry)
     e_sel_range(entry, &from, &to);
     if (from == to)
         return NULL;
-    static char selbuf[4096]; /* sized by copy length below */
-    int n = to - from;
-    if ((size_t)n + 1 > sizeof selbuf)
-        n = (int)sizeof selbuf - 1;
-    memcpy(selbuf, entry->text + from, (size_t)n);
-    selbuf[n] = '\0';
-    return selbuf;
+    size_t n=(size_t)(to-from);
+    char *copy=realloc(entry->selection_copy,n+1);
+    if (!copy) return NULL;
+    entry->selection_copy=copy;
+    memcpy(copy,entry->text+from,n);
+    copy[n]=0;
+    return copy;
 }
 
 void fdk_widget_entry_clear_selection(fdk_widget *entry)
@@ -324,19 +327,23 @@ bool fdk__entry_drag(fdk_widget *e, fdk_font *f, int px)
 void fdk__entry_insert(fdk_widget *e, const char *utf8, size_t n);
 void fdk__entry_insert(fdk_widget *e, const char *utf8, size_t n)
 {
+    int from, to;
+    e_sel_range(e, &from, &to);
+    size_t kept = strlen(e->text) - (size_t)(to - from);
+    if (e->max_length > 0) {
+        size_t limit = (size_t)e->max_length;
+        if (kept >= limit)
+            return;
+        if (n > limit - kept) {
+            n = limit - kept;
+            while (n && ((unsigned char)utf8[n] & 0xc0) == 0x80)
+                n--;
+        }
+    }
+    if (!n || fdk__w_grow_text_for_insert(e, n) != 0)
+        return;
     e_push_undo(e);
     e_delete_sel(e);
-    int len = (int)strlen(e->text);
-    if (e->max_length > 0 && len + (int)n > e->max_length) {
-        if (len >= e->max_length) {
-            e->eundo_n--; /* nothing changed; drop the snapshot */
-            free(e->eundo[e->eundo_n]);
-            return;
-        }
-        n = (size_t)(e->max_length - len);
-    }
-    if (fdk__w_grow_text_for_insert(e, n) != 0)
-        return;
     memmove(e->text + e->caret + (int)n, e->text + e->caret,
             strlen(e->text) - (size_t)e->caret + 1);
     memcpy(e->text + e->caret, utf8, n);
@@ -382,46 +389,25 @@ bool fdk__entry_key(fdk_widget *e, const fdk_event *ev, fdk_font *f)
     int len = (int)strlen(e->text);
 
     if (mods & FDK_MOD_CTRL) {
+        if (cp>=1 && cp<=26) cp+=96;
         switch (cp ? (char)cp : 0) {
         case 'a': case 'A': /* select all */
             e->esel_anchor = 0;
             e->caret = len;
             fdk__w_mark_dirty(e);
             return true;
-        case 'c': case 'C': {
-            int from, to;
-            e_sel_range(e, &from, &to);
-            if (from < to) {
-                char sel[4096];
-                int n = to - from;
-                if ((size_t)n + 1 > sizeof sel)
-                    n = (int)sizeof sel - 1;
-                memcpy(sel, e->text + from, (size_t)n);
-                sel[n] = '\0';
-                fdk_clipboard_set_text(sel);
-            }
-            return true;
-        }
+        case 'c': case 'C':
         case 'x': case 'X': {
-            int from, to;
-            e_sel_range(e, &from, &to);
-            if (from < to) {
-                char sel[4096];
-                int n = to - from;
-                if ((size_t)n + 1 > sizeof sel)
-                    n = (int)sizeof sel - 1;
-                memcpy(sel, e->text + from, (size_t)n);
-                sel[n] = '\0';
-                fdk_clipboard_set_text(sel);
-                fdk__entry_delete(e, false);
-            }
+            const char *selected=fdk_widget_entry_selected_text(e);
+            if (selected && !fdk_clipboard_set_text(selected) && (cp=='x' || cp=='X'))
+                fdk__entry_delete(e,false);
             return true;
         }
         case 'v': case 'V': {
-            char clip[4096];
-            if (fdk_clipboard_get_text(clip, sizeof clip, 200) == 0
-                && clip[0]) {
+            char *clip=fdk_clipboard_read_text(2000);
+            if (clip) {
                 fdk__entry_insert(e, clip, strlen(clip));
+                free(clip);
                 fdk__w_layout_root(e->win);
             }
             return true;

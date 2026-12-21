@@ -14,9 +14,10 @@ Windows is unverified.
 
 ## Display dependencies
 
-The target display libraries are xcb and `libwayland-client`. X11
-currently links Xlib (`libX11`). The planned migration keeps Xlib behind
-a build flag until the xcb backend passes the entire X11 suite.
+X11 defaults to xcb. Use `make X11=xlib` for XIM. Wayland loads
+`libwayland-client`. See the [desktop report](docs/desktop-report.md)
+for test evidence and remaining gaps. Historical notes below describe
+individual paths and do not establish parity across backends.
 GPU presentation uses optional GL drivers.
 
 - D-Bus (notify.c, tray.c): hand-marshalled wire protocol over the
@@ -42,14 +43,9 @@ GPU presentation uses optional GL drivers.
 ### Core / windowing
 - init/shutdown, event loop, keymap, hotkeys; the public event enum
   (core.c, event.c, keymap.c)
-- X11 backend (platform_x11.c): windows, CSD chrome (deco.c, drag.c),
-  GLX/EGL, XInput2, clipboard + PRIMARY with all the format targets
-  (clipboard.c, clipboard_formats.c: PNG/TARGETS/INCR/URI list),
-  cursor themes rendered by hand (cursor.c), EWMH fullscreen/above/
-  opacity/icon/min/max/transient, multi-monitor outputs (window_ext.c),
-  and the system theme through the root's _NET_WM_COLOR_SCHEME
-  (fdk_system_theme_get: prefer-dark/prefer-light → FDK_THEME_DARK/
-  LIGHT; the unknown case is honest)
+- X11 backends (platform_xcb.c and platform_x11.c) support windows,
+  CSD, clipboard, XDND and EWMH. The test matrix covers Xvfb with
+  software GL. XI2 and physical multi-monitor behaviour remain open.
 - Wayland backend (platform_wayland.c): xdg-shell, wl_shm + EGL,
   wl_seat pointer/keyboard, data-device clipboard, wl_output,
   cursor-shape, outputs, and window icons through
@@ -128,7 +124,8 @@ overlay. Layout engine + themes + a11y outline traversal
 
 ## The HONEST gaps (each is a bug to fix for the 1.0 release)
 
-Priority order for the next sessions:
+Use [Roadmap.md](Roadmap.md) for the active checklist and priorities.
+The platform notes below provide additional context.
 
 1. **Windows runtime verification** remains open. Test the clipboard,
    drag feedback, tray activation and Explorer context menus on Windows.

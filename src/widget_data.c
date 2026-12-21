@@ -20,17 +20,7 @@ static int data_row_height_of(fdk_widget *w);
 /* rebuild the visible-row map: a depth walk skipping closed subtrees */
 static void tree_remap(fdk_widget *w)
 {
-    int cap = w->n_items ? w->n_items : 1;
-    if (!w->tree_map || cap != w->cap_items * 4 + 4) {
-        free(w->tree_map);
-        w->tree_map = malloc(sizeof(int) * (size_t)(cap + 8));
-    }
     w->tree_vis = 0;
-    /* depth walk: children of row i are the rows whose parent == i and
-     * whose previous chain is open */
-    int *depth = malloc(sizeof(int) * (size_t)(cap + 8));
-    if (!w->tree_map || !depth)
-        return;
     int n = w->n_items;
     for (int i = 0; i < n; i++) {
         /* is row i visible? walk its ancestor chain */
@@ -45,17 +35,8 @@ static void tree_remap(fdk_widget *w)
         }
         if (!vis)
             continue;
-        int d = 0;
-        p = w->tree_parent[i];
-        while (p >= 0) {
-            d++;
-            p = w->tree_parent[p];
-        }
-        depth[i] = d;
         w->tree_map[w->tree_vis++] = i;
     }
-    (void)depth;
-    free(depth);
     w->content_h = w->tree_vis * data_row_height_of(w) + 2;
 }
 
@@ -76,17 +57,21 @@ int fdk_widget_tree_row_add(fdk_widget *w, int parent, const char *text)
 {
     if (!w || w->type != FDK_W_TREE || !text)
         return -1;
-    int idx = fdk_widget_list_add(w, text); /* items array reuse */
-    if (idx < 0)
-        return -1;
-    /* grow the parent/open arrays in step with items */
-    int cap = w->cap_items;
-    int *par = realloc(w->tree_parent, sizeof(int) * (size_t)cap);
-    bool *op = realloc(w->tree_open, sizeof(bool) * (size_t)cap);
-    if (!par || !op)
-        return -1;
-    w->tree_parent = par;
-    w->tree_open = op;
+    if (parent < -1 || parent >= w->n_items) return -1;
+    if (w->n_items == w->cap_items) {
+        size_t cap = w->cap_items ? 2u * (size_t)w->cap_items : 16;
+        int *par = realloc(w->tree_parent, sizeof *par * cap);
+        if (!par) return -1;
+        w->tree_parent = par;
+        bool *op = realloc(w->tree_open, sizeof *op * cap);
+        if (!op) return -1;
+        w->tree_open = op;
+        int *map = realloc(w->tree_map, sizeof *map * cap);
+        if (!map) return -1;
+        w->tree_map = map;
+    }
+    int idx = fdk__append_item(w, text);
+    if (idx < 0) return -1;
     w->tree_parent[idx] = parent;
     w->tree_open[idx] = true; /* subtrees open by default */
     tree_remap(w);
@@ -145,10 +130,10 @@ int fdk_widget_table_add_column(fdk_widget *w, const char *title)
     if (w->n_cols == w->cap_cols) {
         int cap = w->cap_cols ? w->cap_cols * 2 : 4;
         char **c = realloc(w->cols, sizeof(char *) * (size_t)cap);
-        int *cw = realloc(w->col_w, sizeof(int) * (size_t)cap);
-        if (!c || !cw)
-            return -1;
+        if (!c) return -1;
         w->cols = c;
+        int *cw = realloc(w->col_w, sizeof(int) * (size_t)cap);
+        if (!cw) return -1;
         w->col_w = cw;
         w->cap_cols = cap;
     }
@@ -177,10 +162,10 @@ int fdk_widget_table_add_row(fdk_widget *w, ...)
     if (w->n_rows == w->cap_rows) {
         int cap = w->cap_rows ? w->cap_rows * 2 : 8;
         char ***r = realloc(w->cells, sizeof(char **) * (size_t)cap);
-        int *ro = realloc(w->row_order, sizeof(int) * (size_t)cap);
-        if (!r || !ro)
-            return -1;
+        if (!r) return -1;
         w->cells = r;
+        int *ro = realloc(w->row_order, sizeof(int) * (size_t)cap);
+        if (!ro) return -1;
         w->row_order = ro;
         w->cap_rows = cap;
     }
@@ -664,4 +649,102 @@ void fdk__data_click(fdk_widget *w, int x, int y, int click_count)
     default:
         break;
     }
+}
+/* Table indices are display indices. Preserve the current presentation
+ * order across edits, including edits of the active sort column. */
+bool fdk_widget_table_set_cell(fdk_widget *w, int row, int col, const char *text)
+{
+    if (!w || w->type != FDK_W_TABLE || row < 0 || row >= w->n_rows ||
+        col < 0 || col >= w->n_cols || !text) return false;
+    char *copy = strdup(text);
+    if (!copy) return false;
+    char **slot = &w->cells[w->row_order[row]][col];
+    free(*slot);
+    *slot = copy;
+    if (w->sort_col == col) w->sort_col = -1;
+    fdk__w_mark_dirty(w);
+    return true;
+}
+
+bool fdk_widget_table_remove_row(fdk_widget *w, int row)
+{
+    if (!w || w->type != FDK_W_TABLE || row < 0 || row >= w->n_rows) return false;
+    int index = w->row_order[row];
+    for (int c = 0; c < w->n_cols; c++) free(w->cells[index][c]);
+    free(w->cells[index]);
+    w->n_rows--;
+    memmove(w->cells + index, w->cells + index + 1,
+            (size_t)(w->n_rows - index) * sizeof *w->cells);
+    for (int i = 0; i < w->n_rows; i++) {
+        int old = w->row_order[i + (i >= row)];
+        w->row_order[i] = old - (old > index);
+    }
+    if (w->selected == row) w->selected = -1;
+    else if (w->selected > row) w->selected--;
+    fdk__w_mark_dirty(w);
+    return true;
+}
+
+void fdk_widget_table_clear(fdk_widget *w)
+{
+    if (!w || w->type != FDK_W_TABLE) return;
+    while (w->n_rows) {
+        int i = --w->n_rows;
+        for (int c = 0; c < w->n_cols; c++) free(w->cells[i][c]);
+        free(w->cells[i]);
+    }
+    w->selected = w->sort_col = -1;
+    w->scroll = 0;
+    fdk__w_mark_dirty(w);
+}
+
+bool fdk_widget_tree_rename(fdk_widget *w, int row, const char *text)
+{
+    if (!text || !fdk_widget_tree_row_text(w, row)) return false;
+    char *copy = strdup(text);
+    if (!copy) return false;
+    free(w->items[row]);
+    w->items[row] = copy;
+    fdk__w_mark_dirty(w);
+    return true;
+}
+
+bool fdk_widget_tree_remove(fdk_widget *w, int row)
+{
+    if (!fdk_widget_tree_row_text(w, row)) return false;
+    int *map = malloc((size_t)w->n_items * sizeof *map);
+    if (!map) return false;
+    int selected = tree_vis_to_flat(w, w->selected);
+    int count = 0;
+    for (int i = 0; i < w->n_items; i++) {
+        int parent = w->tree_parent[i];
+        if (i == row || (parent >= 0 && map[parent] < 0)) {
+            free(w->items[i]);
+            map[i] = -1;
+            continue;
+        }
+        map[i] = count;
+        w->items[count] = w->items[i];
+        w->tree_parent[count] = parent < 0 ? -1 : map[parent];
+        w->tree_open[count++] = w->tree_open[i];
+    }
+    w->n_items = count;
+    tree_remap(w);
+    w->selected = -1;
+    if (selected >= 0)
+        for (int i = 0; i < w->tree_vis; i++)
+            if (w->tree_map[i] == map[selected]) w->selected = i;
+    free(map);
+    fdk__w_mark_dirty(w);
+    return true;
+}
+
+void fdk_widget_tree_clear(fdk_widget *w)
+{
+    if (!w || w->type != FDK_W_TREE) return;
+    while (w->n_items) free(w->items[--w->n_items]);
+    w->selected = -1;
+    w->scroll = 0;
+    tree_remap(w);
+    fdk__w_mark_dirty(w);
 }

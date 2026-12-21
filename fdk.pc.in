@@ -8,3 +8,4 @@ Description: FDK - Faded Dream Toolkit (raw C17 GUI toolkit)
 Version: @VERSION@
 Cflags: -I${includedir}
 Libs: -L${libdir} -lfdk -lm
+Libs.private: @PRIVATE_LIBS@

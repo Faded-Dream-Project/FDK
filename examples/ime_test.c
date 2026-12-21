@@ -1,3 +1,4 @@
+/* X11 uses XIM callbacks for inline preedit when the IM supports them. */
 /* IME demo (Phase 4): one focused entry + the input-method layers:
  * - X11: XIM when a server is reachable, the built-in compose engine
  *   otherwise — type a dead key (e.g. dead_acute) then 'e' for é

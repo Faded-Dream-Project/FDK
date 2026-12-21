@@ -5,7 +5,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef FDK_TEST_XCB
+static Display *fdk__x11_display(void) { return XOpenDisplay(NULL); }
+#else
 extern Display *fdk__x11_display(void);
+#endif
 extern Window fdk__x11_xid(const fdk_window *);
 #define CHECK(t) do { if (!(t)) { fprintf(stderr, "effects:%d %s\n", __LINE__, #t); return 1; } } while (0)
 #define WHITE FDK_RGB(255,255,255)
@@ -115,6 +119,7 @@ int main(int argc, char **argv)
     } else {
         Display *d = fdk__x11_display();
         Window xid = fdk__x11_xid(win);
+        CHECK(d);
         XImage *image = NULL;
         uint64_t deadline = fdk_time_ms() + 3000;
         do {
@@ -129,6 +134,9 @@ int main(int argc, char **argv)
                 fdk_canvas_pixels(cv)[y*320+x] = (uint32_t)XGetPixel(image,x,y) | 0xff000000;
         XDestroyImage(image);
         CHECK(fdk_canvas_write_ppm(cv, argv[3]) == 0);
+#ifdef FDK_TEST_XCB
+        XCloseDisplay(d);
+#endif
     }
     fdk_window_destroy(win);
     fdk_shutdown();

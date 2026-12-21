@@ -688,3 +688,22 @@ void fdk__async_shutdown(void)
     free_queue(queued);
 }
 
+bool fdk_post(void (*fn)(void *), void *user)
+{
+    if (!fn) return false;
+    struct fdk_job *job = calloc(1, sizeof *job);
+    if (!job) return false;
+    job->done = fn;
+    job->user = user;
+    job->state = FINISHED;
+    async_enter();
+    lock();
+    complete(job);
+#ifdef FDK_HAVE_THREADS
+    cnd_broadcast(&async.done_cnd);
+    wake();
+#endif
+    unlock();
+    return true;
+}
+

@@ -1,0 +1,106 @@
+#include "../src/platform_wayland.c"
+#include <assert.h>
+
+#include <stdarg.h>
+
+static struct wl_surface *origin;
+static int sent;
+static struct wl_proxy *new_source(struct wl_proxy *p, uint32_t op,
+                                   const struct wl_interface *iface, ...)
+{
+    assert(op==DDM_CREATE_DATA_SOURCE && iface==&wl_data_source_interface);
+    return p;
+}
+static int listen_source(struct wl_proxy *p, void (**fn)(void), void *data)
+{
+    (void)p; (void)fn; (void)data;
+    return 0;
+}
+static int flush_source(struct wl_display *d) { (void)d; return 0; }
+static void capture(struct wl_proxy *p, uint32_t op, ...)
+{
+    if (p!=(struct wl_proxy *)wl.data_device) return;
+    assert(op==0);
+    va_list ap;
+    va_start(ap,op);
+    assert(va_arg(ap,struct wl_data_source *)==wl.drag_source);
+    assert(va_arg(ap,struct wl_surface *)==origin);
+    assert(!va_arg(ap,struct wl_surface *));
+    assert(va_arg(ap,uint32_t)==42);
+    va_end(ap);
+    sent++;
+}
+
+static void *identity(struct wl_proxy *p) { return p; }
+
+static fdk_event next(fdk_event_type type)
+{
+    fdk_event e;
+    assert(fdk_next_event(&e) && e.type == type);
+    return e;
+}
+
+int main(void)
+{
+    /* A receiver may abandon a paste at any point. */
+    int peer[2];
+    assert(pipe(peer)==0);
+    close(peer[0]);
+    wl.clip_text=strdup("cancelled");
+    data_source_send(NULL,NULL,"text/plain;charset=utf-8",peer[1]);
+    free(wl.clip_text);
+    wl.clip_text=NULL;
+    fdk_window w = { .buffer_scale = 2 };
+    wl.ptr_focus = &w;
+    pointer_axis(NULL,NULL,0,0,640);
+    assert(next(FDK_EVENT_SCROLL).as.scroll.dy == -0.25f);
+    assert(!fdk__events_pending());
+    pointer_axis(NULL,NULL,0,0,1920);
+    next(FDK_EVENT_SCROLL);
+    assert(next(FDK_EVENT_POINTER_WHEEL).as.wheel.dy == -1);
+    fdk__wl_proxy_get_user_data = identity;
+    touch_down(NULL,NULL,1,0,(void *)&w,10,0,0);
+    assert(next(FDK_EVENT_TOUCH).as.touch.phase == FDK_CONTACT_BEGIN);
+    touch_down(NULL,NULL,2,0,(void *)&w,11,256,0);
+    assert(next(FDK_EVENT_TOUCH).as.touch.x == 2);
+    touch_motion(NULL,NULL,0,11,512,0);
+    assert(next(FDK_EVENT_GESTURE).as.gesture.scale == 2);
+    assert(next(FDK_EVENT_TOUCH).as.touch.x == 4);
+    touch_up(NULL,NULL,3,0,11);
+    assert(next(FDK_EVENT_TOUCH).as.touch.phase == FDK_CONTACT_END);
+    touch_cancel(NULL,NULL);
+    assert(next(FDK_EVENT_TOUCH).as.touch.phase == FDK_CONTACT_CANCEL);
+    tablet_device tool = { .event.type = FDK_EVENT_TABLET };
+    union input_arg args[3] = { { .u=42 }, { .u=0 }, { .object=(void *)&w } };
+#define SEND(i) tablet_dispatch(&zwp_tablet_tool_v2_interface,&tool,i,zwp_tablet_tool_v2_events+i,args)
+    SEND(6);
+    SEND(8);
+    args[0].i=384; args[1].i=256;
+    SEND(10);
+    args[0].u=65535;
+    SEND(11);
+    SEND(18);
+    fdk_event e = next(FDK_EVENT_TABLET);
+    assert(e.window == &w && e.as.tablet.x==3 && e.as.tablet.y==2 &&
+           e.as.tablet.down && e.as.tablet.pressure==1);
+    wl.n_outputs=2;
+    wl.outputs[0].scale=1; wl.outputs[1].scale=2;
+    wl_window surface = { .entered = 1 };
+    assert(preferred_scale(&surface)==120);
+    surface.entered=3;
+    assert(preferred_scale(&surface)==240);
+    surface.preferred=150;
+    assert(preferred_scale(&surface)==150 && scaled_extent(101,150)==126);
+    w.backend=&surface;
+    surface.surface=origin=(struct wl_surface *)&w;
+    wl.ddm=(struct wl_data_device_manager *)&surface;
+    wl.seat=(struct wl_seat *)&w;
+    wl.data_device=(struct wl_data_device *)&wl;
+    wl.last_serial=42;
+    fdk__wl_proxy_marshal_constructor=new_source;
+    fdk__wl_proxy_marshal=capture;
+    fdk__wl_proxy_add_listener=listen_source;
+    fdk__wl_display_flush=flush_source;
+    assert(wl_drag_start(&w,(const char *[]){"text/plain"},1)==0 && sent==1);
+    return 0;
+}

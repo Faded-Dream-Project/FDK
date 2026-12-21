@@ -36,7 +36,7 @@ CFLAGS   := $(MINGW_STDIO) $(CSTD) $(WARN) $(OPT) -fvisibility=hidden -fno-stric
 LIBS     := -lgdi32 -luser32 -lshell32 -lole32 -luuid -lm
 
 BUILD    := build/windows
-SRCS     := $(filter-out src/platform_x11.c src/platform_wayland.c,$(wildcard src/*.c))
+SRCS     := $(filter-out src/platform_x11.c src/platform_xcb.c src/platform_wayland.c,$(wildcard src/*.c))
 # dialog_probe / dnd_probe / dnd_widgets_probe / stdlib_dialog_probe
 # drive the X11 chrome and the XDND protocol through raw Xlib, fork and
 # sys/wait from a test; they have no Windows build (Windows DnD and

@@ -1,3 +1,6 @@
+#ifdef FDK_HAVE_XCB
+#include "xcb_ext.h"
+#endif
 /*
  * dnd.c — the widget-level drag-and-drop glue: the drop-target state
  * lives on the widget, the gesture itself in the backends (X11 XDND
@@ -180,6 +183,10 @@ int fdk_drag_start(fdk_window *win, fdk_widget *source,
         fdk__set_error("dnd: no mimes or provider given");
         return -1;
     }
+#ifdef FDK_HAVE_XCB
+    if (fdk__backend && !strcmp(fdk_backend_name(),"x11"))
+        return fdk__xcb_drag(win,mimes,n_mimes,provider,user,on_end);
+#endif
     if (!fdk__backend || !fdk__backend->drag_start) {
         fdk__set_error("dnd: the %s backend has no drag support",
                        fdk_backend_name());
