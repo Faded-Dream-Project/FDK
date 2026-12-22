@@ -1021,6 +1021,7 @@ def suite_x11():
                 ("about true", "about rc=1"),
                 ("colour initial kept", "color rc=1 value=4080C0"),
                 ("font family picked", "font rc=1 family="),
+                ("async message non-blocking", "async message rc=0 ticks="),
             ]
             bad = [n for n, s in checks if s not in out]
             report("standard dialogs (message/confirm/about/colour/"
@@ -1300,6 +1301,17 @@ def suite_x11():
                       not in dr.stdout)
             report("x11 dialog: the chooser opens and cancels", ok,
                           dr.stdout + dr.stderr)
+
+            # the non-blocking variant: same close, delivered through
+            # the main context (no nested loop)
+            da = subprocess.run([dialog, "--dir", str(ROOT), "--async",
+                                 "--cancel"],
+                                env=env, capture_output=True, text=True,
+                                timeout=60)
+            oka = (da.returncode == 0 and "dialog: opened" in da.stdout
+                   and "async dialog: cancelled" in da.stdout)
+            report("x11 dialog: the async chooser cancels through the "
+                          "context", oka, da.stdout + da.stderr)
 
         with scenario('draw_primitives'):
             # --- draw_primitives

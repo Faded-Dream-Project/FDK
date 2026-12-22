@@ -99,6 +99,22 @@ static void arm_click(const char *title, long ms, int y)
     _exit(0);
 }
 
+/* the async message dialog: the main context drives it while a
+ * repeating timer proves the rest of the app keeps dispatching */
+static int async_ticks;
+static bool on_tick(void *user)
+{
+    (void)user;
+    async_ticks++;
+    return true;
+}
+
+static void async_done(int result, void *user)
+{
+    (void)user;
+    fdk_main_quit(fdk_main_context_default(), result);
+}
+
 int main(void)
 {
     if (fdk_init(FDK_PLATFORM_X11) != 0) {
@@ -153,7 +169,23 @@ int main(void)
     printf("font rc=%d family=%s size=%d\n", fgot,
            fgot ? family : "-", size);
 
+    /* --- the non-blocking variant: no nested loop, the context runs */
+    arm_key("Async Hello", 900);
+    async_ticks = 0;
+    /* a repeating 100 ms timer proves the app dispatches during it */
+    fdk_main_timeout_add(fdk_main_context_default(),
+                         FDK_PRIORITY_DEFAULT, 60, 100, on_tick, NULL);
+    int arc = fdk_dialog_message_async(owner, "Async Hello",
+                                       "A non-blocking message",
+                                       FDK_ICON_INFO, async_done, NULL,
+                                       NULL) == 0
+                  ? fdk_main_context_run(fdk_main_context_default())
+                  : -2;
+    printf("async message rc=%d ticks=%d (0 = OK, ticks > 0 = the "
+           "app kept running)\n", arc, async_ticks);
+
     printf("RESULT: PASS\n");
+
     fdk_window_destroy(owner);
     fdk_shutdown();
     return 0;

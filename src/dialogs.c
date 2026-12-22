@@ -72,8 +72,12 @@ static void wire(fdk_widget *b, modal_state *m)
 
 /* ------------------------------------------------------- message box ---- */
 
-int fdk_dialog_message(fdk_window *parent, const char *title,
-                       const char *text, fdk_dialog_icon icon)
+/* the shared builder: the modal_state is heap-allocated so an async
+ * driver can own it past the builder's return */
+static fdk_window *message_build(fdk_window *parent, const char *title,
+                                 const char *text,
+                                 fdk_dialog_icon icon,
+                                 modal_state **m_out)
 {
     const char *default_title =
         icon == FDK_ICON_INFO ? "Information"
@@ -88,7 +92,7 @@ int fdk_dialog_message(fdk_window *parent, const char *title,
     };
     fdk_window *win = fdk_window_create(&d);
     if (!win)
-        return -1;
+        return NULL;
     if (parent)
         fdk_window_set_transient_for(win, parent);
     fdk_widget *root = fdk_widget_create(win);
@@ -102,21 +106,38 @@ int fdk_dialog_message(fdk_window *parent, const char *title,
 
     fdk_widget *row = fdk_widget_add(root, FDK_W_CONTAINER);
     fdk_widget_set_layout(row, FDK_DIR_H, FDK_ALIGN_CENTER, 6, 0);
-    modal_state m = { .win = win, .result = -1 };
+    modal_state *m = calloc(1, sizeof(*m));
+    if (!m) {
+        fdk_window_destroy(win);
+        return NULL;
+    }
+    m->win = win;
+    m->result = -1;
     fdk_widget *b = add_btn(row, "OK", 0);
-    wire(b, &m);
+    wire(b, m);
     if (icon == FDK_ICON_QUESTION) {
         fdk_widget *b2 = add_btn(row, "No", 1);
-        wire(b2, &m);
+        wire(b2, m);
         fdk_widget *b3 = add_btn(row, "Cancel", 2);
-        wire(b3, &m);
+        wire(b3, m);
         fdk_widget_set_text(b, "Yes");
     }
     fdk_widget_focus(b);
+    *m_out = m;
+    return win;
+}
 
+int fdk_dialog_message(fdk_window *parent, const char *title,
+                       const char *text, fdk_dialog_icon icon)
+{
+    modal_state *m;
+    fdk_window *win = message_build(parent, title, text, icon, &m);
+    if (!win)
+        return -1;
     int rc = run_modal(win, NULL, NULL);
-    if (m.done && m.result >= 0)
-        rc = m.result;
+    if (m->done && m->result >= 0)
+        rc = m->result;
+    free(m);
     fdk_window_destroy(win);
     return rc;
 }
@@ -126,6 +147,215 @@ bool fdk_dialog_confirm(fdk_window *parent, const char *title,
 {
     return fdk_dialog_message(parent, title, question,
                               FDK_ICON_QUESTION) == 0;
+}
+
+/* --------------------------------------------------- the async driver ---- */
+
+/* One non-blocking dialog, driven as a main-context source: the
+ * rest of the app keeps dispatching while the dialog is up. The
+ * step callback runs one event's logic (buttons, keys, whatever the
+ * dialog layer needs) and returns true when the dialog concluded
+ * (filling *result); on_done then runs on the context's thread and
+ * the dialog window is destroyed. */
+typedef struct {
+    fdk_window *win;
+    fdk_main_context *ctx;
+    fdk_main_source *src;
+    int64_t next_frame_us;   /* monotonic, the frame cadence */
+    bool (*step)(fdk_window *win, const fdk_event *ev, int *result,
+                 void *user);
+    void *step_user;       /* the dialog state, freed after on_done */
+    void (*on_done)(int result, void *state, void *user);
+    void *on_user;
+} async_dialog;
+
+/* a timer-shaped source: ready when the next frame is due (the
+ * 16 ms cadence of the modal loops), so the context sleeps between
+ * frames instead of spinning, and dispatch actually runs — the
+ * events are polled there */
+static bool async_prepare(void *user, int *timeout_ms)
+{
+    async_dialog *a = user;
+    int64_t remain = a->next_frame_us - (int64_t)fdk_time_ms() * 1000;
+    if (remain <= 0) {
+        *timeout_ms = 0;
+        return true;
+    }
+    *timeout_ms = (int)(remain / 1000);
+    return false;
+}
+
+static bool async_check(void *user)
+{
+    async_dialog *a = user;
+    return a->next_frame_us <= (int64_t)fdk_time_ms() * 1000;
+}
+
+/* the shared completion path: deliver (the state is still valid),
+ * free the state, close the window, remove the source */
+static void async_conclude(async_dialog *a, int result)
+{
+    /* copy everything out first: the LAST call (source destroy)
+     * runs the destroy-notify, which frees `a` itself */
+    fdk_main_source *src = a->src;
+    void (*on_done)(int, void *, void *) = a->on_done;
+    void *state = a->step_user;
+    void *on_user = a->on_user;
+    fdk_window *win = a->win;
+    if (on_done)
+        on_done(result, state, on_user);
+    free(state);
+    fdk_window_destroy(win);
+    fdk_source_destroy(src);  /* self-destroy from inside the
+                               * dispatch: deferred, then the
+                               * notify (free) releases `a` */
+}
+
+static bool async_dispatch(void *user)
+{
+    async_dialog *a = user;
+    fdk_event ev;
+    a->next_frame_us = (int64_t)fdk_time_ms() * 1000 + 16 * 1000;
+    fdk_widget_frame(a->win);
+    /* fdk_next_event (NOT fdk_wait_event with 0): a zero timeout
+     * returns before the backend pump ever drains the platform
+     * queue, and the dialog would never see its keys */
+    while (fdk_next_event(&ev)) {
+        fdk_widget_dispatch(a->win, &ev);
+        int result = -1;
+        if (a->step(a->win, &ev, &result, a->step_user)) {
+            async_conclude(a, result);
+            return false;  /* the source is gone */
+        }
+    }
+    if (fdk_window_should_close(a->win)) {
+        async_conclude(a, -1);  /* dismissed */
+        return false;
+    }
+    return true;  /* keep driving */
+}
+
+/* the message dialogs' step: the buttons set m->done; Escape/Enter
+ * and the window-close event conclude too */
+static bool message_step(fdk_window *win, const fdk_event *ev,
+                         int *result, void *user)
+{
+    (void)win;
+    modal_state *m = user;
+    if (m->done) {
+        *result = m->result;
+        return true;
+    }
+    if (ev->type == FDK_EVENT_KEY && ev->as.key.down) {
+        if (ev->as.key.sym == FDK_KEY_ESCAPE) {
+            *result = -1;
+            return true;
+        }
+        if (ev->as.key.sym == FDK_KEY_ENTER) {
+            *result = 0;  /* Enter = the default (first) button */
+            return true;
+        }
+    }
+    if (ev->type == FDK_EVENT_WINDOW_CLOSE) {
+        *result = -1;
+        return true;
+    }
+    return false;
+}
+
+int fdk__dialog_async(fdk_window *win, fdk_main_context *ctx,
+                      bool (*step)(fdk_window *, const fdk_event *,
+                                   int *, void *),
+                      void *step_user,
+                      void (*on_done)(int result, void *state,
+                                      void *user),
+                      void *on_user)
+{
+    if (!win || !step) {
+        fdk__set_error("fdk__dialog_async: bad argument");
+        return -1;
+    }
+    if (!ctx)
+        ctx = fdk_main_context_default();
+    if (!ctx) {
+        fdk__set_error("fdk__dialog_async: no main context");
+        return -1;
+    }
+    async_dialog *a = calloc(1, sizeof(*a));
+    if (!a) {
+        fdk__set_error("fdk__dialog_async: out of memory");
+        return -1;
+    }
+    a->win = win;
+    a->ctx = ctx;
+    a->next_frame_us = (int64_t)fdk_time_ms() * 1000;  /* frame immediately */
+    a->step = step;
+    a->step_user = step_user;
+    a->on_done = on_done;
+    a->on_user = on_user;
+    a->src = fdk_source_new(async_prepare, async_check, async_dispatch,
+                            free, a);
+    if (!a->src || fdk_source_attach(ctx, a->src,
+                                     FDK_PRIORITY_DEFAULT) != 0) {
+        free(a);
+        fdk__set_error("fdk__dialog_async: the source failed");
+        return -1;
+    }
+    return 0;
+}
+
+/* the public on_done shape is (result, user); the state is not
+ * needed for the message dialogs — adapt */
+typedef struct {
+    void (*on_done)(int result, void *user);
+    void *user;
+} message_req;
+
+static void message_deliver(int result, void *state, void *user)
+{
+    (void)state;
+    message_req *req = user;
+    req->on_done(result, req->user);
+    free(req);
+}
+
+int fdk_dialog_message_async(fdk_window *parent, const char *title,
+                             const char *text, fdk_dialog_icon icon,
+                             void (*on_done)(int result, void *user),
+                             void *user, fdk_main_context *ctx)
+{
+    modal_state *m = NULL;
+    fdk_window *win = message_build(parent, title, text, icon, &m);
+    if (!win)
+        return -1;
+    message_req *req = malloc(sizeof(*req));
+    if (!req) {
+        free(m);
+        fdk_window_destroy(win);
+        fdk__set_error("fdk_dialog_message_async: out of memory");
+        return -1;
+    }
+    req->on_done = on_done;
+    req->user = user;
+    int rc = fdk__dialog_async(win, ctx, message_step, m,
+                               message_deliver, req);
+    if (rc != 0) {
+        free(req);
+        free(m);
+        fdk_window_destroy(win);
+    }
+    return rc;
+}
+
+int fdk_dialog_confirm_async(fdk_window *parent, const char *title,
+                             const char *question,
+                             void (*on_done)(int result, void *user),
+                             void *user, fdk_main_context *ctx)
+{
+    /* the delivered result: 1 = yes, 0 = no, -1 = dismissed */
+    return fdk_dialog_message_async(parent, title, question,
+                                     FDK_ICON_QUESTION, on_done, user,
+                                     ctx);
 }
 
 /* ------------------------------------------------------------- About ---- */

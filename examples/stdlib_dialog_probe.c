@@ -11,6 +11,8 @@
 
 #include <X11/Xlib.h>
 
+#include <stdlib.h>
+
 #include "fdk/fdk.h"
 
 /* the watchdog: after 800 ms the child sends WM_DELETE_WINDOW to the
@@ -67,12 +69,27 @@ static void arm_watchdog(void)
     _exit(0);
 }
 
+/* the async mode: the chooser runs as a main-context source (the
+ * watchdog closes it) and the path arrives through the callback */
+static void on_async_path(char *path, void *user)
+{
+    (void)user;
+    printf("async dialog: %s\n", path ? path : "cancelled");
+    fflush(stdout);
+    free(path);
+    fdk_main_quit(fdk_main_context_default(), 0);
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = NULL;
-    for (int i = 1; i < argc; i++)
+    bool async = false;
+    for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc)
             dir = argv[++i];
+        else if (strcmp(argv[i], "--async") == 0)
+            async = true;
+    }
     if (fdk_init(FDK_PLATFORM_AUTO) != 0) {
         fprintf(stderr, "fdk: %s\n", fdk_last_error());
         return 1;
@@ -81,6 +98,20 @@ int main(int argc, char **argv)
         .title = "Open",
         .start_dir = dir,
     };
+    if (async) {
+        arm_watchdog();
+        printf("dialog: opened\n");
+        fflush(stdout);
+        if (!fdk_dialog_open_file_async(NULL, &desc, on_async_path,
+                                        NULL, NULL)) {
+            fprintf(stderr, "fdk: %s\n", fdk_last_error());
+            fdk_shutdown();
+            return 1;
+        }
+        fdk_main_context_run(fdk_main_context_default());
+        fdk_shutdown();
+        return 0;
+    }
     char out[1024];
     arm_watchdog();
     printf("dialog: opened\n");

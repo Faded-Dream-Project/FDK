@@ -457,4 +457,18 @@ int fdk__theme_parse(fdk_theme *theme, fdk_design *design, const char *path);
 fdk_color fdk__accent_ink(fdk_color accent);
 void fdk__design_accent(fdk_design *d, fdk_color accent);
 
+
+/* dialogs.c: the shared non-blocking dialog driver — the dialog runs
+ * as a main-context source (default context when ctx is NULL); step
+ * handles one event (true = concluded, result filled); on_done runs
+ * on the context's thread with the still-valid step state, which the
+ * driver frees right after. */
+int fdk__dialog_async(fdk_window *win, fdk_main_context *ctx,
+                      bool (*step)(fdk_window *, const fdk_event *,
+                                   int *, void *),
+                      void *step_user,
+                      void (*on_done)(int result, void *state,
+                                      void *user),
+                      void *on_user);
+
 #endif /* FDK_INTERNAL_H */

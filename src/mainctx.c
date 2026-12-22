@@ -83,6 +83,9 @@ struct fdk_main_source {
     bool ready;              /* this cycle: check/poll said ready */
     bool dispatching;        /* its callback is on the stack: a
                               * nested iterate must not re-fire it */
+    bool dead;               /* destroyed from inside its own
+                              * dispatch: the context's epilogue
+                              * frees it (never write it after) */
     fdk_main_context *ctx;   /* NULL when detached */
     fdk_source_destroy_fn destroy;
     void *user;
@@ -228,6 +231,15 @@ int fdk_source_attach(fdk_main_context *ctx, fdk_main_source *source,
 
 void fdk_source_destroy(fdk_main_source *source)
 {
+    if (!source)
+        return;
+    if (source->dispatching) {
+        /* the source's own dispatch is running: the context frees
+         * it right after the callback returns (touching it here
+         * would be a post-free write) */
+        source->dead = true;
+        return;
+    }
     source_destroy(source);
 }
 
@@ -761,8 +773,9 @@ bool fdk_main_context_iterate(fdk_main_context *ctx, bool may_block)
         }
         best->dispatching = false;
         dispatched = true;
-        if (!keep)
-            source_destroy(best);  /* may free the node right here */
+        if (best->dead || !keep)
+            source_destroy(best);  /* a self-destroy is deferred to
+                                    * exactly here; may free the node */
     }
     return dispatched;
 }

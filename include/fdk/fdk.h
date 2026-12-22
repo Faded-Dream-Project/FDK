@@ -2745,6 +2745,33 @@ FDK_API bool fdk_dialog_open_file(fdk_window *parent, const fdk_dialog_desc *des
 FDK_API bool fdk_dialog_save_file(fdk_window *parent, const fdk_dialog_desc *desc,
                           char *out, size_t cap);
 
+/* Non-blocking variants: the dialog runs as a source on a main
+ * context (the default when ctx is NULL) while the rest of the app
+ * keeps dispatching — no nested loop. The result arrives through
+ * on_done on the context's thread, then the dialog window closes.
+ * message/confirm deliver the same result code the blocking form
+ * returns (confirm: 1 = yes, 0 = no, -1 = dismissed); the file
+ * dialogs deliver a heap path the callback OWNS (free it) or NULL
+ * for a cancel/dismiss/filter refusal. -1 / false (fdk_last_error())
+ * when the dialog could not be created. */
+typedef void (*fdk_dialog_done_fn)(int result, void *user);
+FDK_API int fdk_dialog_message_async(fdk_window *parent, const char *title,
+                             const char *text, fdk_dialog_icon icon,
+                             fdk_dialog_done_fn on_done, void *user,
+                             fdk_main_context *ctx);
+FDK_API int fdk_dialog_confirm_async(fdk_window *parent, const char *title,
+                             const char *question,
+                             fdk_dialog_done_fn on_done, void *user,
+                             fdk_main_context *ctx);
+FDK_API bool fdk_dialog_open_file_async(fdk_window *parent,
+                              const fdk_dialog_desc *desc,
+                              void (*on_path)(char *path, void *user),
+                              void *user, fdk_main_context *ctx);
+FDK_API bool fdk_dialog_save_file_async(fdk_window *parent,
+                              const fdk_dialog_desc *desc,
+                              void (*on_path)(char *path, void *user),
+                              void *user, fdk_main_context *ctx);
+
 /* A desktop notification: org.freedesktop.Notifications when a daemon
  * owns the name, else a self-drawn toast window for timeout_ms (0: the
  * daemon default, 8 s for a toast; -1: until dismissed). Returns 0 on
