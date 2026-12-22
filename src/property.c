@@ -298,7 +298,12 @@ int fdk_value_parse(fdk_value_type type, const char *text, fdk_value *out)
         fdk__set_error("fdk_value_parse: empty text");
         return -1;
     }
-    char *trimmed = strndup(b, len);
+    /* strndup stays out: MinGW's libc lacks it, so copy by hand */
+    char *trimmed = malloc(len + 1);
+    if (trimmed) {
+        memcpy(trimmed, b, len);
+        trimmed[len] = '\0';
+    }
     if (!trimmed) {
         fdk__set_error("fdk_value_parse: out of memory");
         return -1;
