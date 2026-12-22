@@ -188,10 +188,10 @@ Close this phase when tests establish a fix or rule out each reported fault.
 | Capability | GTK / Qt equivalent | FDK |
 | --- | --- | --- |
 | Object lifetime, properties, signals with many listeners | GObject / QObject | ✅ object system core (session 11), values/properties/bindings (session 12), expressions and queued signal calls (session 13) |
-| Public custom widgets: measure, allocate, draw, input, focus | GtkWidget / QWidget | 🟡 hooks for measure/draw/input/describe and the assign allocation hook; size-request/baseline exposure pending |
+| Public custom widgets: measure, allocate, draw, input, focus | GtkWidget / QWidget | ✅ the full hook set (measure/draw/input/describe/assign) plus size requests in both directions (a separate min from natural through the size_request hook, queried with fdk_widget_size_request) and baselines (fdk_widget_baseline; custom hook, text widgets by font ascent) |
 | Layout manager interface | GtkLayoutManager / QLayout | 🟡 public custom managers (fdk_layout_custom_new + fdk_widget_set_layout_manager); built-in layouts not yet refactored onto the interface |
-| Actions and app shortcuts, mnemonics | GAction, GtkShortcutController / QAction, QShortcut | 🟡 menu accelerators and mnemonics available |
-| Event capture and bubbling, controllers, gestures | GtkEventController / event filters | 🟡 Wayland gesture events |
+| Actions and app shortcuts, mnemonics | GAction, GtkShortcutController / QAction, QShortcut | ✅ action groups with enable state + app accelerators (parse/dispatch) bound into the window's key dispatch (before the menus), plus the menu accelerators and mnemonics that already existed |
+| Event capture and bubbling, controllers, gestures | GtkEventController / event filters | ✅ capture/target/bubble phases on every pointer/wheel/touch/tablet/gesture/key event (keys travel the focus chain), hooks installable per widget, consumption IS the arbitration rule; the pinch recognizer (fdk_gesture_pinch_new) claims in capture — on the Wayland gesture events that already existed |
 | Application object, single instance, file opening | GtkApplication / QApplication | ✅ the app object (session 13): lifecycle hooks, the single-instance socket with command-line forwarding and "open" documents, background holds, session state, inhibition registry, action groups + accelerators, undo with merging, state machines with history |
 | Main loop: watch file descriptors, post from threads | GMainContext / QEventLoop | ✅ the main context (session 13): sources with priorities, fd watches, idle, monotonic timeouts, nested dispatch, wakeups, thread affinity and cross-thread posts, on top of the existing timers/jobs |
 | Non-blocking dialogs | GTK async dialogs / QDialog::open | ✅ async message/confirm/open-file/save-file (session 13): the dialog runs as a main-context source at the 16 ms frame cadence, the rest of the app keeps dispatching (verified: a repeating timer ticks during the dialog) |
@@ -293,9 +293,27 @@ main context, the application object and the models below.
   [app demo](examples/app_demo.c) (green plain and under
   ASan/UBSan/LSan; two real bugs fixed on the way: the shared
   undo/redo capacity and the run-to-run socket ownership).
-- [ ] Expose size requests in both directions, baselines, allocation, child
+- [x] Expose size requests in both directions, baselines, allocation, child
   properties, constraints, custom layout managers, invalidation, picking,
   event capture, target and bubble phases, and gesture arbitration.
+  Session 13 closed the open parts: size requests in both directions
+  (fdk_widget_size_request; the size_request custom hook separates
+  minimum from natural — built-ins report min = natural, documented),
+  baselines (fdk_widget_baseline: text widgets by font ascent, custom
+  hook, containers -1), event capture/target/bubble phases
+  (fdk_widget_add_capture/add_bubble/remove_hook: capture walks
+  root-to-target, keys travel the focus chain, a consumed hook stops
+  everything — the arbitration rule), and the pinch recognizer
+  (fdk_gesture_pinch_new) claiming gestures in capture over the
+  Wayland gesture events. Allocation (the assign hook), child
+  properties (fixed size/expand/margin/min-max/layout), constraints
+  (the min/max clamps), custom layout managers (the interface
+  below), invalidation (invalidate) and picking (hit-test) were
+  already shipped. The app's accelerators now bind into the window
+  (fdk_window_set_app: Ctrl+S dispatches before the menus). Checked
+  by [event_phases](examples/event_phases.c) (synthetic events,
+  deterministic: phase order, consumption, arbitration, size
+  requests, baselines, accelerators), wired into the selftest.
 
 ### Shared data models
 

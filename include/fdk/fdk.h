@@ -1731,9 +1731,80 @@ typedef struct {
      * Reentrancy: no tree mutation (add/destroy) from the hook. */
     void (*assign)(fdk_widget *, int x, int y, int width, int height,
                    void *);
+    /* Phase 1 size requests in both directions: preferred (natural)
+     * AND minimum sizes, optionally separated. NULL (or leaving the
+     * outputs untouched) = the measure hook's single size is both.
+     * Reentrancy: no tree mutation. */
+    void (*size_request)(fdk_widget *, int *min_w, int *min_h,
+                         int *nat_w, int *nat_h, void *);
+    /* Phase 1 baseline: the y offset of this widget's first text
+     * line, in widget coordinates; -1 = no baseline. NULL = -1. */
+    int (*baseline)(fdk_widget *, void *);
 } fdk_custom_hooks;
 FDK_API void fdk_widget_set_custom(fdk_widget *, const fdk_custom_hooks *, void *);
 FDK_API void fdk_widget_invalidate(fdk_widget *);
+
+/* ------------------------------------------------------- event phases ---
+ * Phase 1 event propagation: every pointer, wheel/scroll, touch,
+ * tablet, gesture and key event walks the chain from the root down
+ * to the target (CAPTURE), runs the target's normal handling, and
+ * then climbs back to the root (BUBBLE). A hook returning true
+ * CONSUMES the event — nothing further sees it. That is the
+ * arbitration rule: an outer capture beats the target, the target
+ * beats the bubble, and the first hook to claim a gesture (or any
+ * event) wins it.
+ */
+typedef bool (*fdk_event_hook_fn)(fdk_widget *w, const fdk_event *ev,
+                                  void *user);
+/* install on any widget; the id removes it. Key events travel the
+ * FOCUS chain (the focused widget to the root); pointer events the
+ * hit-test chain. Hooks run before (capture) or after (bubble) the
+ * built-in target handling — a consumed capture skips the target
+ * and the bubble entirely. */
+FDK_API uint64_t fdk_widget_add_capture(fdk_widget *w,
+                                        fdk_event_hook_fn fn,
+                                        void *user);
+FDK_API uint64_t fdk_widget_add_bubble(fdk_widget *w,
+                                       fdk_event_hook_fn fn,
+                                       void *user);
+FDK_API void fdk_widget_remove_hook(fdk_widget *w, uint64_t id);
+
+/* ------------------------------------------------------ size negotiation ---
+ * Phase 1 size requests in both directions: the minimum and natural
+ * (preferred) size of one widget, the way the layout engine sees
+ * it. For built-ins min equals natural today (they do not
+ * distinguish); custom widgets separate them through the
+ * size_request hook. False (fdk_last_error()) for a bad argument. */
+FDK_API bool fdk_widget_size_request(fdk_widget *w, int *min_w,
+                                     int *min_h, int *nat_w,
+                                     int *nat_h);
+/* the baseline (the first text line's y offset in widget
+ * coordinates) of one widget: labels, entries, buttons and text
+ * views have one; everything else reports -1; custom widgets
+ * through the baseline hook */
+FDK_API int fdk_widget_baseline(fdk_widget *w);
+
+/* bind an application to a window: its accelerators dispatch
+ * during the window's key handling (before the menus). The app is
+ * borrowed — outlive the window or unbind with NULL. */
+FDK_API int fdk_window_set_app(fdk_window *win, fdk_app *app);
+
+/* --------------------------------------------------------- gesture recognizer ---
+ * A pinch recognizer over FDK_EVENT_GESTURE (Wayland pinch events,
+ * synthetic or real): attached to a widget as a CAPTURE hook, it
+ * accumulates the gesture's scale and fires on_pinch once the
+ * accumulated scale crosses the threshold (either direction), then
+ * resets. scale is relative (1.0 = none). The recognizer is owned
+ * by the widget (freed with it); NULL on a bad argument. Because it
+ * claims in the capture phase, it also demonstrates the
+ * arbitration rule: an outer widget's recognizer wins over inner
+ * ones. */
+typedef struct fdk_gesture fdk_gesture;
+typedef void (*fdk_pinch_fn)(fdk_widget *w, double scale, void *user);
+FDK_API fdk_gesture *fdk_gesture_pinch_new(fdk_widget *w,
+                                           double threshold,
+                                           fdk_pinch_fn on_pinch,
+                                           void *user);
 
 /* ---------------------------------------------------- layout managers ---
  * Phase 1 public custom layouts: a container can delegate its

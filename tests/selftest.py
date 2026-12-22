@@ -1008,6 +1008,21 @@ def suite_x11():
             report("DnD XDND v5 cross-process (source/target in two "
                           "processes)", ok2, peer_out + dr2.stdout)
 
+        with scenario('event phases and size negotiation'):
+            # --- capture/target/bubble, arbitration, pinch claims,
+            # both-directions size requests, baselines, app
+            # accelerators — synthetic events, fully deterministic
+            ph = os.path.join(BUILD, "examples", "event_phases")
+            pr = subprocess.run([ph, "--backend", "x11"], env=env,
+                                capture_output=True, text=True,
+                                timeout=60)
+            ok = (pr.returncode == 0 and "done (0 failures)" in pr.stdout
+                  and "capture first" in pr.stdout
+                  and "claimed every event" in pr.stdout)
+            report("event phases: capture/target/bubble, gesture "
+                          "arbitration, size requests, baselines, app "
+                          "accelerators", ok, pr.stdout + pr.stderr)
+
         with scenario('the standard dialogs'):
             # --- the standard dialogs (message/confirm/about/colour/font)
             dg = os.path.join(BUILD, "examples", "dialog_probe")

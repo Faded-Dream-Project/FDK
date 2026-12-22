@@ -405,6 +405,20 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     }
 }
 
+/* Phase 1: the pinch recognizer's state; the gesture list on a
+ * widget owns it (freed with the widget, along with its hook) */
+struct fdk_gesture_impl {
+    struct fdk_gesture_impl *next;  /* the widget's list */
+    double threshold;
+    double accum;            /* the accumulated scale increments */
+    fdk_pinch_fn on_pinch;
+    void *user;
+    fdk_widget *w;           /* the attached widget */
+    uint64_t hook;           /* the capture hook id */
+};
+static bool dispatch_target(fdk_window *win, widget_win *ws,
+                            const fdk_event *ev, fdk_widget *target);
+
 /* heap text (A1): every widget's text is unlimited; growth is
  * geometric and the empty string is a shared static. */
 static char g_empty_text[1] = ""; /* never freed, never realloc'd */
@@ -1672,6 +1686,18 @@ void fdk_widget_destroy(fdk_widget *w)
         fdk__menu_destroy(w);
     if (w->type == FDK_W_IMAGE)
         fdk__image_destroy(w);
+    /* Phase 1: the event hooks and gesture recognizers die with the
+     * widget (their hooks are removed from this same list) */
+    while (w->hooks) {
+        event_hook *h = w->hooks->next;
+        free(w->hooks);
+        w->hooks = h;
+    }
+    while (w->gestures) {
+        struct fdk_gesture_impl *g = w->gestures->next;
+        free(w->gestures);
+        w->gestures = g;
+    }
     text_free(w);
     /* Each destroyed child unlinks itself. */
     while (w->n_children)
@@ -3053,6 +3079,50 @@ static bool te_key(fdk_widget *w, const fdk_event *ev, const fdk_theme *t)
     return false;
 }
 
+/* Phase 1 event propagation: run one widget's hooks along the
+ * root..target chain. Capture walks root-first, bubble target-first;
+ * a hook returning true consumes the event (the arbitration rule). */
+static bool run_hook_phase(fdk_widget *target, const fdk_event *ev,
+                           bool capture)
+{
+    if (!target)
+        return false;
+    fdk_widget *chain[128];
+    int depth = 0;
+    for (fdk_widget *w = target; w && depth < 128; w = w->parent)
+        chain[depth++] = w;
+    if (capture) {
+        for (int i = depth - 1; i >= 0; i--)
+            for (event_hook *h = chain[i]->hooks; h; h = h->next)
+                if (h->capture && h->fn(chain[i], ev, h->user))
+                    return true;
+    } else {
+        for (int i = 0; i < depth; i++)
+            for (event_hook *h = chain[i]->hooks; h; h = h->next)
+                if (!h->capture && h->fn(chain[i], ev, h->user))
+                    return true;
+    }
+    return false;
+}
+
+/* does this event type walk the phases? */
+static bool phase_event(const fdk_event *ev)
+{
+    switch (ev->type) {
+    case FDK_EVENT_POINTER_MOTION:
+    case FDK_EVENT_POINTER_BUTTON:
+    case FDK_EVENT_POINTER_WHEEL:
+    case FDK_EVENT_SCROLL:
+    case FDK_EVENT_TOUCH:
+    case FDK_EVENT_TABLET:
+    case FDK_EVENT_GESTURE:
+    case FDK_EVENT_KEY:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
 {
     widget_win *ws = wstate(win);
@@ -3079,6 +3149,10 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                ev->type == FDK_EVENT_WINDOW_FOCUS_IN || ev->type == FDK_EVENT_WINDOW_FOCUS_OUT) {
         target = ws->focus;
     }
+    /* the capture phase: root down to the target; a consumer wins
+     * outright (arbitration) and nothing else sees the event */
+    if (phase_event(ev) && run_hook_phase(target, ev, true))
+        return true;
     if (target && target->type == FDK_W_CUSTOM && target->enabled) {
         if (ev->type == FDK_EVENT_POINTER_BUTTON) {
             if (ev->as.button.down) fdk_widget_focus(target);
@@ -3088,6 +3162,19 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         if (target->custom.input && target->custom.input(target, ev, target->custom_user))
             return true;
     }
+    /* the target phase + the bubble */
+    bool handled = dispatch_target(win, ws, ev, target);
+    if (handled)
+        return true;
+    if (phase_event(ev) && run_hook_phase(target, ev, false))
+        return true;
+    return false;
+}
+
+static bool dispatch_target(fdk_window *win, widget_win *ws,
+                            const fdk_event *ev, fdk_widget *target)
+{
+    (void)target;
 
     switch (ev->type) {
     case FDK_EVENT_POINTER_MOTION: {
@@ -3495,6 +3582,13 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
     case FDK_EVENT_KEY: {
         if (!ev->as.key.down)
             return false;
+        /* the bound application's accelerators run first (Phase 1:
+         * app-wide shortcuts beat menus and focus) */
+        if (ws->app &&
+            fdk_app_accelerator_handle(ws->app, ev->as.key.codepoint,
+                                       (fdk_key)ev->as.key.sym,
+                                       ev->as.key.mods))
+            return true;
         fdk_key sym = ev->as.key.sym;
         if (fdk__menu_accelerate(win, ws->root, ev)) return true;
         /* an open menu chain takes the keys (arrows/Enter/Esc/mnemonics);
@@ -4089,4 +4183,190 @@ void fdk_widget_set_custom(fdk_widget *w, const fdk_custom_hooks *hooks, void *u
 void fdk_widget_invalidate(fdk_widget *w)
 {
     if (w) mark_dirty(w);
+}
+
+
+/* ---------------------------------------------------- the phase hooks --- */
+
+uint64_t fdk_widget_add_capture(fdk_widget *w, fdk_event_hook_fn fn,
+                                void *user)
+{
+    if (!w || !fn) {
+        fdk__set_error("fdk_widget_add_capture: bad argument");
+        return 0;
+    }
+    event_hook *h = malloc(sizeof(*h));
+    if (!h) {
+        fdk__set_error("fdk_widget_add_capture: out of memory");
+        return 0;
+    }
+    h->id = ++w->next_hook_id;
+    h->fn = fn;
+    h->user = user;
+    h->capture = true;
+    h->next = w->hooks;
+    w->hooks = h;
+    return h->id;
+}
+
+uint64_t fdk_widget_add_bubble(fdk_widget *w, fdk_event_hook_fn fn,
+                               void *user)
+{
+    if (!w || !fn) {
+        fdk__set_error("fdk_widget_add_bubble: bad argument");
+        return 0;
+    }
+    event_hook *h = malloc(sizeof(*h));
+    if (!h) {
+        fdk__set_error("fdk_widget_add_bubble: out of memory");
+        return 0;
+    }
+    h->id = ++w->next_hook_id;
+    h->fn = fn;
+    h->user = user;
+    h->capture = false;
+    h->next = w->hooks;
+    w->hooks = h;
+    return h->id;
+}
+
+void fdk_widget_remove_hook(fdk_widget *w, uint64_t id)
+{
+    if (!w || id == 0)
+        return;
+    for (event_hook **pp = &w->hooks; *pp; pp = &(*pp)->next)
+        if ((*pp)->id == id) {
+            event_hook *h = *pp;
+            *pp = h->next;
+            free(h);
+            return;
+        }
+}
+
+int fdk_window_set_app(fdk_window *win, fdk_app *app)
+{
+    widget_win *ws = wstate(win);
+    if (!ws) {
+        fdk__set_error("fdk_window_set_app: bad argument");
+        return -1;
+    }
+    ws->app = app;  /* borrowed: outlive the window or unbind */
+    return 0;
+}
+
+/* -------------------------------------------------- size negotiation --- */
+
+bool fdk_widget_size_request(fdk_widget *w, int *min_w, int *min_h,
+                             int *nat_w, int *nat_h)
+{
+    if (!w) {
+        fdk__set_error("fdk_widget_size_request: bad argument");
+        return false;
+    }
+    int mw = 0, mh = 0;
+    fdk_theme t = theme_of(wstate(w->win));
+    fdk__w_widget_measure(w, &t, &mw, &mh);
+    /* a custom widget may separate minimum from natural */
+    if (w->type == FDK_W_CUSTOM && w->custom.size_request) {
+        int minw = mw, minh = mh;
+        w->custom.size_request(w, &minw, &minh, &mw, &mh,
+                               w->custom_user);
+        if (minw < 0)
+            minw = 0;
+        if (minh < 0)
+            minh = 0;
+        if (minw > mw)
+            minw = mw;  /* never above the natural */
+        if (minh > mh)
+            minh = mh;
+        if (min_w)
+            *min_w = minw;
+        if (min_h)
+            *min_h = minh;
+    } else {
+        /* built-ins do not distinguish: the natural is the minimum
+         * (documented) */
+        if (min_w)
+            *min_w = mw;
+        if (min_h)
+            *min_h = mh;
+    }
+    if (nat_w)
+        *nat_w = mw;
+    if (nat_h)
+        *nat_h = mh;
+    return true;
+}
+
+int fdk_widget_baseline(fdk_widget *w)
+{
+    if (!w)
+        return -1;
+    if (w->type == FDK_W_CUSTOM)
+        return w->custom.baseline ? w->custom.baseline(
+                                        w, w->custom_user)
+                                  : -1;
+    switch (w->type) {
+    case FDK_W_LABEL:
+    case FDK_W_BUTTON:
+    case FDK_W_ENTRY:
+    case FDK_W_TEXTEDIT:
+    case FDK_W_CHECKBOX:
+    case FDK_W_RADIO:
+    case FDK_W_COMBO:
+        break;
+    default:
+        return -1;  /* no text line to sit on */
+    }
+    fdk_theme t = theme_of(wstate(w->win));
+    fdk_font *f = default_font(t.font_size);
+    return fix_px(t.pad, wstate(w->win)->scale) +
+           fix_px(fdk_font_ascent(f), wstate(w->win)->scale);
+}
+
+/* -------------------------------------------------- the pinch recognizer --- */
+
+static bool pinch_hook(fdk_widget *w, const fdk_event *ev, void *user)
+{
+    (void)w;
+    struct fdk_gesture_impl *g = user;
+    if (ev->type != FDK_EVENT_GESTURE)
+        return false;
+    g->accum += ev->as.gesture.scale;  /* the events are incremental */
+    if (g->accum >= g->threshold || g->accum <= 1.0 / g->threshold) {
+        double scale = g->accum;
+        g->accum = 1.0;  /* reset after firing */
+        if (g->on_pinch)
+            g->on_pinch(g->w, scale, g->user);
+        return true;  /* claimed: the arbitration winner */
+    }
+    return false;
+}
+
+fdk_gesture *fdk_gesture_pinch_new(fdk_widget *w, double threshold,
+                                   fdk_pinch_fn on_pinch, void *user)
+{
+    if (!w || threshold <= 1.0) {
+        fdk__set_error("fdk_gesture_pinch_new: bad argument (the "
+                       "threshold is a ratio above 1.0)");
+        return NULL;
+    }
+    struct fdk_gesture_impl *g = calloc(1, sizeof(*g));
+    if (!g) {
+        fdk__set_error("fdk_gesture_pinch_new: out of memory");
+        return NULL;
+    }
+    g->threshold = threshold;
+    g->accum = 1.0;
+    g->on_pinch = on_pinch;
+    g->user = user;
+    g->w = w;
+    g->hook = fdk_widget_add_capture(w, pinch_hook, g);
+    if (!g->hook) {
+        free(g);
+        return NULL;
+    }
+    g->next = w->gestures;
+    w->gestures = g;
+    return (fdk_gesture *)g;
 }

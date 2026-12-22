@@ -134,6 +134,35 @@ custom_layout example and the P1 selftest scenario (make check).
   rebuild this; extend it — the main context and the widget retrofit
   are the open Phase 1 follow-ups.
 
+### Event phases, size negotiation, gestures (widget.c)
+- fdk_widget_dispatch is now: CAPTURE (root to target, per-event)
+  -> the old target handling (renamed dispatch_target, unchanged
+  semantics) -> BUBBLE (target to root) when the target did not
+  consume. A hook returning true consumes outright — that IS the
+  arbitration rule (outer capture beats target beats bubble; the
+  first claimant wins a gesture). WHEEL/SCROLL address the LAST
+  pointer position: park the pointer with a motion event first (the
+  probe does). Keys travel the FOCUS chain. Plain buttons do NOT
+  take keyboard focus (only entries/custom do).
+- Hooks: per-widget singly-linked list, ids unique per widget, freed
+  with the widget. fdk_window_set_app stores a BORROWED app; its
+  accelerators run FIRST in the KEY case (before menus).
+- fdk_widget_size_request: measure + the custom size_request hook
+  (min clamped to [0, natural]); built-ins are min = natural
+  (documented — they do not distinguish). fdk_widget_baseline: text
+  widgets = pad + font ascent (scaled); custom via the baseline
+  hook; the container reports -1.
+- The pinch recognizer: one capture hook + an accumulator of the
+  INCREMENTAL gesture scale; fires crossing the threshold (ratio
+  above 1.0, either direction) and resets. Attached to a widget
+  (freed with it). Two recognizers at different depths: the outer
+  (capture-first) starves the inner by claiming every event —
+  verified in the probe.
+- Checked by examples/event_phases.c (deterministic, synthetic
+  events) + the full selftest suite (171 scenarios green after the
+  dispatch restructure; the 3 GLX failures are environmental: this
+  sandbox's Xvfb has no GLX, gpu_hello prints "CPU present path").
+
 ### Non-blocking dialogs (dialogs.c + system.c)
 - The shared driver fdk__dialog_async: a dialog runs as a
   TIMER-SHAPED main-context source (ready at the 16 ms frame

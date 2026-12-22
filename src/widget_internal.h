@@ -21,6 +21,8 @@
 
 #define W_TEXT_MAX 256
 
+typedef struct event_hook event_hook;
+
 typedef struct {
     fdk_widget *root;
     fdk_widget *hover, *focus; /* hover and focused widgets */
@@ -34,7 +36,18 @@ typedef struct {
     double last_press_time;
     int last_press_x, last_press_y;
     int press_count;           /* consecutive clicks in the same spot */
+    fdk_app *app;              /* Phase 1: bound app (borrowed) — its
+                                * accelerators run in key dispatch */
 } widget_win;
+
+/* one capture/bubble event hook (Phase 1 event propagation) */
+struct event_hook {
+    uint64_t id;
+    fdk_event_hook_fn fn;
+    void *user;
+    bool capture;
+    event_hook *next;
+};
 
 struct fdk_widget {
     unsigned accessible_id;
@@ -165,6 +178,10 @@ struct fdk_widget {
     void *user_data;          /* the app's own pointer (set_user_data):
                                * a SEPARATE field so set_handlers can
                                * never clobber it */
+    event_hook *hooks;        /* Phase 1 capture/bubble hooks */
+    uint64_t next_hook_id;
+    struct fdk_gesture_impl *gestures; /* recognizers owned by this
+                                        * widget (freed with it) */
 };
 
 /* ------------------------------------------------------------- helpers ---

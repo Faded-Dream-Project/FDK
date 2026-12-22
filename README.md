@@ -51,6 +51,11 @@ the library and Windows-capable examples.
   background holds, session state, inhibition registry, action groups
   with accelerators, undo stacks with command merging, and state
   machines with history (`examples/app_demo.c`)
+- **Event propagation and size negotiation**: capture/target/bubble
+  phases with consumption-based arbitration, per-widget event hooks,
+  a pinch gesture recognizer, size requests in both directions,
+  baselines, and app accelerators bound into window key dispatch
+  (`examples/event_phases.c`)
 - **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles,
   blending, clipping, anti-aliased vector shapes, damage-driven presentation
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
@@ -168,6 +173,7 @@ returned, so clear your pointer inside the callback.
 | `mainctx_demo` | the main context: priorities, timeouts, an fd watch, cross-thread posts, run/quit, and futures (map/reduce, cancel, dependencies), headless |
 | `model_demo` | shared data models: the store, filter/sort/slice/join proxies, selection, tree, item factory, headless and self-verifying |
 | `app_demo` | the application object: lifecycle, single instance + forwarding, holds, session, inhibition, actions + accelerators, undo, state machines, headless |
+| `event_phases` | event propagation: capture/target/bubble, arbitration, a pinch claim, size requests, baselines, app accelerators — synthetic events, deterministic |
 | `csd_demo` | FDK's own title bar: drag to move, edge/corner resize, min/max/close, run-time chrome toggle |
 | `ime_test` | input-method layers end to end: preedit at the caret, commits, an on-screen log |
 | `i18n_sample` | message catalogs + plural rules; keys r/e switch language, +/- shift the counts through the rule's boundaries |
