@@ -154,7 +154,8 @@ int main(void)
     /* 4. the custom assign hook */
     fdk_widget *custom = fdk_widget_add(root, FDK_W_CUSTOM);
     assert(custom);
-    fdk_custom_hooks hooks = { cw_measure, NULL, NULL, NULL, cw_assign };
+    fdk_custom_hooks hooks = { .measure = cw_measure,
+                               .assign = cw_assign };
     fdk_widget_set_custom(custom, &hooks, NULL);
     assert(cw_assign_calls > 0); /* set_custom relayouts */
     /* a further relayout moves the hook's answer */

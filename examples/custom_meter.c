@@ -60,7 +60,8 @@ int main(int argc, char **argv)
     fdk_widget *root = fdk_widget_create(win);
     model m = { .level=40 };
     m.meter = fdk_widget_add(root,FDK_W_CUSTOM);
-    fdk_custom_hooks hooks = {measure,draw,input,describe,NULL};
+    fdk_custom_hooks hooks = { .measure = measure, .draw = draw,
+                               .input = input, .describe = describe };
     fdk_widget_set_custom(m.meter,&hooks,&m);
     m.table = fdk_widget_add(root,FDK_W_TABLE);
     fdk_widget_table_add_column(m.table,"Output");

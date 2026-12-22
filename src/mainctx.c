@@ -50,19 +50,23 @@ static void default_unlock(void) {}
 #endif
 
 /* the monotonic clock in microseconds: CLOCK_MONOTONIC on POSIX,
- * the wall clock on Windows (mingw has no steady clock that is
- * also interrupt-safe to read here; the deadlines still work,
- * they are just not NTP-proof on that platform) */
+ * the wall clock on Windows (mingw's <time.h> hides timespec_get
+ * under the stdio feature macros, so use the Win32 clock directly;
+ * the deadlines still work, they are just not NTP-proof there) */
 static int64_t now_us(void)
 {
 #ifndef _WIN32
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-#else
-    struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
-#endif
     return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+#else
+    /* FILETIME: 100 ns ticks since 1601-01-01 */
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) |
+                     ft.dwLowDateTime;
+    return (int64_t)(ticks / 10) - 11644473600000000LL;
+#endif
 }
 
 /* ------------------------------------------------------------- sources */
@@ -254,6 +258,8 @@ fdk_main_source *fdk_main_watch_fd(fdk_main_context *ctx, int fd,
 #ifdef _WIN32
     (void)fd;
     (void)mask;
+    (void)fn;
+    (void)user;
     fdk__set_error("fdk_main_watch_fd: fd watches need poll(), which "
                    "Windows does not have");
     return NULL;

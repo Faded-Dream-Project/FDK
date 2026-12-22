@@ -401,6 +401,16 @@ static void dialog_free(dialog_state *d)
     free(d);
 }
 
+/* the async driver's state destructor: the same heap the blocking
+ * path's dialog_free releases, minus the window (the driver closes
+ * that itself) */
+static void chooser_state_free(void *state)
+{
+    dialog_state *d = state;
+    free(d->names);
+    free(d);
+}
+
 static bool dialog_run(const char *title, const char *start_dir, bool save,
                        const char *suggested, const char *filters,
                        char *out, size_t cap)
@@ -474,7 +484,8 @@ static bool dialog_run_async(const char *title, const char *start_dir,
     req->on_path = on_path;
     req->user = user;
     req->filters = filters && *filters ? strdup(filters) : NULL;
-    if (fdk__dialog_async(win, ctx, chooser_step, d, chooser_deliver,
+    if (fdk__dialog_async(win, ctx, chooser_step, d,
+                          chooser_state_free, chooser_deliver,
                           req) != 0) {
         free(req->filters);
         free(req);

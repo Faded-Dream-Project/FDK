@@ -467,6 +467,7 @@ int fdk__dialog_async(fdk_window *win, fdk_main_context *ctx,
                       bool (*step)(fdk_window *, const fdk_event *,
                                    int *, void *),
                       void *step_user,
+                      void (*state_free)(void *state),
                       void (*on_done)(int result, void *state,
                                       void *user),
                       void *on_user);

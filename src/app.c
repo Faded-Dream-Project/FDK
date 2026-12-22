@@ -16,6 +16,12 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef _WIN32
+#include <direct.h>
+#define fdk_mkdir(path) _mkdir(path)
+#else
+#define fdk_mkdir(path) mkdir(path, 0777)
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -312,6 +318,7 @@ static void on_secondary(int fd, fdk_watch_cond cond, void *user)
 
 static bool try_bind(app_obj *a)
 {
+    (void)a;  /* single-instance machinery is off on Windows */
     return true;
 }
 
@@ -506,7 +513,7 @@ static int mkdirs_for(const char *path)
     for (char *p = copy + 1; *p; p++) {
         if (*p == '/') {
             *p = '\0';
-            if (mkdir(copy, 0777) != 0 && errno != EEXIST) {
+            if (fdk_mkdir(copy) != 0 && errno != EEXIST) {
                 free(copy);
                 return -1;
             }

@@ -12,8 +12,23 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
+#else
+#include <windows.h>
+#endif
+
+/* a small portable sleep (the worker's cooperative loop) */
+static void demo_sleep_ms(int ms)
+{
+#ifndef _WIN32
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+#else
+    Sleep((DWORD)ms);
+#endif
+}
 
 static char log_buf[512];
 static size_t log_len;
@@ -99,6 +114,7 @@ static bool on_nested(void *user)
     return false;
 }
 
+#ifndef _WIN32
 static void on_wake_pipe(int fd, fdk_watch_cond cond, void *user)
 {
     (void)user;
@@ -108,6 +124,7 @@ static void on_wake_pipe(int fd, fdk_watch_cond cond, void *user)
     if (cond & FDK_WATCH_IN)
         log_evt("w");
 }
+#endif
 
 static void worker_post(void *user)
 {
@@ -149,8 +166,7 @@ static void *slow_work(void *user, fdk_future *f)
         if (fdk_future_cancelled(f))
             return NULL;  /* cooperative bail-out */
         fdk_future_set_progress(f, i / 200.0);
-        struct timespec ts = { 0, 2 * 1000000L };
-        nanosleep(&ts, NULL);
+        demo_sleep_ms(2);
     }
     return (void *)(intptr_t)1;
 }
@@ -227,7 +243,9 @@ int main(void)
     /* the nested-dispatch probe: fires immediately once */
     fdk_main_timeout_add(ctx, FDK_PRIORITY_DEFAULT, 0, 0, on_nested,
                          ctx);
-    /* an fd watch on stdin's... no: on a pipe we write below */
+#ifndef _WIN32
+    /* an fd watch on a pipe we write below (fd watches are
+     * POSIX-only: they need poll(), which Windows does not have) */
     int fds[2];
     int have_pipe = pipe(fds) == 0;
     if (have_pipe) {
@@ -254,6 +272,15 @@ int main(void)
         close(fds[0]);
         close(fds[1]);
     }
+#else
+    /* Windows: no fd watches — the run/quit cadence still verified */
+    fdk_main_timeout_add(ctx, FDK_PRIORITY_DEFAULT, 5, 0, on_quit,
+                         ctx);
+    int code = fdk_main_context_run(ctx);
+    check(code == 7, "run returns the quit code (7)");
+    check(tick_count == 3, "one shot (1) + repeater until stop (2) "
+          "ticks");
+#endif
     check(strstr(log_buf, "n[]") != NULL, "the nested iterate ran "
           "inside its own dispatch");
     check(strstr(log_buf, "q") != NULL, "the quit timeout ended the "

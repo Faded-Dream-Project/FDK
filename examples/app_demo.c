@@ -11,9 +11,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#else
+#include <windows.h>
+#include <direct.h>
+#endif
+
+/* small portable helpers for the demo's scratch directories */
+static int demo_setenv(const char *name, const char *value)
+{
+#ifndef _WIN32
+    return setenv(name, value, 1);
+#else
+    return _putenv_s(name, value) == 0 ? 0 : -1;
+#endif
+}
 
 static int failures;
 
@@ -140,14 +155,24 @@ static void cmd_destroy(void *user)
 int main(void)
 {
     /* a private runtime/config area for this demo run */
+#ifndef _WIN32
     char runtime_dir[] = "/tmp/fdk-app-demo-XXXXXX";
     char config_dir[] = "/tmp/fdk-app-cfg-XXXXXX";
     if (!mkdtemp(runtime_dir) || !mkdtemp(config_dir)) {
         printf("mkdtemp failed\n");
         return 1;
     }
-    setenv("XDG_RUNTIME_DIR", runtime_dir, 1);
-    setenv("XDG_CONFIG_HOME", config_dir, 1);
+    demo_setenv("XDG_RUNTIME_DIR", runtime_dir);
+    demo_setenv("XDG_CONFIG_HOME", config_dir);
+#else
+    /* Windows: scratch directories under %TEMP%-style fixed names */
+    char runtime_dir[] = "C:\\Windows\\Temp\\fdk-app-demo";
+    char config_dir[] = "C:\\Windows\\Temp\\fdk-app-cfg";
+    _mkdir(runtime_dir);
+    _mkdir(config_dir);
+    demo_setenv("XDG_RUNTIME_DIR", runtime_dir);
+    demo_setenv("XDG_CONFIG_HOME", config_dir);
+#endif
 
     fdk_app *app = fdk_app_new("demo.app");
     check(app != NULL, "fdk_app_new");
@@ -166,6 +191,8 @@ int main(void)
     /* --- the secondary path: someone already owns the socket ---- */
     printf("single instance: a competing listener makes us the "
            "secondary\n");
+    int rc = -1;
+#ifndef _WIN32
     char sock[128];
     snprintf(sock, sizeof(sock), "%s/demo.app.sock", runtime_dir);
     int rival = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -175,10 +202,9 @@ int main(void)
     strcpy(addr.sun_path, sock);
     check(bind(rival, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
               listen(rival, 4) == 0, "the rival binds the socket");
-    life_log[0] = '\0';
     char *argv1[] = { (char *)"demo", (char *)"--flag",
                       (char *)"file.txt" };
-    int rc = fdk_app_run(app, 3, argv1);
+    rc = fdk_app_run(app, 3, argv1);
     check(rc == 0 && !fdk_app_is_primary(app),
           "the secondary forwards and returns 0");
     check(strcmp(life_log, "") == 0, "the secondary never activates");
@@ -199,6 +225,11 @@ int main(void)
     }
     close(rival);
     unlink(sock);
+#else
+    /* Windows has no Unix sockets: the app is always the primary
+     * there (documented), so the forwarding test does not apply */
+    printf("  (the socket machinery is POSIX-only: skipped)\n");
+#endif
 
     /* --- the primary run: lifecycle + open + quit --------------- */
     printf("lifecycle: startup, open (paths), quit from a timer\n");
@@ -397,9 +428,14 @@ int main(void)
     fdk_object_unref((fdk_object *)m);
 
     fdk_object_unref((fdk_object *)app);
+#ifndef _WIN32
     unlink(sock);
     rmdir(runtime_dir);
     rmdir(config_dir);
+#else
+    (void)runtime_dir;
+    (void)config_dir;
+#endif
     printf("done (%d failures) — the application layer is "
            "foundation-compatible: no window was created.\n",
            failures);

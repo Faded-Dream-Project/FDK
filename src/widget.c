@@ -1735,6 +1735,11 @@ void fdk_widget_destroy(fdk_widget *w)
         fdk__menu_destroy(w);
     if (w->type == FDK_W_IMAGE)
         fdk__image_destroy(w);
+    /* Phase 1: an installed layout manager is owned by the container
+     * ("until detached or destroyed") — release it here */
+    if (w->layout_manager)
+        fdk_layout_manager_unref(w->layout_manager);
+    w->layout_manager = NULL;
     /* Phase 1: the event hooks and gesture recognizers die with the
      * widget (their hooks are removed from this same list) */
     while (w->hooks) {

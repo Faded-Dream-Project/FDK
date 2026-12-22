@@ -185,8 +185,10 @@ int main(int argc, char **argv)
     /* the plus panel is the stretching child */
     plus_panel panel = { .level = 40 };
     fdk_widget *plus = fdk_widget_add(row, FDK_W_CUSTOM);
-    fdk_custom_hooks hooks = { plus_measure, plus_draw, plus_input,
-                                plus_describe, plus_assign };
+    fdk_custom_hooks hooks = { .measure = plus_measure,
+                               .draw = plus_draw, .input = plus_input,
+                               .describe = plus_describe,
+                               .assign = plus_assign };
     fdk_widget_set_custom(plus, &hooks, &panel);
 
     fdk_widget *status = fdk_widget_add(root, FDK_W_LABEL);

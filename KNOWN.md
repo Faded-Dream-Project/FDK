@@ -134,6 +134,31 @@ custom_layout example and the P1 selftest scenario (make check).
   rebuild this; extend it — the main context and the widget retrofit
   are the open Phase 1 follow-ups.
 
+### The MinGW build (session 13, fixed)
+- The cross toolchain lives in /home/z/mingw-root (extracted from
+  the Debian mingw-w64 debs — no root in the sandbox): build with
+  PATH=/home/z/mingw-root/usr/bin:$PATH make -f Makefile.mingw
+  CC=/home/z/mingw-root/usr/bin/x86_64-w64-mingw32-gcc-posix.
+  Clean build: libfdk.a + all 65 example exes, zero warnings.
+- mingw's <time.h> hides struct timespec/timespec_get under the
+  __USE_MINGW_ANSI_STDIO feature macros: now_us() on Windows uses
+  GetSystemTimeAsFileTime (FILETIME -> us since epoch) instead.
+  mkdir is one-arg _mkdir on Windows (direct.h; app.c wraps it as
+  fdk_mkdir). fdk_main_watch_fd's Windows branch marks its unused
+  params.
+- The new demos are Windows-portable: app_demo guards its Unix
+  socket test (the single-instance machinery is POSIX-only; the
+  app degrades to always-primary, documented) and uses _putenv_s /
+  fixed scratch dirs; mainctx_demo guards the pipe/fd-watch section
+  and sleeps via a portable helper.
+- Also: fdk_widget_destroy now releases an installed layout manager
+  (the documented "until detached or destroyed" ownership — an
+  installed manager leaked with the window), and replacing/detaching
+  a manager in fdk_widget_set_layout_manager releases the previous
+  one. The async dialog driver takes a state destructor (the file
+  chooser's names array leaked at conclusion; the blocking path's
+  dialog_free already released it).
+
 ### The thread-local last error (core.c)
 - fdk_error_buf is _Thread_local: every thread reads its own
   fdk_last_error(). Verified in the object regression: the main

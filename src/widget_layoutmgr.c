@@ -160,6 +160,13 @@ int fdk_widget_set_layout_manager(fdk_widget *container,
         fdk__set_error("layout: not a container");
         return -1;
     }
+    /* the previous manager was owned by the container (installed =
+     * ownership transferred); replacing or detaching releases it —
+     * the documented "unref only what you have NOT installed" */
+    if (container->layout_manager) {
+        fdk_layout_manager_unref(container->layout_manager);
+        container->layout_manager = NULL;
+    }
     container->layout_manager = m;
     if (container->win) {
         fdk__w_mark_dirty(container);

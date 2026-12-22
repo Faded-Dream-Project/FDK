@@ -165,6 +165,7 @@ typedef struct {
     bool (*step)(fdk_window *win, const fdk_event *ev, int *result,
                  void *user);
     void *step_user;       /* the dialog state, freed after on_done */
+    void (*state_free)(void *state);  /* NULL = plain free */
     void (*on_done)(int result, void *state, void *user);
     void *on_user;
 } async_dialog;
@@ -200,11 +201,18 @@ static void async_conclude(async_dialog *a, int result)
     fdk_main_source *src = a->src;
     void (*on_done)(int, void *, void *) = a->on_done;
     void *state = a->step_user;
+    void (*state_free)(void *) = a->state_free;
     void *on_user = a->on_user;
     fdk_window *win = a->win;
     if (on_done)
         on_done(result, state, on_user);
-    free(state);
+    /* the state's own heap (the file chooser's names array, for one)
+     * goes through the dialog layer's destructor, plain free by
+     * default */
+    if (state_free)
+        state_free(state);
+    else
+        free(state);
     fdk_window_destroy(win);
     fdk_source_destroy(src);  /* self-destroy from inside the
                                * dispatch: deferred, then the
@@ -267,6 +275,7 @@ int fdk__dialog_async(fdk_window *win, fdk_main_context *ctx,
                       bool (*step)(fdk_window *, const fdk_event *,
                                    int *, void *),
                       void *step_user,
+                      void (*state_free)(void *state),
                       void (*on_done)(int result, void *state,
                                       void *user),
                       void *on_user)
@@ -291,6 +300,7 @@ int fdk__dialog_async(fdk_window *win, fdk_main_context *ctx,
     a->next_frame_us = (int64_t)fdk_time_ms() * 1000;  /* frame immediately */
     a->step = step;
     a->step_user = step_user;
+    a->state_free = state_free;
     a->on_done = on_done;
     a->on_user = on_user;
     a->src = fdk_source_new(async_prepare, async_check, async_dispatch,
@@ -337,7 +347,7 @@ int fdk_dialog_message_async(fdk_window *parent, const char *title,
     }
     req->on_done = on_done;
     req->user = user;
-    int rc = fdk__dialog_async(win, ctx, message_step, m,
+    int rc = fdk__dialog_async(win, ctx, message_step, m, NULL,
                                message_deliver, req);
     if (rc != 0) {
         free(req);
