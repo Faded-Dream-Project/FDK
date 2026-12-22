@@ -62,6 +62,15 @@ typedef struct {
     int activate_calls;
 } activatable_iface;
 
+/* the last-error isolation test's worker: plants ITS error on the
+ * worker thread through a public failure (a global buffer would
+ * leak it to the main thread) */
+static void worker_set_error(void *user)
+{
+    (void)user;
+    (void)fdk_object_new(FDK_TYPE_INVALID);  /* sets the error */
+}
+
 static int counter_class_inits, counter_instance_inits;
 static int counter_finalizes, loud_finalizes;
 static char order_log[64];
@@ -756,6 +765,19 @@ int main(void)
     fdk_object_unref(o);
     assert(loud_finalizes == 2);
     assert(counter_finalizes == 13);
+
+    /* --- the last error is per-thread ------------------------------ */
+    {
+        /* the main thread plants an error, a worker plants another:
+         * with the thread-local buffer each thread reads its own */
+        (void)fdk_job_run(NULL, NULL, NULL);  /* sets the main error */
+        const char *mine = fdk_last_error();
+        assert(mine && mine[0]);
+        fdk_job *job = fdk_job_run(worker_set_error, NULL, NULL);
+        fdk_async_wait_all(2000);
+        fdk_job_free(job);
+        assert(strcmp(fdk_last_error(), mine) == 0);
+    }
 
     printf("object_regression: ok (%d class inits, %d instance inits, "
            "%d counter finalizes, %d loud finalizes)\n",

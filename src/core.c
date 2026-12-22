@@ -127,7 +127,9 @@ static void wake_pipe_close(void)
 
 /* ------------------------------------------------------------------ errors */
 
-static char fdk_error_buf[512];
+/* one buffer per thread: a worker's fdk__set_error never clobbers
+ * the main thread's last error (and vice versa) */
+static _Thread_local char fdk_error_buf[512];
 
 void fdk__set_error(const char *fmt, ...)
 {

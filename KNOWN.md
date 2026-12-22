@@ -134,6 +134,13 @@ custom_layout example and the P1 selftest scenario (make check).
   rebuild this; extend it — the main context and the widget retrofit
   are the open Phase 1 follow-ups.
 
+### The thread-local last error (core.c)
+- fdk_error_buf is _Thread_local: every thread reads its own
+  fdk_last_error(). Verified in the object regression: the main
+  thread's error survives a worker setting a different one
+  (both planted through public failure paths — the tests only use
+  public APIs).
+
 ### The built-in layouts on the manager interface (widget.c +
 ### widget_layoutmgr.c)
 - The stack/box/grid math moved into builtin_vt_measure /

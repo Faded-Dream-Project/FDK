@@ -196,7 +196,7 @@ Close this phase when tests establish a fix or rule out each reported fault.
 | Main loop: watch file descriptors, post from threads | GMainContext / QEventLoop | ✅ the main context (session 13): sources with priorities, fd watches, idle, monotonic timeouts, nested dispatch, wakeups, thread affinity and cross-thread posts, on top of the existing timers/jobs |
 | Non-blocking dialogs | GTK async dialogs / QDialog::open | ✅ async message/confirm/open-file/save-file (session 13): the dialog runs as a main-context source at the 16 ms frame cadence, the rest of the app keeps dispatching (verified: a repeating timer ticks during the dialog) |
 | List and tree models, selection models, sort and filter | GListModel / Model-View | ✅ the model layer (session 13): a list-model INTERFACE on the object system (stores, filter/sort/slice/join proxies compose), persistent ids, batched mutations, transactions, fetch-on-demand, an independent selection, a tree store, a recycled item factory |
-| Error and ownership conventions | GError / Qt conventions | 🟡 last-error string |
+| Error and ownership conventions | GError / Qt conventions | ✅ the last-error string is per-thread (_Thread_local): a worker's failure never clobbers the main thread's error (verified in the object regression); ownership conventions follow the ABI doc's caller-owns rules |
 
 - [x] Write an ABI design document before implementing: opaque types, versioned structs.
   [docs/abi.md](docs/abi.md) records the object model (opaque handles,
