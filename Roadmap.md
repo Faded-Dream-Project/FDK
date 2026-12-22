@@ -239,6 +239,36 @@ notifications — the binding holds no endpoint references).
 Remaining in this table's row: expressions and queued calls, the
 main context, the application object and the models below.
 
+Session 13 finished Phase 1. The three reported bugs went first
+(pointer motion firing menu accelerators, the modal iteration caps
+that made dialogs cancel themselves, strndup breaking MinGW). Then
+the main context (`fdk_main_context`: sources with priorities,
+custom sources, fd watches, idle, monotonic timeouts, nested
+dispatch, a self-pipe wake, thread affinity, cross-thread posts) —
+with the threading wrappers (mutex/cond/once/TLS) and futures
+(progress, cooperative cancellation, dependencies, map/reduce) over
+the existing job pool; expressions (many-to-one bindings with
+stable watch nodes) and queued signal calls; the shared data
+models (a list-model interface on the object system — stores plus
+filter/sort/slice/join proxies, persistent ids, transactions,
+fetch-on-demand, an independent selection, a tree store, a recycled
+item factory); the application object (lifecycle, the
+single-instance socket with command-line forwarding, holds,
+session state, the inhibition registry, action groups with
+accelerators, undo with merging, state machines with history);
+non-blocking dialogs (the shared main-context driver); event
+propagation (capture/target/bubble with consumption as the
+arbitration rule, the pinch recognizer, app accelerators in window
+key dispatch); size requests in both directions and baselines; the
+built-in layouts refactored onto the manager interface
+(rect-for-rect identical); and the per-thread last error. Four
+self-verifying demos cover the new surface (mainctx_demo,
+model_demo, app_demo, event_phases — green plain and under
+ASan/UBSan/LSan; event_phases feeds synthetic events
+deterministically), the property/object regressions grew sections,
+and the full selftest suite ran green through the dispatch and
+layout refactors.
+
 ### Lifetimes, composition and concurrency
 
 - [x] Add runtime type registration, interfaces, checked casts, reference
