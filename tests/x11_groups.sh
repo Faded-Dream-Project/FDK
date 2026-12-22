@@ -15,7 +15,7 @@ wait_for_file() {
 wait_for_file "$dir/display" "$server"
 export DISPLAY=:$(cat "$dir/display") FDK_BACKEND=x11
 setxkbmap -layout us,ru,de,ro -option grp:alt_shift_toggle
-build/examples/events_probe --backend x11 --wait-close >"$dir/out" &
+build/clients/events_probe --backend x11 --wait-close >"$dir/out" &
 owner=$!
 sleep .4
 id=$(xdotool search --name 'FDK events'|head -1)

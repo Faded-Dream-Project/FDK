@@ -21,7 +21,7 @@ compositor=$!
 for i in $(seq 1 100); do test -S "$dir/test" && break; sleep .05; done
 test -S "$dir/test" || { cat "$dir/log"; exit 1; }
 timeout 10 build/examples/gl_surface
-build/examples/events_probe --backend wayland --wait-close >"$dir/keys" &
+build/clients/events_probe --backend wayland --wait-close >"$dir/keys" &
 app=$!
 for i in $(seq 1 100); do grep -q WINDOW_EXPOSE "$dir/keys" && break; sleep .05; done
 id=$(xwininfo -root -tree | awk '/1024x600/ && /0x/ {print $1;exit}')
@@ -37,8 +37,8 @@ grep 'codepoint=99 down=1 mods=8' "$dir/keys"
 kill -0 "$app"
 kill "$app"
 wait "$app" || true
-build/examples/large_clipboard copy >"$dir/ready" &
+build/clients/large_clipboard copy >"$dir/ready" &
 app=$!
 for i in $(seq 1 100); do grep -q ready "$dir/ready" && break; sleep .05; done
 grep -q ready "$dir/ready"
-timeout 10 build/examples/large_clipboard paste
+timeout 10 build/clients/large_clipboard paste

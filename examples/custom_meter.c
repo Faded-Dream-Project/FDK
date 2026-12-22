@@ -58,6 +58,7 @@ int main(int argc, char **argv)
     fdk_window *win = fdk_window_create(&desc);
     if (!win) return 1;
     fdk_widget *root = fdk_widget_create(win);
+    fdk_widget_set_layout(root,FDK_DIR_V,FDK_ALIGN_FILL,12,10);
     model m = { .level=40 };
     m.meter = fdk_widget_add(root,FDK_W_CUSTOM);
     fdk_custom_hooks hooks = { .measure = measure, .draw = draw,

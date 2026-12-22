@@ -171,6 +171,7 @@ static void build(fdk_window *win)
     /* the row is content-sized on its main axis: give the display its
      * share explicitly (window is 300 wide, pad 10, C 48, gap 8) */
     fdk_widget_set_size(display, 224, 40);
+    fdk_widget_set_label_ellipsize(display, true);
     fdk_widget *clear = fdk_widget_add(top, FDK_W_BUTTON);
     fdk_widget_set_text(clear, "C");
     fdk_widget_set_size(clear, 48, 40);
@@ -213,9 +214,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    double scale = getenv("FDK_WIDGET_SCALE") ? atof(getenv("FDK_WIDGET_SCALE")) : 1;
+    if (!(scale >= 1 && scale <= 4)) scale = 1;
     fdk_window_desc desc = {
-        .width = 300,
-        .height = 400,
+        .width = (int)(300 * scale),
+        .height = (int)(268 * scale),
         .title = "FDK calculator",
         .app_id = "org.fadeddream.fdk.calculator",
         .resizable = false,
@@ -227,6 +230,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    build(win);
     if (getenv("FDK_THEME")) {
         fdk_theme theme;
         fdk_theme_default(&theme);
@@ -235,8 +239,6 @@ int main(int argc, char **argv)
     }
     if (getenv("FDK_WIDGET_SCALE"))
         fdk_widget_set_scale(win, atof(getenv("FDK_WIDGET_SCALE")));
-
-    build(win);
 
     fdk_event ev;
     int presented = 0;

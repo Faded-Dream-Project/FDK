@@ -113,23 +113,25 @@ static void draw(fdk_window *win, fdk_font *title, fdk_font *text)
 {
     fdk_canvas *cv = fdk_window_canvas(win);
     fdk_canvas_clear(cv, BG);
+    int top;
+    fdk_window_content_rect(win, NULL, &top, NULL, NULL);
 
-    fdk_canvas_draw_text(cv, title, BAR_X, 46, "Timers and jobs", -1, TEXT);
-    fdk_canvas_draw_text(cv, text, BAR_X, 80,
+    fdk_canvas_draw_text(cv, title, BAR_X, top + 46, "Timers and jobs", -1, TEXT);
+    fdk_canvas_draw_text(cv, text, BAR_X, top + 80,
                          "The loop waits forever: a 16 ms timer's tick "
                          "redraws. Click runs the job again.", -1, DIM);
 
     char line[96];
     snprintf(line, sizeof(line), "tick %u", ticks);
-    fdk_canvas_draw_text(cv, text, BAR_X, 106, line, -1, ACCENT);
+    fdk_canvas_draw_text(cv, text, BAR_X, top + 106, line, -1, ACCENT);
 
-    fdk_canvas_fill_round_rect(cv, BAR_X, BAR_Y - 3, BAR_W, 6, 3, TRACK);
-    fdk_canvas_fill_disc(cv, knob_x(), BAR_Y, KNOB_R, ACCENT);
+    fdk_canvas_fill_round_rect(cv, BAR_X, top + BAR_Y - 3, BAR_W, 6, 3, TRACK);
+    fdk_canvas_fill_disc(cv, knob_x(), top + BAR_Y, KNOB_R, ACCENT);
 
-    fdk_canvas_draw_text(cv, text, BAR_X, 170,
+    fdk_canvas_draw_text(cv, text, BAR_X, top + 170,
                          "A job on a worker thread counts primes:", -1,
                          DIM);
-    fdk_canvas_fill_disc(cv, DOT_X, DOT_Y, 7, result.running ? BUSY : DONE);
+    fdk_canvas_fill_disc(cv, DOT_X, top + DOT_Y, 7, result.running ? BUSY : DONE);
     if (result.running)
         snprintf(line, sizeof(line), "counting the primes below %d ...",
                  result.limit);
@@ -139,7 +141,7 @@ static void draw(fdk_window *win, fdk_font *title, fdk_font *text)
     else
         snprintf(line, sizeof(line), "%d primes below %d in %d ms (job %d)",
                  result.count, result.limit, result.ms, result.id);
-    fdk_canvas_draw_text(cv, text, BAR_X + 26, DOT_Y + 5, line, -1,
+    fdk_canvas_draw_text(cv, text, BAR_X + 26, top + DOT_Y + 5, line, -1,
                          result.running ? BUSY : TEXT);
 }
 
@@ -156,6 +158,7 @@ int main(int argc, char **argv)
     fdk_window_desc desc = {
         .width = 640,
         .height = 300,
+        .min_width = 640, .min_height = 240,
         .title = "FDK async: timers and jobs",
         .app_id = "org.fadeddream.fdk.async",
         .resizable = true,

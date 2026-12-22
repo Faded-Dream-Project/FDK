@@ -44,7 +44,7 @@ earlier milestones and session notes under their original numbering.
 - Discover system fonts. Do not bundle fonts, icon themes or theme engines.
   Keep CPU rendering available and Vulkan optional.
 - Reproduce each bug with a failing test. Preserve existing assertions.
-  Add a test, runnable example in `examples/` and documentation for each feature.
+  Test and document each feature. Keep probes in `tests/clients/` and user-facing examples in `examples/`.
 - Build with `-Wall -Wextra -Werror`. Run `make check`, `make fuzz` and
   ASan, UBSan and LSan after each phase. Run `make check-desktop` for the
   extended Linux checks. Record mock, cross-build and hardware results separately.
@@ -170,7 +170,7 @@ Close this phase when tests establish a fix or rule out each reported fault.
   reentrancy-safe signals with GTK detail syntax, blocking, scoped
   connections and the documented destruction order. Covered by
   [object regression](tests/object_regression.c) (green under
-  ASan/UBSan/LSan), the [object demo](examples/object_demo.c) and
+  ASan/UBSan/LSan), the [object demo](tests/clients/object_demo.c) and
   the selftest's object-system suite; the ABI rules are in
   [docs/abi.md §6](docs/abi.md).
 - [x] Ship the value/property/binding layer: the `fdk_value`
@@ -181,7 +181,7 @@ Close this phase when tests establish a fix or rule out each reported fault.
   notifications, and bidirectional bindings with transforms,
   far-side validation and endpoint-death auto-unbind. Covered by
   [property regression](tests/property_regression.c) (green under
-  ASan/UBSan/LSan), the [property demo](examples/property_demo.c)
+  ASan/UBSan/LSan), the [property demo](tests/clients/property_demo.c)
   and the selftest's property suite; the ABI rules are in
   [docs/abi.md §6.4](docs/abi.md).
 
@@ -275,13 +275,13 @@ layout refactors.
   and weak handles, parent ownership, destruction notifications, deferred
   disposal, safe reentrancy, scoped connections and per-object data.
   Shipped in session 11 ([object regression](tests/object_regression.c),
-  [object demo](examples/object_demo.c), [docs/abi.md §6](docs/abi.md)).
+  [object demo](tests/clients/object_demo.c), [docs/abi.md §6](docs/abi.md)).
 - [x] Support typed values, variants, conversion and serialization, property
   validation, grouped notifications and bidirectional bindings, with signal
   ordering, blocking and disconnection during delivery already in the
   object system core. Shipped in sessions 11-12
   ([property regression](tests/property_regression.c),
-  [property demo](examples/property_demo.c), [docs/abi.md
+  [property demo](tests/clients/property_demo.c), [docs/abi.md
   §6.4](docs/abi.md)).
 - [x] Add expressions (properties computed from other properties, the
   GBinding-expression chain) and queued signal calls (emissions deferred
@@ -302,7 +302,7 @@ layout refactors.
   posts with a self-pipe wake, run/quit, acquire/release), the threading
   wrappers (mutex, cond, once, TLS; plain C11 atomics need no wrapper) and
   the futures layer (progress, cooperative cancellation, dependencies,
-  map/reduce). Checked by [mainctx_demo](examples/mainctx_demo.c)
+  map/reduce). Checked by [mainctx_demo](tests/clients/mainctx_demo.c)
   (self-verifying: 17 checks, green plain and under ASan/UBSan/LSan); the
   contracts are in fdk.h. fd watches are POSIX-only (Windows has no
   poll()); the no-threads build keeps every semantic minus the pool.
@@ -320,7 +320,7 @@ layout refactors.
   binding is the Phase 2 retrofit), the undo stack (execute-first merge
   semantics, drop-oldest limit, redo), and string state machines with
   wildcard transitions and a return-through-history stack. Checked by
-  [app demo](examples/app_demo.c) (green plain and under
+  [app demo](tests/clients/app_demo.c) (green plain and under
   ASan/UBSan/LSan; two real bugs fixed on the way: the shared
   undo/redo capacity and the run-to-run socket ownership).
 - [x] Expose size requests in both directions, baselines, allocation, child
@@ -341,7 +341,7 @@ layout refactors.
   below), invalidation (invalidate) and picking (hit-test) were
   already shipped. The app's accelerators now bind into the window
   (fdk_window_set_app: Ctrl+S dispatches before the menus). Checked
-  by [event_phases](examples/event_phases.c) (synthetic events,
+  by [event_phases](tests/clients/event_phases.c) (synthetic events,
   deterministic: phase order, consumption, arbitration, size
   requests, baselines, accelerators), wired into the selftest.
 
@@ -354,7 +354,7 @@ layout refactors.
   splice resets, edit transactions (begin/end with one combined change)
   and an independent selection model (positions tracked through the
   model's changes, single/multiple, range ops, iteration). Shipped in
-  session 13 ([model demo](examples/model_demo.c), green plain and under
+  session 13 ([model demo](tests/clients/model_demo.c), green plain and under
   ASan/UBSan/LSan; the contracts are in fdk.h's model section).
 - [x] Compose filtering, sorting, slicing, joining and flattening (the
   join proxy IS the flatten), with tree expansion as data on the tree
@@ -507,7 +507,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 | | Search field, completion, validators, input masks | ❌ |
 | | Date, time and date-time editors | ❌ |
 | | Dial, range slider, key sequence editor | ❌ |
-| | Calendar month navigation | ✅ [data probe](examples/data_probe.c) |
+| | Calendar month navigation | ✅ [data probe](tests/clients/data_probe.c) |
 | Text | Plain editor with selection, wrap and keyboard undo/redo | ✅ |
 | | Public undo and redo commands | ❌ |
 | | Large-file buffer, tags, marks, line numbers, find and replace | 🟡 find and replace in the example editor |
@@ -816,8 +816,7 @@ Wayland, with zero or one dependency.
       wire-protocol client with zero dependencies; it moved to the 2.0
       milestone (see "Version strategy") and remains in git history
       (commit 237484b) as its starting point
-- `examples/`: `hello_window`, `draw_primitives`, `anim_bounce`,
-      `events_probe` — every app is an example
+- `examples/`: `hello_window`, `draw_primitives`, `anim_bounce`
 - Self-tests: `make check` — pixel-verified rendering under Xvfb; mock
       Wayland compositor verifies the protocol, the pixels, ping/pong,
       resize, frame callbacks and clean close
@@ -1050,7 +1049,7 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       FDK_EVENT_IME (kind PREEDIT/COMMIT + utf8) which the focused
       entry renders (preedit underlined at the caret) and commits
       (inserted text fires on_edit); fdk_widget_focus /
-      fdk_ime_enable / fdk_ime_disable public; examples/ime_test +
+      fdk_ime_enable / fdk_ime_disable public; tests/clients/ime_test +
       a mock-compositor `ime` scenario scripting the input method —
       enter, preedit batch, commit batch — asserting the printed
       preedit/commit/edit lines and the rendered entry pixels)
@@ -1063,7 +1062,7 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       widget tree depth-first in layout order — type, name (lists: the
       selected row), enabled/focused/checked/selected states,
       geometry, child count — which is exactly what a screen-reader
-      bridge consumes; `examples/a11y_outline` prints the outline and
+      bridge consumes; `tests/clients/a11y_outline` prints the outline and
       reports every focus change and activation, driven end to end on
       Xvfb through real key events in the suite. The AT-SPI wire
       itself (D-Bus provider: needs glib/atk-bridge object glue, not a
@@ -1192,7 +1191,7 @@ no Vulkan ones. FDK's GPU path must run where its users are.
       combination we tested — see gl_backend.c), so the upload
       swizzles into RGBA scratch; dmabuf zero-copy stays scoped.
 - GPU-resident canvas abstraction: apps keep the same 2D API —
-      gpu_hello's draw code is byte-identical to hello_window's; the
+      `hello_window` runs on either backend. The
       canvas remains the pixel source of truth (dumps, damage checks
       and the widget layer need no GL awareness).
 - Automatic GPU→CPU fallback: fdk_set_gpu(1) / FDK_GPU=1 asks for
@@ -1202,9 +1201,9 @@ no Vulkan ones. FDK's GPU path must run where its users are.
       every scenario exercises the fallback.
 - Vulkan backend later, as an *optional* accelerator for machines that
       have it — never a requirement (see explicit non-goals)
-- Examples: `gpu_hello`, `gpu_anim` (same code as CPU, flipped backend)
-- Suite: gpu_hello's 14-point pixel check through the GL window, 60
-  animated gpu_anim frames, and the mock-compositor FDK_GPU=1 run.
+- Use `FDK_GPU=1` with `hello_window` and `perf_anim`
+- Suite: hello_window's 14-point pixel check through the GL window, 60
+  animated perf_anim frames, and the mock-compositor FDK_GPU=1 run.
 
 ### Phase 7 — Application APIs (shipped: foundation, settings, dialogs, notifications, text editor, tabs; menubar/images/tray/portal scoped)
 
@@ -1538,7 +1537,7 @@ Done and test-verified (suite green (see make check)):
   semantics: the stack is shared across subroutines; the width
   allowance is consumed once by the top-level charstring only — a
   subr re-eating it desyncs every following operator). The suite runs
-  examples/cff_probe over all 35 urw-base35 .otf faces and asserts
+  tests/clients/cff_probe over all 35 urw-base35 .otf faces and asserts
   non-empty rasterisation.
 - fdk_system_theme_get: the X11 route reads the root window's
   _NET_WM_COLOR_SCHEME ("prefer-dark"/"prefer-light" → FDK_THEME_DARK/

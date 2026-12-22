@@ -223,7 +223,7 @@ int fdk_widget_menu_item(fdk_widget *menu, const char *label,
                           const char *shortcut)
 {
     menu_state *m = menu_of(menu);
-    if (!m || (menu->parent && menu->parent->type != FDK_W_MENUBAR)) {
+    if (!m || m->w != menu) {
         fdk__set_error("menu: not a menu widget");
         return -1;
     }
@@ -1140,8 +1140,10 @@ bool fdk__menu_dispatch(fdk_window *win, fdk_widget *menu,
     if (ev->type == FDK_EVENT_POINTER_BUTTON) {
         int x = ev->as.button.x, y = ev->as.button.y;
         if (x < pop->x || x >= pop->x + pop->w || y < pop->y
-            || y >= pop->y + pop->h)
-            return false;
+            || y >= pop->y + pop->h) {
+            if (ev->as.button.down) menu_close(m);
+            return true;
+        }
         if (!ev->as.button.down) {
             int idx = menu_item_at(m, &t, f, y - pop->y);
             if (idx >= 0 && m->items[idx].kind != MI_SEPARATOR

@@ -86,6 +86,7 @@ struct fdk_widget {
     bool abs;              /* positioned by set_pos, not layout */
     bool popup;            /* hides when a press hits elsewhere */
     double value;          /* scrollbar: 0..1 */
+    int thumb_grab;        /* pointer offset within a dragged thumb */
     double thumb;          /* scrollbar: visible fraction */
     int scroll;            /* list/textview: vertical px offset */
     char **items;          /* list rows */
@@ -171,7 +172,6 @@ struct fdk_widget {
     bool vertical;            /* slider/separator orientation */
     bool indeterminate;       /* progress/spinner mode */
     char *tooltip;            /* hover hint (heap) */
-    bool combo_open;          /* the combo's popup state */
     int combo_sel;            /* the combo's chosen row */
     fdk_widget_handlers handlers;
     void *user;               /* the handlers' context (set_handlers) */

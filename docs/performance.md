@@ -1,13 +1,13 @@
 # CPU benchmark procedure
 
-Build a baseline and candidate in separate directories with the same compiler,
+Run `make clients` for the baseline and candidate in separate directories with the same compiler,
 optimization level and architecture. From the candidate checkout run
 
 ```sh
-python3 tools/compare_cpu.py ../baseline/build/examples build/examples
+python3 tools/compare_cpu.py ../baseline/build/clients build/clients
 ```
 
-The script starts Xvfb, generates a UI font and runs the CPU examples on the
+The script starts Xvfb, generates a UI font and runs the CPU benchmarks on the
 same core where Linux affinity is available. It alternates which build runs
 first, discards two warmup pairs and compares medians over 24 pairs. A cost
 increase above 5% on any measurement gives a nonzero exit status. Avoid

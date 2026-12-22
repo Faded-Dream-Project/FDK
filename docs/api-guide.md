@@ -137,7 +137,7 @@ fdk_widget_set_drop_mimes(entry, types, 1, my_drop_cb, user);
 fdk_widget_set_drag_source(source, types, 1, my_provider_cb, user);
 ```
 
-See [the X11 widget probe](../examples/dnd_widgets_probe.c) for text,
+See [the X11 widget probe](../tests/clients/dnd_widgets_probe.c) for text,
 images and URI lists. The Wayland test exercises the receiving side.
 
 ## 9. Dialogs and system integration
@@ -223,7 +223,7 @@ connections across objects in an `fdk_signal_scope` and destroy the
 scope to disconnect them all.
 
 The whole layer works without `fdk_init()` and without a backend —
-it is foundation, not display. Run `build/examples/object_demo` for
+it is foundation, not display. Run `make build/clients/object_demo` then `build/clients/object_demo` for
 the annotated tour and `tests/object_regression.c` for the contract
 in asserts.
 

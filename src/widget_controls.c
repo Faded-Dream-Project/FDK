@@ -144,11 +144,11 @@ void fdk__controls_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         break;
     case FDK_W_SPIN:
         *mw = w->fixed_w ? w->fixed_w : 90;
-        *mh = 26;
+        *mh = t->font_size > 16 ? t->font_size + 12 : 26;
         break;
     case FDK_W_COMBO:
         *mw = w->fixed_w ? w->fixed_w : 120;
-        *mh = 26;
+        *mh = t->font_size > 16 ? t->font_size + 12 : 26;
         break;
     case FDK_W_SWITCH:
         *mw = 40;
@@ -163,22 +163,9 @@ void fdk__controls_measure(fdk_widget *w, const fdk_theme *t, int *mw,
             *mh = 2;
         }
         break;
-    case FDK_W_GROUPBOX:
-        /* the content plus the title strip and frame */
-        *mw = 8 + (w->fixed_w ? w->fixed_w : 0);
-        *mh = 8 + 18 + (w->fixed_h ? w->fixed_h : 0);
-        break;
     case FDK_W_STATUSBAR:
         *mw = w->fixed_w ? w->fixed_w : 100;
         *mh = 24;
-        break;
-    case FDK_W_TOOLBAR:
-        *mw = 8;
-        *mh = 34;
-        break;
-    case FDK_W_EXPANDER:
-        *mw = 16 + (w->fixed_w ? w->fixed_w : 60);
-        *mh = 20 + (w->fixed_h ? w->fixed_h : 0);
         break;
     case FDK_W_LINK: {
         fdk_font *f = fdk__w_default_font(t->font_size);
@@ -264,22 +251,18 @@ void fdk__controls_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                                  w->text, -1, fg);
         int sx = w->x + w->w - 34;
         fdk_canvas_draw_rect(cv, sx, w->y, 34, w->h, t->border);
-        fdk_canvas_draw_line(cv, sx + 4, w->y + 6, sx + 10, w->y + 6,
-                             fg); /* - */
-        fdk_canvas_draw_line(cv, sx + 4, w->y + 12, sx + 10, w->y + 12,
-                             fg);
-        fdk_canvas_draw_line(cv, sx + 7, w->y + 9, sx + 7, w->y + 15,
-                             fg); /* + */
-        fdk_canvas_draw_line(cv, sx + 4, w->y + 18, sx + 10, w->y + 18,
-                             fg); /* - */
-        fdk_canvas_draw_line(cv, sx + 7, w->y + 15, sx + 7, w->y + 21,
-                             fg);
+        int mid = w->y + w->h / 2;
+        int top = w->y + w->h / 4;
+        fdk_canvas_draw_line(cv, sx, mid, sx + 33, mid, t->border);
+        fdk_canvas_draw_line(cv, sx + 13, top, sx + 21, top, fg);
+        fdk_canvas_draw_line(cv, sx + 17, top - 4, sx + 17, top + 4, fg);
+        fdk_canvas_draw_line(cv, sx + 13, mid + w->h / 4, sx + 21, mid + w->h / 4, fg);
         break;
     }
     case FDK_W_COMBO: {
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->widget_bg);
         fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h,
-                             w->combo_open ? t->accent : t->border);
+                             fdk_widget_has_focus(w) ? t->accent : t->border);
         if (font) {
             fdk_canvas_draw_text(cv, font, w->x + 6,
                                  w->y + 5 + fdk_font_ascent(font),
@@ -330,7 +313,7 @@ void fdk__controls_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
             int tw2 = fdk_text_width(font, w->text, -1);
             fdk_canvas_fill_rect(cv, w->x + 8, w->y, tw2 + 8, 12,
                                  t->window_bg);
-            fdk_canvas_draw_text(cv, font, w->x + 10, w->y + 10, w->text,
+            fdk_canvas_draw_text(cv, font, w->x + 10, w->y + fdk_font_ascent(font), w->text,
                                  -1, fg);
         }
         break;
@@ -351,14 +334,13 @@ void fdk__controls_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         if (!font)
             break;
         /* the triangle points right collapsed, down expanded */
-        int ty2 = w->y + 6;
-        fdk_color c = fg;
+        int tx = w->x + 2, ty = w->y + fdk_font_ascent(font) / 2;
         if (w->checked) {
-            fdk_canvas_draw_line(cv, w->x + 2, ty2, w->x + 2, ty2 + 6, c);
-            fdk_canvas_draw_line(cv, w->x + 2, ty2, w->x + 8, ty2 + 6, c);
+            fdk_canvas_draw_line(cv, tx, ty, tx + 4, ty + 4, fg);
+            fdk_canvas_draw_line(cv, tx + 4, ty + 4, tx + 8, ty, fg);
         } else {
-            fdk_canvas_draw_line(cv, w->x + 2, ty2, w->x + 8, ty2 + 6, c);
-            fdk_canvas_draw_line(cv, w->x + 8, ty2, w->x + 2, ty2 + 6, c);
+            fdk_canvas_draw_line(cv, tx, ty - 2, tx + 4, ty + 2, fg);
+            fdk_canvas_draw_line(cv, tx + 4, ty + 2, tx, ty + 6, fg);
         }
         fdk_canvas_draw_text(cv, font, w->x + 14,
                              w->y + 2 + fdk_font_ascent(font), w->text,
@@ -505,14 +487,13 @@ bool fdk__controls_dispatch(fdk_window *win, fdk_widget *w,
         }
         return false;
     case FDK_W_COMBO:
-        if (ev->type == FDK_EVENT_POINTER_BUTTON && ev->as.button.down) {
-            /* open/close the dropdown; a click in an open popup's row
-             * is handled by the popup list itself (widget.c routes it
-             * there as a normal LIST) */
-            w->combo_open = !w->combo_open;
-            if (w->combo_open && w->handlers.on_menu)
-                w->handlers.on_menu(w, -1, w->user); /* opened */
-            fdk__w_mark_dirty(w);
+        if ((ev->type == FDK_EVENT_POINTER_BUTTON && ev->as.button.down) ||
+            (ev->type == FDK_EVENT_KEY && ev->as.key.down &&
+             (ev->as.key.sym == FDK_KEY_ENTER || ev->as.key.codepoint == ' '))) {
+            fdk_widget_focus(w);
+            /* The application owns the popup and can dismiss it independently. */
+            if (w->handlers.on_menu)
+                w->handlers.on_menu(w, -1, w->user);
             return true;
         }
         return false;
@@ -529,7 +510,9 @@ bool fdk__controls_dispatch(fdk_window *win, fdk_widget *w,
         }
         return false;
     case FDK_W_EXPANDER:
-        if (ev->type == FDK_EVENT_POINTER_BUTTON && ev->as.button.down) {
+        if ((ev->type == FDK_EVENT_POINTER_BUTTON && ev->as.button.down) ||
+            (ev->type == FDK_EVENT_KEY && ev->as.key.down &&
+             (ev->as.key.sym == FDK_KEY_ENTER || ev->as.key.codepoint == ' '))) {
             fdk_widget_set_expanded(w, !w->checked);
             return true;
         }

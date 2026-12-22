@@ -209,10 +209,10 @@ custom_layout example and the P1 selftest scenario (make check).
   (freed with it). Two recognizers at different depths: the outer
   (capture-first) starves the inner by claiming every event —
   verified in the probe.
-- Checked by examples/event_phases.c (deterministic, synthetic
+- Checked by tests/clients/event_phases.c (deterministic, synthetic
   events) + the full selftest suite (171 scenarios green after the
   dispatch restructure; the 3 GLX failures are environmental: this
-  sandbox's Xvfb has no GLX, gpu_hello prints "CPU present path").
+  sandbox's Xvfb has no GLX, hello_window with FDK_GPU=1 prints "CPU present path").
 
 ### Non-blocking dialogs (dialogs.c + system.c)
 - The shared driver fdk__dialog_async: a dialog runs as a
@@ -266,7 +266,7 @@ custom_layout example and the P1 selftest scenario (make check).
 - State machines: string states, (from, event) -> to with "*" as the
   any-state fallback, a "transition" signal, and return() popping
   the history of states we left.
-- Checked by examples/app_demo.c (secondary forwarding read back
+- Checked by tests/clients/app_demo.c (secondary forwarding read back
   from a rival listener, lifecycle, holds, session, inhibition,
   actions, accelerators, undo merge, machine history).
 
@@ -295,7 +295,7 @@ custom_layout example and the P1 selftest scenario (make check).
   strong-ref model observer that disconnects in its finalize. The
   join proxy connects to every base; the factory pools unbound cells
   and tears them down on flush (and on OOM instead of pooling).
-- Checked by examples/model_demo.c: 50 self-verifying checks (plain
+- Checked by tests/clients/model_demo.c: 50 self-verifying checks (plain
   + ASan/UBSan/LSan green). The widget list/tree views still own
   their string copies — the retrofit onto these models is Phase 2+.
 
@@ -345,7 +345,7 @@ custom_layout example and the P1 selftest scenario (make check).
   caught). The map array is FDK-freed when untaken; a reduced
   result is the app's.
 - The default context is a singleton (never freed, refs floor 1).
-- Checked by examples/mainctx_demo.c (self-verifying, green plain
+- Checked by tests/clients/mainctx_demo.c (self-verifying, green plain
   and ASan/UBSan/LSan) — fd watches are POSIX-only.
 
 ### The value/property/binding layer (property.c + object.c's

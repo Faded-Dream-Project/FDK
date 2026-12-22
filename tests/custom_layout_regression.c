@@ -165,7 +165,6 @@ int main(void)
 
     /* 2b. detach: the built-in stack layout takes over again */
     assert(fdk_widget_set_layout_manager(row, NULL) == 0);
-    fdk_layout_manager_unref(m);
     int calls_before = lm_assign_calls;
     fdk_widget_set_min_size(row, 201, 100);
     assert(lm_assign_calls == calls_before);

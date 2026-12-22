@@ -111,7 +111,8 @@ int main(int argc, char **argv)
 
     fdk_window_desc desc = {
         .width = 480,
-        .height = 560,
+        .height = 600,
+        .min_width = 360, .min_height = 590,
         .title = "FDK theme preview",
         .app_id = "org.fadeddream.fdk.themepreview",
         .resizable = true,
@@ -123,6 +124,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    fdk_widget *root = fdk_widget_create(g_win);
     if (getenv("FDK_THEME")) {
         fdk_theme theme;
         fdk_theme_default(&theme);
@@ -130,7 +132,6 @@ int main(int argc, char **argv)
             fdk_widget_set_theme(g_win, &theme);
     }
 
-    fdk_widget *root = fdk_widget_create(g_win);
     /* FILL: bar, tview and rows stretch to the window width */
     fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 12, 10);
 
@@ -179,10 +180,13 @@ int main(int argc, char **argv)
         "Metric scaling (fonts, padding, spacing) is fdk_widget_set_scale; "
         "FDK_WIDGET_SCALE=1.5 sets it here at startup, and the "
         "'bigger metrics' checkbox toggles it at runtime.");
+    fdk_widget_set_built_in_scrollbar(tview, true);
     fdk_widget_set_size(tview, 0, 96); /* width stretches (FILL) */
 
     g_cb = fdk_widget_add(root, FDK_W_CHECKBOX);
     fdk_widget_set_text(g_cb, "bigger metrics (1.5x)");
+    if (getenv("FDK_WIDGET_SCALE"))
+        fdk_widget_set_checked(g_cb, atof(getenv("FDK_WIDGET_SCALE")) == 1.5);
     fdk_widget_handlers hc = { .on_change = on_scale };
     fdk_widget_set_handlers(g_cb, &hc, NULL);
 
@@ -214,6 +218,13 @@ int main(int argc, char **argv)
         dump_rect("cb", g_cb);
     }
     while (!fdk_window_should_close(g_win)) {
+        int height;
+        fdk_widget_rect(list, NULL, NULL, NULL, &height);
+        int max = fdk_widget_scroll_max(list);
+        if (max > 0) {
+            fdk_widget_set_value(sbar, (double)fdk_widget_scroll(list) / max);
+            fdk_widget_set_thumb(sbar, (double)height / (height + max));
+        }
         fdk_widget_frame(g_win);
         presented++;
         if (args.frames > 0 && !args.wait_close && presented >= args.frames)

@@ -5,6 +5,8 @@
  * Usage:
  *   x11_helper <window-title> <new-width> <new-height>
  *     resize, then send WM_DELETE_WINDOW
+ *   x11_helper --resize <window-title> <width> <height>
+ *     resize without sending a close request
  *   x11_helper --keys <window-title> <keysym-name>...
  *     send KeyPress+KeyRelease for each keysym (by name, XStringToKeysym)
  *   x11_helper --geom <window-title>
@@ -143,6 +145,12 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (argc == 5 && strcmp(argv[1], "--resize") == 0) {
+        XResizeWindow(dpy, win, (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]));
+        XSync(dpy, False);
+        XCloseDisplay(dpy);
+        return 0;
+    }
     if (motif_mode) {
         /* read back the window's _MOTIF_WM_HINTS: the suite asserts
          * the CSD request keeps all functions granted (Openbox drops

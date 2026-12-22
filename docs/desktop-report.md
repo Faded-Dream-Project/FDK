@@ -37,7 +37,7 @@ reports=$(mktemp -d)
 export ASAN_OPTIONS="halt_on_error=1:detect_leaks=1:log_path=$reports/asan"
 export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1:log_path=$reports/ubsan"
 export LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp:print_suppressions=0"
-make all regressions build/editor_regression build/menu_regression
+make all clients regressions build/editor_regression build/menu_regression
 python3 tests/selftest.py
 sh tests/desktop_apps.sh
 ls -la "$reports"
@@ -104,7 +104,7 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
   returns a cyan pixel (0, 255, 255) under Xvfb and nested Weston.
   This tests software rendering. A composited GL child widget and
   context recovery after driver reset remain separate work.
-- [Events probe](../examples/events_probe.c) reports Wayland fractional
+- [Events probe](../tests/clients/events_probe.c) reports Wayland fractional
   scrolling, touch, two-contact pan, pinch and rotation, and tablet
   pressure, tilt and buttons. Only synthetic callback sequences cover
   contacts and pen input. The implementation tracks up to 32 contacts.
@@ -139,7 +139,7 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
   each of three palettes. Separator-only navigation previously timed out.
   Full visual review, popup edge placement under desktop window managers
   and per-control state goldens remain open.
-- [Accessibility outline](../examples/a11y_outline.c) exports one window
+- [Accessibility outline](../tests/clients/a11y_outline.c) exports one window
   when supplied a Unix accessibility bus address. A private D-Bus session
   with a real AT-SPI registry and gdbus checked registration, children,
   roles, names, text ranges, clicking and checkbox activation. It lacks

@@ -5,7 +5,7 @@
 # are never re-debugged.
 
 1. XDND drop delivery crashes in the two-window X11 probe
-   What: examples/dnd_probe.c (REMOVED from this commit — it core
+   What: tests/clients/dnd_probe.c (REMOVED from this commit — it core
    dumped under Xvfb before the drop was delivered) called
    fdk_drag_start + synthetic motion and crashed. Suspect
    src/platform_x11.c: the xdnd drop path's fdk__widget_at(dwin, 0, 0)
@@ -22,7 +22,7 @@
 2. RESOLVED (session 5, commit b7b558b): the widget hooks ARE wired
    (text onto entry/textedit/textview, png + uri onto the image
    widget, uri onto the chooser's name field, the selection drag-out);
-   examples/dnd_widgets_probe.c covers all of them, in the selftest.
+   tests/clients/dnd_widgets_probe.c covers all of them, in the selftest.
 
 3. Wayland DnD target side stalls before the pipe read (session 5,
    partly-done work)
@@ -33,7 +33,7 @@
    pointer release while a data offer is pending reads it through the
    pipe and delivers to the widget under the pointer — the v1 way,
    since wl_data_device has no drop event before v3). The mock's
-   'dnd' scenario (tests/mock_compositor.py + examples/wl_dnd_demo.c)
+   'dnd' scenario (tests/mock_compositor.py + tests/clients/wl_dnd_demo.c)
    announces the drag offer and sends the release, but the client
    never sends wl_data_offer.receive: wl_dnd_maybe_drop returns false
    before the pipe (suspect: the release arrives before the offer
@@ -47,7 +47,7 @@
 
 4. RESOLVED (session 6): the tray's StatusNotifierItem bus path. The
    register + Activate round-trip is verified end to end against a
-   live dbus-daemon (tests/fake_sni_watcher.py + examples/
+   live dbus-daemon (tests/fake_sni_watcher.py + tests/clients/
    tray_probe.c, both in the suite). What it took, for the record:
    the EXTERNAL uid cookie must be two hex digits per byte (one-char
    "hex" is rejected as non-ASCII — notify.c carried the same latent

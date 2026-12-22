@@ -17,22 +17,23 @@
 #define COLOR_OUTLINE FDK_RGB(0x8A, 0x8A, 0x9A)
 #define GRADIENT_RGB FDK_RGB(0x7A, 0x5A, 0xE0)
 
-static void draw(fdk_canvas *cv)
+static void draw(fdk_window *win)
 {
-    int w = fdk_canvas_width(cv);
-    int h = fdk_canvas_height(cv);
+    fdk_canvas *cv = fdk_window_canvas(win);
+    int left, top, w, h;
+    fdk_window_content_rect(win, &left, &top, &w, &h);
 
     fdk_canvas_clear(cv, COLOR_BG);
 
     /* two squares */
-    fdk_canvas_fill_rect(cv, 40, 40, 120, 120, COLOR_RED);
-    fdk_canvas_fill_rect(cv, 200, 40, 120, 120, COLOR_BLUE);
+    fdk_canvas_fill_rect(cv, left + 40, top + 40, 120, 120, COLOR_RED);
+    fdk_canvas_fill_rect(cv, left + 200, top + 40, 120, 120, COLOR_BLUE);
 
     /* a circle */
-    fdk_canvas_fill_circle(cv, w / 2, h / 2 + 60, 80, COLOR_GREEN);
+    fdk_canvas_fill_circle(cv, left + w / 2, top + h / 2 + 60, 80, COLOR_GREEN);
 
     /* outline around everything */
-    fdk_canvas_draw_rect(cv, 12, 12, w - 24, h - 24, COLOR_OUTLINE);
+    fdk_canvas_draw_rect(cv, left + 12, top + 12, w - 24, h - 24, COLOR_OUTLINE);
 
     /* translucent gradient strip along the bottom: alpha blend in action */
     int bars = 16;
@@ -43,7 +44,7 @@ static void draw(fdk_canvas *cv)
         int alpha = 16 * (i + 1);
         if (alpha > 255)
             alpha = 255;
-        fdk_canvas_fill_rect(cv, x, h - 60, wi, 20,
+        fdk_canvas_fill_rect(cv, left + x, top + h - 60, wi, 20,
                              FDK_RGBA(0x7A, 0x5A, 0xE0, alpha));
     }
 }
@@ -73,10 +74,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (getenv("FDK_GPU"))
+        printf("gpu: %s\n", fdk_gpu_active(win) ? "active (GLX/EGL present path)"
+                                                : "unavailable — CPU present path");
+
     int presented = 0;
     fdk_event ev;
     while (!fdk_window_should_close(win)) {
-        draw(fdk_window_canvas(win));
+        draw(win);
         fdk_window_present(win);
         presented++;
 

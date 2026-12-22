@@ -24,7 +24,7 @@ reenter: handlers may disconnect themselves, connect new handlers
 (not delivered for the flight in progress), emit again, or unref the
 sender — the object outlives the emission. An `fdk_signal_scope`
 groups connections across objects and disconnects them together.
-See [object_demo.c](../examples/object_demo.c) for the annotated
+See [object_demo.c](../tests/clients/object_demo.c) for the annotated
 tour, [object_regression.c](../tests/object_regression.c) for the
 contract and the [ABI rules](abi.md) for the frozen headers.
 
@@ -41,7 +41,7 @@ optionally bidirectionally and through a transform function.
 owned string or a strong object reference, with conversions
 (`fdk_value_as_*`) and round-trip-safe serialization
 (`fdk_value_as_string` / `fdk_value_parse`). Run
-[property_demo.c](../examples/property_demo.c) for the tour and
+[property_demo.c](../tests/clients/property_demo.c) for the tour and
 [property_regression.c](../tests/property_regression.c) for the
 contract.
 
@@ -54,7 +54,7 @@ or Control, Shift, Alt and Logo or Super. The final key can be a single
 printable ASCII key, F1 through F12, Enter, Delete, Tab, Esc, Backspace
 or an arrow name. The modifier set must match exactly. The first matching
 visible enabled menu wins. Repeats are consumed without reactivation.
-See [menu_probe.c](../examples/menu_probe.c).
+See [menu_probe.c](../tests/clients/menu_probe.c).
 
 A key event exposes a codepoint, a special key symbol, modifiers, press
 state and repeat flag. In an IME event, replace the current composition
@@ -62,7 +62,7 @@ with the preedit string. An empty preedit clears it. Append every commit
 in order. A long XIM commit can arrive as multiple UTF-8 chunks. Entries
 and text editors handle this through dispatch. Keep ordinary text keys
 and IME commits distinct to avoid double insertion. See
-[ime_test.c](../examples/ime_test.c).
+[ime_test.c](../tests/clients/ime_test.c).
 
 On Wayland, a scroll event carries fractional notches. Positive values
 mean right or up. The legacy wheel event follows when accumulated motion
@@ -70,7 +70,7 @@ crosses a whole notch. Choose one stream for a given action. Track touch
 contacts by ID until end or cancellation. Two contacts yield incremental
 translation, a scale multiplier and rotation in radians. Tablet events
 include position, pressure, tilt, tool and button state.
-[events_probe.c](../examples/events_probe.c) prints the stream.
+[events_probe.c](../tests/clients/events_probe.c) prints the stream.
 
 ## Widgets and data
 
@@ -129,7 +129,7 @@ and compacts remaining indices. Refresh cached indices after a removal.
   elements fail the draw. See [typography.c](../examples/typography.c).
 - `fdk_atspi_export` exposes one window's Accessible tree, basic actions and
   text queries on a supplied accessibility bus with a Unix path. The returned bus name is borrowed.
-  Destruction stops the export. See [a11y_outline.c](../examples/a11y_outline.c).
+  Destruction stops the export. See [a11y_outline.c](../tests/clients/a11y_outline.c).
 
 ## Editing
 

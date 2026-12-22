@@ -20,7 +20,7 @@
 #define FG      FDK_RGB(0xE8, 0xE8, 0xF0)
 #define ACCENT  FDK_RGB(0x53, 0xE0, 0xD3)
 #define DIM     FDK_RGB(0x50, 0x50, 0x64)
-#define FOOT    FDK_RGB(0x64, 0x64, 0x78) /* footer: never the guide-tick color */
+
 
 static fdk_subpixel g_sp = FDK_SUBPIXEL_NONE;
 static int g_gamma_step = 3; /* 0..6: gamma 0.5..2.0 around the default */
@@ -32,15 +32,18 @@ static const char *sp_name(fdk_subpixel sp)
                                     : "grayscale";
 }
 
-static void draw(fdk_canvas *cv, fdk_font *font, fdk_font *big)
+static void draw(fdk_window *win, fdk_font *font, fdk_font *big, fdk_font *caption)
 {
+    fdk_canvas *cv = fdk_window_canvas(win);
+    int top, height;
+    fdk_window_content_rect(win, NULL, &top, NULL, &height);
     fdk_canvas_clear(cv, BG);
 
     char line[256];
     /* line pitch = the font's own line height (ascent + descent + line
      * gap, scaled to the pixel size) — anything smaller collides */
     int lh = fdk_font_line_height(font);
-    int y = 60; /* first baseline: room for the title's ascent */
+    int y = top + 60; /* first baseline: room for the title's ascent */
 
     /* title in the requested size */
     snprintf(line, sizeof(line), "FDK renders text");
@@ -48,12 +51,10 @@ static void draw(fdk_canvas *cv, fdk_font *font, fdk_font *big)
     y += lh;
 
     /* pangram + non-ASCII (UTF-8) */
-    fdk_canvas_draw_text(cv, font, 24, y,
-                         "The quick brown fox jumps over the lazy dog", -1,
-                         FG);
+    fdk_canvas_draw_text(cv, font, 24, y, "Five boxing wizards jump", -1, FG);
     y += lh;
     fdk_canvas_draw_text(cv, font, 24, y,
-                         "UTF-8: caf\xC3\xA9 \xE2\x9C\x93 \xF0\x9F\x8E\xAE", -1,
+                         "UTF-8: caf\xC3\xA9 \xE2\x9C\x93 \xE2\x98\x85", -1,
                          ACCENT);
     y += lh;
 
@@ -95,7 +96,7 @@ static void draw(fdk_canvas *cv, fdk_font *font, fdk_font *big)
     snprintf(line, sizeof(line),
              "[%s] keys: 1 grayscale · 2 rgb · 3 bgr · 4/5 gamma %.2f",
              sp_name(g_sp), 0.5 + 0.25 * g_gamma_step);
-    fdk_canvas_draw_text(cv, font, 24, 468, line, -1, FOOT);
+    fdk_canvas_draw_text(cv, caption ? caption : font, 24, top + height - 14, line, -1, FG);
 }
 
 int main(int argc, char **argv)
@@ -134,6 +135,7 @@ int main(int argc, char **argv)
     fdk_window_desc desc = {
         .width = 640,
         .height = 480,
+        .min_width = 540, .min_height = 320,
         .title = "FDK text",
         .app_id = "org.fadeddream.fdk.text",
         .resizable = true,
@@ -152,8 +154,9 @@ int main(int argc, char **argv)
 
     int presented = 0;
     fdk_event ev;
+    fdk_font *caption = fdk_font_load_default(16);
     while (!fdk_window_should_close(win)) {
-        draw(fdk_window_canvas(win), font, big);
+        draw(win, font, big, caption);
         fdk_window_present(win);
         presented++;
 
@@ -196,6 +199,7 @@ int main(int argc, char **argv)
         }
     }
 
+    if (caption) fdk_font_destroy(caption);
     if (args.dump && fdk_canvas_write_ppm(fdk_window_canvas(win), args.dump) != 0) {
         fprintf(stderr, "fdk: %s\n", fdk_last_error());
         fdk_window_destroy(win);

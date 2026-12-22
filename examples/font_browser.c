@@ -93,9 +93,12 @@ static void build_rows(int n)
     }
 }
 
-static void draw(fdk_canvas *cv, fdk_font *font, int total_files,
-                 int scroll)
+static int draw(fdk_window *win, fdk_font *font, int total_files, int scroll)
 {
+    fdk_canvas *cv = fdk_window_canvas(win);
+    int inset;
+    fdk_window_content_rect(win, NULL, &inset, NULL, NULL);
+    int header = 40 + inset;
     int w = fdk_canvas_width(cv);
     int h = fdk_canvas_height(cv);
     fdk_canvas_clear(cv, BG);
@@ -108,12 +111,12 @@ static void draw(fdk_canvas *cv, fdk_font *font, int total_files,
     snprintf(line, sizeof(line),
              "fonts: %d files, %d faces",
              total_files, n_rows);
-    draw_clipped(cv, font, COL_FAMILY_X, 40, COL_FAMILY_W, line,
+    draw_clipped(cv, font, COL_FAMILY_X, header, COL_FAMILY_W, line,
                  ACCENT);
-    draw_clipped(cv, font, COL_PATH_X, 40, w - COL_PATH_X - 16,
+    draw_clipped(cv, font, COL_PATH_X, header, w - COL_PATH_X - 16,
                  "Up/Down/PgUp/PgDn scroll", ACCENT);
 
-    int top = 40 + 2 * lh;
+    int top = header + 2 * lh;
     int visible = (h - top - lh - 8) / lh;
     if (visible < 1)
         visible = 1;
@@ -137,6 +140,7 @@ static void draw(fdk_canvas *cv, fdk_font *font, int total_files,
     snprintf(line, sizeof(line), "Esc quits");
     draw_clipped(cv, font, COL_FAMILY_X, h - 12, COL_FAMILY_W,
                  line, DIM);
+    return scroll;
 }
 
 int main(int argc, char **argv)
@@ -185,6 +189,7 @@ int main(int argc, char **argv)
     fdk_window_desc desc = {
         .width = 900,
         .height = 640,
+        .min_width = 600, .min_height = 200,
         .title = "FDK font browser",
         .app_id = "org.fadeddream.fdk.fonts",
         .resizable = true,
@@ -202,7 +207,7 @@ int main(int argc, char **argv)
     int presented = 0;
     fdk_event ev;
     while (!fdk_window_should_close(win)) {
-        draw(fdk_window_canvas(win), font, total, scroll);
+        scroll = draw(win, font, total, scroll);
         fdk_window_present(win);
         presented++;
 
@@ -212,6 +217,8 @@ int main(int argc, char **argv)
         int timeout = (args.frames > 0 && !args.wait_close) ? 16 : -1;
         if (!fdk_wait_event(&ev, timeout))
             continue;
+        if (ev.type == FDK_EVENT_POINTER_WHEEL)
+            scroll -= ev.as.wheel.dy * 3;
         if (ev.type == FDK_EVENT_KEY && ev.as.key.down) {
             int page = 20;
             switch (ev.as.key.sym) {

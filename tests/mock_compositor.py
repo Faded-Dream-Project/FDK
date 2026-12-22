@@ -1346,25 +1346,25 @@ def main():
         i += 1
     if scenario == "keys":
         example = os.environ.get("FDK_MOCK_EXAMPLE") or os.path.join(
-            root, "build", "examples", "keymap_probe")
+            root, "build", "clients", "keymap_probe")
     elif scenario == "clipboard":
-        example = os.path.join(root, "build", "examples", "clipboard_demo")
+        example = os.path.join(root, "build", "clients", "clipboard_demo")
     elif scenario == "clipfmt":
-        example = os.path.join(root, "build", "examples",
+        example = os.path.join(root, "build", "clients",
                                "wl_clipfmt_demo")
     elif scenario == "dnd":
-        example = os.path.join(root, "build", "examples",
+        example = os.path.join(root, "build", "clients",
                                "wl_dnd_demo")
     elif scenario in ("text", "text_lcd"):
         example = os.path.join(root, "build", "examples", "text_hello")
     elif scenario == "scroll":
         example = os.path.join(root, "build", "examples", "font_browser")
     elif scenario == "cursor":
-        example = os.path.join(root, "build", "examples", "cursor_demo")
+        example = os.path.join(root, "build", "clients", "cursor_demo")
     elif scenario == "scale":
         example = os.path.join(root, "build", "examples", "hello_window")
     elif scenario == "ime":
-        example = os.path.join(root, "build", "examples", "ime_test")
+        example = os.path.join(root, "build", "clients", "ime_test")
     elif scenario == "widgets":
         example = os.path.join(root, "build", "examples", "widget_gallery")
     elif scenario == "calc":
@@ -1376,13 +1376,13 @@ def main():
     elif scenario == "csd":
         example = os.path.join(root, "build", "examples", "csd_demo")
     elif scenario == "icon":
-        example = os.path.join(root, "build", "examples", "wl_icon_demo")
+        example = os.path.join(root, "build", "clients", "wl_icon_demo")
     elif scenario == "icon-none":
         # same demo, but the mock never advertises the icon manager:
         # the honest failure must come back through fdk_last_error()
-        example = os.path.join(root, "build", "examples", "wl_icon_demo")
+        example = os.path.join(root, "build", "clients", "wl_icon_demo")
     elif scenario == "wm":
-        example = os.path.join(root, "build", "examples", "wm_probe")
+        example = os.path.join(root, "build", "clients", "wm_probe")
 
     log_lines = []
 

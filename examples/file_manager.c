@@ -130,7 +130,7 @@ static void create_folder(fdk_widget *w,void *user)
 int main(int argc,char **argv)
 {
     if (fdk_init(FDK_PLATFORM_AUTO)) return 1;
-    fdk_window_desc desc={.title="Files",.width=720,.height=480,.resizable=true};
+    fdk_window_desc desc={.title="Files",.width=720,.height=480,.resizable=true,.min_width=360,.min_height=300};
     fdk_window *win=fdk_window_create(&desc);
     if (!win) return 1;
     prefs=fdk_settings_open("fdk-files");
@@ -150,6 +150,7 @@ int main(int argc,char **argv)
     fdk_widget_set_handlers(hidden,&(fdk_widget_handlers){.on_change=navigate},NULL);
     files=fdk_widget_add(root,FDK_W_LIST);
     fdk_widget_set_expand(files,true);
+    fdk_widget_set_built_in_scrollbar(files,true);
     fdk_widget_set_handlers(files,&(fdk_widget_handlers){.on_activate=navigate},NULL);
     folder=fdk_widget_add(root,FDK_W_ENTRY);
     fdk_widget_set_placeholder(folder,"New folder name");

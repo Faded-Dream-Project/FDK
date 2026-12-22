@@ -1970,7 +1970,7 @@ FDK_API void fdk_widget_set_theme(fdk_window *win, const fdk_theme *theme);
  * per-monitor Wayland buffer scale remains protocol work) */
 FDK_API void fdk_widget_set_scale(fdk_window *win, double scale);
 
-/* scrolling widgets (list, text view): vertical offset in pixels */
+/* scrolling widgets (list, text view, text editor, scrolled container): vertical offset in pixels */
 FDK_API void fdk_widget_set_scroll(fdk_widget *w, int px);
 FDK_API int fdk_widget_scroll(fdk_widget *w);
 /* the largest useful scroll offset (content height - view height); pair
@@ -2008,7 +2008,7 @@ FDK_API const char *fdk_widget_list_item(const fdk_widget *w, int index);
  * on_activate. fdk_widget_set_multiselect(true) switches to
  * multi-select (Ctrl/Shift click semantics); the selected set is
  * read with selected_count/selected_at. The built-in scrollbar
- * (set_built_in_scrollbar, also for the textview) attaches a real
+ * (set_built_in_scrollbar, also for text views and editors) attaches a real
  * FDK_W_SCROLLBAR to the widget's right edge and syncs it; the
  * horizontal variant scrolls wide lists (wheel over the list shifts
  * it when the content is wider than the view). */

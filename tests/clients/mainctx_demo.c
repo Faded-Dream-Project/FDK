@@ -109,6 +109,7 @@ static bool on_nested(void *user)
 {
     fdk_main_context *ctx = user;
     log_evt("n[");
+    fdk_main_post(ctx, on_posted, NULL);
     fdk_main_context_iterate(ctx, false);  /* nested, non-blocking */
     log_evt("]");
     return false;
@@ -281,8 +282,11 @@ int main(void)
     check(tick_count == 3, "one shot (1) + repeater until stop (2) "
           "ticks");
 #endif
-    check(strstr(log_buf, "n[]") != NULL, "the nested iterate ran "
-          "inside its own dispatch");
+    /* Other ready sources (such as the pipe) may also run inside. */
+    const char *nested = strstr(log_buf, "n[");
+    const char *posted = nested ? strchr(nested, 'p') : NULL;
+    const char *end = nested ? strchr(nested, ']') : NULL;
+    check(posted && end && posted < end, "the nested iteration dispatched its post");
     check(strstr(log_buf, "q") != NULL, "the quit timeout ended the "
           "run");
 

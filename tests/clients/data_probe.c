@@ -57,7 +57,7 @@ int main(void)
     int tx, ty, tw, th;
     fdk_widget_frame(win);
     fdk_widget_rect(tb, &tx, &ty, &tw, &th);
-    press.as.button.x = tx + 100; /* col 1 (Size) region */
+    press.as.button.x = tx + 3 * tw / 4; /* center of the second equal-width column */
     press.as.button.y = ty + 5;   /* header row */
     fdk_widget_dispatch(win, &press);
     press.as.button.down = false;

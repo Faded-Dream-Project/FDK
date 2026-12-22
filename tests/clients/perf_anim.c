@@ -1,11 +1,12 @@
 /*
- * gpu_anim — perf_anim through the Phase 6 OpenGL present path.
+ * perf_anim — frame pacing and damage size under animation (Phase 5):
+ * three balls bounce like anim_bounce, but the run reports how much of
+ * the window each frame actually sent (fdk_window_last_present_pixels
+ * against the full canvas) — the whole point of damage-driven
+ * presentation: three moving balls touch a fraction of the window.
  *
- * Same three bouncing balls, same damage-driven draw code, same
- * reports — the only difference is fdk_set_gpu(1): the canvas is
- * uploaded (damage-aware) into a GL texture each frame and composited
- * by GLX/EGL. Run it next to perf_anim with FDK_SIMD/fdk_set_render_threads
- * unchanged to compare the two present paths on the same machine.
+ * Wayland additionally reports the frame callback pacing: presents
+ * made while a frame is pending are coalesced (frame_pending).
  */
 #include "args.h"
 
@@ -30,6 +31,8 @@ static void draw_frame(fdk_canvas *cv, bool full)
     if (full) {
         fdk_canvas_clear(cv, BG);
     } else {
+        /* the widget-layer pattern: erase only where the balls were,
+         * so the damage list stays the size of the moving parts */
         for (size_t i = 0; i < sizeof(balls) / sizeof(balls[0]); i++) {
             ball *b = &balls[i];
             fdk_canvas_fill_rect(cv, b->x - b->r - 2, b->y - b->r - 2,
@@ -58,14 +61,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "fdk: %s\n", fdk_last_error());
         return 1;
     }
-
-    fdk_set_gpu(1); /* GLX on X11, EGL on Wayland; CPU stays the fallback */
-
+    if (args.threads > 0)
+        printf("perf: threads=%d (was %d)\n", args.threads,
+               fdk_set_render_threads(args.threads));
     fdk_window_desc desc = {
         .width = 800,
         .height = 600,
-        .title = "FDK perf anim (GPU)",
-        .app_id = "org.fadeddream.fdk.gpu_anim",
+        .title = "FDK perf anim",
+        .app_id = "org.fadeddream.fdk.perf_anim",
         .resizable = false,
         .csd = fdk_example_csd(&args),
     };
@@ -75,9 +78,10 @@ int main(int argc, char **argv)
         fdk_shutdown();
         return 1;
     }
-    printf("gpu: %s\n",
-           fdk_gpu_active(win) ? "active (GLX/EGL present path)"
-                               : "unavailable — CPU present path");
+
+    if (getenv("FDK_GPU"))
+        printf("gpu: %s\n", fdk_gpu_active(win) ? "active (GLX/EGL present path)"
+                                                : "unavailable — CPU present path");
 
     fdk_canvas *cv = fdk_window_canvas(win);
     int w = fdk_canvas_width(cv), h = fdk_canvas_height(cv);
@@ -89,8 +93,6 @@ int main(int argc, char **argv)
     int deferred = 0;
     int cw = fdk_canvas_width(cv), ch = fdk_canvas_height(cv);
     double t0 = (double)fdk_time_ms() / 1000.0;
-    /* --frames is the benchmark/self-test limit; with no limit the
-     * window stays open and animates until the user closes it */
     bool limited = args.frames > 0 && !args.wait_close;
     draw_frame(cv, true); /* first frame paints everything */
     while ((!limited || frames < args.frames) && !fdk_window_should_close(win)) {
@@ -103,6 +105,7 @@ int main(int argc, char **argv)
         if (fdk_window_frame_pending(win))
             deferred++; /* this present waited for a shown frame */
 
+        /* a resize hands us a fresh canvas: repaint all of it once */
         int nw = fdk_canvas_width(cv), nh = fdk_canvas_height(cv);
         bool resized = nw != cw || nh != ch;
         cw = nw;

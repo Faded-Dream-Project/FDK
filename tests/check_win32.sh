@@ -63,10 +63,7 @@ EOF
 make -f Makefile.mingw clean
 make -f Makefile.mingw -j"$(nproc 2>/dev/null || echo 1)" CC="$CC" MINGW_STDIO="$stdio" >/dev/null
 
-# belt and braces: every example really produced an .exe (the four
-# Xlib/POSIX-driven probes have no Windows build — same list as
-# Makefile.mingw)
-want=$(ls examples/*.c | grep -vE '/(dialog_probe|dnd_probe|dnd_widgets_probe|stdlib_dialog_probe)\.c$' | wc -l)
+want=$(ls examples/*.c | wc -l)
 have=$(ls build/windows/examples/*.exe 2>/dev/null | wc -l)
 if [ "$have" -ne "$want" ]; then
     echo "win32 cross-build: linked $have of $want examples" >&2

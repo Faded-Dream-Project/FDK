@@ -78,15 +78,15 @@ int main(int argc, char **argv)
     fdk_event ev;
     while (!fdk_window_should_close(win)) {
         fdk_canvas *cv = fdk_window_canvas(win);
-        int w = fdk_canvas_width(cv);
-        int h = fdk_canvas_height(cv);
+        int x, y, w, h;
+        fdk_window_content_rect(win, &x, &y, &w, &h);
 
         for (int i = 0; i < 3; i++)
             step(&balls[i], w, h);
 
         fdk_canvas_clear(cv, BG);
         for (int i = 0; i < 3; i++)
-            fdk_canvas_fill_circle(cv, balls[i].x, balls[i].y, balls[i].r,
+            fdk_canvas_fill_circle(cv, x + balls[i].x, y + balls[i].y, balls[i].r,
                                    balls[i].color);
         fdk_window_present(win);
 

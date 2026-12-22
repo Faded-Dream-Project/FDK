@@ -75,6 +75,6 @@ Nothing else is linked: `gdi32`, `user32`, the C runtime.
    settings file lands in `%APPDATA%`.. (the settings store uses
    `XDG_CONFIG_HOME`/`HOME` — on Windows set one of them, or the store
    stays memory-only; wiring `%APPDATA%` is on the list).
-5. `gpu_hello.exe` must print "unavailable — CPU present path" (the
+5. With `FDK_GPU=1`, `hello_window.exe` must print "unavailable — CPU present path" (the
    WGL backend does not exist yet — that is the automatic fallback
    working).

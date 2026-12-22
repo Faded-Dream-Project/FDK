@@ -122,14 +122,14 @@ static bool lab(fdk_window *win, const fdk_example_args *args)
 {
     (void)args;
     fdk_widget *root = fdk_widget_create(win);
-    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_START, 10, 8);
+    fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 10, 8);
 
     fdk_widget *row = fdk_widget_add(root, FDK_W_CONTAINER);
     fdk_widget_set_layout(row, FDK_DIR_H, FDK_ALIGN_START, 0, 8);
 
     fdk_widget *entry = fdk_widget_add(row, FDK_W_ENTRY);
     fdk_widget_set_text(entry, MIXED);
-    fdk_widget_set_size(entry, 380, 0);
+    fdk_widget_set_expand(entry, true);
     g_entry = entry;
 
     g_btn_dir = fdk_widget_add(row, FDK_W_BUTTON);
@@ -138,6 +138,8 @@ static bool lab(fdk_window *win, const fdk_example_args *args)
     fdk_widget_set_handlers(g_btn_dir, &h, (void *)1);
 
     g_tv = fdk_widget_add(root, FDK_W_TEXTVIEW);
+    fdk_widget_set_expand(g_tv, true);
+    fdk_widget_set_built_in_scrollbar(g_tv, true);
     lab_update(MIXED);
 
     fdk_widget_handlers eh = { .on_edit = lab_click };
@@ -262,6 +264,7 @@ int main(int argc, char **argv)
 
     fdk_window_desc desc = {
         .width = 560,
+        .min_width = 360, .min_height = 260,
         .height = 460,
         .title = "FDK bidi sample",
         .app_id = "org.fadeddream.fdk.bidi",

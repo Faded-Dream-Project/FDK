@@ -101,6 +101,7 @@ void fdk_widget_tree_set_expanded(fdk_widget *w, int row, bool open)
     w->tree_open[row] = open;
     tree_remap(w);
     fdk__w_mark_dirty(w);
+    fdk__w_layout_root(w->win);
 }
 
 /* does row have children? */
@@ -316,12 +317,21 @@ void fdk__data_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     }
     case FDK_W_CALENDAR:
         *mw = 7 * 28 + 8;
-        *mh = 7 * 24 + 2; /* week header + 6 week rows */
+        *mh = 7 * (lh > 20 ? lh + 4 : 24) + 2; /* week header + 6 week rows */
         break;
     default:
         *mw = 100;
         *mh = 80;
     }
+}
+
+/* Share the spare width between the columns. Paint and hit testing
+ * must agree on each header's right edge. */
+static int column_extra(const fdk_widget *w)
+{
+    int used = 2;
+    for (int c = 0; c < w->n_cols; c++) used += w->col_w[c];
+    return w->n_cols && w->w > used ? (w->w - used) / w->n_cols : 0;
 }
 
 void fdk__data_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
@@ -386,6 +396,7 @@ void fdk__data_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         fdk_canvas_fill_rect(cv, w->x + 1, w->y + 1, w->w - 2, w->h - 2,
                              t->widget_bg);
         int row_h = lh + 2 * t->pad;
+        int extra = column_extra(w);
         /* the header row */
         fdk_canvas_fill_rect(cv, w->x + 1, w->y + 1, w->w - 2, row_h,
                              t->widget_bg_hover);
@@ -397,12 +408,12 @@ void fdk__data_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                                  w->cols[c], -1, fg);
             if (w->sort_col == c)
                 fdk_canvas_draw_text(cv, f,
-                                     cx + t->pad + w->col_w[c] - 16,
+                                     cx + w->col_w[c] + extra - 18,
                                      w->y + 1 + t->pad
                                          + fdk_font_ascent(f),
                                      w->sort_desc ? "v" : "^", -1,
                                      t->accent);
-            cx += w->col_w[c];
+            cx += w->col_w[c] + extra;
             fdk_canvas_draw_line(cv, cx - 1, w->y + 1, cx - 1,
                                  w->y + w->h - 1, t->border);
         }
@@ -430,7 +441,7 @@ void fdk__data_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                                          r == w->selected
                                              ? t->window_bg
                                              : fg);
-                cx += w->col_w[c];
+                cx += w->col_w[c] + extra;
             }
         }
         w->content_h = (w->n_rows + 1) * row_h + 2;
@@ -444,7 +455,7 @@ void fdk__data_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         static const char *names[] = { "Mo", "Tu", "We", "Th", "Fr",
                                        "Sa", "Su" };
         int cw = w->w / 7;
-        int ch = 24;
+        int ch = lh > 20 ? lh + 4 : 24;
         for (int i = 0; i < 7; i++)
             fdk_canvas_draw_text(cv, f, w->x + 1 + i * cw + 4,
                                  w->y + 1 + fdk_font_ascent(f),
@@ -604,14 +615,15 @@ void fdk__data_click(fdk_widget *w, int x, int y, int click_count)
     case FDK_W_TABLE: {
         if (y - w->y < row_h + 1) { /* the header: sort by column */
             int cx = w->x + 1;
+            int extra = column_extra(w);
             for (int c = 0; c < w->n_cols; c++) {
-                if (x >= cx && x < cx + w->col_w[c]) {
+                if (x >= cx && x < cx + w->col_w[c] + extra) {
                     table_sort(w, c);
                     if (w->handlers.on_change)
                         w->handlers.on_change(w, w->user);
                     return;
                 }
-                cx += w->col_w[c];
+                cx += w->col_w[c] + extra;
             }
             return;
         }
@@ -629,7 +641,8 @@ void fdk__data_click(fdk_widget *w, int x, int y, int click_count)
     }
     case FDK_W_CALENDAR: {
         int cw = w->w / 7;
-        int ch = 24;
+        int ch = lh > 20 ? lh + 4 : 24;
+        if (cw < 1) return;
         int col = (x - w->x - 1) / cw;
         int row = (y - w->y - 1) / ch;
         if (col < 0 || col > 6 || row < 1)

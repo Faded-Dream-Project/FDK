@@ -199,7 +199,7 @@ def suite_object():
     typed instances, casts, the interface override, detail signals,
     parent ownership, scoped connections, weak handles and the
     destruction order (object_regression.c covers the rest)."""
-    exe = os.path.join(BUILD, "examples", "object_demo")
+    exe = os.path.join(BUILD, "clients", "object_demo")
     if not os.path.exists(exe):
         return report("object system demo (build)", False,
                       "missing " + exe)
@@ -232,7 +232,7 @@ def suite_property():
     example: defaults, the notify detail syntax, validation clamping,
     grouped notifications, bidirectional and transform bindings
     (property_regression.c covers the rest, including teardown)."""
-    exe = os.path.join(BUILD, "examples", "property_demo")
+    exe = os.path.join(BUILD, "clients", "property_demo")
     if not os.path.exists(exe):
         return report("property demo (build)", False, "missing " + exe)
     pr = subprocess.run([exe], capture_output=True, text=True, timeout=60)
@@ -510,7 +510,7 @@ def suite_x11():
         hello = os.path.join(BUILD, "examples", "hello_window")
         prim = os.path.join(BUILD, "examples", "draw_primitives")
         anim = os.path.join(BUILD, "examples", "anim_bounce")
-        events = os.path.join(BUILD, "examples", "events_probe")
+        events = os.path.join(BUILD, "clients", "events_probe")
 
         with scenario('hello_window'):
             # --- hello_window: the 14-point layout check
@@ -535,10 +535,9 @@ def suite_x11():
 
         with scenario('GLX presentation'):
             # --- Phase 6: the same 14 points through the GL present path
-            gpu_hello = os.path.join(BUILD, "examples", "gpu_hello")
-            genv = dict(env, FDK_GPU="1")
+            genv = dict(env, FDK_GPU="1", FDK_RENDER="gpu")
             dump = os.path.join(tmp, "gpu_hello.ppm")
-            gr = subprocess.run([gpu_hello, "--backend", "x11", "--frames",
+            gr = subprocess.run([hello, "--backend", "x11", "--frames",
                                  "5", "--dump", dump], env=genv,
                                 capture_output=True, text=True)
             # Probe the client independently. With libGL installed,
@@ -555,7 +554,7 @@ def suite_x11():
                           gr.stdout + gr.stderr)
             check_pixels("x11 gpu_hello pixels (GL window)", dump,
                                 checks)
-            gpu_anim = os.path.join(BUILD, "examples", "gpu_anim")
+            gpu_anim = os.path.join(BUILD, "clients", "perf_anim")
             ar = subprocess.run([gpu_anim, "--backend", "x11", "--frames",
                                  "60"], env=genv, capture_output=True,
                                 text=True)
@@ -579,7 +578,7 @@ def suite_x11():
             if gen.returncode != 0:
                 blocked("images: generate the test set",
                               gen.stderr)
-            probe = os.path.join(BUILD, "examples", "image_probe")
+            probe = os.path.join(BUILD, "clients", "image_probe")
             files = ["g8", "g1", "g16", "rgb8", "rgb16", "pal8", "pal4",
                      "paltrns", "ga8", "rgba8", "rgba16", "gtrns", "adam7",
                      "dyn"]
@@ -705,7 +704,7 @@ def suite_x11():
         with scenario('A1'):
             # --- A1: heap text — a 100 KB textview, a 5000-char label, a
             # 500-key entry; the probe prints PASS/FAIL
-            lt = os.path.join(BUILD, "examples", "longtext_probe")
+            lt = os.path.join(BUILD, "clients", "longtext_probe")
             pr = subprocess.run([lt, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             ok = (pr.returncode == 0 and "RESULT: PASS" in pr.stdout
@@ -723,7 +722,7 @@ def suite_x11():
             # padding constants here; under the sanitizer build the same
             # suite catches the memory error, and under the plain build
             # the CJK/emoji cases catch a byte-cut prefix.
-            ep = os.path.join(BUILD, "examples", "ellipsis_probe")
+            ep = os.path.join(BUILD, "clients", "ellipsis_probe")
             pr = subprocess.run([ep], env=env,
                                 capture_output=True, text=True, timeout=120)
             report("label ellipsis: prefix + '...' whole-UTF-8 "
@@ -733,7 +732,7 @@ def suite_x11():
 
         with scenario('A2'):
             # --- A2: dynamic children, enumeration, getters, user_data
-            ch = os.path.join(BUILD, "examples", "children_probe")
+            ch = os.path.join(BUILD, "clients", "children_probe")
             pr = subprocess.run([ch, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             ok = (pr.returncode == 0 and "RESULT: PASS" in pr.stdout
@@ -745,7 +744,7 @@ def suite_x11():
         with scenario('A3'):
             # --- A3: layout additions — margin, max size, expand weights,
             # overlay, flow, the ScrolledContainer
-            lp = os.path.join(BUILD, "examples", "layout_probe")
+            lp = os.path.join(BUILD, "clients", "layout_probe")
             pr = subprocess.run([lp, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             out = pr.stdout
@@ -758,8 +757,10 @@ def suite_x11():
                 ("scrolled viewport rect", "scrolled viewport: 0,330 200x50"),
                 # 16px em, 60/100 advance, 15+4 line height and 8px pads.
                 ("scrolled content natural size", "tall content: 8,338 64x130"),
-                ("widest line by pixels", "variable advances: 8,298 57x54"),
-                ("scrolled range", "scroll_max=84"),
+                # Include both 8px pads. Shrinking to 54px clamps the old
+                # 40px offset to 24px, keeping the final line in view.
+                ("widest line and clamped offset", "variable advances: 8,314 57x54"),
+                ("scrolled range with padding", "scroll_max=100"),
             ]
             bad = [n for n, s in checks if s not in out]
             report("A3 layout: margin/max/weights/overlay/flow/"
@@ -821,7 +822,7 @@ def suite_x11():
 
         with scenario('B1'):
             # --- B1: the entry's interactions through the probe
-            ep = os.path.join(BUILD, "examples", "entry_probe")
+            ep = os.path.join(BUILD, "clients", "entry_probe")
             pr = subprocess.run([ep, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             out = pr.stdout
@@ -845,7 +846,7 @@ def suite_x11():
         with scenario('B2'):
             # --- B2: list management, navigation, multi-select,
             # built-in scrollbars
-            lpr = os.path.join(BUILD, "examples", "list_probe")
+            lpr = os.path.join(BUILD, "clients", "list_probe")
             pr = subprocess.run([lpr, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             out = pr.stdout
@@ -871,7 +872,7 @@ def suite_x11():
 
         with scenario('B3'):
             # --- B3: explicit radio groups
-            rp = os.path.join(BUILD, "examples", "radio_probe")
+            rp = os.path.join(BUILD, "clients", "radio_probe")
             pr = subprocess.run([rp, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             ok = ("r1=1 r2=0 r3=0" in pr.stdout
@@ -883,7 +884,7 @@ def suite_x11():
 
         with scenario('C'):
             # --- C: the new widget set through the probe
-            cp2 = os.path.join(BUILD, "examples", "controls_probe")
+            cp2 = os.path.join(BUILD, "clients", "controls_probe")
             pr = subprocess.run([cp2, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             out = pr.stdout
@@ -904,7 +905,7 @@ def suite_x11():
 
         with scenario('D1'):
             # --- D1: focus/enter/leave events, click count, key repeat
-            ep2 = os.path.join(BUILD, "examples", "d1_events_probe")
+            ep2 = os.path.join(BUILD, "clients", "d1_events_probe")
             pr = subprocess.run([ep2, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             ok = ("focus_in=1 focus_out=1 enter=1 leave=1 dbl=2" in pr.stdout
@@ -915,7 +916,7 @@ def suite_x11():
 
         with scenario('D2'):
             # --- D2: the window-management API (X11 probe + Wayland mock)
-            wp = os.path.join(BUILD, "examples", "window_api_probe")
+            wp = os.path.join(BUILD, "clients", "window_api_probe")
             pr = subprocess.run([wp, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             out = pr.stdout
@@ -944,7 +945,7 @@ def suite_x11():
 
         with scenario('split pane and labels'):
             # --- C rest: split pane + label upgrades
-            sp = os.path.join(BUILD, "examples", "split_probe")
+            sp = os.path.join(BUILD, "clients", "split_probe")
             pr = subprocess.run([sp, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             out = pr.stdout
@@ -962,7 +963,7 @@ def suite_x11():
 
         with scenario('the PNG encoder'):
             # --- the PNG encoder: round-trip through FDK's own decoder
-            png = os.path.join(BUILD, "examples", "png_probe")
+            png = os.path.join(BUILD, "clients", "png_probe")
             pr = subprocess.run([png], env=env, capture_output=True,
                                 text=True, timeout=60)
             ok = (pr.returncode == 0 and "mismatches=0" in pr.stdout
@@ -974,7 +975,7 @@ def suite_x11():
         with scenario('D3 drag and drop'):
             # --- D3 drag and drop: XDND v5, one process (two windows) and
             # --- cross-process (the pair catches atom/window-id mistakes)
-            dnd = os.path.join(BUILD, "examples", "dnd_probe")
+            dnd = os.path.join(BUILD, "clients", "dnd_probe")
             dr = subprocess.run([dnd], env=env, capture_output=True,
                                 text=True, timeout=60)
             ok = (dr.returncode == 0 and "RESULT: PASS" in dr.stdout)
@@ -982,7 +983,7 @@ def suite_x11():
                           "position/status/drop/deliver)", ok,
                           dr.stdout + dr.stderr)
             # the widget hooks: built-in drops onto every widget type
-            dndw = os.path.join(BUILD, "examples", "dnd_widgets_probe")
+            dndw = os.path.join(BUILD, "clients", "dnd_widgets_probe")
             dw = subprocess.run([dndw], env=env, capture_output=True, text=True,
                                 timeout=120)
             okw = (dw.returncode == 0 and "RESULT: PASS" in dw.stdout)
@@ -993,7 +994,7 @@ def suite_x11():
 
             # the cross-process pair: the peer holds the target window, the
             # probe --own drives the drag from another process
-            peer = os.path.join(BUILD, "examples", "dnd_peer")
+            peer = os.path.join(BUILD, "clients", "dnd_peer")
             peer_proc = subprocess.Popen([peer], env=env, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, text=True)
             time.sleep(1.5)
@@ -1012,7 +1013,7 @@ def suite_x11():
             # --- capture/target/bubble, arbitration, pinch claims,
             # both-directions size requests, baselines, app
             # accelerators — synthetic events, fully deterministic
-            ph = os.path.join(BUILD, "examples", "event_phases")
+            ph = os.path.join(BUILD, "clients", "event_phases")
             pr = subprocess.run([ph, "--backend", "x11"], env=env,
                                 capture_output=True, text=True,
                                 timeout=60)
@@ -1025,7 +1026,7 @@ def suite_x11():
 
         with scenario('the standard dialogs'):
             # --- the standard dialogs (message/confirm/about/colour/font)
-            dg = os.path.join(BUILD, "examples", "dialog_probe")
+            dg = os.path.join(BUILD, "clients", "dialog_probe")
             pr = subprocess.run([dg, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=180)
             out = pr.stdout
@@ -1045,7 +1046,7 @@ def suite_x11():
 
         with scenario('the tab-strip overflow scrolling'):
             # --- the tab-strip overflow scrolling
-            tb = os.path.join(BUILD, "examples", "tab_overflow_probe")
+            tb = os.path.join(BUILD, "clients", "tab_overflow_probe")
             pr = subprocess.run([tb, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             out = pr.stdout
@@ -1060,7 +1061,7 @@ def suite_x11():
 
         with scenario('tree, table and calendar'):
             # --- C rest: tree + table + calendar
-            dp = os.path.join(BUILD, "examples", "data_probe")
+            dp = os.path.join(BUILD, "clients", "data_probe")
             pr = subprocess.run([dp, "--backend", "x11"], env=env,
                                 capture_output=True, text=True, timeout=60)
             out = pr.stdout
@@ -1082,7 +1083,7 @@ def suite_x11():
         with scenario('menus'):
             # --- menus: bar open/hover/fire, mnemonics, checks, submenus,
             # context menu — all through the menu_probe's synthetic events
-            menu_probe = os.path.join(BUILD, "examples", "menu_probe")
+            menu_probe = os.path.join(BUILD, "clients", "menu_probe")
             pr = subprocess.run([menu_probe, "--backend", "x11",
                                  "--open-file", "--hover-quit", "--enter"],
                                 env=env, capture_output=True, text=True)
@@ -1116,7 +1117,7 @@ def suite_x11():
 
         with scenario('text editing'):
             # --- Phase 7: the textedit widget, driven by synthetic events
-            probe = os.path.join(BUILD, "examples", "textedit_probe")
+            probe = os.path.join(BUILD, "clients", "textedit_probe")
             pr = subprocess.run([probe, "--backend", "x11",
                                  "--do", "set:hello world",
                                  "--do", "caret_mark",
@@ -1161,13 +1162,13 @@ def suite_x11():
         with scenario('notification and tray fallback'):
             # --- Phase 7: the notification toast (no session bus here) and
             # the file dialog opening + cancelling deterministically
-            notify = os.path.join(BUILD, "examples", "notify_probe")
+            notify = os.path.join(BUILD, "clients", "notify_probe")
             nr = subprocess.run([notify, "--timeout", "50"], env=env,
                                 capture_output=True, text=True, timeout=60)
             report("x11 notify: the toast fallback shows and closes",
                           nr.returncode == 0 and "toast: shown" in nr.stdout,
                           nr.stdout + nr.stderr)
-            tray = os.path.join(BUILD, "examples", "tray_probe")
+            tray = os.path.join(BUILD, "clients", "tray_probe")
             tenv = dict(env)
             tenv.pop("DBUS_SESSION_BUS_ADDRESS", None)
             tr = subprocess.run([tray, "--no-bus"], env=tenv,
@@ -1306,7 +1307,7 @@ def suite_x11():
                     _th_w.kill()
 
         with scenario("file chooser"):
-            dialog = os.path.join(BUILD, "examples", "stdlib_dialog_probe")
+            dialog = os.path.join(BUILD, "clients", "stdlib_dialog_probe")
             dr = subprocess.run([dialog, "--dir", str(ROOT), "--cancel"],
                                 env=env, capture_output=True, text=True,
                                 timeout=60)
@@ -1385,7 +1386,7 @@ def suite_x11():
 
         with scenario('cursor_demo'):
             # --- cursor_demo: zone grid renders; set_cursor smoke
-            cursor = os.path.join(BUILD, "examples", "cursor_demo")
+            cursor = os.path.join(BUILD, "clients", "cursor_demo")
             dump = os.path.join(tmp, "cursor.ppm")
             rc = subprocess.run([cursor, "--backend", "x11", "--frames", "2",
                                  "--dump", dump], env=env).returncode
@@ -1687,7 +1688,7 @@ def suite_x11():
                 ("calc display band is window bg (label)",
                  rects["display"][0] + rects["display"][2] - 6,
                  rects["display"][1] + rects["display"][3] // 2, WINBG),
-                ("calc window bg", 285, 380, WINBG),
+                ("calc window bg", 285, 4, WINBG),
             ]
             check_pixels("x11 calculator pixels (grid layout)", dump,
                                 checks)
@@ -1819,7 +1820,7 @@ def suite_x11():
                           rc.returncode == 0, rc.stdout + rc.stderr)
 
             ime = subprocess.Popen(
-                [os.path.join(BUILD, "examples", "ime_test"), "--frames", "500"],
+                [os.path.join(BUILD, "clients", "ime_test"), "--frames", "500"],
                 env=env, stdout=subprocess.PIPE, text=True)
             time.sleep(1.2)
             subprocess.run([helper, "--keys", "FDK ime test", "dead_acute", "e"],
@@ -1844,7 +1845,7 @@ def suite_x11():
             # driven end to end (TAB cycling, ENTER/SPACE activation,
             # list arrows) through real key events
             a11y = subprocess.Popen(
-                [os.path.join(BUILD, "examples", "a11y_outline")],
+                [os.path.join(BUILD, "clients", "a11y_outline")],
                 env=env, stdout=subprocess.PIPE, text=True)
             time.sleep(1.2)
             keys = ["Tab", "Tab", "Return", "Tab", "Tab", "space", "Tab",
@@ -1914,7 +1915,7 @@ def suite_x11():
             # the same as the frame before it (a present with no damage
             # updates last_present_pixels with nothing — it keeps the
             # previous frame's number, which is the point: nothing went out)
-            pflood = os.path.join(BUILD, "examples", "perf_flood")
+            pflood = os.path.join(BUILD, "clients", "perf_flood")
             rc = subprocess.run([pflood, "--backend", "x11", "--frames", "1"],
                                 env=env, capture_output=True, text=True,
                                 timeout=60)
@@ -1932,7 +1933,7 @@ def suite_x11():
 
         with scenario('perf_anim'):
             # --- perf_anim: moving balls repaint a fraction of the window
-            panim = os.path.join(BUILD, "examples", "perf_anim")
+            panim = os.path.join(BUILD, "clients", "perf_anim")
             rc = subprocess.run([panim, "--backend", "x11", "--frames", "90"],
                                 env=env, capture_output=True, text=True,
                                 timeout=60)
@@ -2435,7 +2436,7 @@ def suite_cff_fonts():
     """CFF (OTF) fonts load and rasterise: the Type 2 charstring
     decoder with the shared operand stack (subrs see the caller's
     stack; the width allowance is consumed once, top-level only)."""
-    probe = os.path.join(BUILD, "examples", "cff_probe")
+    probe = os.path.join(BUILD, "clients", "cff_probe")
     urw = "/usr/share/fonts/opentype/urw-base35"
     from gen_test_font import build
     fixture = os.path.join(BUILD, "fixture.otf")
@@ -3123,7 +3124,7 @@ def main():
 
 def run_all(private):
     global BUILD
-    for target in ("libfdk.a", "libfdk.so", "examples"):
+    for target in ("libfdk.a", "libfdk.so", "examples", "clients"):
         os.symlink(os.path.join(BUILD, target), os.path.join(private, target))
     BUILD = tempfile.tempdir = private
     fonts = os.path.join(private, "ui")

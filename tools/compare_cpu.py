@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two built example directories under one Xvfb server."""
+"""Compare two built benchmark directories under one Xvfb server."""
 import argparse
 import os
 from pathlib import Path
@@ -40,7 +40,7 @@ def main():
     xvfb, display = start()
     samples = [[], []]
     try:
-        # Keep the examples on the same core while leaving Xvfb free.
+        # Keep the benchmarks on the same core while leaving Xvfb free.
         if hasattr(os, "sched_getaffinity"):
             os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
         with tempfile.TemporaryDirectory() as fonts:

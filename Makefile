@@ -82,19 +82,21 @@ BACKEND_STAMP := $(BUILD)/.flags$(if $(HAVE_X11),-$(X11))$(if $(HAVE_WAYLAND),-w
 LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h src/fdk_font.h src/dbus.h \
            src/object_internal.h
 
-# Every .c file in examples/ is an app — that is the examples policy.
+CLIENTS := $(patsubst tests/clients/%.c,$(BUILD)/clients/%,$(wildcard tests/clients/*.c))
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%,$(wildcard examples/*.c))
 # data files an example loads at runtime: shipped next to the binaries
 # so a launch from the build directory (or Explorer) still finds them
 EXAMPLES_DATA := $(BUILD)/examples/messages-ru.fdkmo
 
-.PHONY: all examples check clean install
+.PHONY: all examples clients check clean install
 
 all: $(LIB_A) $(LIB_SO) examples
 
 examples: $(EXAMPLES) $(EXAMPLES_DATA)
 
-$(BUILD) $(BUILD)/examples:
+clients: $(CLIENTS)
+
+$(BUILD) $(BUILD)/examples $(BUILD)/clients:
 	mkdir -p $@
 
 $(BACKEND_STAMP): | $(BUILD)
@@ -113,7 +115,10 @@ $(LIB_SO): $(OBJS)
 	$(CC) -shared -o $@ $^ $(THREAD_FLAGS) $(BACKEND_LIBS) $(LIBM)
 
 # Independent X11 peers in the conformance probes still use Xlib.
-$(addprefix $(BUILD)/examples/,dialog_probe dnd_probe dnd_widgets_probe stdlib_dialog_probe): BACKEND_LIBS += -lX11
+$(addprefix $(BUILD)/clients/,dialog_probe dnd_probe dnd_widgets_probe stdlib_dialog_probe): BACKEND_LIBS += -lX11
+$(BUILD)/clients/%: tests/clients/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/clients
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) -Iexamples $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+
 $(BUILD)/examples/%: examples/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/examples
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
@@ -122,10 +127,10 @@ $(BUILD)/examples/messages-ru.fdkmo: examples/messages-ru.fdkmo | $(BUILD)/examp
 
 # header dependencies (a vtable or struct change once shipped a stale
 # mixed-ABI build: new objects wrote one layout, old ones read another)
--include $(OBJS:.o=.d) $(EXAMPLES:%=%.d)
+-include $(OBJS:.o=.d) $(EXAMPLES:%=%.d) $(CLIENTS:%=%.d)
 
 # the suite tests what is in build/: never run it on stale objects
-check: all regressions $(BUILD)/editor_regression $(BUILD)/menu_regression
+check: all clients regressions $(BUILD)/editor_regression $(BUILD)/menu_regression
 ifeq ($(X11),xcb)
 	@readelf -d $(LIB_SO) | grep NEEDED
 	@if readelf -d $(LIB_SO) | grep -q libX11; then exit 1; fi
@@ -218,7 +223,7 @@ $(BUILD)/menu_regression: tests/menu_regression.c $(LIB_A)
 XKB_COMPILE ?= xkbcli compile-keymap
 EMOJI_FONT ?= /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf
 .PHONY: check-desktop
-check-desktop: all $(BUILD)/keyboard_regression $(BUILD)/emoji_test
+check-desktop: all clients $(BUILD)/keyboard_regression $(BUILD)/emoji_test
 	$(XKB_COMPILE) --layout us,ru,de,ro >$(BUILD)/layouts.xkb
 	$(BUILD)/keyboard_regression $(BUILD)/layouts.xkb
 	$(BUILD)/emoji_test "$(EMOJI_FONT)"
@@ -228,3 +233,10 @@ check-desktop: all $(BUILD)/keyboard_regression $(BUILD)/emoji_test
 
 $(BUILD)/emoji_test: tests/emoji_test.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+
+.PHONY: check-examples
+check-examples: examples $(BUILD)/x11_helper $(BUILD)/x11_cursor_helper
+	python3 tests/examples.py $(BUILD)
+
+$(BUILD)/x11_helper $(BUILD)/x11_cursor_helper: $(BUILD)/%: tests/%.c | $(BUILD)
+	$(CC) -std=c17 -D_DEFAULT_SOURCE $< -lX11 -o $@

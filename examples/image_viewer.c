@@ -1,7 +1,7 @@
 /*
  * image_viewer — load an image with FDK's own decoders (PNG/BMP/TGA/
  * PPM/PGM), show it in an FDK_W_IMAGE widget, scale to fit the window,
- * and offer +/- zoom, fit, and next-file cycling through the arguments.
+ * and offer +/- zoom and fit.
  * The status bar (a label) shows the file, its size and the zoom.
  * Every pixel on screen went through fdk_canvas_draw_image_scaled.
  */
@@ -10,11 +10,10 @@
 #include <string.h>
 
 #include "fdk/fdk.h"
-#include "probe_path.h"
 /* args.h helpers unused here: the viewer takes plain file arguments */
 
 static fdk_window *win;
-static fdk_widget *img_w, *status;
+static fdk_widget *img_w, *status, *viewport;
 static fdk_image loaded;
 static char status_text[256];
 static double zoom = 1.0;
@@ -36,33 +35,30 @@ static void set_status(const char *path)
 
 static void apply(const char *path)
 {
-    if (fit && loaded.w > 0 && loaded.h > 0) {
+    double scale = fdk_window_scale(win);
+    if (fit) {
         int cw, ch;
-        fdk_window_get_size(win, &cw, &ch);
-        /* the image sits under the 28px status strip */
-        double zx = (double)(cw - 12) / loaded.w;
-        double zy = (double)(ch - 40) / loaded.h;
+        fdk_widget_rect(viewport, NULL, NULL, &cw, &ch);
+        double zx = (double)(cw - 8) / loaded.w;
+        double zy = (double)(ch - 8) / loaded.h;
         zoom = zx < zy ? zx : zy;
-        if (zoom > 16)
-            zoom = 16;
+        if (zoom > 16) zoom = 16;
+        if (zoom <= 0) zoom = 0.01;
+        fdk_widget_set_scroll(viewport, 0);
     }
-    fdk_widget_set_size(img_w, (int)(loaded.w * zoom) ?: 1,
-                        (int)(loaded.h * zoom) ?: 1);
+    int w = (int)(loaded.w * zoom / scale);
+    int h = (int)(loaded.h * zoom / scale);
+    fdk_widget_set_size(img_w, w > 0 ? w : 1, h > 0 ? h : 1);
     set_status(path);
 }
 
-static void zoom_by(const char *path, double f)
+static void zoom_by(const char *path, double factor)
 {
     fit = false;
-    zoom *= f;
-    if (zoom < 0.02)
-        zoom = 0.02;
-    if (zoom > 32)
-        zoom = 32;
-    fdk_widget_set_image_scaled(img_w, true);
-    fdk_widget_set_size(img_w, (int)(loaded.w * zoom) ?: 1,
-                         (int)(loaded.h * zoom) ?: 1);
-    set_status(path);
+    zoom *= factor;
+    if (zoom < 0.02) zoom = 0.02;
+    if (zoom > 32) zoom = 32;
+    apply(path);
 }
 
 static void on_key(fdk_event *ev, const char *path)
@@ -93,8 +89,8 @@ static bool is_image_arg(const char *a)
 int main(int argc, char **argv)
 {
     const char *file = NULL;
-    int frames = 3000;
-    const char *dump = probe_path("image_viewer.ppm");
+    int frames = 0;
+    const char *dump = NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             frames = atoi(argv[++i]);
@@ -106,7 +102,7 @@ int main(int argc, char **argv)
     }
     if (!file) {
         fprintf(stderr, "usage: image_viewer <image.(png|bmp|tga|ppm|pgm)> "
-                        "[more images...]\n");
+                        "[--frames N] [--dump FILE.ppm]\n");
         return 1;
     }
     if (fdk_init(FDK_PLATFORM_AUTO) != 0) {
@@ -120,8 +116,8 @@ int main(int argc, char **argv)
     printf("image: %s %dx%d\n", file, loaded.w, loaded.h);
 
     fdk_window_desc desc = {
-        .width = loaded.w > 720 ? loaded.w : 720,
-        .height = (loaded.h > 520 ? loaded.h : 520) + 28,
+        .width = 720, .height = 548,
+        .min_width = 240, .min_height = 180,
         .title = "FDK image viewer",
         .resizable = true,
     };
@@ -133,36 +129,40 @@ int main(int argc, char **argv)
 
     fdk_widget *root = fdk_widget_create(win);
     fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
-    img_w = fdk_widget_add(root, FDK_W_IMAGE);
-    fdk_widget_set_expand(img_w, true);
+    viewport = fdk_widget_add(root, FDK_W_CONTAINER);
+    fdk_widget_set_layout(viewport, FDK_DIR_V, FDK_ALIGN_CENTER, 0, 0);
+    fdk_widget_set_scrolled(viewport, true);
+    fdk_widget_set_expand(viewport, true);
+    img_w = fdk_widget_add(viewport, FDK_W_IMAGE);
     fdk_widget_set_image(img_w, &loaded);
     fdk_widget_set_image_scaled(img_w, true);
     status = fdk_widget_add(root, FDK_W_LABEL);
+    fdk_widget_set_label_ellipsize(status, true);
+    set_status(file);
     apply(file);
 
     fdk_event ev;
     int frame = 0;
-    while (!fdk_window_should_close(win) && frame < frames) {
+    while (!fdk_window_should_close(win)) {
         fdk_widget_frame(win);
-        on_key(&ev, file);
-        frame++;
-        if (!fdk_wait_event(&ev, 16))
+        if (frames > 0 && ++frame >= frames)
+            break;
+        if (!fdk_wait_event(&ev, frames > 0 ? 16 : -1))
             continue;
-        do {
-            if (ev.type == FDK_EVENT_WINDOW_CLOSE)
-                break;
-            if (ev.type == FDK_EVENT_KEY && ev.as.key.down
-                && ev.as.key.sym == FDK_KEY_ESCAPE)
-                break;
-            if (ev.type == FDK_EVENT_KEY && ev.as.key.down
-                && ev.as.key.codepoint == 'q')
-                break;
-            fdk_widget_dispatch(win, &ev);
-            on_key(&ev, file);
-        } while (fdk_next_event(&ev));
+        if (ev.type == FDK_EVENT_WINDOW_CLOSE ||
+            (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
+             (ev.as.key.sym == FDK_KEY_ESCAPE || ev.as.key.codepoint == 'q')))
+            break;
+        fdk_widget_dispatch(win, &ev);
+        if (ev.type == FDK_EVENT_WINDOW_RESIZE && fit) {
+            fdk_widget_frame(win);
+            apply(file);
+        }
+        on_key(&ev, file);
     }
 
-    fdk_canvas_write_ppm(fdk_window_canvas(win), dump);
+    if (dump)
+        fdk_canvas_write_ppm(fdk_window_canvas(win), dump);
     fdk_image_free(&loaded);
     fdk_window_destroy(win);
     fdk_shutdown();

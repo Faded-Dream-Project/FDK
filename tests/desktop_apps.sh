@@ -14,10 +14,10 @@ wait_for_file() {
 }
 wait_for_file "$dir/display" "$server"
 export DISPLAY=:$(cat "$dir/display") FDK_BACKEND=x11
-build/examples/large_clipboard copy >"$dir/ready" &
+build/clients/large_clipboard copy >"$dir/ready" &
 owner=$!
 wait_for_file "$dir/ready" "$owner"
-build/examples/large_clipboard paste
+build/clients/large_clipboard paste
 build/examples/custom_meter --test
 dbus-run-session -- sh tests/atspi.sh
 export XDG_CONFIG_HOME="$dir/config"

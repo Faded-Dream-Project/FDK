@@ -295,9 +295,16 @@ void fdk__list_activate_or_multi(fdk_widget *w, int row, int click_count,
 
 /* attach (or remove) the auto scrollbar on the right edge; it syncs
  * with the widget's scroll through the normal scrollbar on_change. */
+static void scroll_changed(fdk_widget *bar, void *user)
+{
+    fdk_widget *view = user;
+    fdk_widget_set_scroll(view, (int)(fdk_widget_scroll_max(view) * bar->value + 0.5));
+}
+
 void fdk_widget_set_built_in_scrollbar(fdk_widget *w, bool on)
 {
-    if (!w || (w->type != FDK_W_LIST && w->type != FDK_W_TEXTVIEW))
+    if (!w || (w->type != FDK_W_LIST && w->type != FDK_W_TEXTVIEW &&
+               w->type != FDK_W_TEXTEDIT))
         return;
     if (on == w->builtin_sb)
         return;
@@ -311,6 +318,7 @@ void fdk_widget_set_built_in_scrollbar(fdk_widget *w, bool on)
         fdk_widget_set_pos(sb, 0, 0);
         sb->abs = true;
         w->sb = sb;
+        fdk_widget_set_handlers(sb, &(fdk_widget_handlers){.on_change = scroll_changed}, w);
         fdk__w_layout_root(w->win);
     } else if (w->sb) {
         fdk_widget_destroy(w->sb);
@@ -363,7 +371,7 @@ void fdk__list_sync_scrollbars(fdk_widget *w)
         if (w->sb->thumb > 1.0)
             w->sb->thumb = 1.0;
         w->sb->value = max > 0
-                           ? (double)w->scroll / (double)(max + w->h)
+                           ? (double)w->scroll / (double)max
                            : 0.0;
     }
     if (w->hsb) {

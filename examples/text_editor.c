@@ -75,6 +75,7 @@ static int new_tab(const char *path, const char *content)
     ed.page[i] = page;
     fdk_widget_set_expand(page, true);
     fdk_widget_set_expand(e, true);
+    fdk_widget_set_built_in_scrollbar(e, true);
     fdk_widget_textedit_set_wrap(e, ed.wrap);
     fdk_widget_set_text(e, content ? content : "");
     fdk_widget_handlers h = { 0 };
@@ -399,6 +400,7 @@ int main(int argc, char **argv)
     fdk_window_desc desc = {
         .width = fdk_settings_get_int(ed.cfg, "width", 720),
         .height = fdk_settings_get_int(ed.cfg, "height", 520),
+        .min_width = 480, .min_height = 260,
         .title = "FDK Editor",
         .app_id = "org.fadeddream.fdk.editor",
         .resizable = true,

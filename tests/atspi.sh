@@ -4,7 +4,7 @@ set -eu
 dir=$(mktemp -d)
 export XDG_RUNTIME_DIR="$dir"
 address=$(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress | cut -d"'" -f2)
-DBUS_SESSION_BUS_ADDRESS= AT_SPI_BUS_ADDRESS="$address" build/examples/a11y_outline >"$dir/out" &
+DBUS_SESSION_BUS_ADDRESS= AT_SPI_BUS_ADDRESS="$address" build/clients/a11y_outline >"$dir/out" &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; rm -rf "$dir"' EXIT
 for i in $(seq 1 100); do

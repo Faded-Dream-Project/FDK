@@ -174,6 +174,7 @@ int main(int argc, char **argv)
     fdk_layout_vtable vt = { shelf_measure, shelf_assign };
     fdk_layout_manager *mgr = fdk_layout_custom_new(&vt, &sh);
     if (!mgr || fdk_widget_set_layout_manager(row, mgr) != 0) {
+        fdk_layout_manager_unref(mgr);
         fprintf(stderr, "layout: %s\n", fdk_last_error());
         return 1;
     }
@@ -245,7 +246,6 @@ int main(int argc, char **argv)
         }
         break;
     }
-    fdk_layout_manager_unref(mgr);
     fdk_widget_set_layout_manager(row, NULL);
     fdk_window_destroy(win);
     fdk_shutdown();
