@@ -1,4 +1,4 @@
-# FDK API guide — the eleven common tasks
+# FDK API guide — the twelve common tasks
 
 Raw C17, one header per topic: `fdk/fdk.h` (everything core), plus
 `fdk/fdk_unicode.h`, `fdk/fdk_compose.h`, `fdk/fdk_i18n.h`. All code
@@ -226,3 +226,41 @@ The whole layer works without `fdk_init()` and without a backend —
 it is foundation, not display. Run `build/examples/object_demo` for
 the annotated tour and `tests/object_regression.c` for the contract
 in asserts.
+
+## 12. Properties and bindings
+
+```c
+/* once, before the first instance of the type */
+fdk_type_install_property(level_t, &(fdk_property_info){
+    .abi_version = FDK_PROPERTY_VERSION,
+    .name = "level",
+    .type = FDK_VALUE_INT,
+    .flags = FDK_PROP_READ | FDK_PROP_WRITE,
+    .def = { .type = FDK_VALUE_INT, .v = { .i = 10 } },
+    .validate = clamp_to_100,          /* optional */
+});
+
+fdk_value v = { 0 };
+fdk_value_set_int(&v, 55);
+fdk_object_set_property(obj, "level", &v);
+fdk_object_get_property(obj, "level", &out);  /* deep copy */
+fdk_value_clear(&out);
+```
+
+An equal write is a no-op. Every change emits `"notify::name"` —
+connect `"notify"` to hear all properties, `"notify::level"` for
+one. Group a burst of writes with `fdk_object_freeze_notify` /
+`fdk_object_thaw_notify`: one notify per changed property, in
+first-change order. Values convert honestly
+(`fdk_value_as_int` and friends) and serialize round-trip-safe
+(`fdk_value_as_string` / `fdk_value_parse`); a value holding a
+string or an object owns it — `fdk_value_copy` / `fdk_value_clear`
+only, never assignment.
+
+Keep two properties in sync with `fdk_binding_new(source, prop,
+target, prop, bidirectional, transform, user)`: the initial sync
+happens at creation, updates flow through the notify signals, and
+either endpoint dying unbinds the binding automatically — unref it
+exactly once when done. A transform function converts the value
+(and may decline an update); without one the property types must
+match.

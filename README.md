@@ -31,6 +31,11 @@ the library and Windows-capable examples.
   registration with subclasses and interfaces, atomic reference counting,
   parent ownership, weak handles, destroy notifications, per-object data and
   reentrancy-safe signals with scoped connections (`examples/object_demo.c`)
+- **Values and properties**: the `fdk_value` variant (bool, int, double,
+  string, object) with conversions and round-trip serialization; typed
+  properties on your types with validators, `"notify::name"` signals,
+  grouped notifications and bidirectional bindings
+  (`examples/property_demo.c`)
 - **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles,
   blending, clipping, anti-aliased vector shapes, damage-driven presentation
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
@@ -144,6 +149,7 @@ returned, so clear your pointer inside the callback.
 | `theme_preview` | menu popups, list + scrollbar, text view, metric scale, .fdktheme |
 | `async_demo` | a timer's ticks drive the redraws; a job on a worker thread reports back |
 | `object_demo` | the Phase 1 object system, headless: runtime types, interfaces, casts, signals with details and scopes, weak handles, parent ownership |
+| `property_demo` | values, properties with validation and grouped notifications, bidirectional and transform bindings, headless |
 | `csd_demo` | FDK's own title bar: drag to move, edge/corner resize, min/max/close, run-time chrome toggle |
 | `ime_test` | input-method layers end to end: preedit at the caret, commits, an on-screen log |
 | `i18n_sample` | message catalogs + plural rules; keys r/e switch language, +/- shift the counts through the rule's boundaries |

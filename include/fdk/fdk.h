@@ -368,6 +368,191 @@ FDK_API void fdk_signal_scope_prune(fdk_signal_scope *scope);
  * included) */
 FDK_API int fdk_signal_scope_n(fdk_signal_scope *scope);
 
+/* ------------------------------------------------- values and properties ---
+ * Phase 1 continuation: the typed-value layer (docs/abi.md §6.4).
+ * An fdk_value is a variant holding one of a small set of types;
+ * properties are named fdk_value slots installed on a TYPE (before
+ * its first instance), every instance carries them with defaults,
+ * and setting one emits "notify::name" through the signal system
+ * above — connect "notify" for every property, "notify::level" for
+ * one. Bindings keep two properties in sync.
+ *
+ * fdk_value is a plain value struct (docs/abi.md §1.3): callers
+ * allocate it, but a value holding a string or an object OWNS that
+ * pointer — copy with fdk_value_copy, release with fdk_value_clear,
+ * never by struct assignment while it holds one.
+ */
+
+typedef enum {
+    FDK_VALUE_NONE = 0,
+    FDK_VALUE_BOOL,
+    FDK_VALUE_INT,     /* int64_t */
+    FDK_VALUE_DOUBLE,
+    FDK_VALUE_STRING,  /* owned NUL-terminated UTF-8 copy */
+    FDK_VALUE_OBJECT,  /* strong reference to an fdk_object */
+} fdk_value_type;
+
+typedef struct fdk_value {
+    fdk_value_type type;
+    union {
+        bool b;
+        int64_t i;
+        double d;
+        char *s;           /* FDK_VALUE_STRING: owned, NULL = NONE */
+        fdk_object *o;     /* FDK_VALUE_OBJECT: owned reference */
+    } v;
+} fdk_value;
+
+/* release what the value owns and make it FDK_VALUE_NONE */
+FDK_API void fdk_value_clear(fdk_value *v);
+/* deep copy (strings copied, objects re-referenced). dst must be a
+ * fresh or cleared value. Returns 0, or -1 on a bad argument or
+ * allocation failure (dst left cleared). */
+FDK_API int fdk_value_copy(fdk_value *dst, const fdk_value *src);
+/* type-sensitive: different types are unequal, strings compare with
+ * strcmp, objects by identity */
+FDK_API bool fdk_value_equal(const fdk_value *a, const fdk_value *b);
+
+/* typed setters clear the old content first; the string setter
+ * copies (NULL is FDK_VALUE_NONE), the object setter takes a
+ * reference (NULL is FDK_VALUE_NONE). 0 on success, -1 on bad
+ * arguments or allocation failure. */
+FDK_API void fdk_value_set_bool(fdk_value *v, bool b);
+FDK_API void fdk_value_set_int(fdk_value *v, int64_t i);
+FDK_API void fdk_value_set_double(fdk_value *v, double d);
+FDK_API int fdk_value_set_string(fdk_value *v, const char *utf8);
+FDK_API int fdk_value_set_object(fdk_value *v, fdk_object *obj);
+
+/* raw getters: the value when the type matches, the zero default of
+ * the requested kind otherwise (never an error — check .type when
+ * it matters) */
+FDK_API bool fdk_value_get_bool(const fdk_value *v);
+FDK_API int64_t fdk_value_get_int(const fdk_value *v);
+FDK_API double fdk_value_get_double(const fdk_value *v);
+FDK_API const char *fdk_value_get_string(const fdk_value *v);
+FDK_API fdk_object *fdk_value_get_object(const fdk_value *v);
+
+/* honest conversions: as_bool is numeric != 0 / non-empty string /
+ * non-NULL object; as_int takes bool 0/1, double rounded to
+ * nearest, string via strtoll (0 when unparsable); as_double
+ * likewise. Wrong-type values convert, they do not fail. */
+FDK_API bool fdk_value_as_bool(const fdk_value *v);
+FDK_API int64_t fdk_value_as_int(const fdk_value *v);
+FDK_API double fdk_value_as_double(const fdk_value *v);
+
+/* serialization: "true"/"false", "%lld", "%.17g" (round-trip safe),
+ * the string verbatim, objects as "object:<type-name>". Returns the
+ * length written, or -1 when it does not fit cap (nothing written).
+ * fdk_value_parse is the strict inverse: the WHOLE text must parse
+ * into the requested type or it fails with -1 and leaves out
+ * cleared. OBJECT never parses — object identity is not
+ * serializable (the as_string form is informational). */
+FDK_API int fdk_value_as_string(const fdk_value *v, char *buf,
+                                size_t cap);
+FDK_API int fdk_value_parse(fdk_value_type type, const char *text,
+                            fdk_value *out);
+
+/* ------------------------------------------------------------ properties ---
+ * Install on a registered class type BEFORE its first instance (a
+ * property adds per-instance storage; once an instance of the type
+ * or a subtype exists, install fails with -1). Names are unique
+ * along the whole inheritance chain — a subclass cannot redeclare a
+ * parent name. Everything the descriptor references is copied
+ * (including the string/object default and the doc).
+ */
+#define FDK_PROPERTY_VERSION 1u
+enum {
+    FDK_PROP_READ = 1,    /* get_property works on it */
+    FDK_PROP_WRITE = 2,   /* set_property works on it */
+};
+typedef struct {
+    unsigned abi_version;   /* FDK_PROPERTY_VERSION */
+    const char *name;       /* unique along the chain, non-empty */
+    fdk_value_type type;    /* the one type this property holds */
+    unsigned flags;         /* FDK_PROP_READ and/or FDK_PROP_WRITE
+                             * — at least one is required */
+    fdk_value def;          /* the default: .type must equal type,
+                             * or be FDK_VALUE_NONE for the type's
+                             * zero value (0 / false / 0.0 / an
+                             * owned empty string / no object) */
+    /* optional: called with the candidate value BEFORE storing; it
+     * may clamp in place, returning false rejects the write with
+     * -1 (the stored value is untouched) */
+    bool (*validate)(fdk_value *inout, void *user);
+    void *user;             /* passed to validate */
+    const char *doc;        /* optional; copied, kept for introspection */
+} fdk_property_info;
+
+FDK_API int fdk_type_install_property(fdk_type_id type,
+                                      const fdk_property_info *info);
+/* the whole chain's properties, root type first, install order
+ * within a type; fdk_type_property returns the library-owned
+ * descriptor (NULL for a bad index) */
+FDK_API int fdk_type_n_properties(fdk_type_id type);
+FDK_API const fdk_property_info *fdk_type_property(fdk_type_id type,
+                                                   int index);
+FDK_API int fdk_type_find_property(fdk_type_id type, const char *name);
+
+/* the event passed to "notify" handlers: event points at one of
+ * these for the duration of the handler call only */
+typedef struct {
+    int index;            /* the canonical property index */
+    const char *name;     /* the property name */
+} fdk_property_event;
+
+/* Write a property: the value type must match the property type
+ * (an OBJECT property also accepts FDK_VALUE_NONE, which clears
+ * it), the value is deep-copied, validate runs first, equal writes
+ * are no-ops (no notify), and a change emits "notify::name" —
+ * unless notifications are frozen (below). Returns 0, or -1 with
+ * fdk_last_error() for an unknown name, a type/flag mismatch or a
+ * rejected validation. */
+FDK_API int fdk_object_set_property(fdk_object *obj, const char *name,
+                                    const fdk_value *v);
+/* Read a property: out receives a deep copy the caller owns
+ * (fdk_value_clear it; out is cleared first). 0, or -1 for an
+ * unknown name or a write-only property. */
+FDK_API int fdk_object_get_property(const fdk_object *obj,
+                                    const char *name, fdk_value *out);
+
+/* Grouped notifications (freeze/thaw): while frozen, property
+ * writes change the value immediately but their "notify" emissions
+ * wait. The first thaw at depth zero emits one "notify::name" per
+ * changed property, in first-change order. freeze nests. Returns 0,
+ * or -1 on a NULL object / unbalanced thaw (fdk_last_error()). */
+FDK_API int fdk_object_freeze_notify(fdk_object *obj);
+FDK_API int fdk_object_thaw_notify(fdk_object *obj);
+
+/* -------------------------------------------------------------- bindings ---
+ * Keep two properties in sync. The binding holds no references to
+ * the endpoints: it survives them through destroy notifications and
+ * unbinds itself when either dies (an unbound binding is inert but
+ * still a live object — unref it when done). The returned binding
+ * carries the application's reference; an internal one keeps it
+ * alive across endpoint death, so unref it exactly once.
+ *
+ * The initial sync happens at creation (source -> target). Without
+ * a transform the property types must match; with one, it receives
+ * the source value and fills out (already cleared) — return false
+ * to skip that update. bidirectional also syncs target -> source;
+ * update loops are suppressed internally. Setting a property that
+ * fails validation on the far side simply drops that update (see
+ * fdk_last_error()).
+ */
+typedef struct fdk_binding fdk_binding;
+typedef bool (*fdk_binding_transform)(const fdk_value *in,
+                                      fdk_value *out, void *user);
+FDK_API fdk_binding *fdk_binding_new(fdk_object *source,
+                                     const char *source_property,
+                                     fdk_object *target,
+                                     const char *target_property,
+                                     bool bidirectional,
+                                     fdk_binding_transform transform,
+                                     void *user);
+/* disconnect and neutralize the binding; idempotent, also run
+ * automatically at endpoint death and at the binding's finalize */
+FDK_API void fdk_binding_unbind(fdk_binding *b);
+
 /* ----------------------------------------------------------------- colors */
 
 /* fdk_color is 0xAARRGGBB, always alpha-first regardless of display. */

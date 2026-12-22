@@ -131,8 +131,42 @@ custom_layout example and the P1 selftest scenario (make check).
   API besides ref/unref). Scoped connections hold weaks and prune.
 - COVERED by tests/object_regression.c (plain + ASan/UBSan/LSan),
   the object_demo example and the selftest's suite_object. Do NOT
-  rebuild this; extend it — values/bindings, the main context and
-  the widget retrofit are the open Phase 1 follow-ups.
+  rebuild this; extend it — the main context and the widget retrofit
+  are the open Phase 1 follow-ups.
+
+### The value/property/binding layer (property.c + object.c's
+### property registry)
+- fdk_value: the variant (bool/int/double/string/object). A value
+  holding a string or object OWNS it: fdk_value_copy/clear only,
+  never assignment. as_string serializes (%.17g round-trips),
+  parse is strict whole-text; OBJECT never parses.
+- Properties install on a TYPE before its first instance (refused
+  after, including through subtypes — the instance storage is
+  sized at creation). Names unique along the chain; canonical
+  index order root-first. def.type NONE = the zero default (an
+  owned "" for strings). Flags are explicit: READ and/or WRITE,
+  at least one.
+- set_property: type check (OBJECT also accepts NONE, clearing),
+  validate hook (may clamp or reject), equal-write no-op, then
+  "notify::name" through the signal layer (plain "notify"
+  connections hear everything). freeze/thaw groups notifications
+  with a first-change-order queue.
+- The teardown order matters: property values are released AFTER
+  the finalize chain (finalizes can read them). Destroy
+  notifications and data destroys run over SNAPSHOTTED lists
+  (re-checked against the live list): handlers may remove or add
+  entries safely; data added during a data destroy is drained in
+  turn (bounded).
+- Bindings are fdk_objects holding NO endpoint references —
+  destroy notifications + "notify::prop" connections with the
+  detail syntax (an unrelated property change never syncs). The
+  internal self-reference drops at unbind (an unbound binding is
+  inert: nothing else would ever release it — that was a leak the
+  LSan run caught). A busy flag kills the bidirectional ping-pong.
+- COVERED by tests/property_regression.c (plain + ASan/UBSan/LSan),
+  the property_demo example and the selftest's suite_property.
+  Open follow-ups: expressions, queued calls (need the main
+  context), and the widget retrofit onto properties.
 
 ## The test harness
 

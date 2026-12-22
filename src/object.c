@@ -33,15 +33,14 @@
 #include <string.h>
 
 #include "fdk_internal.h"
+#include "object_internal.h"
 
 #define FDK_MAX_IMPLEMENTS 64  /* matches the fdk_type_info comment */
 
 /* ------------------------------------------------------------------ priv */
-
-enum { OF_DYING = 1u,         /* the destruction sequence started */
-       OF_DEFERRED = 2u,      /* refs hit 0 mid-emission: the final
-                               * free waits for the last emission */
-       OF_WEAKS_CLEARED = 4u };
+/* fdk_object_priv, the OF_* flags and fdk__obj_priv live in
+ * object_internal.h now — property.c shares them. */
+#define priv_of fdk__obj_priv
 
 typedef struct conn {
     uint64_t id;          /* unique per object, never reused */
@@ -73,33 +72,6 @@ typedef struct data_node {
     fdk_destroy_notify destroy;
     struct data_node *next;    /* prepend: destroyed newest first */
 } data_node;
-
-typedef struct fdk_object_priv {
-    _Atomic unsigned refs;  /* starts at 1; 0 only mid-destruction */
-    unsigned flags;         /* OF_* */
-    unsigned emissions;     /* signal emissions active on this object */
-    fdk_object *parent;     /* the object that owns one reference */
-    fdk_object **children;  /* the references this object owns */
-    int n_children, cap_children;
-    conn *conns;            /* singly-linked, append at the tail */
-    conn *conns_tail;
-    uint64_t next_conn_id;
-    uint64_t conn_counter;  /* the seq source */
-    notify_node *notifies;
-    uint64_t next_notify_id;
-    data_node *data;
-    fdk_weak *weaks;        /* guarded by weak_lock */
-} fdk_object_priv;
-
-/* the priv starts right after the instance fields, rounded up so
- * its atomics and pointers stay aligned */
-static fdk_object_priv *priv_of(const fdk_object *obj)
-{
-    size_t off = obj->_class->instance_size;
-    size_t align = _Alignof(fdk_object_priv);
-    off = (off + align - 1) & ~(align - 1);
-    return (fdk_object_priv *)((char *)obj + off);
-}
 
 static void object_release(fdk_object *obj);  /* the teardown, below */
 
@@ -153,6 +125,12 @@ typedef struct type_node {
     size_t own_offset;    /* this type's own members inside it */
     iface_slot slots[FDK_MAX_IMPLEMENTS];
     int n_slots;          /* interfaces resolved for the whole chain */
+    /* properties installed on THIS type (not inherited): install
+     * order; the chain-canonical view walks root-first */
+    fdk_property_info *props;
+    int n_props, cap_props;
+    unsigned instances;   /* install_property refuses once > 0 (the
+                           * type or any subtype has instances) */
 } type_node;
 
 /* The registry never shrinks; ids are indexes + 1. Registration is
@@ -486,6 +464,177 @@ void *fdk_type_interface_data(fdk_type_id type, fdk_type_id iface)
     return NULL;
 }
 
+/* ------------------------------------------------------------- properties */
+
+/* the chain-canonical property table: root type first, install
+ * order within a type. chain_of yields self-first, so the walks
+ * below run it backwards for the canonical order. */
+
+int fdk__type_prop_count(fdk_type_id type)
+{
+    fdk_type_id chain[FDK_TYPE_CHAIN_MAX];
+    int depth = chain_of(type, chain, FDK_TYPE_CHAIN_MAX);
+    int total = 0;
+    for (int i = depth - 1; i >= 0; i--)
+        total += node_of(chain[i])->n_props;
+    return total;
+}
+
+const fdk_property_info *fdk__type_prop(fdk_type_id type, int index)
+{
+    if (index < 0)
+        return NULL;
+    fdk_type_id chain[FDK_TYPE_CHAIN_MAX];
+    int depth = chain_of(type, chain, FDK_TYPE_CHAIN_MAX);
+    for (int i = depth - 1; i >= 0; i--) {
+        type_node *tn = node_of(chain[i]);
+        if (index < tn->n_props)
+            return &tn->props[index];
+        index -= tn->n_props;
+    }
+    return NULL;
+}
+
+int fdk_type_install_property(fdk_type_id type,
+                              const fdk_property_info *info)
+{
+    type_node *n = node_of(type);
+    if (!n || n->is_interface) {
+        fdk__set_error("fdk_type_install_property: type %u is not a "
+                       "registered class", type);
+        return -1;
+    }
+    if (!info || info->abi_version != FDK_PROPERTY_VERSION) {
+        fdk__set_error("fdk_type_install_property: abi_version must "
+                       "be FDK_PROPERTY_VERSION");
+        return -1;
+    }
+    if (!info->name || !info->name[0] ||
+        strlen(info->name) >= 100) {
+        fdk__set_error("fdk_type_install_property: the name must be "
+                       "1-99 characters (it rides on \"notify::%s\")",
+                       info->name ? info->name : "");
+        return -1;
+    }
+    if (info->type < FDK_VALUE_NONE || info->type > FDK_VALUE_OBJECT) {
+        fdk__set_error("fdk_type_install_property: %s: bad value "
+                       "type %d", info->name, (int)info->type);
+        return -1;
+    }
+    if (info->flags & ~(unsigned)(FDK_PROP_READ | FDK_PROP_WRITE)) {
+        fdk__set_error("fdk_type_install_property: %s: flags must be "
+                       "a combination of FDK_PROP_READ and "
+                       "FDK_PROP_WRITE", info->name);
+        return -1;
+    }
+    if ((info->flags & (FDK_PROP_READ | FDK_PROP_WRITE)) == 0) {
+        fdk__set_error("fdk_type_install_property: %s: a property "
+                       "must be readable, writable or both",
+                       info->name);
+        return -1;
+    }
+    if (info->def.type != FDK_VALUE_NONE &&
+        info->def.type != info->type) {
+        fdk__set_error("fdk_type_install_property: %s: the default's "
+                       "type must match the property's type (or be "
+                       "FDK_VALUE_NONE for the zero value)",
+                       info->name);
+        return -1;
+    }
+    /* no instance of the type or any subtype may exist: their
+     * property arrays were sized without this slot */
+    for (int i = 0; i < n_types; i++) {
+        if (type_table[i]->instances > 0 &&
+            fdk_type_is_a(type_table[i]->id, type)) {
+            fdk__set_error("fdk_type_install_property: %s: instances "
+                           "of %s (or a subtype) already exist — "
+                           "install properties before creating them",
+                           info->name, n->info.name);
+            return -1;
+        }
+    }
+    /* the name must be unique along the whole chain (own props
+     * included — an override is not expressible, use a new name) */
+    fdk_type_id chain[FDK_TYPE_CHAIN_MAX];
+    int depth = chain_of(type, chain, FDK_TYPE_CHAIN_MAX);
+    for (int i = 0; i < depth; i++) {
+        type_node *tn = node_of(chain[i]);
+        for (int j = 0; j < tn->n_props; j++)
+            if (strcmp(tn->props[j].name, info->name) == 0) {
+                fdk__set_error("fdk_type_install_property: %s: the "
+                               "name is already a property of %s",
+                               info->name, tn->info.name);
+                return -1;
+            }
+    }
+
+    if (n->n_props == n->cap_props) {
+        int cap = n->cap_props ? n->cap_props * 2 : 8;
+        fdk_property_info *grown =
+            realloc(n->props, sizeof(*grown) * (size_t)cap);
+        if (!grown) {
+            fdk__set_error("fdk_type_install_property: out of memory");
+            return -1;
+        }
+        n->props = grown;
+        n->cap_props = cap;
+    }
+
+    fdk_property_info *slot = &n->props[n->n_props];
+    *slot = *info;
+    slot->name = strdup(info->name);
+    slot->doc = info->doc ? strdup(info->doc) : NULL;
+    fdk_value def = { 0 };
+    if (fdk_value_copy(&def, &info->def) != 0 ||
+        !slot->name || (info->doc && !slot->doc)) {
+        fdk_value_clear(&def);
+        free((char *)slot->name);
+        free((char *)slot->doc);
+        fdk__set_error("fdk_type_install_property: out of memory");
+        return -1;
+    }
+    /* the zero default of a string is an owned empty string so the
+     * slot is always a real FDK_VALUE_STRING */
+    if (def.type == FDK_VALUE_NONE && info->type == FDK_VALUE_STRING) {
+        def.type = FDK_VALUE_STRING;
+        def.v.s = strdup("");
+        if (!def.v.s) {
+            fdk_value_clear(&def);
+            free((char *)slot->name);
+            free((char *)slot->doc);
+            fdk__set_error("fdk_type_install_property: out of "
+                           "memory");
+            return -1;
+        }
+    }
+    slot->def = def;
+    n->n_props++;
+    return 0;
+}
+
+int fdk_type_n_properties(fdk_type_id type)
+{
+    return fdk__type_prop_count(type);
+}
+
+const fdk_property_info *fdk_type_property(fdk_type_id type, int index)
+{
+    return fdk__type_prop(type, index);
+}
+
+int fdk_type_find_property(fdk_type_id type, const char *name)
+{
+    if (!name)
+        return -1;
+    int total = fdk__type_prop_count(type);
+    for (int i = 0; i < total; i++) {
+        const fdk_property_info *pi = fdk__type_prop(type, i);
+        if (pi && strcmp(pi->name, name) == 0)
+            return i;
+    }
+    return -1;
+}
+
 /* ---------------------------------------------------------------- objects */
 
 fdk_object *fdk_object_new(fdk_type_id type)
@@ -515,6 +664,31 @@ fdk_object *fdk_object_new(fdk_type_id type)
     obj->_class = n->class_mem;
     fdk_object_priv *p = priv_of(obj);
     atomic_init(&p->refs, 1u);
+    n->instances++;
+
+    /* property defaults: filled BEFORE the instance_init chain so
+     * the inits can read and override them */
+    int n_props = fdk__type_prop_count(type);
+    if (n_props > 0) {
+        p->props = calloc((size_t)n_props, sizeof(fdk_value));
+        if (!p->props) {
+            fdk__set_error("fdk_object_new: out of memory");
+            free(obj);
+            return NULL;
+        }
+        for (int i = 0; i < n_props; i++) {
+            const fdk_property_info *pi = fdk__type_prop(type, i);
+            if (pi && fdk_value_copy(&p->props[i], &pi->def) != 0) {
+                while (i-- > 0)
+                    fdk_value_clear(&p->props[i]);
+                free(p->props);
+                free(obj);
+                fdk__set_error("fdk_object_new: property default "
+                               "failed");
+                return NULL;
+            }
+        }
+    }
 
     /* instance_init root first, most-derived last */
     fdk_type_id chain[FDK_TYPE_CHAIN_MAX];
@@ -607,9 +781,70 @@ void *fdk_object_interface(fdk_object *obj, fdk_type_id iface)
  *   4. the finalize chain (most-derived first), per-object data
  *      destroy callbacks, free
  */
+/* bounded recursive drain: snapshot, unlink+free the nodes, run the
+ * destroy callbacks; entries added during the callbacks are drained
+ * the same way until the depth bound, then just freed */
+static void drain_data(fdk_object *obj, fdk_object_priv *p, int depth)
+{
+    for (;;) {
+        int n_data = 0;
+        for (data_node *d = p->data; d; d = d->next)
+            n_data++;
+        if (n_data == 0)
+            return;
+        if (depth >= 4) {  /* pathological re-adding: free, no callbacks */
+            data_node *d = p->data;
+            while (d) {
+                data_node *next = d->next;
+                free(d->key);
+                free(d);
+                d = next;
+            }
+            p->data = NULL;
+            return;
+        }
+        struct data_snap {
+            void *data;
+            fdk_destroy_notify destroy;
+        } *snap = malloc(sizeof(*snap) * (size_t)n_data);
+        if (!snap) {  /* OOM at teardown: free, skip the destroys */
+            data_node *d = p->data;
+            while (d) {
+                data_node *next = d->next;
+                free(d->key);
+                free(d);
+                d = next;
+            }
+            p->data = NULL;
+            return;
+        }
+        int i = 0;
+        for (data_node *d = p->data; d; d = d->next) {
+            snap[i].data = d->data;
+            snap[i].destroy = d->destroy;
+            i++;
+        }
+        data_node *d = p->data;
+        while (d) {
+            data_node *next = d->next;
+            free(d->key);
+            free(d);
+            d = next;
+        }
+        p->data = NULL;
+        for (i = 0; i < n_data; i++)
+            if (snap[i].destroy)
+                snap[i].destroy(obj, snap[i].data);
+        free(snap);
+        depth++;  /* loop: drain whatever the callbacks added */
+    }
+}
+
 static void finish_teardown(fdk_object *obj, fdk_object_priv *p)
 {
-    /* finalize chain: most-derived first */
+    /* finalize chain: most-derived first. Properties are still
+     * readable here; they are released after the chain so a
+     * finalize can inspect them. */
     fdk_type_id chain[FDK_TYPE_CHAIN_MAX];
     int depth = chain_of(obj->_class->type, chain, FDK_TYPE_CHAIN_MAX);
     for (int i = 0; i < depth; i++) {
@@ -618,15 +853,26 @@ static void finish_teardown(fdk_object *obj, fdk_object_priv *p)
             tn->info.finalize(obj, (char *)tn->class_mem + tn->own_offset);
     }
 
-    for (data_node *d = p->data; d;) {
-        data_node *next = d->next;
-        if (d->destroy)
-            d->destroy(obj, d->data);
-        free(d->key);
-        free(d);
-        d = next;
+    /* per-object data: snapshot the list, free every node, then run
+     * the destroys. A destroy callback that calls set_data again
+     * mutates a fresh list, never the one being drained (the order
+     * is list order = newest first, as documented); what it adds is
+     * drained in turn, up to a small bound — past it the entries
+     * are freed without their callbacks */
+    drain_data(obj, p, 0);
+
+    /* property values (object-valued slots may hold the last
+     * reference to another object — its sequence runs here) */
+    if (p->props) {
+        int n_props = fdk__type_prop_count(obj->_class->type);
+        for (int i = 0; i < n_props; i++)
+            fdk_value_clear(&p->props[i]);
+        free(p->props);
+        p->props = NULL;
     }
-    p->data = NULL;
+    free(p->notify_queue);
+    p->notify_queue = NULL;
+    p->n_queued = p->cap_queued = 0;
 
     for (conn *c = p->conns; c;) {
         conn *next = c->next;
@@ -656,9 +902,45 @@ static void object_release(fdk_object *obj)
         return;  /* the running sequence owns this release */
     p->flags |= OF_DYING;
 
-    /* 1. destruction notifications — the resurrection point */
+    /* 1. destruction notifications — the resurrection point. The
+     * list is snapshotted and each callback re-checked against the
+     * live list before it runs: a handler may remove other
+     * notifications (bindings do exactly that at endpoint death),
+     * and removed ones must not fire. Newly added ones never fire
+     * for a destruction already in progress. Order stays reverse
+     * registration. */
+    struct note_snap {
+        uint64_t id;
+        fdk_destroy_notify fn;
+        void *user;
+    };
+    int n_note = 0;
     for (notify_node *nn = p->notifies; nn; nn = nn->next)
-        nn->fn(obj, nn->user);
+        n_note++;
+    if (n_note > 0) {
+        struct note_snap *snap =
+            malloc(sizeof(*snap) * (size_t)n_note);
+        if (snap) {
+            int i = 0;
+            for (notify_node *nn = p->notifies; nn; nn = nn->next) {
+                snap[i].id = nn->id;
+                snap[i].fn = nn->fn;
+                snap[i].user = nn->user;
+                i++;
+            }
+            for (i = 0; i < n_note; i++) {
+                bool still = false;
+                for (notify_node *nn = p->notifies; nn; nn = nn->next)
+                    if (nn->id == snap[i].id) {
+                        still = true;
+                        break;
+                    }
+                if (still)
+                    snap[i].fn(obj, snap[i].user);
+            }
+            free(snap);
+        }
+    }
     if (atomic_load(&p->refs) != 0) {
         p->flags &= ~OF_DYING;
         return;  /* resurrected: a notification took a reference */

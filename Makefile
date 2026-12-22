@@ -79,7 +79,8 @@ BACKEND_STAMP := $(BUILD)/.flags$(if $(HAVE_X11),-$(X11))$(if $(HAVE_WAYLAND),-w
 # has no .d files at all, and when a struct or vtable changed there,
 # make kept five stale objects linking old layouts against new ones —
 # every example segfaulted in the event loop (the 583093d incident).
-LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h src/fdk_font.h src/dbus.h
+LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h src/fdk_font.h src/dbus.h \
+           src/object_internal.h
 
 # Every .c file in examples/ is an app — that is the examples policy.
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%,$(wildcard examples/*.c))
@@ -192,7 +193,7 @@ install: $(LIB_A) $(LIB_SO)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
 	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
 
-REGRESSIONS := keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression
+REGRESSIONS := keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression
 .PHONY: regressions
 regressions: $(REGRESSIONS:%=$(BUILD)/%)
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done

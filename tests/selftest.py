@@ -227,6 +227,38 @@ def suite_object():
                   "ownership)", ok, "; ".join(bad) + "\n" + out + pr.stderr)
 
 
+def suite_property():
+    """The Phase 1 value/property/binding layer through the headless
+    example: defaults, the notify detail syntax, validation clamping,
+    grouped notifications, bidirectional and transform bindings
+    (property_regression.c covers the rest, including teardown)."""
+    exe = os.path.join(BUILD, "examples", "property_demo")
+    if not os.path.exists(exe):
+        return report("property demo (build)", False, "missing " + exe)
+    pr = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    out = pr.stdout
+    checks = [
+        "values: int 42, as_bool true, as_double 42.0",
+        "round trip: equal",
+        "properties: level starts at 10 (the default)",
+        'title starts as "" (the zero default)',
+        "notify: level = 55",
+        "notify: level = 100",          # the validator clamped 999
+        "notify: level = 25",           # thawed, the final value
+        "notify: title = grouped",
+        "the initial sync moved 25 to the display",
+        "the readout is 31",
+        "the far side flows back: level = 12",
+        'caption now "level is 12"',
+    ]
+    bad = [c for c in checks if c not in out]
+    ok = pr.returncode == 0 and not bad
+    # the equal write stays silent: exactly one "= 56" notify line
+    ok &= out.count("notify: level = 56") == 1
+    return report("P1 values, properties and bindings", ok,
+                  "; ".join(bad) + "\n" + out + pr.stderr)
+
+
 def suite_drag():
     """The shared CSD drag geometry (src/drag.c): every direction's
     rect from one known press, the minimum clamps and the
@@ -3083,7 +3115,7 @@ def run_all(private):
     os.environ.update(TMPDIR=private, XDG_RUNTIME_DIR=private,
                       FDK_NO_SYSTEM_FONTS="1", FDK_FONT_PATH=fonts)
     suites = (suite_fuzz_build, suite_canvas, suite_foundation, suite_object,
-              suite_openuri,
+              suite_property, suite_openuri,
               suite_wl_clash, suite_exports, suite_drag, suite_keymap, suite_cursor,
               suite_glyph, suite_bidi, suite_design, suite_effects, suite_x11, suite_x11_csd, live_resize_check,
               suite_unicode, suite_shaping, suite_i18n, suite_font_speed,

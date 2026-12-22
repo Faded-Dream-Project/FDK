@@ -251,6 +251,28 @@ Consequences:
 - Signals: per-object connection ids are `uint64_t` and never reused;
   the detail syntax is GTK's (`"changed::level"`).
 
+### 6.4 Values, properties and bindings
+
+`fdk_value` is a plain value struct (§1.3) with a union inside —
+copying it by assignment while it holds a string or an object
+duplicates the owned pointer, so the copy/ clear pair is the only
+supported way to move one. Its member set is frozen: a new value
+type (a variant enum member plus a union arm) is a breaking change
+under §7, because applications initialize values with designated
+initializers against this exact layout.
+
+`fdk_property_info` is a versioned descriptor (§1.2) like
+`fdk_type_info`: the library copies everything it references — the
+name, the doc and the default value including its string or object.
+Properties are installed on a type before its first instance (the
+per-instance storage is sized at creation); the canonical index
+order is root type first, install order within a type, and it never
+changes once an instance exists. The `"notify::name"` signal rides
+on the detail rule of §6.3's signal layer — no second emission path
+exists. Bindings are plain fdk_objects: they hold no endpoint
+references, only destroy notifications and signal connections, so
+endpoint death and unbind are the same code path.
+
 ## 7. What changes require a new major
 
 - Renaming or removing any `FDK_API` symbol or enum member.

@@ -173,10 +173,21 @@ Close this phase when tests establish a fix or rule out each reported fault.
   ASan/UBSan/LSan), the [object demo](examples/object_demo.c) and
   the selftest's object-system suite; the ABI rules are in
   [docs/abi.md §6](docs/abi.md).
+- [x] Ship the value/property/binding layer: the `fdk_value`
+  variant with conversions and round-trip-safe serialization,
+  typed properties installed on a type before its first instance
+  (validators, canonical chain order, per-instance defaults), the
+  `"notify::name"` signal with detail syntax, freeze/thaw grouped
+  notifications, and bidirectional bindings with transforms,
+  far-side validation and endpoint-death auto-unbind. Covered by
+  [property regression](tests/property_regression.c) (green under
+  ASan/UBSan/LSan), the [property demo](examples/property_demo.c)
+  and the selftest's property suite; the ABI rules are in
+  [docs/abi.md §6.4](docs/abi.md).
 
 | Capability | GTK / Qt equivalent | FDK |
 | --- | --- | --- |
-| Object lifetime, properties, signals with many listeners | GObject / QObject | 🟡 the object system core shipped (types, interfaces, refs, weak, ownership, notifications, data, reentrant signals with scopes — see the session 11 note); typed values, properties, bindings and queued calls below |
+| Object lifetime, properties, signals with many listeners | GObject / QObject | 🟡 object system core (session 11) plus values, properties with validators, grouped notifications and bidirectional bindings (session 12); expressions and queued calls below |
 | Public custom widgets: measure, allocate, draw, input, focus | GtkWidget / QWidget | 🟡 hooks for measure/draw/input/describe and the assign allocation hook; size-request/baseline exposure pending |
 | Layout manager interface | GtkLayoutManager / QLayout | 🟡 public custom managers (fdk_layout_custom_new + fdk_widget_set_layout_manager); built-in layouts not yet refactored onto the interface |
 | Actions and app shortcuts, mnemonics | GAction, GtkShortcutController / QAction, QShortcut | 🟡 menu accelerators and mnemonics available |
@@ -209,11 +220,24 @@ ownership, weak handles, per-object data and the reentrancy-safe
 signal layer. The regression reproduces every documented rule —
 including the deferred disposal when a handler drops the emission's
 own guard reference mid-delivery — and the example walks the whole
-surface headless. Still open in this table's row: typed values,
-properties, bindings, queued calls, the main context, the application
-object and the models below. Widgets have not been retrofitted onto
+surface headless. Widgets have not been retrofitted onto
 `fdk_object` yet; they keep their own handler structs until the
 values/bindings layer defines what the refactor migrates first.
+
+Session 12 added the value/property/binding layer on top of the
+object system: `fdk_value` (bool/int64/double/string/object, honest
+conversions, round-trip-safe as_string/parse), properties
+(`fdk_type_install_property` before the first instance — names
+unique along the chain, canonical root-first indexing, deep-copied
+defaults, the zero default for strings, explicit READ/WRITE flags,
+an optional validate hook that may clamp or reject), the
+`"notify::name"` emission riding on the signal detail rule,
+freeze/thaw grouped notifications, and `fdk_binding` (initial sync,
+detail-only delivery, transforms that may decline, far-side
+validation, endpoint-death auto-unbind through destroy
+notifications — the binding holds no endpoint references).
+Remaining in this table's row: expressions and queued calls, the
+main context, the application object and the models below.
 
 ### Lifetimes, composition and concurrency
 
@@ -222,12 +246,16 @@ values/bindings layer defines what the refactor migrates first.
   disposal, safe reentrancy, scoped connections and per-object data.
   Shipped in session 11 ([object regression](tests/object_regression.c),
   [object demo](examples/object_demo.c), [docs/abi.md §6](docs/abi.md)).
-- [ ] Support typed values, variants, conversion and serialization, property
-  validation, grouped notifications, expressions, bidirectional bindings,
-  signal ordering, blocking, disconnection during delivery and queued calls.
-  (Signal ordering, blocking and disconnection during delivery shipped with
-  the object system core; the value/variant/binding machinery and queued
-  calls remain.)
+- [x] Support typed values, variants, conversion and serialization, property
+  validation, grouped notifications and bidirectional bindings, with signal
+  ordering, blocking and disconnection during delivery already in the
+  object system core. Shipped in sessions 11-12
+  ([property regression](tests/property_regression.c),
+  [property demo](examples/property_demo.c), [docs/abi.md
+  §6.4](docs/abi.md)).
+- [ ] Add expressions (properties computed from other properties, the
+  GBinding-expression chain) and queued signal calls (emissions deferred
+  to the main context's dispatch — needs the main-context bullet below).
 - [ ] Add a main-context API with custom event sources, priorities, idle
   handlers, monotonic deadlines, nested dispatch, wakeups and thread affinity.
   Support futures, progress, cancellation, task dependencies, parallel
@@ -1576,5 +1604,59 @@ widget tree still uses its own handler structs — the retrofit onto
 `fdk_object` waits for the values/bindings layer. No GPU, physical
 display, screen reader or Windows machine was available for this
 session's checks.
+
+### Session 12 status (values, properties, bindings)
+
+Session 11's follow-up, the second Lifetimes bullet: the typed-value
+layer is shipped as recorded in the Phase 1 table above.
+
+Done and verified (regression + the selftest's property suite green
+in `make check`; the regression also green under ASan+UBSan+LSan in
+a fully sanitized build):
+- fdk_value: the variant with deep copy/clear, equality, honest
+  as_bool/as_int/as_double conversions and round-trip-safe
+  serialization (as_string/parse; OBJECT never parses, its printed
+  form is informational).
+- The property registry on types: install before the first instance
+  (refused after, including through subtypes — the per-instance
+  storage is sized at creation), names unique along the chain,
+  canonical root-first indexing, deep-copied defaults (NONE = the
+  zero default, an owned "" for strings), explicit READ/WRITE
+  flags, the validate hook (clamp or reject).
+- Writes: type check (an OBJECT property also accepts NONE,
+  clearing it), equal-write no-op, "notify::name" emissions riding
+  on the signal layer's detail rule, freeze/thaw grouped
+  notifications (first-change order, one notify per property with
+  the final value, nesting, honest unbalanced thaw).
+- Bindings: fdk_binding objects holding NO endpoint references —
+  destroy notifications plus "notify::prop" detail connections (an
+  unrelated property change never syncs), the initial sync at
+  creation, transforms that may decline, far-side validation
+  dropping the update, bidirectional sync with the busy-flag
+  ping-pong guard, endpoint-death auto-unbind, unbind dropping the
+  internal self-reference (an inert binding would otherwise never
+  release it — LSan caught exactly that), and the reference
+  accounting verified by finalize counters in both orders
+  (endpoint dies first / application unrefs first).
+- Two teardown reentrancy holes fixed in object.c along the way:
+  the destruction-notification list is now snapshotted and each
+  callback re-checked against the live list (a handler may remove
+  others — bindings do exactly that at endpoint death), and the
+  per-object data list is snapshot-drained with re-added entries
+  drained in turn (bounded); a data destroy callback that calls
+  set_data again was a use-after-free before.
+- Docs: fdk.h contract comments, docs/abi.md §6.4 (the frozen
+  fdk_value layout, the versioned property descriptor, the notify
+  detail rule), api-guide task 12, the api-reference index (all
+  388 fdk.h links re-resolved after the header growth, plus 28
+  new entries), KNOWN.md, README.
+
+Honest limits: unchanged in kind from session 11 — the GL suite
+still fails without a GPU here, mingw-w64 is absent (the win32
+gate skips honestly), and nothing in this layer is
+Windows-runtime-verified. Expressions, queued calls, the main
+context, the application object, the models and the widget retrofit
+remain open; the widget retrofit now has everything it needs from
+the values/bindings side to start.
 
 </details>
