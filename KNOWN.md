@@ -134,6 +134,33 @@ custom_layout example and the P1 selftest scenario (make check).
   rebuild this; extend it — the main context and the widget retrofit
   are the open Phase 1 follow-ups.
 
+### Non-blocking dialogs (dialogs.c + system.c)
+- The shared driver fdk__dialog_async: a dialog runs as a
+  TIMER-SHAPED main-context source (ready at the 16 ms frame
+  deadline — an always-ready source would spin, and a never-ready
+  one never dispatches, which was the first hang). Events are read
+  with fdk_next_event, NOT fdk_wait_event(.., 0): a zero timeout
+  returns BEFORE the backend pump drains the platform queue (that
+  was the second hang).
+- A source may destroy ITSELF inside its own dispatch (the dialog
+  concludes there): fdk_source_destroy defers via a `dead` flag and
+  the context's dispatch epilogue does the free — the context never
+  writes a source after its callback. The async_dialog is owned by
+  the SOURCE's destroy-notify (single free; a manual free plus the
+  notify was a double free).
+- on_done receives (result, state, user): the state (the heap
+  dialog state) is still valid during the callback and freed after
+  — the file dialogs build their path from it there. The blocking
+  and async forms share builders: message_build / dialog_build +
+  chooser_step + chooser_result.
+- The message dialogs' step: buttons set m->done; Escape/Enter and
+  the window-close conclude. The chooser's step is its old loop body
+  (keys + row selection + accept/cancel).
+- Verified under Xvfb: dialog_probe's async scenario (Return
+  concludes, a 100 ms timer ticks 9 times DURING the dialog — the
+  non-blocking proof) and stdlib_dialog_probe --async (cancel
+  delivered through the context).
+
 ### The application layer (app.c)
 - fdk_app drives the DEFAULT main context. Single instance = a Unix
   socket at $XDG_RUNTIME_DIR/<sanitized id>.sock (fallback /tmp; off
