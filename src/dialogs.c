@@ -27,14 +27,15 @@ static void finish(fdk_widget *w, void *user)
     m->done = true;
 }
 
-/* the shared bounded loop (the chooser's shape: frame + wait +
- * dispatch + Escape/Enter + a guard so a stuck dialog never hangs
- * the tests) */
+/* the shared modal loop (the chooser's shape: frame + wait +
+ * dispatch + Escape/Enter; the exit conditions are real — a close
+ * request, Escape/Enter or should_close — never an iteration cap,
+ * which made long-idling dialogs cancel themselves) */
 static int run_modal(fdk_window *win, void (*extra)(fdk_event *, void *),
                     void *extra_user)
 {
     fdk_event ev;
-    for (int guard = 0; guard < 4000; guard++) {
+    for (;;) {
         fdk_widget_frame(win);
         if (!fdk_wait_event(&ev, 16))
             continue;
@@ -52,7 +53,6 @@ static int run_modal(fdk_window *win, void (*extra)(fdk_event *, void *),
         if (fdk_window_should_close(win))
             return -1;
     }
-    return -1;
 }
 
 /* a small labeled button whose user_data carries its result index */

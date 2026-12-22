@@ -319,13 +319,10 @@ static bool dialog_run(const char *title, const char *start_dir, bool save,
     fdk_widget_focus(d.entry);
 
     fdk_event ev;
-    int guard = 0;
     for (;;) {
         if (fdk_window_should_close(d.win) || d.accepted || d.cancelled)
             break;
         fdk_widget_frame(d.win);
-        if (++guard > 2000)
-            break; /* the tests must never hang on a stuck dialog */
         if (!fdk_wait_event(&ev, 16))
             continue;
         fdk_widget_dispatch(d.win, &ev);
