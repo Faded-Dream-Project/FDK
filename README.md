@@ -56,6 +56,10 @@ the library and Windows-capable examples.
   a pinch gesture recognizer, size requests in both directions,
   baselines, and app accelerators bound into window key dispatch
   (`examples/event_phases.c`)
+- **The built-in layouts on the manager interface**: the
+  stack/box/grid algorithms as a vtable the default path calls and
+  fdk_layout_builtin_new installs — custom and built-in managers
+  compose (`examples/event_phases.c`)
 - **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles,
   blending, clipping, anti-aliased vector shapes, damage-driven presentation
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,

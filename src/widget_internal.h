@@ -222,5 +222,9 @@ void fdk__w_layout_child(fdk_widget *child, int x, int y, int width,
  * container_measure / layout_assign when layout_manager is set */
 void fdk__lm_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);
 void fdk__lm_assign(fdk_widget *w);
+/* the built-in stack/box/grid algorithms as the interface's vtable
+ * (widget.c defines the hooks; the default path and
+ * fdk_layout_builtin_new share it) */
+extern const fdk_layout_vtable fdk__builtin_layout_vt;
 
 #endif /* FDK_WIDGET_INTERNAL_H */

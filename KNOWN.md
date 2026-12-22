@@ -134,6 +134,25 @@ custom_layout example and the P1 selftest scenario (make check).
   rebuild this; extend it — the main context and the widget retrofit
   are the open Phase 1 follow-ups.
 
+### The built-in layouts on the manager interface (widget.c +
+### widget_layoutmgr.c)
+- The stack/box/grid math moved into builtin_vt_measure /
+  builtin_vt_assign with the INTERFACE's semantics: content size
+  (no padding — the caller frames it) and the INNER rectangle for
+  assign. The container's default path calls them and adds the pad
+  frame itself; fdk_layout_builtin_new() installs the same vtable
+  as a manager (fdk__lm_measure/assign then do the framing).
+- The abs-children pass (popups) belongs to the CALLER, not the
+  vtable: the default path and the manager branch each run it
+  exactly once (inside the vtable it would run twice when
+  installed).
+- Equivalence is verified rect-for-rect (event_phases: two
+  identical trees, one default one manager-installed — same
+  relative child rects, same container measure).
+- fdk_layout_manager is NOT an fdk_object: release with
+  fdk_layout_manager_unref, and after INSTALLING one the container
+  owns it (unref only what you created and did not install).
+
 ### Event phases, size negotiation, gestures (widget.c)
 - fdk_widget_dispatch is now: CAPTURE (root to target, per-event)
   -> the old target handling (renamed dispatch_target, unchanged

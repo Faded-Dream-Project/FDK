@@ -140,6 +140,17 @@ void fdk_layout_measure_child(fdk_widget *child, int *width, int *height)
     *height = mh;
 }
 
+fdk_layout_manager *fdk_layout_builtin_new(void)
+{
+    /* the built-in stack/box/grid algorithms as a manager: the
+     * direction (V/H/GRID) comes from the container's layout
+     * settings, exactly like the default path. Installing it
+     * switches the container to the manager dispatch (inner-rect
+     * semantics, the library adds the padding frame) with IDENTICAL
+     * results — the default path calls the same hooks. */
+    return fdk_layout_custom_new(&fdk__builtin_layout_vt, NULL);
+}
+
 /* --------------------------------------------------------- installer --- */
 
 int fdk_widget_set_layout_manager(fdk_widget *container,

@@ -1841,6 +1841,12 @@ typedef struct {
 /* Copy the vtable and take ownership of nothing. user is borrowed. */
 FDK_API fdk_layout_manager *fdk_layout_custom_new(const fdk_layout_vtable *vt,
                                                   void *user);
+/* The built-in stack/box/grid algorithms AS a manager: installable
+ * like a custom one, with IDENTICAL results to the container's
+ * default layout (the default path calls the same vtable — this is
+ * the built-in layouts living on the interface). The direction
+ * (V/H/GRID) still comes from the container's layout settings. */
+FDK_API fdk_layout_manager *fdk_layout_builtin_new(void);
 FDK_API void fdk_layout_manager_unref(fdk_layout_manager *m);
 /* Install on a container (FDK_W_CONTAINER only); NULL detaches and
  * restores the built-in layout. The container keeps the reference

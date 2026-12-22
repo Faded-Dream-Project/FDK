@@ -275,6 +275,50 @@ int main(void)
     check(fdk_widget_baseline(custom) == 12, "the custom baseline "
           "hook");
 
+    printf("the built-in layouts live on the manager interface\n");
+    {
+        /* two identical trees: one default, one with the built-in
+         * manager installed — the rects must match exactly */
+        fdk_widget *plain = fdk_widget_add(root, FDK_W_CONTAINER);
+        fdk_widget_set_layout(plain, FDK_DIR_H, FDK_ALIGN_FILL, 6, 4);
+        fdk_widget *manager = fdk_widget_add(root, FDK_W_CONTAINER);
+        fdk_widget_set_layout(manager, FDK_DIR_H, FDK_ALIGN_FILL, 6,
+                              4);
+        fdk_layout_manager *lm = fdk_layout_builtin_new();
+        check(lm && fdk_widget_set_layout_manager(manager, lm) == 0,
+              "the built-in manager installs");
+        /* the container owns the reference once installed — the
+         * creation pointer is simply dropped (per the docs) */
+        for (int i = 0; i < 3; i++) {
+            char label[2] = { (char)('a' + i), 0 };
+            fdk_widget *a = fdk_widget_add(plain, FDK_W_BUTTON);
+            fdk_widget_set_text(a, label);
+            fdk_widget *b = fdk_widget_add(manager, FDK_W_BUTTON);
+            fdk_widget_set_text(b, label);
+        }
+        fdk_widget_frame(win);
+        int ox, oy, ow, oh, tx, ty, tw, th;
+        fdk_widget_rect(plain, &ox, &oy, &ow, &oh);
+        fdk_widget_rect(manager, &tx, &ty, &tw, &th);
+        check(ow == tw && oh == th, "the two containers measure "
+              "alike");
+        bool same = true;
+        for (int i = 0; i < 3; i++) {
+            int px, py, pw, ph, mx, my, mw2, mh2;
+            fdk_widget_rect(fdk_widget_child_at(plain, i), &px, &py,
+                            &pw, &ph);
+            fdk_widget_rect(fdk_widget_child_at(manager, i), &mx,
+                            &my, &mw2, &mh2);
+            /* RELATIVE to each container's origin: the trees sit at
+             * different places in the window */
+            if (px - ox != mx - tx || py - oy != my - ty ||
+                pw != mw2 || ph != mh2)
+                same = false;
+        }
+        check(same, "the manager path lays out identically to the "
+              "default");
+    }
+
     printf("the app's accelerators bind into the window's keys\n");
     fdk_app *app = fdk_app_new(NULL);  /* no single instance */
     fdk_action_group *acts = fdk_app_actions(app);

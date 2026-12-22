@@ -304,10 +304,22 @@ static int fix_px(int v, double scale)
 }
 
 /* a container's natural size wraps its children (recursively) */
+static void builtin_vt_measure(fdk_widget *w, const fdk_theme *t,
+                               int *mw, int *mh, void *user);
+static void builtin_vt_assign(fdk_widget *w, int inner_x, int inner_y,
+                              int inner_w, int inner_h, void *user);
+
+/* the built-in layouts ON the interface: one vtable, installable
+ * like a custom manager (fdk_layout_builtin_new) and called by the
+ * container's default path — the same algorithms, one shape */
+const fdk_layout_vtable fdk__builtin_layout_vt = {
+    .measure = builtin_vt_measure,
+    .assign = builtin_vt_assign,
+};
+
 static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                               int *mh)
 {
-    int main = 0, cross = 0, n = 0;
     if (w->layout_manager) {
         /* Phase 1: the custom manager sizes the content; this branch
          * mirrors the scrolled one — the manager's answer is the
@@ -322,6 +334,27 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         *mh = w->fixed_h ? w->fixed_h : 60;
         return;
     }
+    /* the built-in algorithms through the interface's own shape
+     * (the same vtable fdk_layout_builtin_new installs) */
+    builtin_vt_measure(w, t, mw, mh, NULL);
+    *mw += w->pad * 2;
+    *mh += w->pad * 2;
+    if (*mw < 0)
+        *mw = 0;
+    if (*mh < 0)
+        *mh = 0;
+}
+
+/* The built-in stack/box/grid algorithms in the layout-manager
+ * interface's shape: content semantics (no padding — the caller, or
+ * the manager dispatch, frames it), inner-rect assign. This is the
+ * vtable fdk_layout_builtin_new() installs; the container's default
+ * path calls the same functions. */
+static void builtin_vt_measure(fdk_widget *w, const fdk_theme *t,
+                               int *mw, int *mh, void *user)
+{
+    (void)user;
+    int main = 0, cross = 0, n = 0;
     if (w->dir == FDK_DIR_GRID) {
         int cols = w->grid_cols > 0 ? w->grid_cols : 1;
         int *colw = calloc((size_t)cols, sizeof(int));
@@ -329,8 +362,8 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
         if (!colw || !rowh) {
             free(colw);
             free(rowh);
-            *mw = w->pad * 2;
-            *mh = w->pad * 2;
+            *mw = 0;
+            *mh = 0;
             return;
         }
         int rows = 0;
@@ -356,7 +389,7 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                 rowh[row] = ch;
             rows = row + 1;
         }
-        int width = w->pad * 2, height = w->pad * 2;
+        int width = 0, height = 0;
         for (int c = 0; c < cols; c++)
             width += colw[c] + (c ? w->spacing : 0);
         for (int r = 0; r < rows; r++)
@@ -397,13 +430,14 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     if (n == 0)
         cross = 0;
     if (w->dir == FDK_DIR_V) {
-        *mw = cross + w->pad * 2;
-        *mh = main + w->pad * 2;
+        *mw = cross;
+        *mh = main;
     } else {
-        *mw = main + w->pad * 2;
-        *mh = cross + w->pad * 2;
+        *mw = main;
+        *mh = cross;
     }
 }
+
 
 /* Phase 1: the pinch recognizer's state; the gesture list on a
  * widget owns it (freed with the widget, along with its hook) */
@@ -704,9 +738,24 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
     }
     if (w->type != FDK_W_CONTAINER || w->n_children == 0)
         return;
+    /* the built-in algorithms through the interface's own shape (the
+     * same vtable fdk_layout_builtin_new installs) */
+    builtin_vt_assign(w, x + w->pad, y + w->pad, width - w->pad * 2,
+                      height - w->pad * 2, NULL);
+    assign_abs_children(w, &t);
+}
 
-    int inner_x = x + w->pad, inner_y = y + w->pad;
-    int inner_w = width - w->pad * 2, inner_h = height - w->pad * 2;
+/* the built-in assign in the interface's shape: the inner rectangle
+ * (the caller framed it); the abs-children pass belongs to the
+ * caller so a manager install runs it exactly once */
+static void builtin_vt_assign(fdk_widget *w, int inner_x, int inner_y,
+                              int inner_w, int inner_h, void *user)
+{
+    (void)user;
+    widget_win *ws = wstate(w->win);
+    fdk_theme t = theme_of(ws);
+    if (w->n_children == 0)
+        return;
 
     if (w->dir == FDK_DIR_GRID) {
         /* cells at natural size, extra space shared equally per
@@ -878,8 +927,8 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
             pos += cw_alloc + mg * 2 + w->spacing;
         }
     }
-    assign_abs_children(w, &t);
 }
+
 
 /* absolute children (popups) keep the position set for them, but
  * their own subtree still needs a layout pass (their children once
