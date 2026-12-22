@@ -48,15 +48,9 @@ _nm = _sp.run(["nm", os.path.join(BUILD, "libfdk.a")],
 SAN_FLAGS = (["-fsanitize=address,undefined"]
              if "asan_" in _nm.stdout or "ubsan_" in _nm.stdout else [])
 
-# Detect the archive that is actually under test. Keep Xlib for the
-# independent readback and input peers on either backend.
-ARCHIVE_LIBS = []
-if "platform_xcb.o:" in _nm.stdout:
-    ARCHIVE_LIBS.append("-lxcb")
-    SAN_FLAGS.append("-DFDK_TEST_XCB")
-    os.environ["X11"] = "xcb"
-else:
-    os.environ["X11"] = "xlib"
+# Xlib is used by independent readback and input peers.
+ARCHIVE_LIBS = ["-lxcb"]
+os.environ["X11"] = "xcb"
 
 
 def report(name, ok, detail=""):
@@ -533,7 +527,7 @@ def suite_x11():
                  for i in (0, 8, 15)]
             check_pixels("x11 hello_window pixels", dump, checks)
 
-        with scenario('GLX presentation'):
+        with scenario('EGL presentation'):
             # --- Phase 6: the same 14 points through the GL present path
             genv = dict(env, FDK_GPU="1", FDK_RENDER="gpu")
             dump = os.path.join(tmp, "gpu_hello.ppm")
@@ -544,11 +538,12 @@ def suite_x11():
             # silently falling back is still a failure.
             try:
                 ctypes.CDLL("libGL.so.1")
+                ctypes.CDLL("libEGL.so.1")
                 expected = "gpu: active"
-                path = "GLX"
+                path = "EGL"
             except OSError:
                 expected = "gpu: unavailable — CPU present path"
-                path = "CPU fallback without libGL"
+                path = "CPU fallback without libGL or libEGL"
             report(f"x11 gpu_hello: {path} present path active",
                    gr.returncode == 0 and expected in gr.stdout,
                           gr.stdout + gr.stderr)
@@ -1764,7 +1759,7 @@ def suite_x11():
             bmp_test = os.path.join(BUILD, "x11_cursor_bitmap_test")
             bcc = subprocess.run(
                 ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
-                 "-DFDK_HAVE_X11=1", os.path.join(ROOT, "tests",
+                 os.path.join(ROOT, "tests",
                                                   "x11_cursor_bitmap_test.c"),
                  os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lX11", "-ldl", "-lm", "-o",
                  bmp_test], capture_output=True, text=True)
@@ -3079,9 +3074,10 @@ def suite_effects():
     modes = ["x11", "wayland"]
     try:
         ctypes.CDLL("libGL.so.1")
-        modes.append("glx")
+        ctypes.CDLL("libEGL.so.1")
+        modes.append("egl")
     except OSError:
-        print("[unavailable] GLX readback requires libGL")
+        print("[unavailable] EGL readback requires libGL and libEGL")
     for mode in modes:
         with scenario("effects " + mode):
             result = subprocess.run(

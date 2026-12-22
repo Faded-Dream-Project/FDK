@@ -37,6 +37,16 @@ int main(void)
     fdk_canvas_fill_rect(cv, 0, 60, 200, 1, FDK_RGBA(255, 0, 0, 128));
     CHECK(fdk_canvas_pixels(cv)[60 * 200] == FDK_RGBA(128, 0, 0, 255));
 
+    /* Exact source-over rounding across the full alpha range. */
+    for (unsigned a = 0; a <= 255; ++a) {
+        fdk_color src = FDK_RGBA(9, 223, 175, a);
+        fdk_color dst = FDK_RGB(247, 21, 64);
+        unsigned inv = 255 - a;
+        CHECK(fdk__blend_pixel(dst, src) ==
+              FDK_RGB((9*a + 247*inv + 127)/255, (223*a + 21*inv + 127)/255,
+                      (175*a + 64*inv + 127)/255));
+    }
+
     /* line */
     fdk_canvas_draw_line(cv, 0, 0, 199, 0, FDK_RGB(255, 255, 255));
     CHECK(fdk_canvas_pixels(cv)[100] == FDK_RGB(255, 255, 255));

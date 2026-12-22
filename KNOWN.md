@@ -14,7 +14,7 @@ Windows is unverified.
 
 ## Display dependencies
 
-X11 defaults to xcb. Use `make X11=xlib` for XIM. Wayland loads
+X11 uses XCB with Compose and lacks native XIM. Wayland loads
 `libwayland-client`. See the [desktop report](docs/desktop-report.md)
 for test evidence and remaining gaps. Historical notes below describe
 individual paths and do not establish parity across backends.
@@ -43,7 +43,7 @@ GPU presentation uses optional GL drivers.
 ### Core / windowing
 - init/shutdown, event loop, keymap, hotkeys; the public event enum
   (core.c, event.c, keymap.c)
-- X11 backends (platform_xcb.c and platform_x11.c) support windows,
+- The X11 backend (platform_xcb.c) supports windows,
   CSD, clipboard, XDND and EWMH. The test matrix covers Xvfb with
   software GL. XI2 and physical multi-monitor behaviour remain open.
 - Wayland backend (platform_wayland.c): xdg-shell, wl_shm + EGL,

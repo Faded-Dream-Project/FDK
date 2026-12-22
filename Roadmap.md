@@ -39,7 +39,7 @@ earlier milestones and session notes under their original numbering.
 - Use raw C17 throughout the toolkit. Keep X11 as the baseline.
 - Limit new library dependencies to xcb, libwayland-client and Mesa or
   NVIDIA driver libraries. External test tools are allowed. XCB is the
-  default. Keep `make X11=xlib` available for XIM until parity is established.
+  only X11 backend. Native XIM remains open.
   The existing optional HarfBuzz bridge still needs an internal replacement.
 - Discover system fonts. Do not bundle fonts, icon themes or theme engines.
   Keep CPU rendering available and Vulkan optional.
@@ -390,7 +390,7 @@ layout refactors.
 | Capability | FDK |
 | --- | --- |
 | Full XKB behaviour (layouts, latch, lock, AltGr, dead keys, compose) | 🟡 four groups and levels, limited XKB types and actions |
-| Input methods with inline preedit and candidate positioning (XIM plus IBus/Fcitx on X11, text-input on Wayland) | 🟡 XIM requires the Xlib build. XCB has Compose |
+| Input methods with inline preedit and candidate positioning (XIM plus IBus/Fcitx on X11, text-input on Wayland) | 🟡 XCB has Compose but lacks XIM |
 | Touch, multi-touch gestures | 🟡 Wayland callbacks tested synthetically, X11 XI2 pending |
 | Tablet and pen pressure and tilt | 🟡 Wayland callbacks only |
 | Smooth and kinetic scrolling | 🟡 fractional Wayland scroll events |
@@ -675,7 +675,7 @@ The roles of GLib/GIO and the non-widget Qt modules.
   [MinGW](tests/check_win32.sh). Native runtime checks remain below.
 - [x] Exercise editor operations, create a folder in the file manager and
   persist both app preferences in [desktop app tests](tests/desktop_apps.sh).
-- [ ] Close XCB gaps in XIM, visuals and desktop integration before retiring Xlib.
+- [ ] Close XCB gaps in XIM, visuals and desktop integration.
 - [ ] Test matrix: GNOME, KDE Plasma, wlroots, Openbox; AMD, Intel, NVIDIA
 - [ ] Run all Windows examples natively. Cover IME preedit, per-monitor DPI, accessibility, WGL and settings under `%APPDATA%`
 - [ ] Implement the macOS backend in C17, including AppKit event handling, pasteboard and Retina scaling. Run all examples on macOS

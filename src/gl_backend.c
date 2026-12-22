@@ -1,13 +1,11 @@
 /* gl_backend.c — Phase 6: the OpenGL present path. See gl_backend.h
- * for the design. Everything GL/GLX/EGL loads at runtime; libfdk
+ * for the design. Everything GL/EGL loads at runtime; libfdk
  * links nothing new. */
 
 #include "fdk_internal.h"
 #include "gl_backend.h"
 
-/* the GLX/EGL loaders are the only dlopen users; a build with neither
- * backend (MinGW) still compiles the CPU present helpers */
-#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_WAYLAND)
+#if defined(FDK_HAVE_WAYLAND) || defined(FDK_HAVE_XCB)
 #include <dlfcn.h>
 #endif
 #include <stdio.h>
@@ -89,10 +87,7 @@ static struct {
 } gl;
 
 
-/* the loaders below are GLX (X11) and EGL (Wayland); a build with
- * neither backend (Makefile.mingw on Windows, before WGL exists)
- * would warn this unused under -Werror */
-#if defined(FDK_HAVE_X11) || defined(FDK_HAVE_WAYLAND)
+#if defined(FDK_HAVE_WAYLAND) || defined(FDK_HAVE_XCB)
 static bool load_gl_functions(void *(*getproc)(const char *))
 {
     if (!getproc)
@@ -126,16 +121,10 @@ static bool load_gl_functions(void *(*getproc)(const char *))
             return false;
     return true;
 }
-#endif /* FDK_HAVE_X11 || FDK_HAVE_WAYLAND */
+#endif /* FDK_HAVE_XCB || FDK_HAVE_WAYLAND */
 
 /* per-window GL state */
 typedef struct fdk_gl {
-#ifdef FDK_HAVE_X11
-    /* GLX */
-    Display *x_dpy;
-    Window x_win;
-    void *x_ctx;
-#endif
 #ifdef FDK_HAVE_WAYLAND
     /* EGL + Wayland */
     void *egl_dpy;
@@ -149,160 +138,6 @@ typedef struct fdk_gl {
     unsigned char *swz; /* RGBA scratch the canvas uploads swizzle into */
 } fdk_gl;
 
-/* ----------------------------------------------------------------- GLX --
- * The handful of GLX 1.3 / swap-control entry points, declared locally
- * (the system glx.h is not required) and resolved via
- * glXGetProcAddress. Types: GLX objects are XIDs except the context. */
-
-#ifdef FDK_HAVE_X11
-typedef XID fdk_glx_fbconfig;
-typedef XID fdk_glx_drawable;
-typedef struct __GLXcontextRec *fdk_glx_ctx;
-typedef void (*fdk_glx_proc)(void);
-
-static struct {
-    fdk_glx_proc (*glXGetProcAddress)(const GLubyte *);
-    fdk_glx_fbconfig *(*glXChooseFBConfig)(Display *, int, const int *,
-                                           int *);
-    int (*glXGetFBConfigAttrib)(Display *, fdk_glx_fbconfig, int, int *);
-    XVisualInfo *(*glXGetVisualFromFBConfig)(Display *,
-                                             fdk_glx_fbconfig);
-    fdk_glx_ctx (*glXCreateNewContext)(Display *, fdk_glx_fbconfig,
-                                       int, fdk_glx_ctx, Bool);
-    Bool (*glXMakeCurrent)(Display *, fdk_glx_drawable, fdk_glx_ctx);
-    void (*glXSwapBuffers)(Display *, fdk_glx_drawable);
-    void (*glXDestroyContext)(Display *, fdk_glx_ctx);
-    fdk_glx_drawable (*glXCreateWindow)(Display *, fdk_glx_fbconfig,
-                                        Window, const int *);
-    void (*glXDestroyWindow)(Display *, fdk_glx_drawable);
-    void (*glXSwapIntervalEXT)(Display *, fdk_glx_drawable, int);
-} glx;
-
-static bool glx_loaded;
-
-static bool glx_load(void)
-{
-    if (glx_loaded)
-        return glx.glXGetProcAddress != NULL;
-    glx_loaded = true;
-    gl.lib = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
-    if (!gl.lib)
-        return false;
-    glx.glXGetProcAddress =
-        (fdk_glx_proc(*)(const GLubyte *))dlsym(gl.lib,
-                                                "glXGetProcAddressARB");
-    if (!glx.glXGetProcAddress)
-        glx.glXGetProcAddress =
-            (fdk_glx_proc(*)(const GLubyte *))dlsym(
-                gl.lib, "glXGetProcAddress");
-    if (!glx.glXGetProcAddress)
-        return false;
-    struct { const char *name; void **slot; } tab[] = {
-        { "glXChooseFBConfig", (void **)&glx.glXChooseFBConfig },
-        { "glXGetFBConfigAttrib", (void **)&glx.glXGetFBConfigAttrib },
-        { "glXGetVisualFromFBConfig",
-          (void **)&glx.glXGetVisualFromFBConfig },
-        { "glXCreateNewContext", (void **)&glx.glXCreateNewContext },
-        { "glXMakeCurrent", (void **)&glx.glXMakeCurrent },
-        { "glXSwapBuffers", (void **)&glx.glXSwapBuffers },
-        { "glXDestroyContext", (void **)&glx.glXDestroyContext },
-        { "glXCreateWindow", (void **)&glx.glXCreateWindow },
-        { "glXDestroyWindow", (void **)&glx.glXDestroyWindow },
-        { "glXSwapIntervalEXT", (void **)&glx.glXSwapIntervalEXT },
-    };
-    for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
-        *tab[i].slot = glx.glXGetProcAddress(
-            (const GLubyte *)tab[i].name);
-    /* the swap-control extension is optional */
-    if (!glx.glXChooseFBConfig || !glx.glXGetVisualFromFBConfig ||
-        !glx.glXCreateNewContext || !glx.glXMakeCurrent ||
-        !glx.glXSwapBuffers || !glx.glXDestroyContext)
-        return false;
-    return load_gl_functions(
-        (void *(*)(const char *))glx.glXGetProcAddress);
-}
-
-/* the FBConfig is kept between the visual choice and the context
- * creation; GLXFBConfig is an XID, so it travels as an unsigned long */
-static fdk_glx_fbconfig glx_saved_fbconfig;
-
-bool fdk_gl_choose_visual_x11(Display *dpy, Visual **vis_out,
-                              int *depth_out, Colormap *cmap_out,
-                              void **state_out)
-{
-    *state_out = NULL;
-    if (!glx_load())
-        return false;
-    int attrs[] = {
-        0x0004 /* GLX_RGBA */,           True,
-        0x0005 /* GLX_DOUBLEBUFFER */,   True,
-        0x0008 /* GLX_RED_SIZE */,       8,
-        0x0009 /* GLX_GREEN_SIZE */,     8,
-        0x000A /* GLX_BLUE_SIZE */,      8,
-        0x000B /* GLX_ALPHA_SIZE */,     8,
-        0x000C /* GLX_DEPTH_SIZE */,     24,
-        0
-    };
-    int n = 0;
-    fdk_glx_fbconfig *cfgs =
-        glx.glXChooseFBConfig(dpy, DefaultScreen(dpy), attrs, &n);
-    if (!cfgs || n < 1) {
-        if (cfgs)
-            XFree(cfgs);
-        return false;
-    }
-    fdk_glx_fbconfig cfg = cfgs[0];
-    XVisualInfo *vi = glx.glXGetVisualFromFBConfig(dpy, cfg);
-    XFree(cfgs);
-    if (!vi)
-        return false;
-    *vis_out = vi->visual;
-    *depth_out = vi->depth;
-    *cmap_out = XCreateColormap(dpy, DefaultRootWindow(dpy),
-                                vi->visual, AllocNone);
-    *state_out = (void *)(uintptr_t)cfg;
-    XFree(vi);
-    glx_saved_fbconfig = cfg;
-    return true;
-}
-
-bool fdk_gl_init_x11(fdk_window *win, Display *dpy, Window xid,
-                     void *state)
-{
-    if (!glx_loaded && !glx_load())
-        return false;
-    fdk_glx_fbconfig cfg =
-        state ? (fdk_glx_fbconfig)(uintptr_t)state : glx_saved_fbconfig;
-    fdk_glx_ctx ctx =
-        glx.glXCreateNewContext(dpy, cfg, 0x8014 /* GLX_RGBA_TYPE */,
-                                NULL, True);
-    if (!ctx)
-        return false;
-    if (!glx.glXMakeCurrent(dpy, xid, ctx)) {
-        glx.glXDestroyContext(dpy, ctx);
-        return false;
-    }
-    /* vsync through the present path: the compositor and the swap
-     * cadence own the frame pacing */
-    if (glx.glXSwapIntervalEXT)
-        glx.glXSwapIntervalEXT(dpy, xid, 1);
-    fdk_gl *g = calloc(1, sizeof(*g));
-    if (!g) {
-        glx.glXDestroyContext(dpy, ctx);
-        return false;
-    }
-    g->x_dpy = dpy;
-    g->x_win = xid;
-    g->x_ctx = ctx;
-    g->stale = true;
-    win->gl_ctx = g;
-    win->gpu = true;
-    if (gl.GetString)
-        fprintf(stderr, "gpu: GL renderer %s\n",
-                gl.GetString(GL_RENDERER));
-    return true;
-}
-#endif /* FDK_HAVE_X11 */
 
 /* ----------------------------------------------------------------- EGL --
  * EGL 1.4-class core entry points, dlsym'd from libEGL.so.1; the
@@ -577,10 +412,6 @@ void fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n)
     gl.TexCoord2f(0.0f, 1.0f);
     gl.Vertex2f(0.0f, (GLfloat)cv->h);
     gl.End();
-#ifdef FDK_HAVE_X11
-    if (g->x_dpy)
-        glx.glXSwapBuffers(g->x_dpy, g->x_win);
-#endif
 #ifdef FDK_HAVE_WAYLAND
     if (g->egl_dpy)
         egl.eglSwapBuffers(g->egl_dpy, g->egl_surf);
@@ -623,12 +454,6 @@ void fdk_gl_teardown(fdk_window *win)
     if (g->tex && gl.DeleteTextures && fdk_window_gl_make_current(win))
         gl.DeleteTextures(1, &g->tex);
     free(g->swz);
-#ifdef FDK_HAVE_X11
-    if (g->x_dpy && g->x_ctx) {
-        glx.glXMakeCurrent(g->x_dpy, 0, NULL);
-        glx.glXDestroyContext(g->x_dpy, g->x_ctx);
-    }
-#endif
 #ifdef FDK_HAVE_WAYLAND
     if (g->egl_dpy) {
         egl.eglMakeCurrent(g->egl_dpy, NULL, NULL, NULL);
@@ -650,9 +475,6 @@ bool fdk_window_gl_make_current(fdk_window *win)
 {
     fdk_gl *g = win ? win->gl_ctx : NULL;
     if (!g) return false;
-#ifdef FDK_HAVE_X11
-    if (g->x_dpy) return glx.glXMakeCurrent(g->x_dpy, g->x_win, g->x_ctx);
-#endif
 #ifdef FDK_HAVE_WAYLAND
     if (g->egl_dpy)
         return egl.eglMakeCurrent(g->egl_dpy, g->egl_surf, g->egl_surf, g->egl_ctx);
@@ -664,9 +486,6 @@ fdk_gl_proc fdk_window_gl_proc(fdk_window *win, const char *name)
 {
     fdk_gl *g = win ? win->gl_ctx : NULL;
     if (!g || !name || !*name) return NULL;
-#ifdef FDK_HAVE_X11
-    if (g->x_dpy) return (fdk_gl_proc)glx.glXGetProcAddress((const GLubyte *)name);
-#endif
 #ifdef FDK_HAVE_WAYLAND
     if (g->egl_dpy) {
         fdk_gl_proc (*lookup)(const char *) = dlsym(egl.lib_egl, "eglGetProcAddress");
@@ -681,12 +500,6 @@ bool fdk_window_gl_swap(fdk_window *win)
     if (!fdk_window_gl_make_current(win)) return false;
     fdk_gl *g = win->gl_ctx;
     (void)g;
-#ifdef FDK_HAVE_X11
-    if (g->x_dpy) {
-        glx.glXSwapBuffers(g->x_dpy, g->x_win);
-        return true;
-    }
-#endif
 #ifdef FDK_HAVE_WAYLAND
     if (g->egl_dpy) return egl.eglSwapBuffers(g->egl_dpy, g->egl_surf);
 #endif

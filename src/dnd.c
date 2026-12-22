@@ -4,7 +4,7 @@
 /*
  * dnd.c — the widget-level drag-and-drop glue: the drop-target state
  * lives on the widget, the gesture itself in the backends (X11 XDND
- * v5 in platform_x11.c, wl_data_device in platform_wayland.c). This
+ * v5 in platform_xcb.c, wl_data_device in platform_wayland.c). This
  * file owns the public entry points and the hooks the widget layer
  * calls when data lands.
  */

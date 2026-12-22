@@ -5,11 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifdef FDK_TEST_XCB
 static Display *fdk__x11_display(void) { return XOpenDisplay(NULL); }
-#else
-extern Display *fdk__x11_display(void);
-#endif
 extern Window fdk__x11_xid(const fdk_window *);
 #define CHECK(t) do { if (!(t)) { fprintf(stderr, "effects:%d %s\n", __LINE__, #t); return 1; } } while (0)
 #define WHITE FDK_RGB(255,255,255)
@@ -87,7 +83,7 @@ int main(int argc, char **argv)
 {
     CHECK(argc == 4 && blur_test() == 0);
     bool wl = strcmp(argv[1], "wayland") == 0;
-    bool gl = strcmp(argv[1], "glx") == 0;
+    bool gl = strcmp(argv[1], "egl") == 0;
     CHECK(fdk_init(wl ? FDK_PLATFORM_WAYLAND : FDK_PLATFORM_X11) == 0);
     fdk_set_gpu(gl);
     fdk_window_desc desc = {.width=320, .height=192, .title="Effects"};
@@ -134,9 +130,7 @@ int main(int argc, char **argv)
                 fdk_canvas_pixels(cv)[y*320+x] = (uint32_t)XGetPixel(image,x,y) | 0xff000000;
         XDestroyImage(image);
         CHECK(fdk_canvas_write_ppm(cv, argv[3]) == 0);
-#ifdef FDK_TEST_XCB
         XCloseDisplay(d);
-#endif
     }
     fdk_window_destroy(win);
     fdk_shutdown();

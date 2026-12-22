@@ -3252,6 +3252,10 @@ static void copy_damage(wl_window *st, fdk_canvas *cv, int idx,
         uint8_t *d = dst + (size_t)rects[i].y * cv->stride +
                      (size_t)rects[i].x * 4;
         size_t w4 = (size_t)rects[i].w * 4;
+        if (w4 == cv->stride) {
+            memcpy(d, src, w4 * (size_t)rects[i].h);
+            continue;
+        }
         for (int y = 0; y < rects[i].h; y++, src += cv->stride, d += cv->stride)
             memcpy(d, src, w4);
     }

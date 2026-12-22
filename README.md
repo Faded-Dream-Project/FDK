@@ -5,8 +5,7 @@ dependencies. It is a from-scratch alternative to GTK and Qt: one plain C
 library that lets you open a window, react to input and render a UI on X11
 and Wayland.
 
-X11 defaults to xcb. Build with `make X11=xlib` for the compatibility
-backend with XIM. Wayland loads `libwayland-client` at runtime.
+X11 uses XCB. Wayland loads `libwayland-client` at runtime.
 
 Start with the [desktop tutorial](docs/getting-started.md), [C API
 reference](docs/api-reference.md) and [desktop test report and open
@@ -70,11 +69,11 @@ the library and Windows-capable examples.
   TEXTEDIT editor (undo/redo, selection, clipboard), menus composed from
   popups — with keyboard navigation and an accessibility outline
 - **i18n**: message catalogs with plural rules, IME (Wayland text-input,
-  X11 Compose and XIM on the Xlib build)
+  X11 Compose)
 - **System integration**: file dialogs, notifications (raw-C D-Bus client
   or self-drawn toast), `fdk_open_uri`, settings store, async jobs/timers
 - **Acceleration**: SIMD kernels with runtime dispatch, optional OpenGL
-  present path (GLX/EGL, runtime-loaded, automatic CPU fallback)
+  present path (EGL, runtime-loaded, automatic CPU fallback)
 - **Wayland** uses a runtime-loaded client library. Tests exercise the
   protocol with a mock compositor and check the marshalled surface requests.
 
@@ -86,7 +85,7 @@ for implementation notes and verification gaps.
 1. **Raw C only — no C++.** The whole toolkit, including future backends, is C17.
    No exceptions, no ABI pitfalls, bindings stay trivial for any language.
 2. **One library, minimal dependencies.** The display client targets
-   are xcb and `libwayland-client`. The Xlib compatibility build requires `libX11`.
+   are xcb and `libwayland-client`.
    The renderer and font parser are part of FDK.
 3. **No bundled fonts.** FDK ships no fonts of its own; it renders with the
    fonts already installed on the user's system.
@@ -98,7 +97,7 @@ for implementation notes and verification gaps.
 ## Quick start
 
 Build with a C17 compiler, make and the libxcb development headers.
-The compatibility build and independent test clients use Xlib headers.
+Independent test clients use Xlib headers.
 See [test prerequisites](docs/desktop-report.md) for the extended suite.
 
 ```sh

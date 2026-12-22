@@ -5,7 +5,7 @@
  * once smeared every row over the next, the mask came out nearly
  * all-ones and real cursors rendered as a black box with the cursor
  * shape faintly inside. This drives the production packing through
- * the same XCreateImage the backend uses, puts it to a 1-bit pixmap
+ * XCreateImage, puts it to a 1-bit pixmap
  * and reads it back per pixel.
  *
  * Usage: x11_cursor_bitmap_test   (needs a running X display)
@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-/* the production packing (src/platform_x11.c) */
+/* the production packing (src/bitmap.c) */
 void fdk__x11_pack_bitmap(uint8_t *dst, int dst_stride, int order,
                           const uint8_t *bits, int w, int h);
 

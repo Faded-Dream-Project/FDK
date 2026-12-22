@@ -2,14 +2,11 @@
  * exactly where it was (the app keeps the same API and the same pixel
  * semantics); the GL path uploads the canvas (damage-aware) into a
  * texture, composites it and swaps. Everything GL loads at runtime via
- * dlopen / glXGetProcAddress / eglGetProcAddress — libfdk keeps zero
+ * dlopen / eglGetProcAddress — libfdk keeps zero
  * new link-time dependencies, and if no usable context can be created
  * the window falls back to the CPU present path automatically.
  *
- * GLX on X11: a framebuffer config with a double-buffered RGBA8 visual
- * is chosen before the window exists (the X window must be created on
- * that visual), a compatibility context is requested (GL 2.1 class:
- * fixed pipeline, GL_BGRA uploads straight from the canvas uint32s).
+ * EGL on X11 uses the XCB platform extension.
  * EGL on Wayland: eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND), an
  * wl_egl_window over the xdg surface, eglSwapBuffers commits. */
 
@@ -18,21 +15,6 @@
 
 #include <stdbool.h>
 #include "fdk_internal.h"
-
-/* X11: choose an RGBA8 double-buffered visual before the window is
- * created (the X window must be created on that visual, with a matching
- * colormap); the state is consumed by fdk_gl_init_x11 after mapping.
- * Returns false when GL cannot come up — the caller keeps the default
- * visual and the CPU present path. */
-#ifdef FDK_HAVE_X11
-#include <X11/Xlib.h>
-#include <X11/Xutil.h>
-bool fdk_gl_choose_visual_x11(Display *dpy, Visual **vis_out,
-                              int *depth_out, Colormap *cmap_out,
-                              void **state_out);
-bool fdk_gl_init_x11(fdk_window *win, Display *dpy, Window xid,
-                     void *state);
-#endif
 
 #ifdef FDK_HAVE_XCB
 bool fdk_gl_init_xcb(fdk_window *,void *,uint32_t *);

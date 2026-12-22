@@ -35,9 +35,6 @@ jobs:
           XDG_RUNTIME_DIR=/tmp/fdk-runtime make check
           XDG_RUNTIME_DIR=/tmp/fdk-runtime make check-examples
 
-      - name: Xlib compatibility suite
-        run: make X11=xlib check
-
       - name: Fuzz the decoders (3000 iters/seed, ASan+UBSan)
         run: make clean && make fuzz
 

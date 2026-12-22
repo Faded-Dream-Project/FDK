@@ -1685,12 +1685,11 @@ FDK_API void fdk_widget_set_text(fdk_widget *w, const char *utf8);
 FDK_API const char *fdk_widget_text(fdk_widget *w);
 
 /* Focus a widget (keyboard focus; entries open their input method —
- * on Wayland this enables the text-input protocol, on X11 the XIM
- * input context was already created per window). */
+ * Wayland enables the text-input protocol and X11 uses Compose). */
 FDK_API void fdk_widget_focus(fdk_widget *w);
 
 /* Ask the platform for an input method on this window (Wayland:
- * zwp_text_input_v3 enable + commit; X11: no-op, XIM is always on).
+ * zwp_text_input_v3 enable + commit; X11: no-op, Compose runs independently).
  * FDK calls this itself when an entry gains focus; apps with custom
  * text surfaces call it around their focus changes. */
 FDK_API void fdk_ime_enable(fdk_window *win);
@@ -2165,8 +2164,8 @@ FDK_API void fdk_canvas_damage_rect(const fdk_canvas *cv, int index, int *x, int
 FDK_API unsigned long fdk_window_last_present_pixels(fdk_window *win);
 
 /* Phase 6, the OpenGL present path. fdk_set_gpu(1) before window
- * creation asks every new window to present through GLX (X11) or EGL
- * (Wayland): the canvas is uploaded (damage-aware) into a texture and
+ * creation asks every new window to present through EGL on XCB or Wayland.
+ * Then the canvas is uploaded (damage-aware) into a texture and
  * composited by the GPU. Everything loads at runtime; when no usable
  * context can be created the window silently keeps the CPU present
  * path — fdk_gpu_active() reports what actually happened. The
@@ -2208,11 +2207,11 @@ FDK_API int fdk_set_render_threads(int threads);
  * OpenGL presentation. The application keeps the same 2D API and the
  * same CPU canvas; with the GPU backend the damaged rectangles of a
  * frame are uploaded into a texture (glTexSubImage2D) and the frame is
- * drawn by the platform's own GL — GLX on X11, EGL on Wayland — both
+ * drawn by GL via EGL on XCB and Wayland, with libraries
  * dlopen'd at run time, never linked, no GL headers needed to build FDK.
  * Fractional HiDPI scaling is filtered on the GPU and the swap paces the
  * frames. When no usable GL 2.1 / GL ES 2.0 class context can be made
- * (no driver, no libGL, a server without GLX), FDK falls back to the CPU
+ * (no driver, no libGL, no EGL platform support), FDK falls back to the CPU
  * path by itself; fdk_render_backend_name() says which one is active.
  */
 typedef enum {
@@ -2222,7 +2221,7 @@ typedef enum {
 } fdk_render_backend;
 
 /* The one rule for which present path a NEW window gets:
- *   FDK_RENDER_AUTO — try the GPU (GLX on X11, EGL on Wayland), keep
+ *   FDK_RENDER_AUTO — try the GPU (EGL on XCB or Wayland), keep
  *                     the CPU path silently when no context comes up
  *                     (this is what fdk_set_gpu(1) / FDK_GPU=1 asked
  *                     for all along)

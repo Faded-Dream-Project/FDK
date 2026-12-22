@@ -2,8 +2,7 @@
  * path when no input-method server is reachable. Parses the system
  * Compose file (XCOMPOSEFILE, then the standard locale location) and
  * runs the dead-key / Multi_key sequences on the keysym stream.
- * XIM stays preferred when a server exists (see platform_x11.c); this
- * engine is what makes dead keys work everywhere else. */
+ */
 #include "fdk/fdk_compose.h"
 
 #include <stdio.h>

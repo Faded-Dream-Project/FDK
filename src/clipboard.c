@@ -1,6 +1,6 @@
 /*
  * FDK — clipboard glue: dispatches to the active backend. The X11
- * implementation lives in platform_x11.c (selections), the Wayland one in
+ * implementation lives in platform_xcb.c (selections), the Wayland one in
  * platform_wayland.c (wl_data_device).
  */
 #include "fdk_internal.h"

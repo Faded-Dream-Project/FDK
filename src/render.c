@@ -111,6 +111,14 @@ fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src)
         return dst;
     uint32_t ia = 255u - sa;
     uint32_t da = fdk_color_a(dst);
+    /* Opaque destinations stay opaque. The inner division cancels
+     * exactly and the outer one becomes a constant divisor. */
+    if (da == 255) {
+        uint32_t r = FDK_DIV255(fdk_color_r(src) * sa + fdk_color_r(dst) * ia);
+        uint32_t g = FDK_DIV255(fdk_color_g(src) * sa + fdk_color_g(dst) * ia);
+        uint32_t b = FDK_DIV255(fdk_color_b(src) * sa + fdk_color_b(dst) * ia);
+        return FDK_RGB(r, g, b);
+    }
     uint32_t oa = sa + FDK_DIV255(da * ia);
     if (oa == 0)
         return 0;

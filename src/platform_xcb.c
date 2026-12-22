@@ -13,6 +13,8 @@
 
 typedef struct {
     xcb_window_t id;
+    uint32_t *upload;
+    size_t upload_pixels;
     xcb_gcontext_t gc;
     uint32_t hints[18], restore[4];
     fdk__drag drag;
@@ -236,6 +238,7 @@ static void destroy_xcb(fdk_window *win)
     xcb_free_gc(server.c,st->gc);
     xcb_destroy_window(server.c,st->id);
     xcb_flush(server.c);
+    free(st->upload);
     free(st);
     win->backend=NULL;
 }
@@ -244,6 +247,7 @@ static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
 {
     if (win->gpu) { fdk_gl_present(win,rects,n); return; }
     fdk_canvas *cv=&win->canvas;
+    native *st=state(win);
     size_t max=xcb_get_maximum_request_length(server.c)-16;
     win->last_present_pixels=0;
     for (int i=0;i<n;i++) {
@@ -251,8 +255,24 @@ static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
         if (r.w<=0 || r.h<=0 || (size_t)r.w>max) continue;
         int rows=(int)(max/r.w);
         if (rows>r.h) rows=r.h;
-        uint32_t *tmp=r.w==cv->w ? NULL : malloc((size_t)rows*r.w*4);
-        if (!tmp && r.w!=cv->w) return;
+        /* Reuse packing space for partial rows. Bound retained memory
+         * to 256 KiB per window, even with BIG-REQUESTS enabled. */
+        uint32_t *tmp=NULL;
+        if (r.w!=cv->w && rows>1) {
+            int limit=65536/r.w;
+            if (rows>limit) rows=limit ? limit : 1;
+            size_t needed=(size_t)rows*r.w;
+            if (rows>1 && needed>st->upload_pixels) {
+                uint32_t *buf=realloc(st->upload,needed*sizeof *buf);
+                if (buf) {
+                    st->upload=buf;
+                    st->upload_pixels=needed;
+                } else {
+                    rows=1; /* Send rows directly under memory pressure. */
+                }
+            }
+            if (rows>1) tmp=st->upload;
+        }
         for (int y=0;y<r.h;y+=rows) {
             int height=r.h-y<rows ? r.h-y : rows;
             const uint32_t *src=cv->pixels+(size_t)(r.y+y)*cv->w+r.x;
@@ -265,7 +285,6 @@ static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
                 r.w,height,r.x,r.y+y,0,server.screen->root_depth,
                 (uint32_t)height*r.w*4,(const uint8_t *)src);
         }
-        free(tmp);
         win->last_present_pixels+=(unsigned long)r.w*r.h;
     }
     xcb_flush(server.c);

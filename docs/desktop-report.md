@@ -1,9 +1,6 @@
 # Desktop implementation and test report
 
-This is a partial desktop implementation. X11 defaults to xcb after passing
-the existing X11 suite. Applications using XIM should build with
-`make X11=xlib`. The two builds share the public header and output directory.
-Use a clean checkout for each build when comparing results.
+Linux builds include XCB and Wayland. XCB supports Compose but lacks native XIM.
 
 ## Reproduce the checks
 
@@ -19,9 +16,6 @@ clients run outside the library.
 make check
 make check-desktop
 make fuzz
-make X11=xlib check
-readelf -d build/libfdk.so | grep NEEDED   # compatibility build
-make X11=xcb
 readelf -d build/libfdk.so | grep NEEDED
 ```
 
@@ -154,8 +148,8 @@ Both X11 builds reached 169 passed and zero failed in the self-test.
 XCB progressed from 155 to 166 to 169. Tests use an independent Xlib
 connection for XCB pixel readback. The XCB shared object's dynamic
 dependencies from readelf were libxcb.so.1, libm.so.6 and libc.so.6.
-The archive contains platform_xcb.o and platform_wayland.o. Xlib remains
-in the compatibility build and test clients. Dynamic metadata excludes
+The archive contains platform_xcb.o and platform_wayland.o. Only test clients
+use Xlib. Dynamic metadata excludes
 runtime loads, including Wayland, driver libraries and the pre-existing
 optional HarfBuzz bridge. No new external shaping dependency was added.
 Removing that bridge without a replacement would lose existing shaping

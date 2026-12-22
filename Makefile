@@ -29,39 +29,23 @@ LIB_A    := $(BUILD)/libfdk.a
 LIB_SO   := $(BUILD)/libfdk.so
 
 # --- backend selection ---------------------------------------------------
-# Use X11=xlib for the compatibility backend with XIM.
-ifeq ($(X11),xcb)
-HAVE_X11 := 1
-X11_FLAGS := -DFDK_HAVE_XCB=1
-X11_LIB := -lxcb
-X11_SRC := src/platform_xcb.c
-else ifeq ($(X11),xlib)
-HAVE_X11 := $(shell test -e /usr/include/X11/Xlib.h && echo 1)
-X11_FLAGS := -DFDK_HAVE_X11=1
-X11_LIB := -lX11
-X11_SRC := src/platform_x11.c
-else
-$(error X11 must be xlib or xcb)
+ifneq ($(X11),xcb)
+$(error The X11 backend uses XCB. Remove the X11 override)
 endif
-HAVE_WAYLAND  := $(shell test -f src/platform_wayland.c && echo 1)
-BACKEND_FLAGS := $(if $(HAVE_X11),$(X11_FLAGS)) $(if $(HAVE_WAYLAND),-DFDK_HAVE_WAYLAND=1)
-BACKEND_LIBS  := $(if $(HAVE_X11),$(X11_LIB)) $(if $(HAVE_WAYLAND),-ldl)
+BACKEND_FLAGS := -DFDK_HAVE_XCB=1 -DFDK_HAVE_WAYLAND=1
+BACKEND_LIBS  := -lxcb -ldl
 # The async jobs (src/async.c) use C11 threads: in libc since glibc 2.34,
 # a separate library before; -pthread is harmless on either. Without
 # <threads.h> the jobs run inline on the main thread.
 HAVE_THREADS  := $(shell printf '#include <threads.h>\n' | $(CC) -E -x c - >/dev/null 2>&1 && echo 1)
 THREAD_FLAGS  := $(if $(HAVE_THREADS),-pthread -DFDK_HAVE_THREADS=1)
 
-ifneq ($(HAVE_X11)$(HAVE_WAYLAND),)
-$(info FDK backends:$(if $(HAVE_X11), x11)$(if $(HAVE_WAYLAND), wayland))
-else
-$(info FDK backends: none — the library builds but fdk_init() will fail)
-endif
+$(info FDK backends: xcb wayland)
 
 # Every src/*.c that is not a platform backend is core; a new source
 # file needs no registration (the same rule as examples/).
 CORE_SRCS := $(filter-out src/platform_%,$(wildcard src/*.c))
-PLAT_SRCS := $(if $(HAVE_X11),$(X11_SRC)) $(if $(HAVE_WAYLAND),src/platform_wayland.c)
+PLAT_SRCS := src/platform_xcb.c src/platform_wayland.c
 SRCS      := $(CORE_SRCS) $(PLAT_SRCS)
 OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)
 
@@ -69,10 +53,7 @@ OBJS      := $(SRCS:src/%.c=$(BUILD)/%.o)
 # everywhere but must still be listed after the objects using it
 LIBM := -lm
 
-# Object files are compiled with the backend set; when that set changes
-# (a backend source appears or disappears) every object must rebuild, so
-# each object depends on a stamp named after the active backend set.
-BACKEND_STAMP := $(BUILD)/.flags$(if $(HAVE_X11),-$(X11))$(if $(HAVE_WAYLAND),-wayland)
+BACKEND_STAMP := $(BUILD)/.flags-xcb-wayland
 
 # Every object and example also depends on both headers, not just on
 # the generated .d files: a build directory from before -MMD arrived
@@ -131,10 +112,8 @@ $(BUILD)/examples/messages-ru.fdkmo: examples/messages-ru.fdkmo | $(BUILD)/examp
 
 # the suite tests what is in build/: never run it on stale objects
 check: all clients regressions $(BUILD)/editor_regression $(BUILD)/menu_regression
-ifeq ($(X11),xcb)
 	@readelf -d $(LIB_SO) | grep NEEDED
 	@if readelf -d $(LIB_SO) | grep -q libX11; then exit 1; fi
-endif
 	@tests/check_win32.sh
 	@python3 tests/selftest.py
 	@sh tests/desktop_apps.sh
@@ -208,12 +187,6 @@ $(REGRESSIONS:%=$(BUILD)/%): $(BUILD)/%: tests/%.c $(LIB_A)
 
 $(BUILD)/editor_regression: tests/editor_regression.c examples/text_editor.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
-
-ifeq ($(X11),xcb)
-$(BUILD)/input_regression: private BACKEND_FLAGS += -DFDK_HAVE_X11
-$(BUILD)/input_regression: private BACKEND_LIBS += -lX11
-$(BUILD)/input_regression: private TEST_EXTRA = src/gl_backend.c
-endif
 
 $(BUILD)/menu_regression: tests/menu_regression.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@

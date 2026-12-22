@@ -110,7 +110,7 @@ def run(exe, mode):
     with tempfile.TemporaryDirectory(prefix="effects-") as tmp:
         folder = Path(tmp)
         source, actual = folder/"source.ppm", folder/"actual.ppm"
-        env = dict(os.environ, FDK_CSD="0", FDK_GPU="1" if mode == "glx" else "0")
+        env = dict(os.environ, FDK_CSD="0", FDK_GPU="1" if mode == "egl" else "0")
         cmd = [exe, mode, source, actual]
         if mode == "wayland":
             env.update(XDG_RUNTIME_DIR=tmp, WAYLAND_DISPLAY="effects")

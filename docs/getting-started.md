@@ -23,9 +23,7 @@ The [template](../templates/desktop/main.c) creates a window with a label and
 a focused button. Press Space to close it. Use `FDK_BACKEND=x11` or
 `FDK_BACKEND=wayland` to select the display server. On a headless machine
 run the application under Xvfb with `--test` for one frame and a clean exit.
-For XIM, install the Xlib development headers and pass `X11=xlib` to
-both repository make invocations. Both builds use `build/`. Keep headers
-and libraries from the same build.
+X11 uses XCB with Compose support. Native XIM is unavailable.
 
 To link the archive, use `pkg-config --static --libs fdk` for the
 private backend and thread flags. Select `libfdk.a` explicitly or use

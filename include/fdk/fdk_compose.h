@@ -1,7 +1,6 @@
 /* Built-in Compose engine (dead keys / Multi_key sequences, Phase 4):
  * parses the system Compose file and runs it on the keysym stream.
- * XIM stays the preferred path when an input-method server is
- * reachable; this engine makes dead keys work without one. */
+ * This supports dead keys without an input-method server. */
 #ifndef FDK_COMPOSE_H
 #define FDK_COMPOSE_H
 

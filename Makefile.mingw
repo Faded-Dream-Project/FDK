@@ -36,7 +36,7 @@ CFLAGS   := $(MINGW_STDIO) $(CSTD) $(WARN) $(OPT) -fvisibility=hidden -fno-stric
 LIBS     := -lgdi32 -luser32 -lshell32 -lole32 -luuid -lm
 
 BUILD    := build/windows
-SRCS     := $(filter-out src/platform_x11.c src/platform_xcb.c src/platform_wayland.c,$(wildcard src/*.c))
+SRCS     := $(filter-out src/platform_xcb.c src/platform_wayland.c,$(wildcard src/*.c))
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%.exe,$(wildcard examples/*.c))
 # runtime data shipped beside the binaries: double-clicking i18n_sample
 # from Explorer runs with the exe's directory as the working directory

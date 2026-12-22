@@ -28,7 +28,7 @@ from release gates. See the [desktop report](desktop-report.md) for scope and re
 | B7 Parser fuzzing | PARTIAL | `make fuzz` includes theme files, XSETTINGS, portal signals and replies. Icon, markup and AT-SPI parsers remain outstanding. |
 | B7 Goldens and pacing | NOT STARTED | Require reviewed images, difference statistics and a cadence test. |
 | B8 Guides and scaffolding | PARTIAL | [Guide](getting-started.md), [API index](api-reference.md) and installed prefix template build and launch. Detailed contracts still needed for some APIs. |
-| C xcb migration | PARTIAL | Both X11 builds pass the 169 self-tests. Default shared library links xcb. XIM requires the Xlib build. |
+| C xcb migration | PARTIAL | XCB is the only X11 backend. Native XIM remains open. |
 
 Windows cross-linking, Xvfb, the Wayland mock and nested Weston cover
 different paths. Native Windows and macOS, physical GPU drivers, mixed-DPI
