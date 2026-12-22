@@ -185,12 +185,80 @@ What makes this ABI-safe under this document:
   call `fdk_widget_rect` (the pre-layout rectangle) and the public
   measure helpers.
 
-## 6. What changes require a new major
+## 6. The object system (Phase 1)
+
+The object system (`fdk_object`, `fdk_type_register`, signals, weak
+handles — see include/fdk/fdk.h) adds three ABI classes of its own.
+
+### 6.1 The frozen instance header
+
+`fdk_object` is a public struct with exactly one member, the class
+pointer:
+
+```c
+typedef struct fdk_object {
+    const struct fdk_object_class *_class;   /* internal */
+} fdk_object;
+```
+
+Subclasses embed it **by value as their first member** and register
+`instance_size = sizeof(struct theirs)`. This is a plain value struct
+(§1.3) with the strongest freeze in the toolkit: the member set may
+never grow, shrink or reorder, because every subclass struct in every
+application compiles its own copy of the layout. The private
+per-instance state (reference count, connections, weak list, data)
+lives in a separate area the library appends after the subclass's
+own fields inside the same allocation — derived by a private offset
+computation, never through a public field. `fdk_object_class`, the
+root class header, is frozen the same way.
+
+### 6.2 Class allocation layout
+
+A class allocation is one block: the root header, then each type's
+own class members along the inheritance chain, then the resolved
+interface vtables at the tail:
+
+```
+[fdk_object_class][Counter's members][LoudCounter's members][vtables...]
+```
+
+Consequences:
+
+- `fdk_object_class_data(obj, T)` returns the pointer to T's own
+  members — the struct a subclass declares in `class_size`, without
+  embedded headers. Cast it to that struct.
+- Interfaces always resolve at the tail so the member chain stays
+  contiguous; the most-derived type that lists an interface wins its
+  vtable slot (a re-listed interface overrides, an unlisted one
+  inherits).
+- `fdk_type_info` is a versioned descriptor struct (§1.2): the first
+  member is `abi_version`, tail members may be appended by the
+  library, and the library **copies everything** — the name and the
+  `implements` array included, because callers pass compound
+  literals that live on their stack.
+
+### 6.3 Registration and lifetime contracts
+
+- Type ids are runtime values, stable for the process lifetime, and
+  never reused. `FDK_TYPE_OBJECT` is the pre-registered root.
+- Registering an already-registered name returns the existing id
+  (the static-initializer pattern); a second descriptor under the
+  same name is an application bug, not a second type.
+- The destruction order (notifications, parent/children, weak
+  handles, finalize chain) is a documented public contract in
+  fdk.h — see `fdk_object_unref`. Changing that order is a breaking
+  change under §7 below.
+- Signals: per-object connection ids are `uint64_t` and never reused;
+  the detail syntax is GTK's (`"changed::level"`).
+
+## 7. What changes require a new major
 
 - Renaming or removing any `FDK_API` symbol or enum member.
 - Changing the meaning, ownership or thread affinity of any parameter.
 - Editing the field set of a non-appendable value struct (`fdk_event`,
   `fdk_theme`, `fdk_a11y_node` once 1.0 freezes them).
+- Touching the frozen `fdk_object` / `fdk_object_class` headers
+  (§6.1) or the documented destruction order (§6.3).
 - A different allocator or a changed error convention.
 
 Everything else — appending enum members, appending tail fields with

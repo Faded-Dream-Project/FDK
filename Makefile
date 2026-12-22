@@ -192,7 +192,7 @@ install: $(LIB_A) $(LIB_SO)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
 	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
 
-REGRESSIONS := keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression
+REGRESSIONS := keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression
 .PHONY: regressions
 regressions: $(REGRESSIONS:%=$(BUILD)/%)
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done

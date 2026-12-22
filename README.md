@@ -27,6 +27,10 @@ the library and Windows-capable examples.
   and fragmented replies on simulated tray and notification services.
 - **Windows** on X11 and Wayland with one API (`fdk_window_create`, present, close,
   resize), CSD chrome, minimize/maximize, DPI/fractional scale (see Roadmap.md)
+- **The object system** (foundation, works without a backend): runtime type
+  registration with subclasses and interfaces, atomic reference counting,
+  parent ownership, weak handles, destroy notifications, per-object data and
+  reentrancy-safe signals with scoped connections (`examples/object_demo.c`)
 - **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles,
   blending, clipping, anti-aliased vector shapes, damage-driven presentation
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
@@ -139,6 +143,7 @@ returned, so clear your pointer inside the callback.
 | `calculator` | grid keypad layout + entry display + working arithmetic |
 | `theme_preview` | menu popups, list + scrollbar, text view, metric scale, .fdktheme |
 | `async_demo` | a timer's ticks drive the redraws; a job on a worker thread reports back |
+| `object_demo` | the Phase 1 object system, headless: runtime types, interfaces, casts, signals with details and scopes, weak handles, parent ownership |
 | `csd_demo` | FDK's own title bar: drag to move, edge/corner resize, min/max/close, run-time chrome toggle |
 | `ime_test` | input-method layers end to end: preedit at the caret, commits, an on-screen log |
 | `i18n_sample` | message catalogs + plural rules; keys r/e switch language, +/- shift the counts through the rule's boundaries |

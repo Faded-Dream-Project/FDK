@@ -194,6 +194,39 @@ def suite_foundation():
                   rc.returncode == 0, rc.stdout + rc.stderr)
 
 
+def suite_object():
+    """The Phase 1 object system through the headless example:
+    typed instances, casts, the interface override, detail signals,
+    parent ownership, scoped connections, weak handles and the
+    destruction order (object_regression.c covers the rest)."""
+    exe = os.path.join(BUILD, "examples", "object_demo")
+    if not os.path.exists(exe):
+        return report("object system demo (build)", False,
+                      "missing " + exe)
+    pr = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    out = pr.stdout
+    checks = [
+        "object system demo",
+        "instances: counter=0 (zeroed allocation), loud=100",
+        "checked cast of the loud one to Counter: accepted",
+        "checked cast of the counter to LoudCounter: refused",
+        "interface vtable (most-derived wins)",
+        "signal: odd-level detail handler (41)",
+        "(with one handler blocked:)",
+        "the document now owns 3 items",
+        "emit through the scope-connected handler",
+        "weak handle before close: alive",
+        "finalize: LOUD counter at 110 (the subclass hook runs first)",
+        "after close: weak handle dead",
+    ]
+    bad = [c for c in checks if c not in out]
+    # exactly one line per finalize: 3 items + their counter chains
+    finals = [ln for ln in out.splitlines() if ln.strip().startswith("finalize:")]
+    ok = pr.returncode == 0 and not bad and len(finals) == 5
+    return report("P1 object system (types, refs, weak, signals, "
+                  "ownership)", ok, "; ".join(bad) + "\n" + out + pr.stderr)
+
+
 def suite_drag():
     """The shared CSD drag geometry (src/drag.c): every direction's
     rect from one known press, the minimum clamps and the
@@ -3049,7 +3082,8 @@ def run_all(private):
         os.environ.pop(key, None)
     os.environ.update(TMPDIR=private, XDG_RUNTIME_DIR=private,
                       FDK_NO_SYSTEM_FONTS="1", FDK_FONT_PATH=fonts)
-    suites = (suite_fuzz_build, suite_canvas, suite_foundation, suite_openuri,
+    suites = (suite_fuzz_build, suite_canvas, suite_foundation, suite_object,
+              suite_openuri,
               suite_wl_clash, suite_exports, suite_drag, suite_keymap, suite_cursor,
               suite_glyph, suite_bidi, suite_design, suite_effects, suite_x11, suite_x11_csd, live_resize_check,
               suite_unicode, suite_shaping, suite_i18n, suite_font_speed,

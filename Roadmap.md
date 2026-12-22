@@ -163,10 +163,20 @@ Close this phase when tests establish a fix or rule out each reported fault.
   and model updates after drawing.
 - [x] Deliver 1,000 worker submissions in FIFO order on the polling thread
   in a threaded build. See [model regression](tests/model_regression.c).
+- [x] Ship the object system core: runtime type registration (classes
+  and interfaces), checked casts, atomic reference counting with
+  resurrection, parent ownership with cycle refusal, destruction
+  notifications, per-object data, weak handles (thread-safe) and
+  reentrancy-safe signals with GTK detail syntax, blocking, scoped
+  connections and the documented destruction order. Covered by
+  [object regression](tests/object_regression.c) (green under
+  ASan/UBSan/LSan), the [object demo](examples/object_demo.c) and
+  the selftest's object-system suite; the ABI rules are in
+  [docs/abi.md §6](docs/abi.md).
 
 | Capability | GTK / Qt equivalent | FDK |
 | --- | --- | --- |
-| Object lifetime, properties, signals with many listeners | GObject / QObject | ❌ one handler struct per widget |
+| Object lifetime, properties, signals with many listeners | GObject / QObject | 🟡 the object system core shipped (types, interfaces, refs, weak, ownership, notifications, data, reentrant signals with scopes — see the session 11 note); typed values, properties, bindings and queued calls below |
 | Public custom widgets: measure, allocate, draw, input, focus | GtkWidget / QWidget | 🟡 hooks for measure/draw/input/describe and the assign allocation hook; size-request/baseline exposure pending |
 | Layout manager interface | GtkLayoutManager / QLayout | 🟡 public custom managers (fdk_layout_custom_new + fdk_widget_set_layout_manager); built-in layouts not yet refactored onto the interface |
 | Actions and app shortcuts, mnemonics | GAction, GtkShortcutController / QAction, QShortcut | 🟡 menu accelerators and mnemonics available |
@@ -183,24 +193,41 @@ Close this phase when tests establish a fix or rule out each reported fault.
   enum and function-contract rules, symbol visibility and the SONAME
   discipline; the layout-manager interface is its worked example.
 
-The public-header widget milestone is met. This session shipped the ABI
-design document, the custom-widget allocation hook (`assign` in
+The public-header widget milestone is met. Earlier sessions shipped the
+ABI design document, the custom-widget allocation hook (`assign` in
 `fdk_custom_hooks`) and the public layout-manager interface
 (`fdk_layout_custom_new` + `fdk_widget_set_layout_manager`, with
 `fdk_layout_child` / `fdk_layout_measure_child` inside the hooks) —
 covered by `tests/custom_layout_regression.c`, the `custom_layout`
 example and the P1 selftest scenario, all green in `make check`.
-The object system, values/bindings, main context, models and the
-remaining capabilities below are still open.
+
+The object system core shipped next (session 11): `fdk_type_register`
+with the frozen `fdk_object` header (one pointer, docs/abi.md §6),
+subclass and interface registration, checked casts, atomic reference
+counting with resurrection from destruction notifications, parent
+ownership, weak handles, per-object data and the reentrancy-safe
+signal layer. The regression reproduces every documented rule —
+including the deferred disposal when a handler drops the emission's
+own guard reference mid-delivery — and the example walks the whole
+surface headless. Still open in this table's row: typed values,
+properties, bindings, queued calls, the main context, the application
+object and the models below. Widgets have not been retrofitted onto
+`fdk_object` yet; they keep their own handler structs until the
+values/bindings layer defines what the refactor migrates first.
 
 ### Lifetimes, composition and concurrency
 
-- [ ] Add runtime type registration, interfaces, checked casts, reference
+- [x] Add runtime type registration, interfaces, checked casts, reference
   and weak handles, parent ownership, destruction notifications, deferred
   disposal, safe reentrancy, scoped connections and per-object data.
+  Shipped in session 11 ([object regression](tests/object_regression.c),
+  [object demo](examples/object_demo.c), [docs/abi.md §6](docs/abi.md)).
 - [ ] Support typed values, variants, conversion and serialization, property
   validation, grouped notifications, expressions, bidirectional bindings,
   signal ordering, blocking, disconnection during delivery and queued calls.
+  (Signal ordering, blocking and disconnection during delivery shipped with
+  the object system core; the value/variant/binding machinery and queued
+  calls remain.)
 - [ ] Add a main-context API with custom event sources, priorities, idle
   handlers, monotonic deadlines, nested dispatch, wakeups and thread affinity.
   Support futures, progress, cancellation, task dependencies, parallel
@@ -1485,5 +1512,69 @@ machine exists in this sandbox. The KNOWN.md refinement list names
 exactly what to check when one appears: run the suite, the drag
 cursor/feedback corner cases, Explorer's NOTIFYICON_VERSION_4 context
 menu quirks.
+
+### Session 11 status (the code audit + the object system core)
+
+Code-against-roadmap audit (this session, before any change):
+- Every checked Phase 0 and Phase 1 claim was verified in the tree
+  and holds: `docs/abi.md`, the layout-manager API, the custom
+  assign hook, `tests/custom_layout_regression.c`, the P1 selftest
+  scenario, `tests/model_regression.c` (the 1,000-submission FIFO
+  check), the custom meter `--test` mode in
+  `tests/desktop_apps.sh`, the last-error convention. The open
+  Phase 0 items are still genuinely open (the `xcursor_parse`
+  chunk-header read before the bounds check is real, the fuzzer
+  has no cursor seeds, `fdk_widget_table_add_column` stores the
+  first reallocation before the second with no failure tests).
+- One drift found and fixed: the last sessions grew
+  `include/fdk/fdk.h` without renumbering, so the
+  `docs/api-reference.md` links below the new API had drifted (the
+  tail links sat 68 lines off). All 350 fdk.h links are
+  re-resolved against the real header now (349 moved, one was
+  already right), and the object-system declarations are indexed.
+
+Done and verified (regression + selftest scenario green in
+`make check`, the regression also green under ASan+UBSan+LSan in a
+fully sanitized build):
+- The object system core, as recorded in the Phase 1 table above:
+  runtime type registration (classes and interfaces, the
+  copy-everything descriptor, duplicate-name identity, the chain
+  and interface count guards), the frozen one-pointer `fdk_object`
+  header with the private area appended after the subclass fields,
+  checked casts, class-area and interface-vtable queries
+  (most-derived implementation wins), atomic refcounts,
+  resurrection from destroy notifications, parent ownership with
+  re-parenting and cycle refusal, per-object data with destroy
+  callbacks, thread-safe weak handles, and the destruction
+  sequence in its documented order.
+- The signal layer: connection-order delivery, GTK detail syntax,
+  per-object never-reused ids, nestable block/unblock,
+  disconnection during delivery, connections added during an
+  emission not firing for it, nested emission, and the emission
+  guard — a handler unref'ing the sender still lets the remaining
+  handlers receive it, with the deferred-disposal path exercised
+  by a deliberately unbalanced second unref in the regression.
+  Scoped connections group senders across objects through weak
+  handles and prune dead entries.
+- Two implementation bugs the test caught on the way (both fixed):
+  the weak-clear loop nulled `w->next` while iterating it (only
+  the first weak handle of an object was ever cleared), and
+  `fdk_type_register` stored the caller's `implements` array
+  pointer instead of copying it — ASan flagged the stack
+  compound literal.
+- Docs: fdk.h contract comments, docs/abi.md §6 (frozen headers,
+  class layout, registration rules, the destruction order as a
+  breaking-change boundary), the api-guide task section and the
+  api-reference index entries.
+
+Honest limits: the GL suite's three Xvfb failures in this sandbox
+are environmental (no GPU — `gpu: unavailable — CPU present path`;
+the same tests pass where GLX exists, as in the audit baseline
+runs), mingw-w64 is absent here so the win32 gate skipped honestly,
+and nothing in the object system is Windows-runtime-verified. The
+widget tree still uses its own handler structs — the retrofit onto
+`fdk_object` waits for the values/bindings layer. No GPU, physical
+display, screen reader or Windows machine was available for this
+session's checks.
 
 </details>

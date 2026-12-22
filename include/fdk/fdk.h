@@ -118,6 +118,256 @@ FDK_API const char *fdk_last_error(void);
 /* Monotonic milliseconds since fdk_init(); use for animation timing. */
 FDK_API uint64_t fdk_time_ms(void);
 
+/* ------------------------------------------------------------- object ---
+ * Phase 1 core architecture: the object system (docs/abi.md §6).
+ *
+ * A runtime type registry lets applications define subclasses of
+ * fdk_object without macros or code generation:
+ *
+ *     typedef struct { fdk_object object; int level; } counter_obj;
+ *     typedef struct { void (*changed)(fdk_object *, int); } counter_class;
+ *
+ *     fdk_type_id counter_type = fdk_type_register(&(fdk_type_info){
+ *         .abi_version = FDK_TYPE_INFO_VERSION,
+ *         .name = "Counter",
+ *         .parent = FDK_TYPE_OBJECT,
+ *         .instance_size = sizeof(counter_obj),
+ *         .class_size = sizeof(counter_class),
+ *         .class_init = counter_class_init,
+ *         .instance_init = counter_init,
+ *         .finalize = counter_fini,
+ *     });
+ *     fdk_object *o = fdk_object_new(counter_type);
+ *
+ * Instances start with one reference. fdk_object_unref releases it;
+ * when it reaches zero the destruction sequence runs (below). The
+ * system works without fdk_init() — it is foundation, not backend.
+ *
+ * The registry also registers interfaces (types with no instances,
+ * just a vtable): a class lists them in `implements` and every
+ * instance is queryable through fdk_object_interface().
+ *
+ * Threading: fdk_object_ref/unref are safe from any thread (the
+ * counter is atomic); the thread that drops the last reference runs
+ * the destruction sequence, so arrange final unrefs on the main
+ * thread when teardown touches main-thread state. Type registration
+ * and everything else (signals, parents, data) is main-thread API.
+ */
+
+/* runtime type handle: small, stable for the process lifetime */
+typedef uint32_t fdk_type_id;
+#define FDK_TYPE_INVALID 0u
+#define FDK_TYPE_OBJECT  1u /* the pre-registered root class */
+
+typedef struct fdk_object fdk_object; /* below; callbacks need it */
+
+/* the registration descriptor (docs/abi.md §1.2: append-only, the
+ * first member is the version, tail members may be added by the
+ * library — initialize with designated initializers). FDK copies
+ * everything, including the name and the implements array. */
+#define FDK_TYPE_INFO_VERSION 1u
+typedef struct {
+    unsigned abi_version; /* FDK_TYPE_INFO_VERSION */
+    const char *name;     /* unique, case-sensitive; "" and NULL invalid */
+    /* FDK_TYPE_OBJECT for a class; 0 registers an interface (then
+     * instance_size must be 0 and class_size is the vtable size) */
+    fdk_type_id parent;
+    size_t instance_size; /* sizeof(subclass struct), >= sizeof(fdk_object) */
+    size_t class_size;    /* the type's own class members; 0 is fine */
+    /* ---- v1 tail; all optional ---- */
+    const fdk_type_id *implements; /* interface ids, NULL when none */
+    unsigned n_implements;         /* <= 64 */
+    /* fills the type's own class members once, before the first
+     * instance; `class` points at the type's own (zeroed) area */
+    void (*class_init)(void *class, void *user);
+    void *class_user; /* passed to class_init and interface_init */
+    /* fills one implemented interface's vtable (the vtable of the
+     * most-derived type that listed it); runs after every
+     * class_init of the chain */
+    void (*interface_init)(fdk_type_id iface, void *vtable, void *user);
+    /* runs for each instance, root type first, most-derived last;
+     * `class` is the type's own class area as in class_init */
+    void (*instance_init)(fdk_object *obj, void *class, void *user);
+    void *instance_user;
+    /* runs at destruction, most-derived first, before the memory is
+     * freed; `class` is the type's own class area */
+    void (*finalize)(fdk_object *obj, void *class);
+} fdk_type_info;
+
+/* Register a type. Returns the new id, or FDK_TYPE_INVALID on a bad
+ * descriptor (see fdk_last_error()). Types stay registered for the
+ * process lifetime. Registering the same name again returns the
+ * existing id (the static-initializer pattern). */
+FDK_API fdk_type_id fdk_type_register(const fdk_type_info *info);
+
+/* type queries (no lock; types never unregister) */
+FDK_API const char *fdk_type_name(fdk_type_id type);
+FDK_API fdk_type_id fdk_type_parent(fdk_type_id type);
+/* true when `type` is `ancestor` or derives from it */
+FDK_API bool fdk_type_is_a(fdk_type_id type, fdk_type_id ancestor);
+/* true when the type (or an ancestor) implements `iface` */
+FDK_API bool fdk_type_implements(fdk_type_id type, fdk_type_id iface);
+/* the class-side area of `ancestor` (its own members, zeroed tail
+ * when the ancestor declared none); NULL for an unregistered type */
+FDK_API void *fdk_type_class_data(fdk_type_id type, fdk_type_id ancestor);
+/* the resolved interface vtable for `type` (most-derived
+ * implementation wins); NULL when not implemented */
+FDK_API void *fdk_type_interface_data(fdk_type_id type, fdk_type_id iface);
+
+/*
+ * fdk_object is a frozen public struct (docs/abi.md §1.3): one
+ * pointer, forever. Subclasses embed it by value as their first
+ * member; everything else the object needs lives in a private area
+ * the library appends after the subclass's own fields (one
+ * allocation, freed together). Applications never write these
+ * members.
+ */
+typedef struct fdk_object {
+    const struct fdk_object_class *_class; /* internal */
+} fdk_object;
+
+/* the class root header (frozen, docs/abi.md §1.3), offset 0 of
+ * every class allocation; read it through fdk_object_get_class() */
+typedef struct fdk_object_class {
+    fdk_type_id type;         /* this class's type id */
+    fdk_type_id parent;       /* FDK_TYPE_INVALID at the root */
+    const char *name;         /* owned by the library */
+    size_t instance_size;     /* allocation size of instances */
+} fdk_object_class;
+
+/* Create an instance of a registered class type (refcount 1). NULL
+ * for an interface type, an unregistered id or a too-small
+ * instance_size (fdk_last_error() says which). */
+FDK_API fdk_object *fdk_object_new(fdk_type_id type);
+/* the instance's registered type */
+FDK_API fdk_type_id fdk_object_type(const fdk_object *obj);
+
+/* Take another reference (returns the object, NULL-safe). */
+FDK_API fdk_object *fdk_object_ref(fdk_object *obj);
+/*
+ * Drop a reference. The thread that drops the last one runs the
+ * destruction sequence, in this order:
+ *   1. destruction notifications run, reverse registration order —
+ *      a notification may take a reference and resurrect the object
+ *      (then nothing else runs and the object stays alive);
+ *   2. the object detaches from its parent and releases its
+ *      children (each child loses the reference this object held);
+ *   3. weak handles report NULL from now on;
+ *   4. the finalize chain runs, most-derived type first; per-object
+ *      data destroy callbacks run, then the memory is freed.
+ * If a signal emission on this object is still running (a handler
+ * unref'd the sender), the finalize step waits for it — the last
+ * emission to finish frees the object (deferred disposal).
+ */
+FDK_API void fdk_object_unref(fdk_object *obj);
+
+/* checked cast: `instance` unchanged when its type derives from
+ * `type`, NULL otherwise. Passing anything but a live fdk_object is
+ * undefined (there is no magic to detect it). */
+FDK_API fdk_object *fdk_object_cast(void *instance, fdk_type_id type);
+/* the class root header; NULL for a non-object */
+FDK_API const fdk_object_class *fdk_object_get_class(const fdk_object *obj);
+/* the class area of `ancestor` for this instance (NULL when the
+ * instance is not an `ancestor`); cast it to the ancestor's own
+ * class-member struct. Works with interface ids: the value is the
+ * resolved interface vtable. */
+FDK_API void *fdk_object_class_data(fdk_object *obj, fdk_type_id ancestor);
+/* sugar for fdk_object_class_data with an interface id (the
+ * resolved vtable, most-derived implementation) */
+FDK_API void *fdk_object_interface(fdk_object *obj, fdk_type_id iface);
+
+/* ------------------------------------------------------ object parents ---
+ * Parent ownership: a parent holds one reference to each child.
+ * set_parent(child, parent) takes that reference; detaching (a NULL
+ * parent, a new parent, or the child's destruction) drops it. When
+ * the parent is destroyed it releases every child. Creating a cycle
+ * (parenting an object to its own descendant) fails with -1.
+ * Returns 0, or -1 on a bad argument or a cycle. */
+FDK_API int fdk_object_set_parent(fdk_object *child, fdk_object *parent);
+FDK_API fdk_object *fdk_object_parent(const fdk_object *obj);
+/* the number of owned children; NULL-safe */
+FDK_API int fdk_object_n_children(const fdk_object *obj);
+/* child at `index` (0..n-1), a borrowed reference; NULL when out of
+ * range — children of a dying parent report 0 */
+FDK_API fdk_object *fdk_object_child(const fdk_object *obj, int index);
+
+/* --------------------------------------------------- weak and notify ---
+ * Weak handles outlive the object: fdk_weak_get() returns the object
+ * while it lives and NULL from the moment its destruction sequence
+ * reaches step 3 (above). Safe from any thread. */
+typedef struct fdk_weak fdk_weak;
+FDK_API fdk_weak *fdk_weak_new(fdk_object *obj);
+FDK_API fdk_object *fdk_weak_get(fdk_weak *w);
+FDK_API void fdk_weak_destroy(fdk_weak *w); /* free the handle itself */
+
+/* destruction notifications run at step 1 (above), reverse
+ * registration order, on the object itself. Returns an id, or 0 on
+ * a bad argument. */
+typedef void (*fdk_destroy_notify)(fdk_object *dead, void *user);
+FDK_API uint64_t fdk_object_add_destroy_notify(fdk_object *obj,
+                                               fdk_destroy_notify fn,
+                                               void *user);
+FDK_API void fdk_object_remove_destroy_notify(fdk_object *obj, uint64_t id);
+
+/* ----------------------------------------------------- per-object data ---
+ * Keyed storage for pointers, with an optional destroy callback.
+ * The key is copied. Setting a key again replaces the value (the
+ * old destroy runs); a NULL value removes the entry. Destroy
+ * callbacks run at teardown (reverse insertion order). */
+FDK_API int fdk_object_set_data(fdk_object *obj, const char *key, void *data,
+                                fdk_destroy_notify destroy);
+FDK_API void *fdk_object_get_data(const fdk_object *obj, const char *key);
+
+/* -------------------------------------------------------------- signals ---
+ * Signals deliver to handlers in connection order. The detail
+ * syntax is GTK's: connect "changed" to receive every "changed" and
+ * "changed::level" emission; connect "changed::level" to receive
+ * only that detail. A handler may disconnect itself, block or
+ * unblock others, connect new handlers (they do not fire for the
+ * emission in flight), emit again (nested emissions are safe) and
+ * unref the sender (the object outlives the emission).
+ *
+ * IDs are unique per object. Main-thread API. */
+typedef void (*fdk_signal_fn)(fdk_object *sender, void *event, void *user);
+FDK_API uint64_t fdk_signal_connect(fdk_object *obj,
+                                    const char *detailed_signal,
+                                    fdk_signal_fn fn, void *user);
+FDK_API void fdk_signal_disconnect(fdk_object *obj, uint64_t id);
+/* block: nestable — block twice, unblock twice. Returns 0, or -1
+ * when the id is unknown or not blocked (fdk_last_error()). */
+FDK_API int fdk_signal_handler_block(fdk_object *obj, uint64_t id);
+FDK_API int fdk_signal_handler_unblock(fdk_object *obj, uint64_t id);
+/* emit and deliver (NULL obj or signal: false). Returns true when at
+ * least one unblocked handler ran. */
+FDK_API bool fdk_signal_emit(fdk_object *obj, const char *detailed_signal,
+                             void *event);
+FDK_API bool fdk_signal_has_handler(fdk_object *obj,
+                                    const char *detailed_signal);
+/* the number of live connections (blocked ones included) */
+FDK_API int fdk_signal_n_handlers(fdk_object *obj);
+
+/*
+ * Scoped connections: one scope groups connections across many
+ * objects and disconnects them all when the scope is destroyed.
+ * The scope holds weak handles to the senders, so objects that died
+ * first are simply pruned. An object may belong to many scopes.
+ */
+typedef struct fdk_signal_scope fdk_signal_scope;
+FDK_API fdk_signal_scope *fdk_signal_scope_new(void);
+FDK_API void fdk_signal_scope_destroy(fdk_signal_scope *scope);
+/* connect through the scope; the id is the per-object connection id
+ * (0 on failure). Disconnecting by id leaves the scope entry dead
+ * until the next prune or scope destruction. */
+FDK_API uint64_t fdk_signal_scope_connect(fdk_signal_scope *scope,
+                                          fdk_object *obj,
+                                          const char *detailed_signal,
+                                          fdk_signal_fn fn, void *user);
+/* drop dead entries now (also happens on scope destruction) */
+FDK_API void fdk_signal_scope_prune(fdk_signal_scope *scope);
+/* the number of connections still tracked (dead-but-unpruned
+ * included) */
+FDK_API int fdk_signal_scope_n(fdk_signal_scope *scope);
+
 /* ----------------------------------------------------------------- colors */
 
 /* fdk_color is 0xAARRGGBB, always alpha-first regardless of display. */

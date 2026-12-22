@@ -1,4 +1,4 @@
-# FDK API guide — the ten common tasks
+# FDK API guide — the eleven common tasks
 
 Raw C17, one header per topic: `fdk/fdk.h` (everything core), plus
 `fdk/fdk_unicode.h`, `fdk/fdk_compose.h`, `fdk/fdk_i18n.h`. All code
@@ -169,3 +169,60 @@ Join producers and drain posted work before destroying its UI context.
 
 See the [public API reference](api-reference.md) for signatures and
 the [project template](../templates/desktop/main.c) for a complete loop.
+
+## 11. Your own object types
+
+```c
+typedef struct { fdk_object object; int level; } counter_obj;
+typedef struct { void (*bump)(counter_obj *c, int by); } counter_class;
+
+static fdk_type_id counter_t;
+
+static void counter_class_init(void *class, void *user) {
+    ((counter_class *)class)->bump = my_bump;
+}
+static void counter_finalize(fdk_object *obj, void *class) {
+    /* release what the instance owns */
+}
+
+void register_counter(void) {
+    counter_t = fdk_type_register(&(fdk_type_info){
+        .abi_version = FDK_TYPE_INFO_VERSION,
+        .name = "Counter",
+        .parent = FDK_TYPE_OBJECT,
+        .instance_size = sizeof(counter_obj),
+        .class_size = sizeof(counter_class),
+        .class_init = counter_class_init,
+        .finalize = counter_finalize,
+    });
+}
+
+fdk_object *o = fdk_object_new(counter_t);   /* one reference */
+```
+
+Register once (re-registering a name returns the same id), create
+many. `fdk_object_cast(o, counter_t)` is the checked cast — NULL for
+strangers. Virtual calls go through `fdk_object_class_data(o,
+counter_t)` cast to your class struct; a subclass overrides by
+filling the same slot in its own class area. Parent 0 in the
+descriptor registers an **interface** instead: list it under
+`implements` and read it back with `fdk_object_interface(o, iface)` —
+the most-derived implementation wins.
+
+The lifetime rules: take references with `fdk_object_ref`, hand
+ownership over with `fdk_object_set_parent(child, parent)` and drop
+your reference; unref what you keep. Weak handles
+(`fdk_weak_new`/`fdk_weak_get`) work from worker threads and read
+NULL once the object dies. Destroy notifications and per-object data
+(`fdk_object_set_data`) run their callbacks during teardown. Signals
+connect by name with GTK's detail syntax (`"changed::level"`), block
+and unblock by id, and survive reentrancy: a handler may disconnect
+itself, connect others (they fire next emission), emit again, or
+unref the sender — the object outlives the emission. Group
+connections across objects in an `fdk_signal_scope` and destroy the
+scope to disconnect them all.
+
+The whole layer works without `fdk_init()` and without a backend —
+it is foundation, not display. Run `build/examples/object_demo` for
+the annotated tour and `tests/object_regression.c` for the contract
+in asserts.

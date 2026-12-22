@@ -109,6 +109,31 @@ custom_layout example and the P1 selftest scenario (make check).
 - arena, map, string/vector builders (foundation.c)
 - Settings persistence (settings.c), system queries (system.c)
 
+### The object system (object.c — Phase 1 core)
+- Runtime type registry: fdk_type_register (classes AND interfaces,
+  parent 0 = interface; the descriptor is COPIED including the
+  implements array — callers pass stack compound literals),
+  duplicate names return the existing id, chain depth capped at 256.
+- Frozen public fdk_object header = ONE pointer (docs/abi.md §6);
+  the private state (refs, conns, weaks, data, notifies, children)
+  lives after the subclass fields in the same allocation.
+- Atomic refcount; the last unref runs the documented sequence:
+  destroy notifications (the resurrection point) -> children ->
+  weak clear -> finalize chain most-derived first -> free. A
+  refs==0 unref racing the sequence is absorbed.
+- Signals: singly-linked conn list, append-only; disconnect marks
+  dead, compaction only when no emission runs; an emission
+  snapshots the connect counter (new connections miss the flight);
+  the emission guard ref keeps the sender alive; the deferred-
+  disposal path frees after the last emission when the guard
+  itself is dropped mid-flight.
+- Weak handles under one global mutex (the only thread-safe object
+  API besides ref/unref). Scoped connections hold weaks and prune.
+- COVERED by tests/object_regression.c (plain + ASan/UBSan/LSan),
+  the object_demo example and the selftest's suite_object. Do NOT
+  rebuild this; extend it — values/bindings, the main context and
+  the widget retrofit are the open Phase 1 follow-ups.
+
 ## The test harness
 
 - `make check` runs `tests/selftest.py`, covering the unit
