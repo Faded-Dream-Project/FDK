@@ -3144,7 +3144,6 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
                 fdk_window_set_cursor(hit->win, widget_natural_cursor(hit));
             }
         }
-        if (fdk__menu_accelerate(win, ws->root, ev)) return true;
         /* an open menu chain tracks its own hover (popup rows) */
         for (int i = 0; i < ws->root->n_children; i++) {
             fdk_widget *c = ws->root->children[i];
