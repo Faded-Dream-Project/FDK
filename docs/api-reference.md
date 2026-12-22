@@ -37,8 +37,22 @@ include position, pressure, tilt, tool and button state.
 Add `FDK_W_CUSTOM` and install a copied `fdk_custom_hooks` structure.
 Measure returns preferred dimensions. Draw uses the supplied canvas clip
 and window coordinates. Input returns true to consume an event. Describe
-can fill the accessible node. The user pointer is borrowed. Invalidate
-the widget after changing the model. Tab and Shift+Tab traverse enabled,
+can fill the accessible node. The optional assign hook receives the
+widget's rectangle on every relayout — recompute derived content there
+so a resize moves it. The user pointer is borrowed. Invalidate
+the widget after changing the model.
+
+A container can delegate its layout to application code: build an
+`fdk_layout_vtable` (measure and assign; append-only by the ABI rules in
+[abi.md](abi.md)), pass it to `fdk_layout_custom_new`, and install the
+result with `fdk_widget_set_layout_manager`. Inside the assign hook place
+children with `fdk_layout_child` (fixed sizes, margins and min/max are
+honored exactly like the built-in layouts) and measure them with
+`fdk_layout_measure_child`. Hooks run on the main thread during a layout
+pass and must not add or destroy widgets. Pass NULL to detach and
+restore the built-in layout. [custom_layout.c](../examples/custom_layout.c)
+implements a "last child stretches" shelf that the built-ins cannot
+express in one rule. Tab and Shift+Tab traverse enabled,
 visible controls in tree order. A password entry omits its contents from
 the accessible name.
 
@@ -418,6 +432,11 @@ a new name. See [text_editor.c](../examples/text_editor.c).
 - [`void fdk_widget_set_label_ellipsize(fdk_widget *label, bool ellipsize);`](../include/fdk/fdk.h#L1119)
 - [`void fdk_widget_set_label_selectable(fdk_widget *label, bool selectable);`](../include/fdk/fdk.h#L1121)
 - [`void fdk_widget_set_label_wrap(fdk_widget *label, bool wrap);`](../include/fdk/fdk.h#L1118)
+- [`void fdk_layout_measure_child(fdk_widget *child, int *width, int *height);`](../include/fdk/fdk.h#L962)
+- [`fdk_layout_manager *fdk_layout_custom_new(const fdk_layout_vtable *vt, void *user);`](../include/fdk/fdk.h#L942)
+- [`int fdk_layout_child(fdk_widget *child, int x, int y, int width, int height);`](../include/fdk/fdk.h#L957)
+- [`void fdk_layout_manager_unref(fdk_layout_manager *m);`](../include/fdk/fdk.h#L944)
+- [`int fdk_widget_set_layout_manager(fdk_widget *container, fdk_layout_manager *m);`](../include/fdk/fdk.h#L949)
 - [`void fdk_widget_set_layout(fdk_widget *w, fdk_direction dir, fdk_align align, int pad, int spacing);`](../include/fdk/fdk.h#L979)
 - [`void fdk_widget_set_margin(fdk_widget *w, int pixels);`](../include/fdk/fdk.h#L958)
 - [`void fdk_widget_set_max_length(fdk_widget *entry, int bytes);`](../include/fdk/fdk.h#L974)

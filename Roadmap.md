@@ -167,8 +167,8 @@ Close this phase when tests establish a fix or rule out each reported fault.
 | Capability | GTK / Qt equivalent | FDK |
 | --- | --- | --- |
 | Object lifetime, properties, signals with many listeners | GObject / QObject | ❌ one handler struct per widget |
-| Public custom widgets: measure, allocate, draw, input, focus | GtkWidget / QWidget | 🟡 custom hooks available, allocation API pending |
-| Layout manager interface | GtkLayoutManager / QLayout | ❌ built-in layouts only |
+| Public custom widgets: measure, allocate, draw, input, focus | GtkWidget / QWidget | 🟡 hooks for measure/draw/input/describe and the assign allocation hook; size-request/baseline exposure pending |
+| Layout manager interface | GtkLayoutManager / QLayout | 🟡 public custom managers (fdk_layout_custom_new + fdk_widget_set_layout_manager); built-in layouts not yet refactored onto the interface |
 | Actions and app shortcuts, mnemonics | GAction, GtkShortcutController / QAction, QShortcut | 🟡 menu accelerators and mnemonics available |
 | Event capture and bubbling, controllers, gestures | GtkEventController / event filters | 🟡 Wayland gesture events |
 | Application object, single instance, file opening | GtkApplication / QApplication | ❌ |
@@ -177,10 +177,21 @@ Close this phase when tests establish a fix or rule out each reported fault.
 | List and tree models, selection models, sort and filter | GListModel / Model-View | ❌ widgets own string copies |
 | Error and ownership conventions | GError / Qt conventions | 🟡 last-error string |
 
-- [ ] Write an ABI design document before implementing: opaque types, versioned structs.
+- [x] Write an ABI design document before implementing: opaque types, versioned structs.
+  [docs/abi.md](docs/abi.md) records the object model (opaque handles,
+  versioned/append-only descriptor structs, frozen value structs), the
+  enum and function-contract rules, symbol visibility and the SONAME
+  discipline; the layout-manager interface is its worked example.
 
-The public-header widget milestone is met. Custom allocation, layout managers,
-ABI design and the other open capabilities still need work.
+The public-header widget milestone is met. This session shipped the ABI
+design document, the custom-widget allocation hook (`assign` in
+`fdk_custom_hooks`) and the public layout-manager interface
+(`fdk_layout_custom_new` + `fdk_widget_set_layout_manager`, with
+`fdk_layout_child` / `fdk_layout_measure_child` inside the hooks) —
+covered by `tests/custom_layout_regression.c`, the `custom_layout`
+example and the P1 selftest scenario, all green in `make check`.
+The object system, values/bindings, main context, models and the
+remaining capabilities below are still open.
 
 ### Lifetimes, composition and concurrency
 

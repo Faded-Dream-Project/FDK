@@ -77,7 +77,12 @@ radio (+groups), switch, slider, spin, progress (+indeterminate),
 spinner, scrollbar, separator, statusbar, menubar (+context menus),
 toolbar, image, link, calendar, expander, groupbox, flow, split,
 overlay. Layout engine + themes + a11y outline traversal
-(a11y_outline.c).
+(a11y_outline.c). Phase 1 core architecture: the public custom
+layout-manager interface (fdk_layout_custom_new / set_layout_manager /
+layout_child / layout_measure_child, docs/abi.md §5), the custom
+widget's assign allocation hook, the ABI design document
+(docs/abi.md) — covered by custom_layout_regression, the
+custom_layout example and the P1 selftest scenario (make check).
 
 ### Desktop integration
 - Notifications (notify.c): the org.freedesktop.Notifications Notify

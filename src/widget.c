@@ -308,6 +308,13 @@ static void container_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                               int *mh)
 {
     int main = 0, cross = 0, n = 0;
+    if (w->layout_manager) {
+        /* Phase 1: the custom manager sizes the content; this branch
+         * mirrors the scrolled one — the manager's answer is the
+         * container's own natural size */
+        fdk__lm_measure(w, t, mw, mh);
+        return;
+    }
     if (w->scrolled) {
         /* A3 ScrolledContainer: the viewport is its own (fixed) size;
          * the content child is measured for scroll_max separately */
@@ -629,6 +636,18 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
     w->w = width;
     w->h = height;
 
+    /* Phase 1: the custom allocation hook — after the rect lands,
+     * before anything draws. The same rect draw/input already see. */
+    if (w->type == FDK_W_CUSTOM && w->custom.assign)
+        w->custom.assign(w, x, y, width, height, w->custom_user);
+
+    if (w->layout_manager) {
+        /* Phase 1: the custom manager assigns; absolute children keep
+         * their positions (the same rule the built-in layouts apply) */
+        fdk__lm_assign(w);
+        assign_abs_children(w, &t);
+        return;
+    }
     if (w->type == FDK_W_OVERLAY || w->type == FDK_W_FLOW) {
         /* A3 containers lay their children out themselves */
         if (w->n_children > 0) {
@@ -3947,6 +3966,59 @@ void fdk__w_layout_assign(fdk_widget *w, int x, int y, int width,
                           int height)
 {
     layout_assign(w, x, y, width, height);
+}
+
+/* the layout-pass theme for the public measure helper: the scaled
+ * theme the pass itself uses. Rebuilt per call — theme_of is a pure
+ * struct copy plus arithmetic, and caching it would go stale after
+ * fdk_widget_set_theme/set_scale mid-session. */
+const fdk_theme *fdk__w_layout_theme(fdk_widget *any)
+{
+    static fdk_theme t;
+    if (!any || !any->win)
+        return NULL;
+    widget_win *ws = wstate(any->win);
+    if (!ws)
+        return NULL;
+    t = theme_of(ws);
+    return &t;
+}
+
+/* the public child-assign helper: same clamps as the built-ins (a
+ * fixed size wins, min/max clamp the rest) so a custom layout can
+ * never produce a child rect the built-ins could not */
+void fdk__w_layout_child(fdk_widget *child, int x, int y, int width,
+                         int height)
+{
+    double sc = 1.0;
+    widget_win *ws = wstate(child->win);
+    if (ws)
+        sc = ws->scale;
+    if (child->fixed_w > 0)
+        width = fix_px(child->fixed_w, sc);
+    if (child->fixed_h > 0)
+        height = fix_px(child->fixed_h, sc);
+    int mg = child->margin;
+    if (mg > 0) {
+        /* the built-ins eat the margin out of the assigned cell */
+        x += mg;
+        y += mg;
+        width -= mg * 2;
+        height -= mg * 2;
+        if (width < 0)
+            width = 0;
+        if (height < 0)
+            height = 0;
+    }
+    if (child->min_w && width < child->min_w)
+        width = child->min_w;
+    if (child->min_h && height < child->min_h)
+        height = child->min_h;
+    if (child->max_w && width > child->max_w)
+        width = child->max_w;
+    if (child->max_h && height > child->max_h)
+        height = child->max_h;
+    layout_assign(child, x, y, width, height);
 }
 
 int fdk__w_grow_text_for_insert(fdk_widget *w, size_t n)

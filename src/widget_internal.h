@@ -40,6 +40,10 @@ struct fdk_widget {
     unsigned accessible_id;
     fdk_custom_hooks custom;
     void *custom_user;
+    struct fdk_layout_manager *layout_manager; /* Phase 1: custom layout */
+    bool in_layout_hook;      /* a manager hook is running (reentrancy
+                               * guard: no tree mutation, no fdk_widget_rect
+                               * of a moving widget) */
     fdk_window *win;
     fdk_widget *parent;
     fdk_widget **children; /* heap-grown (A2); NULL until first child */
@@ -192,5 +196,14 @@ void fdk__w_widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
                            int *mh);
 void fdk__w_layout_assign(fdk_widget *w, int x, int y, int width,
                           int height);
+/* the current layout-pass theme (scaled), for fdk_layout_measure_child */
+const fdk_theme *fdk__w_layout_theme(fdk_widget *any);
+/* the child-assign helper shared by the built-in and custom layouts */
+void fdk__w_layout_child(fdk_widget *child, int x, int y, int width,
+                         int height);
+/* custom layout manager dispatch (widget_layoutmgr.c), called from
+ * container_measure / layout_assign when layout_manager is set */
+void fdk__lm_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);
+void fdk__lm_assign(fdk_widget *w);
 
 #endif /* FDK_WIDGET_INTERNAL_H */

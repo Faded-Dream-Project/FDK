@@ -701,6 +701,59 @@ def suite_x11():
                           "scrolled", pr.returncode == 0 and not bad,
                           "; ".join(bad) + "\n" + out + pr.stderr)
 
+        with scenario('P1 custom layout'):
+            # --- Phase 1: the custom layout manager + the custom
+            # widget assign hook, end to end through the example
+            clp = os.path.join(BUILD, "examples", "custom_layout")
+            pr = subprocess.run([clp, "--backend", "x11", "--frames", "1"],
+                                env=env, capture_output=True, text=True,
+                                timeout=60)
+            out = pr.stdout
+            # Font-independent contract checks (the natural button
+            # widths depend on the theme font; the RELATIONSHIPS do
+            # not): A and B keep their natural width and start at the
+            # same y; the plus panel starts 2*gap after A's left edge +
+            # B's width and stretches to the row's right edge (root
+            # pad 8 -> inner 464); the assign hook derives halves from
+            # the assigned rect; the click path works through them.
+            import re as _re
+            def rect(name):
+                m = _re.search(name + r": (\d+),(\d+) (\d+)x(\d+)",
+                               out)
+                return tuple(int(v) for v in m.groups()) if m else None
+            a = rect("A")
+            b = rect("B")
+            plus = rect(r"plus \(stretches\)")
+            ok = pr.returncode == 0
+            ok &= a is not None and b is not None and plus is not None
+            if ok:
+                ok &= a[1] == b[1] == plus[1] == 16   # one row
+                ok &= b[0] == a[0] + a[2] + 10        # gap 10
+                ok &= plus[0] == b[0] + b[2] + 10     # gap 10
+                ok &= plus[0] + plus[2] == 464        # right edge
+                ok &= a[2] == b[2]                    # natural widths
+            m = _re.search(r"derived: left (\d+),(\d+) (\d+)x(\d+) "
+                           r"right (\d+),(\d+) (\d+)x(\d+)", out)
+            if m:
+                lx, ly, lw, lh, rx, ry, rw, rh = map(int, m.groups())
+                ok &= (lx, ly) == (plus[0], plus[1])
+                ok &= lw + rw == plus[2] and lx + lw == rx  # halves
+            else:
+                ok = False
+            m = _re.search(r"after relayout: left (\d+),(\d+) (\d+)x(\d+) "
+                           r"right (\d+),(\d+) (\d+)x(\d+)", out)
+            if m:
+                # the same derived rects, at the new row height 150-16
+                lx, ly, lw, lh, rx, ry, rw, rh = map(int, m.groups())
+                ok &= lx + lw == rx and lw + rw == plus[2]
+                ok &= lh == 134
+            else:
+                ok = False
+            ok &= "level after click: 65" in out
+            ok &= "a11y: Plus panel 65% focused=1" in out
+            report("P1 custom layout manager + custom assign hook", ok,
+                   out + pr.stderr)
+
         with scenario('B1'):
             # --- B1: the entry's interactions through the probe
             ep = os.path.join(BUILD, "examples", "entry_probe")

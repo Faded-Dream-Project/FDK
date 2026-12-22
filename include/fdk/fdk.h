@@ -884,15 +884,83 @@ typedef struct {
 } fdk_a11y_node;
 /* Custom widget callbacks are copied. The user pointer is borrowed.
  * Draw and input use window coordinates. Draw inside the supplied clip.
- * Set the accessible name with set_text or fill the node in describe. */
+ * Set the accessible name with set_text or fill the node in describe.
+ *
+ * The vtable is append-only under the ABI rules (docs/abi.md §1.2):
+ * callers initialize it with designated initializers and the library
+ * treats absent (zero) tail members as "not provided". */
 typedef struct {
     void (*measure)(fdk_widget *, int *width, int *height, void *);
     void (*draw)(fdk_widget *, fdk_canvas *, bool focused, void *);
     bool (*input)(fdk_widget *, const fdk_event *, void *);
     void (*describe)(fdk_widget *, fdk_a11y_node *, void *);
+    /* Phase 1 custom allocation hook: called with the widget's own
+     * assigned rectangle whenever the tree relayouts — after measure,
+     * before draw. Window coordinates, same as draw. Use it to move
+     * sub-content (e.g. derived children) with the widget; returning
+     * nothing. NULL = the assigned rect is enough (the common case).
+     * Reentrancy: no tree mutation (add/destroy) from the hook. */
+    void (*assign)(fdk_widget *, int x, int y, int width, int height,
+                   void *);
 } fdk_custom_hooks;
 FDK_API void fdk_widget_set_custom(fdk_widget *, const fdk_custom_hooks *, void *);
 FDK_API void fdk_widget_invalidate(fdk_widget *);
+
+/* ---------------------------------------------------- layout managers ---
+ * Phase 1 public custom layouts: a container can delegate its
+ * measure/assign to application code instead of the built-in
+ * stack/box/grid. The manager handle is opaque (docs/abi.md §1.1):
+ * the library owns the struct, the application passes the vtable.
+ *
+ * The vtable is versioned by shape (docs/abi.md §1.2): this layout is
+ * append-only, every member is optional (NULL = not provided), and
+ * the library never reads past what the caller's header declared.
+ * Initialize with designated initializers.
+ *
+ * Contract of the hooks (main thread, during a layout pass only —
+ * fdk_widget_frame or a relayout-triggering setter):
+ *   measure: set width/height to the container's natural content
+ *     size (theme metrics included: the theme arrives scaled).
+ *   assign: place the children. The rectangle is the container's
+ *     inner content area (after the container's own padding, which
+ *     the built-in layouts also honor). Assign children with
+ *     fdk_layout_child(); the manager owns nothing else.
+ * Both hooks must not add or destroy widgets. The user pointer is
+ * borrowed for the manager's lifetime. */
+typedef struct fdk_layout_manager fdk_layout_manager;
+
+typedef struct {
+    /* natural content size of the owner container (before padding) */
+    void (*measure)(fdk_widget *owner, const fdk_theme *t,
+                    int *width, int *height, void *user);
+    /* place the children inside the inner rectangle */
+    void (*assign)(fdk_widget *owner, int inner_x, int inner_y,
+                   int inner_w, int inner_h, void *user);
+} fdk_layout_vtable;
+
+/* Copy the vtable and take ownership of nothing. user is borrowed. */
+FDK_API fdk_layout_manager *fdk_layout_custom_new(const fdk_layout_vtable *vt,
+                                                  void *user);
+FDK_API void fdk_layout_manager_unref(fdk_layout_manager *m);
+/* Install on a container (FDK_W_CONTAINER only); NULL detaches and
+ * restores the built-in layout. The container keeps the reference
+ * until detached or destroyed; unref only what you created and have
+ * not installed. Returns 0, or -1 on a bad argument/container. */
+FDK_API int fdk_widget_set_layout_manager(fdk_widget *container,
+                                          fdk_layout_manager *m);
+
+/* Inside an assign hook: assign one child's rectangle (window
+ * coordinates — inner_x/inner_y already include the container
+ * origin). Honors the child's fixed size, margin and min/max exactly
+ * like the built-in layouts. Only valid inside a manager's assign
+ * hook. Returns 0, or -1 on a bad argument. */
+FDK_API int fdk_layout_child(fdk_widget *child, int x, int y,
+                             int width, int height);
+/* Measure one child the way the built-in layouts do (natural size,
+ * fixed size applied). Only valid inside a manager's measure or
+ * assign hook. */
+FDK_API void fdk_layout_measure_child(fdk_widget *child, int *width,
+                                      int *height);
 
 
 /* node count (0..count-1 for fdk_a11y_get) */
