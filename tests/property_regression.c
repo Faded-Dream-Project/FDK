@@ -224,6 +224,32 @@ static void data_destroy_readd(fdk_object *obj, void *data)
         fdk_object_set_data(obj, "readded", (void *)1, NULL);
 }
 
+/* 7: an expression summing its sources */
+static int expr_evals;
+static bool expr_sum(const fdk_value *const *sources, int n,
+                     fdk_value *out, void *user)
+{
+    (void)user;
+    expr_evals++;
+    int64_t sum = 0;
+    for (int i = 0; i < n; i++)
+        sum += fdk_value_get_int(sources[i]);
+    fdk_value_set_int(out, sum);
+    return true;
+}
+
+/* 7: a queued "notify" handler */
+static int queued_runs;
+static char queued_name[32];
+static void on_queued(fdk_object *sender, void *event, void *user)
+{
+    (void)sender; (void)user;
+    const fdk_property_event *ev = event;
+    if (ev)
+        snprintf(queued_name, sizeof(queued_name), "%s", ev->name);
+    queued_runs++;
+}
+
 /* 6: transforms */
 static bool xform_int_to_string(const fdk_value *in, fdk_value *out,
                                 void *user)
@@ -760,6 +786,119 @@ int main(void)
         fdk_object_unref(src);
         fdk_object_unref(dst);
         assert(box_finalizes == 8);   /* the eight box endpoints, once each */
+    }
+
+    /* --- 7. expressions --------------------------------------------- */
+    {
+        fdk_object *a = fdk_object_new(box_t);
+        fdk_object *b = fdk_object_new(box_t);
+        fdk_object *t = fdk_object_new(box_t);
+        fdk_value v;
+        memset(&v, 0, sizeof(v));
+
+        /* creation failures */
+        assert(fdk_expression_new(NULL, "level", expr_sum, NULL) ==
+               NULL);
+        assert(fdk_expression_new(t, "nope", expr_sum, NULL) == NULL);
+        assert(fdk_expression_new(t, "level", NULL, NULL) == NULL);
+
+        expr_evals = 0;
+        fdk_expression *x = fdk_expression_new(t, "level", expr_sum,
+                                               NULL);
+        assert(x);
+        /* no sources yet: the target keeps its default (evaluation
+         * starts with the first source) */
+        assert(fdk_object_get_property(t, "level", &v) == 0);
+        assert(v.v.i == 10);
+        fdk_value_clear(&v);
+        assert(fdk_expression_add_source(x, a, "level") == 0);
+        assert(fdk_object_get_property(t, "level", &v) == 0);
+        assert(v.v.i == 10);            /* a's default */
+        fdk_value_clear(&v);
+        assert(fdk_expression_add_source(x, b, "level") == 0);
+        assert(fdk_object_get_property(t, "level", &v) == 0);
+        assert(v.v.i == 20);            /* both defaults */
+        fdk_value_clear(&v);
+        assert(expr_evals == 2);        /* once per add_source */
+
+        /* a source change recomputes */
+        fdk_value_set_int(&v, 7);
+        assert(fdk_object_set_property(a, "level", &v) == 0);
+        fdk_value_clear(&v);
+        assert(fdk_object_get_property(t, "level", &v) == 0);
+        assert(v.v.i == 17);            /* 7 + 10 */
+        fdk_value_clear(&v);
+        assert(expr_evals == 3);
+
+        /* one source dying only removes that source */
+        fdk_object_unref(b);
+        fdk_value_set_int(&v, 5);
+        assert(fdk_object_set_property(a, "level", &v) == 0);
+        fdk_value_clear(&v);
+        assert(fdk_object_get_property(t, "level", &v) == 0);
+        assert(v.v.i == 5);             /* only a remains */
+        fdk_value_clear(&v);
+
+        /* add_source failures after unbind / bad props */
+        assert(fdk_expression_add_source(NULL, a, "level") == -1);
+        fdk_expression_unbind(x);
+        fdk_expression_unbind(x);       /* idempotent */
+        assert(fdk_expression_add_source(x, a, "level") == -1);
+        fdk_value_set_int(&v, 40);
+        assert(fdk_object_set_property(a, "level", &v) == 0);
+        fdk_value_clear(&v);
+        assert(fdk_object_get_property(t, "level", &v) == 0);
+        assert(v.v.i == 5);             /* unbound: inert */
+        fdk_value_clear(&v);
+        fdk_object_unref((fdk_object *)x);
+        fdk_object_unref(a);
+        fdk_object_unref(t);
+
+        /* the target dying unbinds (and frees) the expression */
+        fdk_object *t2 = fdk_object_new(box_t);
+        fdk_object *s3 = fdk_object_new(box_t);
+        fdk_expression *x2 = fdk_expression_new(t2, "level", expr_sum,
+                                                NULL);
+        assert(x2);
+        assert(fdk_expression_add_source(x2, s3, "level") == 0);
+        fdk_object_unref(t2);           /* target death -> unbind */
+        fdk_object_unref(s3);           /* borrowed, ours to drop */
+        fdk_object_unref((fdk_object *)x2);
+    }
+
+    /* --- 8. queued signal emissions --------------------------------- */
+    {
+        fdk_main_context *ctx = fdk_main_context_default();
+        fdk_object *q = fdk_object_new(box_t);
+        assert(fdk_signal_connect(q, "notify", on_queued, NULL) != 0);
+        queued_runs = 0;
+        queued_name[0] = '\0';
+
+        assert(fdk_signal_emit_queue(NULL, "notify::level", NULL, 0,
+                                     ctx) == -1);
+        fdk_value v;
+        memset(&v, 0, sizeof(v));
+        fdk_value_set_int(&v, 3);
+        assert(fdk_object_set_property(q, "level", &v) == 0);
+        fdk_value_clear(&v);
+        queued_runs = 0;   /* that notify was immediate; the queued
+                            * one below has NOT run yet */
+        assert(fdk_signal_emit_queue(q, "notify::level", NULL, 0,
+                                     ctx) == 0);
+        assert(queued_runs == 0);
+        fdk_main_context_iterate(ctx, false);
+        assert(queued_runs == 1);
+        assert(strcmp(queued_name, "level") == 0);
+
+        /* the queue holds a reference: emit, THEN drop ours */
+        fdk_value_set_int(&v, 4);
+        /* NULL ctx = the default; the emission carries no event */
+        assert(fdk_signal_emit_queue(q, "notify::title", NULL, 0,
+                                     NULL) == 0);
+        fdk_object_unref(q);            /* alive via the queue only */
+        fdk_main_context_iterate(ctx, false);
+        assert(queued_runs == 2);  /* the event-less emission ran */
+        /* the delivery dropped the last reference: q is gone now */
     }
 
     printf("property_regression: ok (%d box finalizes, %d other "

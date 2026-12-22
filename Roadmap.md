@@ -187,7 +187,7 @@ Close this phase when tests establish a fix or rule out each reported fault.
 
 | Capability | GTK / Qt equivalent | FDK |
 | --- | --- | --- |
-| Object lifetime, properties, signals with many listeners | GObject / QObject | 🟡 object system core (session 11) plus values, properties with validators, grouped notifications and bidirectional bindings (session 12); expressions and queued calls below |
+| Object lifetime, properties, signals with many listeners | GObject / QObject | ✅ object system core (session 11), values/properties/bindings (session 12), expressions and queued signal calls (session 13) |
 | Public custom widgets: measure, allocate, draw, input, focus | GtkWidget / QWidget | 🟡 hooks for measure/draw/input/describe and the assign allocation hook; size-request/baseline exposure pending |
 | Layout manager interface | GtkLayoutManager / QLayout | 🟡 public custom managers (fdk_layout_custom_new + fdk_widget_set_layout_manager); built-in layouts not yet refactored onto the interface |
 | Actions and app shortcuts, mnemonics | GAction, GtkShortcutController / QAction, QShortcut | 🟡 menu accelerators and mnemonics available |
@@ -253,9 +253,17 @@ main context, the application object and the models below.
   ([property regression](tests/property_regression.c),
   [property demo](examples/property_demo.c), [docs/abi.md
   §6.4](docs/abi.md)).
-- [ ] Add expressions (properties computed from other properties, the
+- [x] Add expressions (properties computed from other properties, the
   GBinding-expression chain) and queued signal calls (emissions deferred
-  to the main context's dispatch — needs the main-context bullet below).
+  to the main context's dispatch). Shipped in session 13:
+  `fdk_expression` (many-to-one: watch N source properties, evaluate
+  into one target; stable watch nodes, one source dying only removes
+  that source, target death unbinds, ownership mirrors the binding's)
+  and `fdk_signal_emit_queue` (a main-context post carrying a strong
+  object reference and a byte-wise event copy, deliverable from any
+  thread). Checked by the extended
+  [property regression](tests/property_regression.c) (green plain and
+  under ASan/UBSan/LSan).
 - [x] Add a main-context API with custom event sources, priorities, idle
   handlers, monotonic deadlines, nested dispatch, wakeups and thread affinity.
   Support futures, progress, cancellation, task dependencies, parallel

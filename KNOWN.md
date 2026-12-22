@@ -134,6 +134,25 @@ custom_layout example and the P1 selftest scenario (make check).
   rebuild this; extend it — the main context and the widget retrofit
   are the open Phase 1 follow-ups.
 
+### Expressions and queued signal calls (property.c, mainctx.c)
+- fdk_expression: a many-to-one binding. The per-source watch node
+  is heap-allocated and NEVER moves (the destroy notifications are
+  registered against the node itself), unlike a growable array.
+  One source dying removes just that source (target death unbinds
+  the whole expression). Ownership mirrors the binding: no endpoint
+  references, an internal self-reference dropped at unbind, unref
+  exactly once. Evaluation happens on add_source and on every
+  source notify; NOT on creation with zero sources (the target
+  keeps its default until inputs exist). A busy flag stops a
+  target==source loop.
+- fdk_signal_emit_queue: the queued emission holds a STRONG object
+  reference (the object cannot die before its delivery) and copies
+  the event byte-wise — events must be value types (they already
+  are, per the ABI rules). Event-less queued emissions deliver NULL
+  to the handlers. The delivery unrefs (possibly destroying the
+  object right there, inside the context's dispatch).
+- Both are covered by tests/property_regression.c sections 7-8.
+
 ### The main context, threading and futures (mainctx.c, threading.c,
 ### async.c's futures section)
 - fdk_main_context: sources sorted by (priority, registration seq)

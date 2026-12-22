@@ -553,6 +553,37 @@ FDK_API fdk_binding *fdk_binding_new(fdk_object *source,
  * automatically at endpoint death and at the binding's finalize */
 FDK_API void fdk_binding_unbind(fdk_binding *b);
 
+/* ------------------------------------------------------------ expressions ---
+ * A property computed from other properties (the GBinding
+ * expression chain). The expression watches source properties and
+ * writes the evaluated value to one target property — a many-to-one
+ * binding. Ownership mirrors the binding's: the returned
+ * expression carries the application's reference plus an internal
+ * one dropped at unbind (or endpoint death), sources and the target
+ * are borrowed through destroy notifications, and unref exactly
+ * once. Every add_source re-evaluates, so adding the sources one by
+ * one converges. evaluate fills out (already cleared) from the
+ * source values and returns false to skip that update.
+ */
+typedef struct fdk_expression fdk_expression;
+typedef bool (*fdk_expression_fn)(const fdk_value *const *sources,
+                                  int n_sources, fdk_value *out,
+                                  void *user);
+FDK_API fdk_expression *fdk_expression_new(fdk_object *target,
+                                           const char *target_property,
+                                           fdk_expression_fn evaluate,
+                                           void *user);
+/* a source property must be readable; the target must be writable.
+ * -1 (fdk_last_error()) for a bad argument, an unknown property,
+ * wrong flags or a source added after unbind. Sources are watched
+ * the moment they are added. */
+FDK_API int fdk_expression_add_source(fdk_expression *expr,
+                                      fdk_object *source,
+                                      const char *source_property);
+/* stop watching and neutralize; idempotent, also run at endpoint
+ * death and at finalize */
+FDK_API void fdk_expression_unbind(fdk_expression *expr);
+
 /* ----------------------------------------------------------------- colors */
 
 /* fdk_color is 0xAARRGGBB, always alpha-first regardless of display. */
@@ -2020,6 +2051,20 @@ FDK_API bool fdk_main_context_iterate(fdk_main_context *ctx,
  * Quitting is sticky for the innermost run only. */
 FDK_API int fdk_main_context_run(fdk_main_context *ctx);
 FDK_API void fdk_main_quit(fdk_main_context *ctx, int code);
+
+/* A deferred signal emission (queued call): the object is
+ * referenced and the event copied byte-wise (events are value
+ * types by the ABI rules) until the context dispatches the
+ * emission — from ANY thread. Deliveries run at
+ * FDK_PRIORITY_DEFAULT, in post order; the object is kept alive
+ * until its delivery ran. event may be NULL (the handler sees a
+ * handler sees a NULL event). ctx NULL = the default context.
+ * Returns 0, or -1 (fdk_last_error()) on a bad argument or when
+ * the post failed. */
+FDK_API int fdk_signal_emit_queue(fdk_object *obj,
+                                  const char *detailed_signal,
+                                  const void *event, size_t event_size,
+                                  fdk_main_context *ctx);
 
 /* --------------------------------------------- threading primitives ---
  * Thin wrappers over C11 threads (no-ops that always succeed in

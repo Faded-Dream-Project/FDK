@@ -798,3 +798,74 @@ void fdk_main_quit(fdk_main_context *ctx, int code)
     ctx->quit_code = code;
     wake_context(ctx);  /* a blocked poll() must notice */
 }
+
+/* ------------------------------------------------------ queued emissions */
+
+typedef struct {
+    fdk_object *obj;      /* a strong reference for the delivery */
+    char *signal;
+    void *event;          /* the byte-wise copy, or NULL */
+} queued_emit;
+
+static void queued_emit_deliver(void *user)
+{
+    queued_emit *q = user;
+    fdk_signal_emit(q->obj, q->signal, q->event);
+    fdk_object_unref(q->obj);  /* may run the destruction here */
+    free(q->signal);
+    free(q->event);
+    free(q);
+}
+
+int fdk_signal_emit_queue(fdk_object *obj, const char *detailed_signal,
+                          const void *event, size_t event_size,
+                          fdk_main_context *ctx)
+{
+    if (!obj || !detailed_signal || (!event && event_size > 0) ||
+        (event && event_size == 0)) {
+        fdk__set_error("fdk_signal_emit_queue: bad argument");
+        return -1;
+    }
+    if (!ctx) {
+        ctx = fdk_main_context_default();
+        if (!ctx) {
+            fdk__set_error("fdk_signal_emit_queue: no default "
+                           "context");
+            return -1;
+        }
+    }
+    queued_emit *q = calloc(1, sizeof(*q));
+    if (!q) {
+        fdk__set_error("fdk_signal_emit_queue: out of memory");
+        return -1;
+    }
+    q->obj = fdk_object_ref(obj);
+    q->signal = strdup(detailed_signal);
+    if (!q->obj || !q->signal) {
+        fdk__set_error("fdk_signal_emit_queue: out of memory");
+        fdk_object_unref(q->obj);  /* absorbed when NULL */
+        free(q->signal);
+        free(q);
+        return -1;
+    }
+    if (event) {
+        q->event = malloc(event_size);
+        if (!q->event) {
+            fdk__set_error("fdk_signal_emit_queue: out of memory");
+            fdk_object_unref(q->obj);
+            free(q->signal);
+            free(q);
+            return -1;
+        }
+        memcpy(q->event, event, event_size);
+    }
+    if (fdk_main_post(ctx, queued_emit_deliver, q) == 0) {
+        fdk__set_error("fdk_signal_emit_queue: the post failed");
+        fdk_object_unref(q->obj);
+        free(q->signal);
+        free(q->event);
+        free(q);
+        return -1;
+    }
+    return 0;
+}

@@ -748,3 +748,260 @@ fdk_binding *fdk_binding_new(fdk_object *source,
     binding_sync(b, source, target, src_prop, tgt_prop);
     return (fdk_binding *)b;  /* &b->object: the first member */
 }
+
+/* ------------------------------------------------------------- expressions */
+
+/* A property computed from other properties: a many-to-one binding.
+ * Modeled on the binding's ownership (no endpoint references, a
+ * stable per-source watch node so the destroy notifications never
+ * go stale through a realloc, an internal self-reference dropped at
+ * unbind), with one difference: a SOURCE dying only removes that
+ * source — the expression keeps watching the others. */
+
+typedef struct expr_watch expr_watch;
+
+typedef struct {
+    fdk_object object;    /* must be first */
+    fdk_object *target;   /* borrowed */
+    int target_prop;
+    uint64_t target_note;
+    fdk_expression_fn evaluate;
+    void *user;
+    expr_watch *watches;  /* newest first */
+    int n_watches;
+    bool busy, unbound;
+} expr_obj;
+
+/* the stable per-source node: its address never changes, so the
+ * destroy notifications registered against it never go stale */
+struct expr_watch {
+    struct expr_watch *next;
+    expr_obj *x;          /* back pointer */
+    fdk_object *obj;      /* borrowed: lifetime via note */
+    int prop;             /* chain-canonical index */
+    uint64_t conn;        /* the "notify::prop" connection */
+    uint64_t note;        /* the destroy notification */
+};
+
+static void expr_finalize(fdk_object *obj, void *class);
+static void expr_recompute(expr_obj *x);
+
+static fdk_type_id expr_type(void)
+{
+    static fdk_type_id id;
+    if (id == FDK_TYPE_INVALID) {
+        id = fdk_type_register(&(fdk_type_info){
+            .abi_version = FDK_TYPE_INFO_VERSION,
+            .name = "fdk_expression",
+            .parent = FDK_TYPE_OBJECT,
+            .instance_size = sizeof(expr_obj),
+            .finalize = expr_finalize,
+        });
+    }
+    return id;
+}
+
+static void expr_finalize(fdk_object *obj, void *class)
+{
+    (void)class;
+    fdk_expression_unbind((fdk_expression *)obj);
+}
+
+static void expr_watch_free(expr_obj *x, expr_watch *w)
+{
+    /* disconnect from a possibly-dying source: object.c snapshots
+     * the notification iteration, and the signal list is intact */
+    fdk_signal_disconnect(w->obj, w->conn);
+    fdk_object_remove_destroy_notify(w->obj, w->note);
+    for (expr_watch **pp = &x->watches; *pp; pp = &(*pp)->next)
+        if (*pp == w) {
+            *pp = w->next;
+            break;
+        }
+    x->n_watches--;
+    free(w);
+}
+
+/* one source died: only that source goes, the others keep
+ * watching (object.c snapshots the notification iteration, so the
+ * disconnect inside expr_watch_free is safe) */
+static void expr_source_died(fdk_object *dead, void *user)
+{
+    (void)dead;
+    expr_watch *w = user;
+    expr_watch_free(w->x, w);
+}
+
+/* the target died: the whole expression unbinds */
+static void expr_target_died(fdk_object *dead, void *user)
+{
+    (void)dead;
+    fdk_expression_unbind((fdk_expression *)user);
+}
+
+static void on_source_notify(fdk_object *sender, void *event,
+                             void *user)
+{
+    (void)sender; (void)event;
+    expr_obj *x = user;
+    if (!x->unbound)
+        expr_recompute(x);
+}
+
+static void expr_recompute(expr_obj *x)
+{
+    if (x->busy || x->unbound)
+        return;
+    x->busy = true;
+    int n = x->n_watches;
+    if (n > 0) {
+        fdk_value *vals = calloc((size_t)n, sizeof(*vals));
+        const fdk_value **ptrs = calloc((size_t)n, sizeof(*ptrs));
+        if (vals && ptrs) {
+            int i = 0;
+            for (expr_watch *w = x->watches; w; w = w->next, i++) {
+                ptrs[i] = &vals[i];
+                if (prop_get_index(w->obj, w->prop, &vals[i]) != 0)
+                    memset(&vals[i], 0, sizeof(vals[i]));  /* NONE */
+            }
+            fdk_value out;
+            memset(&out, 0, sizeof(out));
+            if (x->evaluate(ptrs, n, &out, x->user))
+                prop_set_index(x->target, x->target_prop, &out);
+            fdk_value_clear(&out);
+            for (i = 0; i < n; i++)
+                fdk_value_clear(&vals[i]);
+        } else {
+            fdk__set_error("fdk_expression: out of memory");
+        }
+        free(vals);
+        free(ptrs);
+    } else {
+        /* no sources yet: evaluate over an empty array */
+        fdk_value out;
+        memset(&out, 0, sizeof(out));
+        if (x->evaluate(NULL, 0, &out, x->user))
+            prop_set_index(x->target, x->target_prop, &out);
+        fdk_value_clear(&out);
+    }
+    x->busy = false;
+}
+
+fdk_expression *fdk_expression_new(fdk_object *target,
+                                   const char *target_property,
+                                   fdk_expression_fn evaluate,
+                                   void *user)
+{
+    if (!target || !target_property || !evaluate) {
+        fdk__set_error("fdk_expression_new: bad argument");
+        return NULL;
+    }
+    if (fdk__obj_priv(target)->flags & OF_DYING) {
+        fdk__set_error("fdk_expression_new: the target is being "
+                       "destroyed");
+        return NULL;
+    }
+    int target_prop =
+        fdk_type_find_property(target->_class->type, target_property);
+    const fdk_property_info *tpi =
+        fdk__type_prop(target->_class->type, target_prop);
+    if (target_prop < 0 || !tpi || !(tpi->flags & FDK_PROP_WRITE)) {
+        fdk__set_error("fdk_expression_new: \"%s\" is not a writable "
+                       "property of the target", target_property);
+        return NULL;
+    }
+    expr_obj *x = (expr_obj *)fdk_object_new(expr_type());
+    if (!x)
+        return NULL;
+    fdk_object_ref(&x->object);  /* the internal self-reference */
+    x->target = target;
+    x->target_prop = target_prop;
+    x->evaluate = evaluate;
+    x->user = user;
+    x->target_note = fdk_object_add_destroy_notify(target,
+                                                   expr_target_died,
+                                                   &x->object);
+    if (!x->target_note) {
+        fdk__set_error("fdk_expression_new: connection failed");
+        fdk_object_unref(&x->object);
+        fdk_object_unref(&x->object);
+        return NULL;
+    }
+    return (fdk_expression *)x;
+}
+
+int fdk_expression_add_source(fdk_expression *expr, fdk_object *source,
+                              const char *source_property)
+{
+    if (!expr || !source || !source_property) {
+        fdk__set_error("fdk_expression_add_source: bad argument");
+        return -1;
+    }
+    expr_obj *x = (expr_obj *)expr;
+    if (x->unbound) {
+        fdk__set_error("fdk_expression_add_source: the expression "
+                       "is unbound");
+        return -1;
+    }
+    if (fdk__obj_priv(source)->flags & OF_DYING) {
+        fdk__set_error("fdk_expression_add_source: the source is "
+                       "being destroyed");
+        return -1;
+    }
+    int prop =
+        fdk_type_find_property(source->_class->type, source_property);
+    const fdk_property_info *pi =
+        fdk__type_prop(source->_class->type, prop);
+    if (prop < 0 || !pi || !(pi->flags & FDK_PROP_READ)) {
+        fdk__set_error("fdk_expression_add_source: \"%s\" is not a "
+                       "readable property of the source",
+                       source_property);
+        return -1;
+    }
+    expr_watch *w = calloc(1, sizeof(*w));
+    if (!w) {
+        fdk__set_error("fdk_expression_add_source: out of memory");
+        return -1;
+    }
+    w->x = x;
+    w->obj = source;
+    w->prop = prop;
+    w->next = x->watches;
+    x->watches = w;
+    x->n_watches++;
+
+    char sig[110];
+    snprintf(sig, sizeof(sig), "notify::%s", source_property);
+    w->conn = fdk_signal_connect(source, sig, on_source_notify, x);
+    w->note = fdk_object_add_destroy_notify(source, expr_source_died,
+                                            w);
+    if (!w->conn || !w->note) {
+        fdk__set_error("fdk_expression_add_source: connection "
+                       "failed");
+        expr_watch_free(x, w);  /* frees the node, restores the list */
+        return -1;
+    }
+    /* converge: re-evaluate with the new source included */
+    expr_recompute(x);
+    return 0;
+}
+
+void fdk_expression_unbind(fdk_expression *expr)
+{
+    if (!expr)
+        return;
+    expr_obj *x = (expr_obj *)expr;
+    if (x->unbound)
+        return;
+    x->unbound = true;
+    while (x->watches)
+        expr_watch_free(x, x->watches);
+    if (x->target) {
+        fdk_object_remove_destroy_notify(x->target, x->target_note);
+        x->target = NULL;
+    }
+    /* drop the internal self-reference: nothing would ever release
+     * an unbound expression otherwise (absorbed when unbind runs
+     * from the finalize path) */
+    fdk_object_unref(&x->object);
+}
