@@ -584,6 +584,198 @@ FDK_API int fdk_expression_add_source(fdk_expression *expr,
  * death and at finalize */
 FDK_API void fdk_expression_unbind(fdk_expression *expr);
 
+/* ---------------------------------------------------------------- models ---
+ * Shared data models (Phase 1): an ordered list of fdk_object items
+ * behind one interface, so stores and proxy chains compose. Items
+ * are plain fdk_objects; their PROPERTIES are the typed roles a
+ * view reads. Every model emits "items-changed" (the event below)
+ * with one emission per contiguous change hunk. Mutations are
+ * main-thread; a background producer posts them through a main
+ * context (see mainctx_demo).
+ */
+
+/* the interface vtable every list model implements */
+#define FDK_LIST_MODEL_VERSION 1u
+typedef struct {
+    unsigned abi_version;
+    int (*n_items)(fdk_object *self);
+    fdk_object *(*item_at)(fdk_object *self, int position); /* borrowed */
+    /* the item's persistent id: never reused, stable across
+     * removals and reordering — the stable-identity handle */
+    uint64_t (*id_at)(fdk_object *self, int position);
+    int (*position_of)(fdk_object *self, uint64_t item_id);
+} fdk_list_model_iface;
+
+typedef struct {
+    int position;    /* the hunk starts here */
+    int removed;     /* how many went away */
+    int added;       /* how many arrived */
+    bool batch;      /* closing an edit transaction */
+} fdk_list_change_event;
+
+/* the shared interface type id (register your own models against
+ * it: implements + interface_init filling the vtable) */
+FDK_API fdk_type_id fdk_list_model_type(void);
+/* the accessors: work on every implementer (store and proxies);
+ * -1 / NULL with fdk_last_error() when the object does not
+ * implement the interface */
+FDK_API int fdk_list_n_items(fdk_object *model);
+FDK_API fdk_object *fdk_list_item_at(fdk_object *model, int position);
+FDK_API uint64_t fdk_list_id_at(fdk_object *model, int position);
+FDK_API int fdk_list_position_of(fdk_object *model, uint64_t item_id);
+
+/* ------------------------------------------------------------ list store ---
+ * The concrete store: item references are taken and released, ids
+ * are never reused, and mutations outside a batch each emit one
+ * "items-changed". Drag moves preserve identity (the id travels
+ * with the item).
+ */
+FDK_API fdk_object *fdk_list_store_new(void);
+/* -1 (fdk_last_error()) for a bad position; item may not be NULL */
+FDK_API int fdk_list_store_insert(fdk_object *store, int position,
+                                  fdk_object *item);
+FDK_API int fdk_list_store_append(fdk_object *store, fdk_object *item);
+/* removes one item (its reference is dropped); -1 out of range */
+FDK_API int fdk_list_store_remove(fdk_object *store, int position);
+/* moves one item (identity preserved); -1 out of range */
+FDK_API int fdk_list_store_move(fdk_object *store, int from, int to);
+/* the batch primitive: replaces n_removed items at position with
+ * the n_added new ones (their references are taken) */
+FDK_API int fdk_list_store_splice(fdk_object *store, int position,
+                                  int n_removed, fdk_object **added,
+                                  int n_added);
+/* edit transactions: mutations between begin and end are folded
+ * into ONE combined "items-changed" at end (the smallest single
+ * position/removed/added covering them, batch = true). Nesting is
+ * allowed; the outermost end emits. */
+FDK_API int fdk_list_store_begin(fdk_object *store);
+FDK_API int fdk_list_store_end(fdk_object *store);
+
+/* fetch-on-demand: append more items when a view needs them.
+ * fetch returns false when the producer is exhausted (has_more
+ * then stays false). fetch may post mutations to a main context
+ * instead of appending synchronously — the model only needs the
+ * mutations to arrive on its own thread. batch is a hint for how
+ * many items one fetch call should add. */
+typedef bool (*fdk_list_fetch_fn)(fdk_object *store, void *user);
+FDK_API int fdk_list_store_set_fetch(fdk_object *store,
+                                     fdk_list_fetch_fn fetch, int batch,
+                                     void *user);
+/* grow until at least min_items are present or the producer is
+ * exhausted; returns the item count now */
+FDK_API int fdk_list_store_need_more(fdk_object *store, int min_items);
+FDK_API bool fdk_list_store_has_more(fdk_object *store);
+
+/* ------------------------------------------------------------ list proxies ---
+ * Composable models: each implements the list-model interface and
+ * holds a STRONG reference to its base (the chain lives as long as
+ * the top proxy). Base changes re-derive the mapping and emit
+ * per-hunk "items-changed" diffs. Setting NULL fn/cmp detaches the
+ * mapping (a pass-through). */
+typedef bool (*fdk_list_filter_fn)(fdk_object *item, void *user);
+FDK_API fdk_object *fdk_filter_model_new(fdk_object *base,
+                                         fdk_list_filter_fn fn,
+                                         void *user);
+typedef int (*fdk_list_compare_fn)(fdk_object *a, fdk_object *b,
+                                   void *user);
+FDK_API fdk_object *fdk_sort_model_new(fdk_object *base,
+                                       fdk_list_compare_fn cmp,
+                                       void *user);
+/* a fixed window over the base (offset..offset+n, clamped) */
+FDK_API fdk_object *fdk_slice_model_new(fdk_object *base, int offset,
+                                        int n);
+FDK_API int fdk_slice_model_set_range(fdk_object *slice, int offset,
+                                      int n);
+/* the concatenation of n base models (flattening); the bases array
+ * is copied, NULL entries skipped */
+FDK_API fdk_object *fdk_join_model_new(fdk_object **bases, int n_bases);
+
+/* --------------------------------------------------------------- selection ---
+ * An independent selection over a list model: positions, not items
+ * (it tracks the model's changes, shifting and dropping selections
+ * as items come and go). "selection-changed" carries the event
+ * below per op. */
+typedef struct {
+    int position;    /* the extent's start (0 when all) */
+    int count;       /* positions in the extent */
+    bool all;        /* a clear-all / select-all happened */
+} fdk_selection_event;
+FDK_API fdk_object *fdk_selection_new(fdk_object *model);
+/* single mode: setting a position clears every other (the default
+ * is multiple) */
+FDK_API int fdk_selection_set_single(fdk_object *sel, bool single);
+FDK_API bool fdk_selection_single(fdk_object *sel);
+FDK_API int fdk_selection_set(fdk_object *sel, int position,
+                              bool selected);
+FDK_API int fdk_selection_toggle(fdk_object *sel, int position);
+FDK_API int fdk_selection_select_range(fdk_object *sel, int from,
+                                       int to, bool selected);
+FDK_API int fdk_selection_clear(fdk_object *sel);
+FDK_API int fdk_selection_all(fdk_object *sel);
+FDK_API bool fdk_selection_is_selected(fdk_object *sel, int position);
+FDK_API int fdk_selection_n_selected(fdk_object *sel);
+/* iterate the selected positions in order: start with cookie 0;
+ * returns the next cookie (0 = done) or -1 on a bad argument */
+FDK_API int64_t fdk_selection_next(fdk_object *sel, int64_t cookie,
+                                   int *position);
+
+/* ------------------------------------------------------------ tree store ---
+ * Hierarchical data: opaque nodes owned by the tree (handles are
+ * borrowed — never freed by the app). "tree-changed" fires per
+ * child-list change of one node, with the event below. Expansion
+ * is data (the view honors it). */
+typedef struct fdk_tree_node fdk_tree_node;
+typedef struct {
+    fdk_tree_node *node;   /* whose children changed (NULL = root */
+    int position;          /* list) */
+    int removed;
+    int added;
+} fdk_tree_change_event;
+FDK_API fdk_object *fdk_tree_store_new(void);
+FDK_API fdk_tree_node *fdk_tree_root(fdk_object *tree);
+FDK_API fdk_tree_node *fdk_tree_insert_child(fdk_object *tree,
+                                             fdk_tree_node *parent,
+                                             int position,
+                                             fdk_object *item);
+FDK_API int fdk_tree_remove_child(fdk_object *tree,
+                                  fdk_tree_node *parent, int position);
+FDK_API int fdk_tree_n_children(fdk_object *tree, fdk_tree_node *node);
+FDK_API fdk_tree_node *fdk_tree_child(fdk_object *tree,
+                                      fdk_tree_node *node, int position);
+FDK_API fdk_object *fdk_tree_item(fdk_object *tree, fdk_tree_node *node);
+FDK_API fdk_tree_node *fdk_tree_parent(fdk_object *tree,
+                                       fdk_tree_node *node);
+FDK_API int fdk_tree_set_expanded(fdk_object *tree, fdk_tree_node *node,
+                                  bool expanded);
+FDK_API bool fdk_tree_expanded(fdk_object *tree, fdk_tree_node *node);
+
+/* ---------------------------------------------------------- item factory ---
+ * Recycled cells for views: acquire returns a bound cell (pooled
+ * when available, created when not); release unbinds it and pools
+ * it; flush runs teardown on every pooled cell. The cell type is
+ * the view's (a widget struct, a row handle...). Variable row
+ * heights and scroll anchors are view-side state — the factory
+ * only owns the cell lifecycle. */
+typedef struct fdk_item_factory fdk_item_factory;
+typedef void *(*fdk_factory_create_fn)(void *user);
+typedef void (*fdk_factory_bind_fn)(void *cell, fdk_object *item,
+                                    int position, void *user);
+typedef void (*fdk_factory_unbind_fn)(void *cell, void *user);
+typedef void (*fdk_factory_teardown_fn)(void *cell, void *user);
+FDK_API fdk_item_factory *fdk_item_factory_new(fdk_factory_create_fn create,
+                                               fdk_factory_bind_fn bind,
+                                               fdk_factory_unbind_fn unbind,
+                                               fdk_factory_teardown_fn teardown,
+                                               void *user);
+/* a bound cell (created or recycled); NULL on failure */
+FDK_API void *fdk_item_factory_acquire(fdk_item_factory *f,
+                                       fdk_object *item, int position);
+/* unbind and pool; idempotent per cell is the caller's job */
+FDK_API void fdk_item_factory_release(fdk_item_factory *f, void *cell);
+/* teardown every pooled cell (the pool empties) */
+FDK_API void fdk_item_factory_flush(fdk_item_factory *f);
+FDK_API int fdk_item_factory_pooled(fdk_item_factory *f);
+
 /* ----------------------------------------------------------------- colors */
 
 /* fdk_color is 0xAARRGGBB, always alpha-first regardless of display. */

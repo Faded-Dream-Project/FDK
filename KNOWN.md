@@ -134,6 +134,35 @@ custom_layout example and the P1 selftest scenario (make check).
   rebuild this; extend it — the main context and the widget retrofit
   are the open Phase 1 follow-ups.
 
+### The shared data models (model.c)
+- The list model is an INTERFACE on the object system
+  (fdk_list_model_type): stores and the proxies implement the
+  versioned vtable, so a proxy is a list model — chains compose.
+  The interface/store pair registers through one lazy gate (the
+  interface first: the registry resolves implements before
+  instances). Property values ARE the roles (items are fdk_objects).
+- The store: strong item refs, parallel id array (never reused),
+  splice as the batch primitive, begin/end transactions folding into
+  one combined change (smallest covering extent, batch=true),
+  moves rotating the affected range (ids travel), a fetch producer
+  with a no-progress guard (has_more).
+- Proxies hold a STRONG base ref and disconnect from the base in
+  finalize BEFORE the unref (a base emission must never reach a
+  half-dead proxy — that was a use-after-free ASan caught). The
+  cached visible sequence holds BORROWED item pointers: after a base
+  change they are only compared, never dereferenced. Rebuild =
+  recompute + pointer-diff (common prefix/suffix) + one hunk. The
+  sort is a stable insertion sort (b.n-1-at shifts onto the pushed
+  slot — an off-by-one there corrupted the heap; fixed and covered).
+- The selection tracks the model's items-changed (positions shift by
+  removed/added, selections inside a removed range drop) and is a
+  strong-ref model observer that disconnects in its finalize. The
+  join proxy connects to every base; the factory pools unbound cells
+  and tears them down on flush (and on OOM instead of pooling).
+- Checked by examples/model_demo.c: 50 self-verifying checks (plain
+  + ASan/UBSan/LSan green). The widget list/tree views still own
+  their string copies — the retrofit onto these models is Phase 2+.
+
 ### Expressions and queued signal calls (property.c, mainctx.c)
 - fdk_expression: a many-to-one binding. The per-source watch node
   is heap-allocated and NEVER moves (the destroy notifications are

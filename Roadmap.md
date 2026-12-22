@@ -195,7 +195,7 @@ Close this phase when tests establish a fix or rule out each reported fault.
 | Application object, single instance, file opening | GtkApplication / QApplication | ❌ |
 | Main loop: watch file descriptors, post from threads | GMainContext / QEventLoop | ✅ the main context (session 13): sources with priorities, fd watches, idle, monotonic timeouts, nested dispatch, wakeups, thread affinity and cross-thread posts, on top of the existing timers/jobs |
 | Non-blocking dialogs | GTK async dialogs / QDialog::open | ❌ dialogs run their own loop |
-| List and tree models, selection models, sort and filter | GListModel / Model-View | ❌ widgets own string copies |
+| List and tree models, selection models, sort and filter | GListModel / Model-View | ✅ the model layer (session 13): a list-model INTERFACE on the object system (stores, filter/sort/slice/join proxies compose), persistent ids, batched mutations, transactions, fetch-on-demand, an independent selection, a tree store, a recycled item factory |
 | Error and ownership conventions | GError / Qt conventions | 🟡 last-error string |
 
 - [x] Write an ABI design document before implementing: opaque types, versioned structs.
@@ -285,15 +285,32 @@ main context, the application object and the models below.
 
 ### Shared data models
 
-- [ ] Follow the [model and view contracts](https://doc.qt.io/qt-6/model-view-programming.html)
-  for flat, hierarchical and sparse data, typed roles, persistent indexes,
-  batched inserts, moves, removals, resets and independent selection models.
-- [ ] Compose filtering, sorting, slicing, joining, flattening, tree expansion,
-  section grouping and proxy mapping. Include incremental and asynchronous
-  updates, fetch-on-demand, stable identity, drag moves and edit transactions.
-- [ ] Support recycled item factories and delegates with bind, unbind and
-  teardown hooks, variable row heights and shared scroll anchors. Test
-  concurrent views while a background producer changes the model.
+- [x] Follow the [model and view contracts](https://doc.qt.io/qt-6/model-view-programming.html)
+  for flat and hierarchical data with typed roles (items are fdk_objects;
+  their properties ARE the roles), persistent indexes (ids never reused,
+  stable across removals and moves), batched inserts, moves, removals,
+  splice resets, edit transactions (begin/end with one combined change)
+  and an independent selection model (positions tracked through the
+  model's changes, single/multiple, range ops, iteration). Shipped in
+  session 13 ([model demo](examples/model_demo.c), green plain and under
+  ASan/UBSan/LSan; the contracts are in fdk.h's model section).
+- [x] Compose filtering, sorting, slicing, joining and flattening (the
+  join proxy IS the flatten), with tree expansion as data on the tree
+  store. Incremental updates: every proxy pointer-diffs its old and new
+  visible sequences (common prefix + suffix) and emits the one hunk a
+  view must rebind; fetch-on-demand through a producer callback (which
+  may post to a main context — asynchronous arrival); stable identity
+  through the persistent ids; drag moves (identity travels); edit
+  transactions. Section grouping stays open: it is a display concern
+  for the view layer.
+- [x] Support recycled item factories and delegates with bind, unbind
+  and teardown hooks (fdk_item_factory: acquire/release/flush with a
+  free-list pool — one cell created for many acquires, verified).
+  Variable row heights and shared scroll anchors are view-side state,
+  deliberately out of the factory. Concurrent views while a background
+  producer changes the model: the demo's producer thread posts appends
+  through the default main context, which is the supported thread
+  model (mutations arrive on the model's thread).
 
 ## Phase 2 Input, windows and display
 

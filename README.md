@@ -41,6 +41,11 @@ the library and Windows-capable examples.
   thread-safe post queue with wakeup, run/quit — plus futures with
   progress, cooperative cancellation, dependencies and map/reduce, and
   mutex/cond/once/TLS wrappers (`examples/mainctx_demo.c`)
+- **Shared data models**: a list-model interface on the object system
+  (stores plus composable filter/sort/slice/join proxies), persistent
+  ids, batched mutations and edit transactions, fetch-on-demand, an
+  independent selection model, a tree store, and a recycled item
+  factory (`examples/model_demo.c`)
 - **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles,
   blending, clipping, anti-aliased vector shapes, damage-driven presentation
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
@@ -156,6 +161,7 @@ returned, so clear your pointer inside the callback.
 | `object_demo` | the Phase 1 object system, headless: runtime types, interfaces, casts, signals with details and scopes, weak handles, parent ownership |
 | `property_demo` | values, properties with validation and grouped notifications, bidirectional and transform bindings, headless |
 | `mainctx_demo` | the main context: priorities, timeouts, an fd watch, cross-thread posts, run/quit, and futures (map/reduce, cancel, dependencies), headless |
+| `model_demo` | shared data models: the store, filter/sort/slice/join proxies, selection, tree, item factory, headless and self-verifying |
 | `csd_demo` | FDK's own title bar: drag to move, edge/corner resize, min/max/close, run-time chrome toggle |
 | `ime_test` | input-method layers end to end: preedit at the caret, commits, an on-screen log |
 | `i18n_sample` | message catalogs + plural rules; keys r/e switch language, +/- shift the counts through the rule's boundaries |
