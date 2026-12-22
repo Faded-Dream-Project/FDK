@@ -112,14 +112,13 @@ static const struct wl_message wm_base_requests[] = {
     { "destroy", "", NULL },
     { "create_positioner", "n", NULL },
     { "get_xdg_surface", "on", t_wm_base_xdg_surface },
-    { "ping", "u", NULL },
     { "pong", "u", NULL },
 };
 static const struct wl_message wm_base_events[] = {
     { "ping", "u", NULL },
 };
 static const struct wl_interface xdg_wm_base_interface = {
-    "xdg_wm_base", 1, 5, wm_base_requests, 1, wm_base_events,
+    "xdg_wm_base", 1, 4, wm_base_requests, 1, wm_base_events,
 };
 static const struct wl_interface xdg_positioner_interface = {
     "xdg_positioner", 1, 0, NULL, 0, NULL,
