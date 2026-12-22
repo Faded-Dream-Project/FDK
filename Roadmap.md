@@ -193,7 +193,7 @@ Close this phase when tests establish a fix or rule out each reported fault.
 | Actions and app shortcuts, mnemonics | GAction, GtkShortcutController / QAction, QShortcut | 🟡 menu accelerators and mnemonics available |
 | Event capture and bubbling, controllers, gestures | GtkEventController / event filters | 🟡 Wayland gesture events |
 | Application object, single instance, file opening | GtkApplication / QApplication | ❌ |
-| Main loop: watch file descriptors, post from threads | GMainContext / QEventLoop | 🟡 timers, jobs and thread-safe posting in threaded builds |
+| Main loop: watch file descriptors, post from threads | GMainContext / QEventLoop | ✅ the main context (session 13): sources with priorities, fd watches, idle, monotonic timeouts, nested dispatch, wakeups, thread affinity and cross-thread posts, on top of the existing timers/jobs |
 | Non-blocking dialogs | GTK async dialogs / QDialog::open | ❌ dialogs run their own loop |
 | List and tree models, selection models, sort and filter | GListModel / Model-View | ❌ widgets own string copies |
 | Error and ownership conventions | GError / Qt conventions | 🟡 last-error string |
@@ -256,10 +256,18 @@ main context, the application object and the models below.
 - [ ] Add expressions (properties computed from other properties, the
   GBinding-expression chain) and queued signal calls (emissions deferred
   to the main context's dispatch — needs the main-context bullet below).
-- [ ] Add a main-context API with custom event sources, priorities, idle
+- [x] Add a main-context API with custom event sources, priorities, idle
   handlers, monotonic deadlines, nested dispatch, wakeups and thread affinity.
   Support futures, progress, cancellation, task dependencies, parallel
-  map/reduce, locks, conditions, atomics and thread-local storage.
+  map/reduce, locks, conditions, atomics and thread-local storage. Shipped
+  in session 13: `fdk_main_context` (sources, fd watches, idle, timeouts,
+  posts with a self-pipe wake, run/quit, acquire/release), the threading
+  wrappers (mutex, cond, once, TLS; plain C11 atomics need no wrapper) and
+  the futures layer (progress, cooperative cancellation, dependencies,
+  map/reduce). Checked by [mainctx_demo](examples/mainctx_demo.c)
+  (self-verifying: 17 checks, green plain and under ASan/UBSan/LSan); the
+  contracts are in fdk.h. fd watches are POSIX-only (Windows has no
+  poll()); the no-threads build keeps every semantic minus the pool.
 - [ ] Provide application lifecycle hooks, command-line forwarding, document
   activation, session recovery, inhibition, background holds, action groups,
   undo stacks, command merging and hierarchical state machines with history.

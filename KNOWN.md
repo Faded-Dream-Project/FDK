@@ -134,6 +134,36 @@ custom_layout example and the P1 selftest scenario (make check).
   rebuild this; extend it — the main context and the widget retrofit
   are the open Phase 1 follow-ups.
 
+### The main context, threading and futures (mainctx.c, threading.c,
+### async.c's futures section)
+- fdk_main_context: sources sorted by (priority, registration seq)
+  — lower priority number first, GLib-style constants. The dispatch
+  loop re-picks the lowest ready thing (post or source) after EVERY
+  callback: no cursor survives a user callback, which is what makes
+  nested iterate/attach/destroy inside a dispatch safe. A
+  `dispatching` flag stops a nested iterate from re-firing the
+  source whose callback is on the stack (that was a stack overflow
+  the demo caught). A one-shot timeout removes itself no matter
+  what fn returned.
+- The wake is a self-pipe (POSIX; Windows has none — same honest
+  deal as core.c). Posts go through a lock-guarded priority queue;
+  fd watches report IN/OUT only when asked, ERR/HUP always.
+  Thread affinity: acquire/is_owner/release; run() acquires.
+- Futures build on the job pool: the completion handshake lives in
+  a separately refcounted sync block so a waiting thread never
+  reads flags of a future the polling thread just freed.
+  Cancellation is cooperative (request + check in the work). A
+  map/reduce future uses a work-stealing cursor with one EXTRA
+  "creation slot" released via fdk_post — the workers can finish
+  every job while the creation loop is still enqueueing them, so
+  the state may only die after a release that is guaranteed to run
+  after the creation returned (that was a use-after-free the demo
+  caught). The map array is FDK-freed when untaken; a reduced
+  result is the app's.
+- The default context is a singleton (never freed, refs floor 1).
+- Checked by examples/mainctx_demo.c (self-verifying, green plain
+  and ASan/UBSan/LSan) — fd watches are POSIX-only.
+
 ### The value/property/binding layer (property.c + object.c's
 ### property registry)
 - fdk_value: the variant (bool/int/double/string/object). A value

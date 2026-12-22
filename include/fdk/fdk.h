@@ -1899,6 +1899,221 @@ FDK_API int fdk_async_poll(void);
  * limit). Polls on the way, so due timers and callbacks run here too. */
 FDK_API void fdk_async_wait_all(int timeout_ms);
 
+/* ------------------------------------------------- main context ---
+ * The GMainContext equivalent (foundation: no fdk_init, no backend,
+ * no window). A context owns event sources with priorities —
+ * custom sources, file descriptor watches, idle handlers and
+ * timeouts on the monotonic clock — plus a thread-safe post queue.
+ * One iteration (fdk_main_context_iterate) prepares the sources,
+ * waits at most as long as the sources allow, then dispatches
+ * everything that became ready, lowest priority number first
+ * (registration order breaks ties). Dispatches may run nested
+ * iterations, attach or destroy sources, post, or quit the run.
+ *
+ * Thread model: any thread may post, wake or unref a context; only
+ * the owning thread (acquire below, or whoever runs iterate/run)
+ * attaches or destroys sources and runs dispatches.
+ */
+
+typedef struct fdk_main_context fdk_main_context;
+typedef struct fdk_main_source fdk_main_source;
+
+/* priorities: lower numbers dispatch first (the GLib convention) */
+#define FDK_PRIORITY_HIGH (-100)
+#define FDK_PRIORITY_DEFAULT 0
+#define FDK_PRIORITY_HIGH_IDLE 100
+#define FDK_PRIORITY_DEFAULT_IDLE 200
+#define FDK_PRIORITY_LOW 300
+
+/* the custom source phases. prepare may set *timeout_ms to how
+ * long the context may sleep (leave it for "no opinion"; -1 = the
+ * source never limits the wait). check runs after the wait.
+ * dispatch runs once per ready cycle; returning false removes and
+ * destroys the source. */
+typedef bool (*fdk_source_prepare_fn)(void *user, int *timeout_ms);
+typedef bool (*fdk_source_check_fn)(void *user);
+typedef bool (*fdk_source_dispatch_fn)(void *user);
+
+/* release user when the source is destroyed (detach, self-remove
+ * or context teardown); may be NULL */
+typedef void (*fdk_source_destroy_fn)(void *user);
+FDK_API fdk_main_source *fdk_source_new(fdk_source_prepare_fn prepare,
+                                        fdk_source_check_fn check,
+                                        fdk_source_dispatch_fn dispatch,
+                                        fdk_source_destroy_fn destroy,
+                                        void *user);
+/* attach with a priority (an attached source fails with -1).
+ * fdk_source_destroy detaches and destroys, from the owning
+ * thread. Both are owner-thread-only. */
+FDK_API int fdk_source_attach(fdk_main_context *ctx,
+                              fdk_main_source *source, int priority);
+FDK_API void fdk_source_destroy(fdk_main_source *source);
+
+typedef enum {
+    FDK_WATCH_IN = 0x1,   /* readable */
+    FDK_WATCH_OUT = 0x2,  /* writable */
+    FDK_WATCH_ERR = 0x4,
+    FDK_WATCH_HUP = 0x8,
+} fdk_watch_cond;
+/* watch a file descriptor: fn runs on the owning thread with the
+ * conditions poll() reported. POSIX only (fd watches fail with
+ * NULL and fdk_last_error() on Windows). */
+typedef void (*fdk_watch_fn)(int fd, fdk_watch_cond ready, void *user);
+FDK_API fdk_main_source *fdk_main_watch_fd(fdk_main_context *ctx,
+                                           int fd, unsigned mask,
+                                           fdk_watch_fn fn, void *user);
+
+/* idle: dispatched when nothing of a lower priority number is
+ * pending. fn returning false removes the source (the common
+ * run-once idiom: return false). */
+typedef bool (*fdk_idle_fn)(void *user);
+FDK_API fdk_main_source *fdk_main_idle_add(fdk_main_context *ctx,
+                                           int priority, fdk_idle_fn fn,
+                                           void *user);
+
+/* monotonic timeouts: first fire at first_ms (>= 0) from now, then
+ * every interval_ms (0 = one shot). fn returning false stops a
+ * repeating timeout. Never drifts: the deadline is absolute on the
+ * monotonic clock. */
+typedef bool (*fdk_timeout_fn)(void *user);
+FDK_API fdk_main_source *fdk_main_timeout_add(fdk_main_context *ctx,
+                                              int priority, int first_ms,
+                                              int interval_ms,
+                                              fdk_timeout_fn fn,
+                                              void *user);
+
+/* post fn(user) to the context from ANY thread: it dispatches at
+ * the priority, in post order, waking a waiting iterate. Returns a
+ * cancellable id (0 on failure). fdk_main_post_cancel forgets the
+ * callback if it has not run yet; unknown ids are ignored. */
+typedef void (*fdk_dispatch_fn)(void *user);
+FDK_API uint64_t fdk_main_post(fdk_main_context *ctx,
+                               fdk_dispatch_fn fn, void *user);
+FDK_API uint64_t fdk_main_post_priority(fdk_main_context *ctx,
+                                        int priority, fdk_dispatch_fn fn,
+                                        void *user);
+FDK_API void fdk_main_post_cancel(fdk_main_context *ctx, uint64_t id);
+
+FDK_API fdk_main_context *fdk_main_context_new(void);
+/* the process default (never freed); posting to it works before
+ * anyone runs it */
+FDK_API fdk_main_context *fdk_main_context_default(void);
+FDK_API fdk_main_context *fdk_main_context_ref(fdk_main_context *ctx);
+FDK_API void fdk_main_context_unref(fdk_main_context *ctx);
+/* the wake fd (read end): include it in your own poll to notice
+ * posts; iterate drains it itself. -1 when unavailable (Windows,
+ * or no pipe). */
+FDK_API int fdk_main_context_wake_fd(const fdk_main_context *ctx);
+/* thread affinity: acquire makes the calling thread the owner
+ * (false when another thread owns it); release lets go. run()
+ * acquires for its duration. */
+FDK_API bool fdk_main_context_acquire(fdk_main_context *ctx);
+FDK_API bool fdk_main_context_is_owner(const fdk_main_context *ctx);
+FDK_API void fdk_main_context_release(fdk_main_context *ctx);
+/* one cycle (see the section comment): prepare, wait, check,
+ * dispatch — returns true when anything dispatched. may_block
+ * only waits when no source is ready now. */
+FDK_API bool fdk_main_context_iterate(fdk_main_context *ctx,
+                                      bool may_block);
+/* iterate until fdk_main_quit; returns the code passed to quit. A
+ * dispatch may run nested (fdk_main_context_run re-enters safely).
+ * Quitting is sticky for the innermost run only. */
+FDK_API int fdk_main_context_run(fdk_main_context *ctx);
+FDK_API void fdk_main_quit(fdk_main_context *ctx, int code);
+
+/* --------------------------------------------- threading primitives ---
+ * Thin wrappers over C11 threads (no-ops that always succeed in
+ * non-threaded builds, where lock contention cannot exist). Use
+ * them for the MinGW/Linux parity of the primitives the roadmap
+ * names; plain C11 atomics need no wrapper.
+ */
+typedef struct fdk_mutex fdk_mutex;
+FDK_API fdk_mutex *fdk_mutex_new(void);
+FDK_API void fdk_mutex_lock(fdk_mutex *m);
+FDK_API bool fdk_mutex_try_lock(fdk_mutex *m);
+FDK_API void fdk_mutex_unlock(fdk_mutex *m);
+FDK_API void fdk_mutex_free(fdk_mutex *m);
+
+typedef struct fdk_cond fdk_cond;
+FDK_API fdk_cond *fdk_cond_new(void);
+/* unlock m, wait (or wait at most timeout_ms, -1 = no limit),
+ * relock. Returns 0, or -1 on a timeout or bad argument. */
+FDK_API int fdk_cond_wait(fdk_cond *c, fdk_mutex *m, int timeout_ms);
+FDK_API void fdk_cond_signal(fdk_cond *c);
+FDK_API void fdk_cond_broadcast(fdk_cond *c);
+FDK_API void fdk_cond_free(fdk_cond *c);
+
+/* run fn(user) once per process, thread-safe */
+FDK_API void fdk_once(int *state, void (*fn)(void *user), void *user);
+
+/* thread-local storage slots (destructor runs at thread exit when
+ * a value is set; slots are never auto-freed) */
+typedef struct fdk_tls fdk_tls;
+FDK_API fdk_tls *fdk_tls_new(void (*destructor)(void *value));
+FDK_API void *fdk_tls_get(const fdk_tls *slot);
+FDK_API int fdk_tls_set(fdk_tls *slot, void *value);
+FDK_API void fdk_tls_free(fdk_tls *slot);
+
+/* ----------------------------------------------------------- futures ---
+ * A future is a job (fdk_job_run above) with cooperative
+ * cancellation, progress, a result pointer and completion
+ * dependencies. Work runs on a worker thread; on_done runs from
+ * fdk_async_poll() (or a future's wait) on the polling thread.
+ * FDK frees the future right after on_done returned — clear your
+ * pointer inside the callback and never touch the handle after it.
+ */
+typedef struct fdk_future fdk_future;
+/* work runs on a worker; return the result (or NULL). Check
+ * fdk_future_cancelled() cooperatively and bail out early. */
+typedef void *(*fdk_future_work_fn)(void *user, fdk_future *f);
+typedef void (*fdk_future_done_fn)(fdk_future *f, void *user);
+
+FDK_API fdk_future *fdk_future_run(fdk_future_work_fn work, void *user,
+                                   fdk_future_done_fn on_done,
+                                   void *done_user);
+/* cooperative cancellation: request it from any thread; the work
+ * observes it through fdk_future_cancelled. A cancelled future's
+ * on_done still runs (with result NULL and cancelled() true). */
+FDK_API void fdk_future_request_cancel(fdk_future *f);
+FDK_API bool fdk_future_cancelled(const fdk_future *f);
+/* progress: the work reports 0..1 (or steps: done of total); any
+ * thread may read the snapshot */
+FDK_API void fdk_future_set_progress(fdk_future *f, double progress);
+FDK_API double fdk_future_progress(const fdk_future *f);
+/* the result, once complete (NULL while running) */
+FDK_API void *fdk_future_take_result(fdk_future *f);
+/* block until complete (polling on the calling thread so timers
+ * and other callbacks run); -1 on a bad argument */
+FDK_API int fdk_future_wait(fdk_future *f);
+/* a future that completes when every future in deps completes
+ * (cancelled counts as complete); NULL on a bad argument or OOM.
+ * The deps array is copied; NULL entries are skipped. */
+FDK_API fdk_future *fdk_future_after(fdk_future **deps, int n_deps,
+                                     fdk_future_done_fn on_done,
+                                     void *done_user);
+
+/* run map_fn(item i) for each of n items across the workers, then
+ * reduce_fn over the results (left to right, acc starts at seed),
+ * and complete the returned future with the reduced result. items
+ * and n must stay valid until on_done. NULL on a bad argument or
+ * OOM. Cancellation drops the un-started items (reduce still runs
+ * over what finished; cancelled() reports). */
+typedef void *(*fdk_map_fn)(void *item, int index, void *user);
+typedef void *(*fdk_reduce_fn)(void *acc, void *item_result, int index,
+                               void *user);
+FDK_API fdk_future *fdk_future_map_reduce(void **items, int n,
+                                          fdk_map_fn map_fn,
+                                          fdk_reduce_fn reduce_fn,
+                                          void *seed, void *user,
+                                          fdk_future_done_fn on_done,
+                                          void *done_user);
+/* the common map-only shape: on_done receives the future whose
+ * take_result is the results array (n pointers, FDK frees it) */
+FDK_API fdk_future *fdk_future_map(void **items, int n, fdk_map_fn map_fn,
+                                   void *user,
+                                   fdk_future_done_fn on_done,
+                                   void *done_user);
+
 /* ------------------------------------------------------------ settings ---
  * A tiny key-value store for application settings, one file per app:
  * $XDG_CONFIG_HOME/<app_id>/settings.conf ("key = value" lines, UTF-8,

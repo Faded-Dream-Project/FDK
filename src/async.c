@@ -707,3 +707,518 @@ bool fdk_post(void (*fn)(void *), void *user)
     return true;
 }
 
+
+/* -------------------------------------------------------------- futures */
+
+/* The completion handshake lives in a separately refcounted block
+ * so a waiting thread never reads flags of a future the polling
+ * thread just freed: the future holds one sync reference, each
+ * waiter one more, and the block frees itself at zero. */
+typedef struct future_sync {
+    _Atomic int refs;
+    _Atomic bool work_done;   /* the work returned (or was skipped) */
+    _Atomic bool finished;    /* the completion callback ran */
+#ifdef FDK_HAVE_THREADS
+    mtx_t m;
+    cnd_t c;
+#endif
+} future_sync;
+
+static future_sync *sync_new(void)
+{
+    future_sync *s = calloc(1, sizeof(*s));
+    if (!s)
+        return NULL;
+    atomic_init(&s->refs, 1);
+    atomic_init(&s->work_done, false);
+    atomic_init(&s->finished, false);
+#ifdef FDK_HAVE_THREADS
+    mtx_init(&s->m, mtx_plain);
+    cnd_init(&s->c);
+#endif
+    return s;
+}
+
+static void sync_ref(future_sync *s)
+{
+    atomic_fetch_add(&s->refs, 1);
+}
+
+static void sync_unref(future_sync *s)
+{
+    if (atomic_fetch_sub(&s->refs, 1) == 1) {
+#ifdef FDK_HAVE_THREADS
+        mtx_destroy(&s->m);
+        cnd_destroy(&s->c);
+#endif
+        free(s);
+    }
+}
+
+static void sync_set(future_sync *s, _Atomic bool *flag)
+{
+    atomic_store(flag, true);
+#ifdef FDK_HAVE_THREADS
+    mtx_lock(&s->m);
+    cnd_broadcast(&s->c);
+    mtx_unlock(&s->m);
+#else
+    (void)s;  /* no waiters can exist without threads */
+#endif
+}
+
+typedef struct future_listener {
+    void (*fn)(void *user);
+    void *user;
+    struct future_listener *next;
+} future_listener;
+
+struct fdk_future {
+    fdk_future_work_fn work;
+    void *work_user;
+    fdk_future_done_fn on_done;
+    void *done_user;
+    bool free_result;         /* FDK frees an untaken result (maps) */
+    bool manual;              /* no on_done: fdk_future_free owns it */
+    _Atomic bool cancel;
+    _Atomic double progress;
+    _Atomic void *result;
+    future_sync *sync;
+    struct fdk_job *job;      /* run futures; NULL for map/after */
+    future_listener *listeners; /* fdk_future_after; polling thread */
+};
+
+static void future_finish(fdk_future *f);  /* below */
+
+/* the pool's done callback for a run future: the polling thread */
+static void future_done(void *user)
+{
+    future_finish((fdk_future *)user);
+}
+
+/* the pool's worker function for a run future */
+static void future_work(void *user)
+{
+    fdk_future *f = user;
+    if (!atomic_load(&f->cancel)) {
+        void *r = f->work(f->work_user, f);
+        atomic_store(&f->result, r);
+    }
+    sync_set(f->sync, &f->sync->work_done);
+}
+
+fdk_future *fdk_future_run(fdk_future_work_fn work, void *user,
+                           fdk_future_done_fn on_done, void *done_user)
+{
+    if (!work) {
+        fdk__set_error("fdk_future_run: work is required");
+        return NULL;
+    }
+    fdk_future *f = calloc(1, sizeof(*f));
+    if (!f) {
+        fdk__set_error("fdk_future_run: out of memory");
+        return NULL;
+    }
+    f->sync = sync_new();
+    if (!f->sync) {
+        free(f);
+        fdk__set_error("fdk_future_run: out of memory");
+        return NULL;
+    }
+    f->work = work;
+    f->work_user = user;
+    f->on_done = on_done;
+    f->done_user = done_user;
+    f->manual = on_done == NULL;
+    atomic_init(&f->cancel, false);
+    atomic_init(&f->progress, 0.0);
+    atomic_init(&f->result, NULL);
+    f->job = fdk_job_run(future_work, future_done, f);
+    if (!f->job) {
+        sync_unref(f->sync);
+        free(f);
+        return NULL;
+    }
+    return f;
+}
+
+void fdk_future_request_cancel(fdk_future *f)
+{
+    if (f)
+        atomic_store(&f->cancel, true);
+}
+
+bool fdk_future_cancelled(const fdk_future *f)
+{
+    return f && atomic_load(&f->cancel);
+}
+
+void fdk_future_set_progress(fdk_future *f, double progress)
+{
+    if (!f)
+        return;
+    if (progress < 0.0)
+        progress = 0.0;
+    if (progress > 1.0)
+        progress = 1.0;
+    atomic_store(&f->progress, progress);
+}
+
+double fdk_future_progress(const fdk_future *f)
+{
+    return f ? atomic_load(&f->progress) : 0.0;
+}
+
+void *fdk_future_take_result(fdk_future *f)
+{
+    if (!f)
+        return NULL;
+    return atomic_exchange(&f->result, (void *)NULL);
+}
+
+int fdk_future_wait(fdk_future *f)
+{
+    if (!f) {
+        fdk__set_error("fdk_future_wait: bad argument");
+        return -1;
+    }
+    future_sync *s = f->sync;
+    sync_ref(s);
+    while (!atomic_load(&s->finished)) {
+        /* drive the completions here (the polling thread); another
+         * thread's finish broadcasts below */
+        fdk_async_poll();
+        if (atomic_load(&s->finished))
+            break;
+#ifdef FDK_HAVE_THREADS
+        mtx_lock(&s->m);
+        if (!atomic_load(&s->finished)) {
+            struct timespec ts;
+            timespec_get(&ts, TIME_UTC);
+            ts.tv_nsec += 20 * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec++;
+                ts.tv_nsec -= 1000000000L;
+            }
+            cnd_timedwait(&s->c, &s->m, &ts);
+        }
+        mtx_unlock(&s->m);
+#else
+        break;  /* inline work: the poll above finished it */
+#endif
+    }
+    sync_unref(s);
+    return 0;
+}
+
+/* the completion: on_done, then the fdk_future_after listeners,
+ * then the result policy and the release. Polling thread only. */
+static void future_finish(fdk_future *f)
+{
+    sync_set(f->sync, &f->sync->work_done);
+    sync_set(f->sync, &f->sync->finished);
+    if (f->on_done)
+        f->on_done(f, f->done_user);
+    future_listener *l = f->listeners;
+    f->listeners = NULL;
+    while (l) {
+        future_listener *next = l->next;
+        void (*fn)(void *) = l->fn;
+        void *user = l->user;
+        free(l);
+        if (fn)
+            fn(user);
+        l = next;
+    }
+    if (f->free_result) {
+        void *r = atomic_exchange(&f->result, (void *)NULL);
+        free(r);  /* the array FDK allocated; the contents are the
+                   * app's */
+    }
+    sync_unref(f->sync);
+    if (!f->manual)
+        free(f);  /* the on_done path: FDK owns the handle */
+}
+
+void fdk_future_free(fdk_future *f)
+{
+    if (!f)
+        return;
+    /* only manual futures (on_done == NULL) are app-owned */
+    future_sync *s = f->sync;
+    sync_ref(s);
+    while (!atomic_load(&s->finished)) {
+        fdk_async_poll();
+        if (atomic_load(&s->finished))
+            break;
+#ifdef FDK_HAVE_THREADS
+        mtx_lock(&s->m);
+        if (!atomic_load(&s->finished)) {
+            struct timespec ts;
+            timespec_get(&ts, TIME_UTC);
+            ts.tv_nsec += 20 * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec++;
+                ts.tv_nsec -= 1000000000L;
+            }
+            cnd_timedwait(&s->c, &s->m, &ts);
+        }
+        mtx_unlock(&s->m);
+#else
+        break;
+#endif
+    }
+    sync_unref(s);
+    sync_unref(f->sync);  /* the future's own reference */
+    free(f);
+}
+
+/* --------------------------------------------------- dependent futures */
+
+typedef struct {
+    fdk_future *outer;
+    _Atomic int remaining;
+} after_state;
+
+static void after_dep_done(void *user)
+{
+    after_state *st = user;
+    if (atomic_fetch_sub(&st->remaining, 1) == 1) {
+        future_finish(st->outer);
+        free(st);
+    }
+}
+
+fdk_future *fdk_future_after(fdk_future **deps, int n_deps,
+                             fdk_future_done_fn on_done, void *done_user)
+{
+    if (!deps || n_deps < 0 || (n_deps > 0 && !deps[0] && false)) {
+        fdk__set_error("fdk_future_after: bad argument");
+        return NULL;
+    }
+    after_state *st = calloc(1, sizeof(*st));
+    if (!st) {
+        fdk__set_error("fdk_future_after: out of memory");
+        return NULL;
+    }
+    fdk_future *outer = calloc(1, sizeof(*outer));
+    if (!outer) {
+        free(st);
+        fdk__set_error("fdk_future_after: out of memory");
+        return NULL;
+    }
+    outer->sync = sync_new();
+    if (!outer->sync) {
+        free(st);
+        free(outer);
+        fdk__set_error("fdk_future_after: out of memory");
+        return NULL;
+    }
+    atomic_init(&outer->cancel, false);
+    atomic_init(&outer->progress, 0.0);
+    atomic_init(&outer->result, NULL);
+    outer->on_done = on_done;
+    outer->done_user = done_user;
+    outer->manual = on_done == NULL;
+    atomic_init(&st->remaining, 0);
+    st->outer = outer;
+
+    int live = 0;
+    for (int i = 0; i < n_deps; i++) {
+        fdk_future *dep = deps[i];
+        if (!dep)
+            continue;
+        if (atomic_load(&dep->sync->finished)) {
+            fdk__set_error("fdk_future_after: every dep must still "
+                           "be pending");
+            free(st);
+            sync_unref(outer->sync);
+            free(outer);
+            return NULL;
+        }
+        future_listener *l = calloc(1, sizeof(*l));
+        if (!l)
+            continue;  /* counted below only when linked */
+        l->fn = after_dep_done;
+        l->user = st;
+        l->next = dep->listeners;
+        dep->listeners = l;
+        live++;
+    }
+    atomic_store(&st->remaining, live);
+    if (live == 0) {
+        /* nothing to wait for: complete right away (the poll or a
+         * later wait will notice) — finish now, on this thread */
+        future_finish(outer);
+        free(st);
+        return outer->manual ? outer : NULL;
+    }
+    return outer;
+}
+
+/* ----------------------------------------------------- map and reduce */
+
+typedef struct {
+    fdk_future *outer;
+    void **items;
+    int n;
+    fdk_map_fn map_fn;
+    fdk_reduce_fn reduce_fn;  /* NULL = map only */
+    void *seed;
+    void *user;
+    void **results;
+    _Atomic int next_index;   /* the work-stealing cursor */
+    _Atomic int jobs_left;    /* polled completions still expected */
+} map_state;
+
+static void map_job(void *user)  /* a worker */
+{
+    map_state *m = user;
+    for (;;) {
+        int i = atomic_fetch_add(&m->next_index, 1);
+        if (i >= m->n)
+            break;
+        if (atomic_load(&m->outer->cancel)) {
+            /* cancellation drops the un-started items: the slot
+             * stays NULL, reduce still runs over the array */
+            continue;
+        }
+        m->results[i] = m->map_fn(m->items[i], i, m->user);
+        fdk_future_set_progress(m->outer, 0.0);  /* recompute below */
+    }
+}
+
+static void map_progress(map_state *m)
+{
+    int done = 0;
+    for (int i = 0; i < m->n; i++)
+        done += m->results[i] != NULL;
+    fdk_future_set_progress(m->outer, m->n ? (double)done / m->n : 1.0);
+}
+
+static void map_finish(map_state *m)  /* the polling thread, once */
+{
+    /* reduce (a map-only future keeps the array as its result) */
+    if (m->reduce_fn) {
+        void *acc = m->seed;
+        for (int i = 0; i < m->n; i++)
+            acc = m->reduce_fn(acc, m->results[i], i, m->user);
+        atomic_store(&m->outer->result, acc);
+        for (int i = 0; i < m->n; i++)
+            m->results[i] = NULL;  /* contents are the app's */
+        free(m->results);
+        m->results = NULL;
+    } else {
+        atomic_store(&m->outer->result, (void *)m->results);
+        m->outer->free_result = true;
+    }
+    future_finish(m->outer);
+    free(m);
+}
+
+static void map_job_done(void *user)  /* the polling thread */
+{
+    map_state *m = user;
+    map_progress(m);
+    if (atomic_fetch_sub(&m->jobs_left, 1) == 1)
+        map_finish(m);
+}
+
+/* the creation slot's release, posted so it can only run after
+ * map_common returned the handle: the workers may have finished
+ * every job while the creation loop was still running */
+static void map_release(void *user)
+{
+    map_state *m = user;
+    if (atomic_fetch_sub(&m->jobs_left, 1) == 1)
+        map_finish(m);
+}
+
+static fdk_future *map_common(void **items, int n, fdk_map_fn map_fn,
+                              fdk_reduce_fn reduce_fn, void *seed,
+                              void *user, fdk_future_done_fn on_done,
+                              void *done_user)
+{
+    if ((!items && n > 0) || (n > 0 && !map_fn) || n < 0 ||
+        (n > 0 && !reduce_fn && false)) {
+        fdk__set_error("fdk_future_map: bad argument");
+        return NULL;
+    }
+    map_state *m = calloc(1, sizeof(*m));
+    if (!m) {
+        fdk__set_error("fdk_future_map: out of memory");
+        return NULL;
+    }
+    fdk_future *outer = calloc(1, sizeof(*outer));
+    if (!outer) {
+        free(m);
+        fdk__set_error("fdk_future_map: out of memory");
+        return NULL;
+    }
+    outer->sync = sync_new();
+    if (!outer->sync) {
+        free(m);
+        free(outer);
+        fdk__set_error("fdk_future_map: out of memory");
+        return NULL;
+    }
+    atomic_init(&outer->cancel, false);
+    atomic_init(&outer->progress, 0.0);
+    atomic_init(&outer->result, NULL);
+    outer->on_done = on_done;
+    outer->done_user = done_user;
+    outer->manual = on_done == NULL;
+    m->outer = outer;
+    m->items = items;
+    m->n = n;
+    m->map_fn = map_fn;
+    m->reduce_fn = reduce_fn;
+    m->seed = seed;
+    m->user = user;
+    m->results = calloc(n > 0 ? (size_t)n : 1, sizeof(void *));
+    if (!m->results) {
+        sync_unref(outer->sync);
+        free(outer);
+        free(m);
+        fdk__set_error("fdk_future_map: out of memory");
+        return NULL;
+    }
+    atomic_init(&m->next_index, 0);
+    /* a few steal-jobs, not one per item: the pool is small and
+     * the cursor shares the items out. One EXTRA slot belongs to
+     * the creation itself: a worker can run and complete every
+     * job while the loop below is still enqueueing them, so m may
+     * only die after the release below — which fdk_post() defers
+     * past the return. */
+    int n_jobs = n < 1 ? 1 : (n < 8 ? n : 8);
+    atomic_init(&m->jobs_left, n_jobs + 1);
+    for (int i = 0; i < n_jobs; i++) {
+        if (!fdk_job_run(map_job, map_job_done, m))
+            atomic_fetch_sub(&m->jobs_left, 1);  /* it never runs */
+    }
+    if (!fdk_post(map_release, m)) {
+        /* OOM: finish honestly, then fail the creation. The
+         * outstanding jobs' callbacks still reference m, so it is
+         * leaked, not freed — valid memory, no use-after-free. */
+        future_finish(outer);
+        return outer->manual ? outer : NULL;
+    }
+    return outer;
+}
+
+fdk_future *fdk_future_map_reduce(void **items, int n, fdk_map_fn map_fn,
+                                  fdk_reduce_fn reduce_fn, void *seed,
+                                  void *user, fdk_future_done_fn on_done,
+                                  void *done_user)
+{
+    return map_common(items, n, map_fn, reduce_fn, seed, user, on_done,
+                      done_user);
+}
+
+fdk_future *fdk_future_map(void **items, int n, fdk_map_fn map_fn,
+                           void *user, fdk_future_done_fn on_done,
+                           void *done_user)
+{
+    return map_common(items, n, map_fn, NULL, NULL, user, on_done,
+                      done_user);
+}
