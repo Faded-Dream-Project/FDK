@@ -134,6 +134,35 @@ custom_layout example and the P1 selftest scenario (make check).
   rebuild this; extend it — the main context and the widget retrofit
   are the open Phase 1 follow-ups.
 
+### The application layer (app.c)
+- fdk_app drives the DEFAULT main context. Single instance = a Unix
+  socket at $XDG_RUNTIME_DIR/<sanitized id>.sock (fallback /tmp; off
+  with a NULL id). The primary binds/listens/watches through the
+  context; a secondary forwards one length-prefixed argv message and
+  returns 0 WITHOUT activating. argv[0] is the program name, never a
+  document; options (leading '-', until "--") are skipped. Run END
+  releases the socket ownership (watch destroyed, fd closed, path
+  unlinked) so a later run of the same app can rebind — the tests run
+  one app three times.
+- app_run installs a 10 ms DEFAULT_IDLE poll timer so the async layer
+  (jobs/futures/timers) delivers completions inside the loop; it is
+  destroyed at run end.
+- Holds defer quit (quit_pending until the last release). Session
+  state = an opaque string under XDG_CONFIG_HOME/<id>/session.conf
+  (the directory is created). Inhibition is a cookie registry with
+  flags — the portal/dbus session-backend integration is OPEN.
+- The undo stack: execute FIRST, then merge — an absorbed command's
+  effect is real; the top's record must cover it (undoing the top
+  undoes both). Pushing clears redo; a positive limit drops the
+  OLDEST. The undo and redo arrays have SEPARATE capacities (a
+  shared cap NULL-wrote the redo array — ASan caught it).
+- State machines: string states, (from, event) -> to with "*" as the
+  any-state fallback, a "transition" signal, and return() popping
+  the history of states we left.
+- Checked by examples/app_demo.c (secondary forwarding read back
+  from a rival listener, lifecycle, holds, session, inhibition,
+  actions, accelerators, undo merge, machine history).
+
 ### The shared data models (model.c)
 - The list model is an INTERFACE on the object system
   (fdk_list_model_type): stores and the proxies implement the

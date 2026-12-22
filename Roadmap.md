@@ -192,7 +192,7 @@ Close this phase when tests establish a fix or rule out each reported fault.
 | Layout manager interface | GtkLayoutManager / QLayout | 🟡 public custom managers (fdk_layout_custom_new + fdk_widget_set_layout_manager); built-in layouts not yet refactored onto the interface |
 | Actions and app shortcuts, mnemonics | GAction, GtkShortcutController / QAction, QShortcut | 🟡 menu accelerators and mnemonics available |
 | Event capture and bubbling, controllers, gestures | GtkEventController / event filters | 🟡 Wayland gesture events |
-| Application object, single instance, file opening | GtkApplication / QApplication | ❌ |
+| Application object, single instance, file opening | GtkApplication / QApplication | ✅ the app object (session 13): lifecycle hooks, the single-instance socket with command-line forwarding and "open" documents, background holds, session state, inhibition registry, action groups + accelerators, undo with merging, state machines with history |
 | Main loop: watch file descriptors, post from threads | GMainContext / QEventLoop | ✅ the main context (session 13): sources with priorities, fd watches, idle, monotonic timeouts, nested dispatch, wakeups, thread affinity and cross-thread posts, on top of the existing timers/jobs |
 | Non-blocking dialogs | GTK async dialogs / QDialog::open | ❌ dialogs run their own loop |
 | List and tree models, selection models, sort and filter | GListModel / Model-View | ✅ the model layer (session 13): a list-model INTERFACE on the object system (stores, filter/sort/slice/join proxies compose), persistent ids, batched mutations, transactions, fetch-on-demand, an independent selection, a tree store, a recycled item factory |
@@ -276,9 +276,23 @@ main context, the application object and the models below.
   (self-verifying: 17 checks, green plain and under ASan/UBSan/LSan); the
   contracts are in fdk.h. fd watches are POSIX-only (Windows has no
   poll()); the no-threads build keeps every semantic minus the pool.
-- [ ] Provide application lifecycle hooks, command-line forwarding, document
+- [x] Provide application lifecycle hooks, command-line forwarding, document
   activation, session recovery, inhibition, background holds, action groups,
   undo stacks, command merging and hierarchical state machines with history.
+  Shipped in session 13: `fdk_app` (startup/activate/open/command-line/
+  shutdown signals, a single-instance Unix socket with argv forwarding to
+  the primary, quit deferred while holds exist, an async-poll driver so
+  jobs complete during the run, session save/load under
+  XDG_CONFIG_HOME, the inhibition cookie registry — the session-backend
+  integration itself is pending, see KNOWN.md), action groups (add/has/
+  activate/enabled + a "changed" signal) with app accelerators
+  (parse + dispatch, wired into app key handling; the widget-layer
+  binding is the Phase 2 retrofit), the undo stack (execute-first merge
+  semantics, drop-oldest limit, redo), and string state machines with
+  wildcard transitions and a return-through-history stack. Checked by
+  [app demo](examples/app_demo.c) (green plain and under
+  ASan/UBSan/LSan; two real bugs fixed on the way: the shared
+  undo/redo capacity and the run-to-run socket ownership).
 - [ ] Expose size requests in both directions, baselines, allocation, child
   properties, constraints, custom layout managers, invalidation, picking,
   event capture, target and bubble phases, and gesture arbitration.

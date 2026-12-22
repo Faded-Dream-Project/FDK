@@ -1077,6 +1077,177 @@ FDK_API bool fdk_next_event(fdk_event *out);
  * waiting on. */
 FDK_API bool fdk_wait_event(fdk_event *out, int timeout_ms);
 
+/* ----------------------------------------------------------- application ---
+ * The application object (Phase 1): lifecycle hooks, single instance
+ * with command-line forwarding and file opening, background holds,
+ * session state, inhibition, action groups with accelerators, undo
+ * stacks with command merging, and hierarchical state machines with
+ * history. Foundation-compatible: the app drives the DEFAULT main
+ * context; windows are optional.
+ */
+
+typedef struct fdk_app fdk_app;
+/* the signals: "startup" (no event), "activate" (no event), "open"
+ * (fdk_app_open_event), "command-line" (fdk_app_args_event — a
+ * forwarded invocation), "shutdown" (no event) */
+typedef struct {
+    int n_paths;
+    const char **paths;   /* borrowed, valid during the handler */
+} fdk_app_open_event;
+typedef struct {
+    int argc;
+    char **argv;          /* owned copies, freed after the handler */
+} fdk_app_args_event;
+
+/* The id doubles as the single-instance key: a socket at
+ * $XDG_RUNTIME_DIR/<sanitized id>.sock (fallback /tmp). NULL or an
+ * empty id disables the single-instance machinery. */
+FDK_API fdk_app *fdk_app_new(const char *app_id);
+/* Startup (once), open/activate per the argv, run the default main
+ * context, shutdown — returns fdk_app_quit's code. argv arguments
+ * that are not options (or that follow a bare "--") are documents.
+ * When another instance already owns the id, argv is FORWARDED to it
+ * ("command-line" there) and run returns 0 without activating. */
+FDK_API int fdk_app_run(fdk_app *app, int argc, char **argv);
+FDK_API void fdk_app_quit(fdk_app *app, int code);
+/* false while fdk_app_run is forwarding to the primary instance
+ * (and before run) */
+FDK_API bool fdk_app_is_primary(fdk_app *app);
+
+/* background holds: quit stays pending until the last release (0
+ * when nothing holds) */
+FDK_API int fdk_app_hold(fdk_app *app);
+FDK_API int fdk_app_release(fdk_app *app);
+FDK_API int fdk_app_holds(fdk_app *app);
+
+/* session recovery: FDK stores the opaque state string under
+ * $XDG_CONFIG_HOME/<id>/session.conf. save overwrites (NULL or an
+ * empty state removes it); load returns a heap copy the app owns
+ * (free it) or NULL when none exists. */
+FDK_API int fdk_app_session_save(fdk_app *app, const char *state);
+FDK_API char *fdk_app_session_load(fdk_app *app);
+
+/* inhibition: a cookie registry. The state and API are here; the
+ * session-backend integration (portal/dbus) is pending — see
+ * KNOWN.md. -1 on a bad argument, a cookie > 0 otherwise. */
+typedef enum {
+    FDK_INHIBIT_SLEEP = 1,
+    FDK_INHIBIT_IDLE = 2,
+    FDK_INHIBIT_LOGOUT = 4,
+} fdk_inhibit_flags;
+FDK_API int fdk_app_inhibit(fdk_app *app, fdk_inhibit_flags flags,
+                            const char *reason);
+/* unknown cookies are ignored; returns the remaining hold count */
+FDK_API int fdk_app_uninhibit(fdk_app *app, int cookie);
+/* the OR of the active flags */
+FDK_API unsigned fdk_app_inhibited(fdk_app *app);
+
+/* --------------------------------------------------------- action groups ---
+ * Named, toggleable callbacks an application routes through (menus,
+ * accelerators, buttons). A group emits "changed" when an action is
+ * added or its enabled state flips (no event payload).
+ */
+typedef struct fdk_action_group fdk_action_group;
+typedef void (*fdk_action_fn)(fdk_action_group *group,
+                              const char *name, void *user);
+FDK_API fdk_action_group *fdk_action_group_new(void);
+/* -1 (fdk_last_error()) for a bad argument or a duplicate name */
+FDK_API int fdk_action_group_add(fdk_action_group *group,
+                                 const char *name,
+                                 fdk_action_fn activate, void *user);
+FDK_API bool fdk_action_group_has(fdk_action_group *group,
+                                  const char *name);
+FDK_API int fdk_action_group_activate(fdk_action_group *group,
+                                      const char *name);
+FDK_API int fdk_action_group_set_enabled(fdk_action_group *group,
+                                         const char *name,
+                                         bool enabled);
+FDK_API bool fdk_action_group_enabled(fdk_action_group *group,
+                                      const char *name);
+FDK_API int fdk_action_group_n(fdk_action_group *group);
+/* the i-th name (insertion order), NULL for a bad index */
+FDK_API const char *fdk_action_group_name(fdk_action_group *group,
+                                          int index);
+
+/* accelerators: "Ctrl+S", "Ctrl+Shift+O", "Alt+F4", "F5", "Delete"…
+ * registered per action name on the app's action group. */
+FDK_API fdk_action_group *fdk_app_actions(fdk_app *app);
+FDK_API int fdk_app_add_accelerator(fdk_app *app, const char *action,
+                                    const char *accel);
+/* dispatch one key press (the event's codepoint/sym/mods) through
+ * the accelerators: activates the bound action (true) or nothing
+ * (false). Apps wire this into their key handling; the widget-layer
+ * integration is the Phase 2 retrofit. */
+FDK_API bool fdk_app_accelerator_handle(fdk_app *app,
+                                        uint32_t codepoint,
+                                        fdk_key sym, unsigned mods);
+
+/* ------------------------------------------------------------- undo stack ---
+ * Undoable commands and the stack that merges them. A command owns
+ * its own state (freed in destroy); execute and undo get the user
+ * pointer; merge may absorb the NEXT command (true) instead of
+ * pushing it — that is command merging.
+ */
+typedef struct fdk_command fdk_command;
+typedef void (*fdk_command_fn)(fdk_command *cmd, void *user);
+typedef bool (*fdk_command_merge_fn)(fdk_command *cmd,
+                                     fdk_command *next, void *user);
+typedef void (*fdk_command_destroy_fn)(void *user);
+FDK_API fdk_command *fdk_command_new(const char *label,
+                                     fdk_command_fn execute,
+                                     fdk_command_fn undo,
+                                     fdk_command_merge_fn merge,
+                                     fdk_command_destroy_fn destroy,
+                                     void *user);
+FDK_API const char *fdk_command_label(const fdk_command *cmd);
+
+typedef struct fdk_undo_stack fdk_undo_stack;
+FDK_API fdk_undo_stack *fdk_undo_stack_new(int limit);
+/* executes the command (or merges it into the top) and stacks it;
+ * -1 (fdk_last_error()) only on a bad argument or OOM. A positive
+ * limit drops the OLDEST command when exceeded (0 or less =
+ * unlimited). Pushing clears the redo side. Emits "changed". */
+FDK_API int fdk_undo_stack_push(fdk_undo_stack *stack,
+                                fdk_command *cmd);
+FDK_API int fdk_undo_stack_undo(fdk_undo_stack *stack);
+FDK_API int fdk_undo_stack_redo(fdk_undo_stack *stack);
+FDK_API bool fdk_undo_stack_can_undo(fdk_undo_stack *stack);
+FDK_API bool fdk_undo_stack_can_redo(fdk_undo_stack *stack);
+FDK_API int fdk_undo_stack_n_undo(fdk_undo_stack *stack);
+FDK_API int fdk_undo_stack_n_redo(fdk_undo_stack *stack);
+FDK_API const char *fdk_undo_stack_label(fdk_undo_stack *stack,
+                                         bool redo);
+/* clears both sides (commands are freed); emits "changed" */
+FDK_API void fdk_undo_stack_clear(fdk_undo_stack *stack);
+
+/* --------------------------------------------------------- state machines ---
+ * A string-state machine: transitions (from, event) -> to, a
+ * history stack, and a "transition" signal carrying the event
+ * below. The wildcard from "*" matches any state (registered
+ * transitions win over it).
+ */
+typedef struct fdk_state_machine fdk_state_machine;
+typedef struct {
+    const char *from;
+    const char *event;
+    const char *to;
+} fdk_machine_event;
+FDK_API fdk_state_machine *fdk_state_machine_new(const char *initial);
+/* -1 (fdk_last_error()) for a bad argument */
+FDK_API int fdk_state_machine_add(fdk_state_machine *machine,
+                                  const char *from, const char *event,
+                                  const char *to);
+/* 0 = transitioned (the signal fired), 1 = no transition (the
+ * state is unchanged), -1 on a bad argument */
+FDK_API int fdk_state_machine_send(fdk_state_machine *machine,
+                                   const char *event);
+FDK_API const char *fdk_state_machine_state(fdk_state_machine *m);
+/* history: every transition pushes the old state; return pops it
+ * (a "back" transition). 0 = returned, 1 = the history is empty,
+ * -1 on a bad argument */
+FDK_API int fdk_state_machine_return(fdk_state_machine *machine);
+FDK_API int fdk_state_machine_history_depth(fdk_state_machine *m);
+
 /* ----------------------------------------------------------------- canvas */
 
 /*

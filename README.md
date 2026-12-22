@@ -46,6 +46,11 @@ the library and Windows-capable examples.
   ids, batched mutations and edit transactions, fetch-on-demand, an
   independent selection model, a tree store, and a recycled item
   factory (`examples/model_demo.c`)
+- **An application object**: lifecycle hooks (startup/activate/open/
+  command-line/shutdown), single instance with argv forwarding,
+  background holds, session state, inhibition registry, action groups
+  with accelerators, undo stacks with command merging, and state
+  machines with history (`examples/app_demo.c`)
 - **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles,
   blending, clipping, anti-aliased vector shapes, damage-driven presentation
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
@@ -162,6 +167,7 @@ returned, so clear your pointer inside the callback.
 | `property_demo` | values, properties with validation and grouped notifications, bidirectional and transform bindings, headless |
 | `mainctx_demo` | the main context: priorities, timeouts, an fd watch, cross-thread posts, run/quit, and futures (map/reduce, cancel, dependencies), headless |
 | `model_demo` | shared data models: the store, filter/sort/slice/join proxies, selection, tree, item factory, headless and self-verifying |
+| `app_demo` | the application object: lifecycle, single instance + forwarding, holds, session, inhibition, actions + accelerators, undo, state machines, headless |
 | `csd_demo` | FDK's own title bar: drag to move, edge/corner resize, min/max/close, run-time chrome toggle |
 | `ime_test` | input-method layers end to end: preedit at the caret, commits, an on-screen log |
 | `i18n_sample` | message catalogs + plural rules; keys r/e switch language, +/- shift the counts through the rule's boundaries |
