@@ -70,7 +70,13 @@ static fdk_cursor_image *xcursor_parse(const uint8_t *data, size_t n,
     for (uint32_t i = 0; i < ntoc; i++) {
         const uint8_t *t = data + 16 + 12 * i;
         uint32_t pos = le_u32(t + 8);
-        if (le_u32(t) != 0xFFFD0002u || pos < 36 || pos >= n)
+        /* the full 36-byte chunk header must be inside the file
+         * BEFORE any field of it is read — a TOC entry may point at
+         * a header that starts inside the file but runs past EOF
+         * (truncated files do exactly that), and reading width,
+         * height or hotspot from it walks off the buffer */
+        if (le_u32(t) != 0xFFFD0002u || pos < 36 || pos >= n
+            || (uint64_t)pos + 36u > (uint64_t)n)
             continue;
         uint32_t nominal = le_u32(t + 4);
         uint32_t delta = nominal > (uint32_t)size

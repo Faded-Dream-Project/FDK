@@ -79,6 +79,32 @@ def build_theme(root, name, shapes, inherit=None):
             f.write("[Icon Theme]\nName=%s\nInherits=%s\n" % (name, inherit))
 
 
+def truncated_theme(root):
+    """FDKCursorTrunc: every file's winning image chunk is cut short.
+
+    The TOC stays complete and valid, so the loader walks it and picks
+    a chunk whose header starts inside the file but extends past EOF:
+    the header-length bug reads hotspot bytes beyond the buffer. Each
+    file carries TWO same-nominal chunks — the second exists only to
+    push the first past offset 36, where the old pos<36 guard no
+    longer helps and the first wins the best-size pick. Two cut
+    depths: "text" loses everything from the first hotspot byte (the
+    xhot/yhot reads are wholly past the end), "left_ptr" keeps every
+    field the parser reads and misses only the last delay byte, so
+    the pixel-length check must reject it.
+    """
+    name = "FDKCursorTrunc"
+    os.makedirs(os.path.join(root, name, "cursors"), exist_ok=True)
+    for fname, cut in (("text", 24), ("left_ptr", 35)):
+        chunks = [(chunk(24, 24, 24, (11, 11), SHAPES[fname][0]), 24),
+                  (chunk(24, 24, 24, (11, 11), SHAPES[fname][0]), 24)]
+        data = xcur(chunks)
+        pos = 16 + 12 * len(chunks)  # where the first chunk begins
+        assert pos >= 36
+        with open(os.path.join(root, name, "cursors", fname), "wb") as f:
+            f.write(data[:pos + cut])
+
+
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else "fdk-cursor-icons"
     os.makedirs(root, exist_ok=True)
@@ -86,6 +112,8 @@ def main():
     # child theme: only "text" is its own; everything else inherits
     build_theme(root, "FDKCursorChild", {"text": SHAPES["text"]},
                 inherit="FDKCursor")
+    # truncated files: the header-length regression
+    truncated_theme(root)
     print(f"generated cursor themes under {root}")
 
 
