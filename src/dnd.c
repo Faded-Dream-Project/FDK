@@ -62,6 +62,12 @@ static void dnd_default_drop(fdk_widget *w, const char *mime,
         if (fd < 0)
             return;
         FILE *f = fdopen(fd, "wb");
+        if (!f) {
+            /* fdopen takes the fd only on success */
+            close(fd);
+            unlink(path);
+            return;
+        }
         fwrite(data, 1, len, f);
         fclose(f);
         fdk_image img;

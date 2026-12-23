@@ -151,7 +151,7 @@ in phase 2.
 - [x] Add allocation-failure coverage for `fdk_widget_table_add_column`.
   The code now stores the first successful reallocation before attempting
   the second. Test retry and teardown after either allocation fails.
-- [ ] Triage the other analyzer warnings: possible NULL dereferences (`widget.c`, `widget_menu.c`, `platform_x11.c`), unchecked `fdopen` (`dnd.c`, `clipboard_formats.c`), possible leaks.
+- [x] Triage the other analyzer warnings: possible NULL dereferences (`widget.c`, `widget_menu.c`, `platform_x11.c`), unchecked `fdopen` (`dnd.c`, `clipboard_formats.c`), possible leaks. Fixed: the future use-after-free in `fdk_future_after`/`map_common`, both unchecked `fdopen` paths, the state-less MENUBAR child `fdk_widget_menu_add`/`fdk_menu_create` left behind, the unchecked selection-set growth in the list, and the `memcpy(NULL, 0)` on the empty join. The false positives and their reasons are in [docs/analyzer-triage.md](docs/analyzer-triage.md); `platform_x11.c` is gone and `platform_xcb.c` is clean.
 - [ ] Add the cursor parser to the fuzzer and exercise allocation failures across parsers.
 
 Close this phase when tests establish a fix or rule out each reported fault.
