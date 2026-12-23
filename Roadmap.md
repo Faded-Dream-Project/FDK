@@ -148,7 +148,7 @@ in phase 2.
   [callback tests](tests/input_regression.c).
 - [ ] Verify inline preedit drawing, cancellation and candidate positioning with a live XIM server. The callback tests simulate lookup and check events.
 - [x] Check the full chunk header length in `xcursor_parse` before reading its fields.
-- [ ] Add allocation-failure coverage for `fdk_widget_table_add_column`.
+- [x] Add allocation-failure coverage for `fdk_widget_table_add_column`.
   The code now stores the first successful reallocation before attempting
   the second. Test retry and teardown after either allocation fails.
 - [ ] Triage the other analyzer warnings: possible NULL dereferences (`widget.c`, `widget_menu.c`, `platform_x11.c`), unchecked `fdopen` (`dnd.c`, `clipboard_formats.c`), possible leaks.
