@@ -913,8 +913,10 @@ static void join_rebuild(join_model *j)
         j->map = map;
         j->cap = cap;
     } else {
-        memcpy(j->visible, visible, sizeof(*visible) * (size_t)n);
-        memcpy(j->map, map, sizeof(*map) * (size_t)n);
+        if (n > 0) { /* visible/map can be NULL for an empty join */
+            memcpy(j->visible, visible, sizeof(*visible) * (size_t)n);
+            memcpy(j->map, map, sizeof(*map) * (size_t)n);
+        }
         free(visible);
         free(map);
     }

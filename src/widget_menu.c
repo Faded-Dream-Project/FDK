@@ -206,6 +206,9 @@ fdk_widget *fdk_widget_menu_add(fdk_widget *bar, const char *title)
     menu_state *m = menu_state_new(menu, title);
     if (!m) {
         fdk__set_error("menu: out of memory");
+        /* the child must not stay in the bar: a state-less MENUBAR
+         * would crash menu_of() derefs (any_open, dispatch) */
+        fdk_widget_destroy(menu);
         return NULL;
     }
     menu_set_state(menu, m);
@@ -897,6 +900,8 @@ bool fdk__menubar_dispatch(fdk_window *win, fdk_widget *bar,
                 /* release over the title: leave open for drag-through */
                 return true;
             }
+            if (!m)
+                return false; /* a state-less child owns no menu */
             if (m->open) {
                 menu_close(m);
                 fdk__w_mark_dirty(bar);
@@ -1023,9 +1028,13 @@ bool fdk__menubar_dispatch(fdk_window *win, fdk_widget *bar,
 bool fdk__menubar_any_open(fdk_widget *bar);
 bool fdk__menubar_any_open(fdk_widget *bar)
 {
-    for (int i = 0; i < bar->n_children; i++)
-        if (menu_of(bar->children[i])->open)
+    for (int i = 0; i < bar->n_children; i++) {
+        /* a raw fdk_widget_add(bar, FDK_W_MENUBAR) child has no
+         * menu state: skip it instead of dereferencing NULL */
+        menu_state *m = menu_of(bar->children[i]);
+        if (m && m->open)
             return true;
+    }
     return false;
 }
 
@@ -1091,6 +1100,8 @@ fdk_widget *fdk_menu_create(fdk_window *win)
     menu_state *m = menu_state_new(menu, "");
     if (!m) {
         fdk__set_error("menu: out of memory");
+        /* the widget would stay parented on the root, empty */
+        fdk_widget_destroy(menu);
         return NULL;
     }
     menu_set_state(menu, m);

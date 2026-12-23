@@ -1048,10 +1048,13 @@ fdk_future *fdk_future_after(fdk_future **deps, int n_deps,
     atomic_store(&st->remaining, live);
     if (live == 0) {
         /* nothing to wait for: complete right away (the poll or a
-         * later wait will notice) — finish now, on this thread */
+         * later wait will notice) — finish now, on this thread. A
+         * future with an on_done is not manual, so future_finish
+         * FREES it: read manual first, never after the finish */
+        bool manual = outer->manual;
         future_finish(outer);
         free(st);
-        return outer->manual ? outer : NULL;
+        return manual ? outer : NULL;
     }
     return outer;
 }
@@ -1199,9 +1202,12 @@ static fdk_future *map_common(void **items, int n, fdk_map_fn map_fn,
     if (!fdk_post(map_release, m)) {
         /* OOM: finish honestly, then fail the creation. The
          * outstanding jobs' callbacks still reference m, so it is
-         * leaked, not freed — valid memory, no use-after-free. */
+         * leaked, not freed — valid memory, no use-after-free.
+         * future_finish frees a non-manual future: read manual
+         * first, never after the finish */
+        bool manual = outer->manual;
         future_finish(outer);
-        return outer->manual ? outer : NULL;
+        return manual ? outer : NULL;
     }
     return outer;
 }

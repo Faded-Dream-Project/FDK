@@ -176,6 +176,14 @@ unsigned char *fdk_clipboard_get_image(fdk_image *out, int timeout_ms)
         return NULL;
     }
     FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        /* fdopen takes the fd only on success */
+        close(fd);
+        unlink(path);
+        free(png);
+        fdk__set_error("clipboard: fdopen failed for the png decode");
+        return NULL;
+    }
     fwrite(png, 1, n, f);
     fclose(f);
     int rc = fdk_image_load(path, out);

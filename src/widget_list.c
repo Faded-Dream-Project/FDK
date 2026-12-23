@@ -246,11 +246,13 @@ void fdk__list_activate_or_multi(fdk_widget *w, int row, int click_count,
             w->n_sel = 0;
             for (int i = from; i <= to && i < w->n_items; i++) {
                 if (w->n_sel == w->cap_sel) {
-                    w->cap_sel *= 2;
-                    w->sel_set = realloc(w->sel_set,
-                                         (size_t)w->cap_sel * sizeof(int));
-                    if (!w->sel_set)
-                        return;
+                    int grown = w->cap_sel ? w->cap_sel * 2 : 8;
+                    int *set = realloc(w->sel_set,
+                                      (size_t)grown * sizeof(int));
+                    if (!set)
+                        return; /* old set intact, cap unchanged */
+                    w->sel_set = set;
+                    w->cap_sel = grown;
                 }
                 w->sel_set[w->n_sel++] = i;
             }
@@ -266,9 +268,13 @@ void fdk__list_activate_or_multi(fdk_widget *w, int row, int click_count,
                 w->n_sel--;
             } else {
                 if (w->n_sel == w->cap_sel) {
-                    w->cap_sel *= 2;
-                    w->sel_set = realloc(w->sel_set,
-                                         (size_t)w->cap_sel * sizeof(int));
+                    int grown = w->cap_sel ? w->cap_sel * 2 : 8;
+                    int *set = realloc(w->sel_set,
+                                      (size_t)grown * sizeof(int));
+                    if (!set)
+                        return; /* old set intact, cap unchanged */
+                    w->sel_set = set;
+                    w->cap_sel = grown;
                 }
                 if (w->n_sel < w->cap_sel)
                     w->sel_set[w->n_sel++] = row;
