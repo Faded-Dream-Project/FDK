@@ -31,7 +31,11 @@ static uint32_t px(const fdk_cursor_image *img, int x, int y)
 
 int main(void)
 {
-    /* XCURSOR_PATH/XCURSOR_THEME/XCURSOR_SIZE are set by the caller */
+    /* XCURSOR_PATH/XCURSOR_THEME/XCURSOR_SIZE are set by the caller;
+     * the missing-theme section below replaces the path, so keep it */
+    char path_env[512];
+    snprintf(path_env, sizeof(path_env), "%s",
+             getenv("XCURSOR_PATH") ? getenv("XCURSOR_PATH") : "");
     const struct {
         fdk_cursor shape;
         const char *file;
@@ -93,6 +97,19 @@ int main(void)
     fdk__cursor_shutdown();
     check("missing theme loads nothing",
           fdk__cursor_load(FDK_CURSOR_TEXT) == NULL);
+
+    /* truncated image chunks: the TOC is complete and points at a
+     * chunk whose 36-byte header starts inside the file but extends
+     * past EOF. The loader must reject both cut depths cleanly —
+     * reading w/h/hotspot past the buffer is the bug this pins (the
+     * sanitizer suite fails on it if the bounds check regresses). */
+    setenv("XCURSOR_PATH", path_env, 1);
+    setenv("XCURSOR_THEME", "FDKCursorTrunc", 1);
+    fdk__cursor_shutdown();
+    check("truncated chunk header rejected (hotspot past EOF)",
+          fdk__cursor_load(FDK_CURSOR_TEXT) == NULL);
+    check("truncated chunk rejected (delay byte past EOF)",
+          fdk__cursor_load(FDK_CURSOR_DEFAULT) == NULL);
 
     printf("%s: %d failure(s)\n",
            failures ? "CURSOR TEST FAILED" : "cursor_test: OK", failures);

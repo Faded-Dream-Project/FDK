@@ -147,7 +147,7 @@ in phase 2.
 - [x] Preserve multi-character Xlib XIM commits and preedit updates in
   [callback tests](tests/input_regression.c).
 - [ ] Verify inline preedit drawing, cancellation and candidate positioning with a live XIM server. The callback tests simulate lookup and check events.
-- [ ] Check the full chunk header length in `xcursor_parse` before reading its fields.
+- [x] Check the full chunk header length in `xcursor_parse` before reading its fields.
 - [ ] Add allocation-failure coverage for `fdk_widget_table_add_column`.
   The code now stores the first successful reallocation before attempting
   the second. Test retry and teardown after either allocation fails.
