@@ -1152,6 +1152,17 @@ def suite_x11():
                    "the primary replace leaves the clipboard alone",
                    ok, peer.stdout[-300:] + "|".join(plines[-2:]))
 
+        with scenario('pointer button map (X11)'):
+            # --- B11: read, swap and restore the server's button map
+            bp = os.path.join(BUILD, "clients", "button_map_probe")
+            bmr = subprocess.run([bp], env=env, capture_output=True,
+                                 text=True, timeout=30)
+            report("B11 button map (X11): the swap lands on the "
+                   "server (a raw Xlib read agrees)",
+                   bmr.returncode == 0
+                   and "raw agrees: yes" in bmr.stdout,
+                   bmr.stdout[-250:])
+
         with scenario('pointer grab (X11)'):
             # --- B11: the server pointer grab, proven by another
             # --- process being refused

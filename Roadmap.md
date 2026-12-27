@@ -474,7 +474,16 @@ layout refactors.
     honest failure names the backend (the cap probe asserts it).
     E2E: the relative mock scenario sends dx=5, dy=7 and the demo
     reports 'rel 5 7', then releases cleanly
-  - [ ] button mapping
+  - [x] button mapping — fdk_pointer_button_map /
+    fdk_pointer_set_button_map: X11 reads and writes the server's
+    map (XGet/XSetPointerMapping — the whole map, every button the
+    device reports: Xvfb's pointer has ten, and a partial map is a
+    BadValue; a held button is an honest refusal). Wayland's buttons
+    are the compositor's business: get reports none, set fails
+    honestly naming the backend (the capwl scenario asserts both).
+    E2E: the button_map_probe swaps the middle and right buttons,
+    verifies through FDK AND a raw Xlib read ('raw agrees: yes'),
+    then restores
   - [ ] stylus tools and erasers
   - [ ] tablet pads
   - [ ] gesture cancellation

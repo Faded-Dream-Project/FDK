@@ -157,6 +157,54 @@ static void keyboard_map(void)
 
 unsigned long fdk__x11_xid(const fdk_window *win); /* below */
 
+static int button_map_xcb(unsigned char *buttons, int cap)
+{
+    if (!server.c)
+        return 0;
+    xcb_get_pointer_mapping_cookie_t c =
+        xcb_get_pointer_mapping(server.c);
+    xcb_get_pointer_mapping_reply_t *r =
+        xcb_get_pointer_mapping_reply(server.c, c, NULL);
+    if (!r)
+        return 0;
+    /* the reply's length field counts 4-byte units — the map's own
+     * length helper is the button count (10 on Xvfb's pointer) */
+    int n = (int)xcb_get_pointer_mapping_map_length(r);
+    if (n > cap)
+        n = cap;
+    uint8_t *map = xcb_get_pointer_mapping_map(r);
+    for (int i = 0; i < n; i++)
+        buttons[i] = map[i];
+    free(r);
+    return n;
+}
+
+static int button_map_set_xcb(const unsigned char *buttons, int n)
+{
+    if (!server.c)
+        return -1;
+    /* the server may refuse while buttons are physically held; the
+     * reply's status says which */
+    xcb_generic_error_t *xerr = NULL;
+    xcb_set_pointer_mapping_reply_t *r =
+        xcb_set_pointer_mapping_reply(server.c,
+            xcb_set_pointer_mapping(server.c, (uint8_t)n,
+                                   (const uint8_t *)buttons), &xerr);
+    if (!r) {
+        fdk__set_error("button map: X error %u", xerr ? xerr->error_code : 0);
+        free(xerr);
+        return -1;
+    }
+    int rc = r->status; /* 0 = success, 1 = busy */
+    free(r);
+    if (rc) {
+        fdk__set_error("button map: a button is held, the server "
+                       "refused");
+        return -1;
+    }
+    return 0;
+}
+
 static int grab_xcb(fdk_window *win, bool grab)
 {
     if (!server.c || !win)
@@ -1221,6 +1269,8 @@ static const fdk_backend backend={
     .supports=supports_xcb,
     .input_seat_count=NULL,
     .pointer_grab=grab_xcb,
+    .button_map=button_map_xcb,
+    .button_map_set=button_map_set_xcb,
     .primary_set=set_primary, .primary_get=get_primary,
     .pump=pump_xcb, .set_wake_fd=wake_fd
 };

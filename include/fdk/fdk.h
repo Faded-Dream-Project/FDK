@@ -875,6 +875,18 @@ FDK_API int fdk_pointer_constraint(fdk_window *win, int mode);
  * the call fails honestly with fdk_last_error naming the backend. */
 FDK_API int fdk_pointer_relative(fdk_window *win, bool enable);
 
+/* B11: the server's physical button map — buttons[i] is the
+ * logical button the physical button i+1 produces (FDK_BUTTON_*).
+ * fdk_pointer_button_map fills up to cap entries and returns the
+ * map's length (0 when the backend does not know one; Xvfb's
+ * default is 1,2,3). fdk_pointer_set_button_map writes it (X11
+ * only, leniently — the server may refuse a map while buttons are
+ * held); Wayland's buttons are the compositor's business, so set
+ * fails honestly there with fdk_last_error naming the backend. */
+FDK_API int fdk_pointer_button_map(unsigned char *buttons, int cap);
+FDK_API int fdk_pointer_set_button_map(const unsigned char *buttons,
+                                       int n);
+
 /* B11: what the compositor actually activated — FDK_CONSTRAINT_NONE,
  * LOCK or CONFINE (the events update it; on X11 always NONE). */
 FDK_API int fdk_pointer_constraint_state(fdk_window *win);

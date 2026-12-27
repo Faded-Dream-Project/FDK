@@ -384,6 +384,8 @@ typedef struct fdk_backend {
         NULL = the backend has no constraints (honest failure) */
     int (*pointer_relative)(fdk_window *win, bool enable); /* B11:
         NULL = no relative protocol (honest failure) */
+    int (*button_map)(unsigned char *buttons, int cap);
+    int (*button_map_set)(const unsigned char *buttons, int n);
     int (*primary_set)(const char *utf8, size_t len);
     int (*primary_get)(char *buf, size_t cap, int timeout_ms);
     /* D3 drag and drop: NULL when the backend cannot do it */

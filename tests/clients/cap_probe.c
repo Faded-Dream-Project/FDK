@@ -130,6 +130,20 @@ int main(int argc, char **argv)
             failures++;
         fdk_window_destroy(rw);
     }
+    /* the button map on wayland is the compositor's business: get
+     * reports none, set fails honestly */
+    {
+        unsigned char bm[8];
+        int bn = fdk_pointer_button_map(bm, sizeof bm);
+        int src = fdk_pointer_set_button_map(
+            (const unsigned char *)"", 1);
+        const char *serr = fdk_last_error();
+        printf("buttonmap: get %d set %d\n", bn, src);
+        if (strcmp(fdk_backend_name(), "wayland") == 0
+            && (bn != 0 || src != -1
+                || !strstr(serr, "wayland")))
+            failures++;
+    }
     printf("audit: %s %s\n", m->name, failures ? "FAIL" : "PASS");
     fdk_shutdown();
     return failures ? 1 : 0;

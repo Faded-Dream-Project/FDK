@@ -367,6 +367,39 @@ int fdk_pointer_relative(fdk_window *win, bool enable)
     return fdk__backend->pointer_relative(win, enable);
 }
 
+int fdk_pointer_button_map(unsigned char *buttons, int cap)
+{
+    if (!fdk__backend) {
+        fdk__set_error("button map: no backend");
+        return 0;
+    }
+    if (!buttons || cap <= 0) {
+        fdk__set_error("button map: no buffer");
+        return 0;
+    }
+    if (!fdk__backend->button_map)
+        return 0; /* the backend knows no map (Wayland) */
+    return fdk__backend->button_map(buttons, cap);
+}
+
+int fdk_pointer_set_button_map(const unsigned char *buttons, int n)
+{
+    if (!fdk__backend) {
+        fdk__set_error("button map: no backend");
+        return -1;
+    }
+    if (!buttons || n <= 0) {
+        fdk__set_error("button map: no map given");
+        return -1;
+    }
+    if (!fdk__backend->button_map_set) {
+        fdk__set_error("button map: the %s backend cannot set the "
+                       "pointer map", fdk_backend_name());
+        return -1;
+    }
+    return fdk__backend->button_map_set(buttons, n);
+}
+
 int fdk_input_seat_count(void)
 {
     if (!fdk__backend) {
