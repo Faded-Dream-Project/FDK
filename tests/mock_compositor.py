@@ -2038,6 +2038,8 @@ def main():
     if scenario == "capwl":
         check("capwl: the audited matrix reports PASS",
               "audit: wayland PASS" in client_out)
+        check("capwl: the pointer grab fails honestly on wayland",
+              "grab: -1 honest" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

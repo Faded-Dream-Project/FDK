@@ -846,6 +846,14 @@ static inline uint8_t fdk_color_b(fdk_color c) { return (uint8_t)c; }
 /* ----------------------------------------------------------------- window */
 
 typedef struct fdk_window fdk_window;
+
+/* B11: grab (or release) the server pointer for this window: all
+ * pointer events go to it, even outside its bounds, until the
+ * release or the window dies. X11 wraps XGrabPointer; Windows has
+ * SetCapture; Wayland clients cannot grab (the compositor owns
+ * grabs — drags and popups get implicit ones), so it fails honestly
+ * there with fdk_last_error naming the backend. */
+FDK_API int fdk_pointer_grab(fdk_window *win, bool grab);
 typedef struct fdk_widget fdk_widget; /* defined in the widgets section */
 typedef struct fdk_canvas fdk_canvas;
 

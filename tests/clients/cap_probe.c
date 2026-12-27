@@ -87,6 +87,23 @@ int main(int argc, char **argv)
             failures++;
         }
     }
+    /* the grab: 0 on X11, an honest -1 naming the backend on
+     * Wayland (the compositor owns grabs) */
+    {
+        fdk_window_desc d = { .width = 40, .height = 30,
+                              .title = "capgrab" };
+        fdk_window *gw = fdk_window_create(&d);
+        int grc = fdk_pointer_grab(gw, true);
+        const char *err = fdk_last_error();
+        printf("grab: %d %s\n", grc,
+               grc == 0 ? "" : (strstr(err, fdk_backend_name())
+                                   ? "honest" : "WRONG"));
+        if (grc != 0 && !strstr(err, fdk_backend_name()))
+            failures++;
+        if (grc == 0)
+            fdk_pointer_grab(gw, false);
+        fdk_window_destroy(gw);
+    }
     printf("audit: %s %s\n", m->name, failures ? "FAIL" : "PASS");
     fdk_shutdown();
     return failures ? 1 : 0;

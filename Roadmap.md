@@ -449,7 +449,15 @@ layout refactors.
     drags with); 0 otherwise, and X11 has none (its timestamps ride
     fdk_event.time). Same E2E: the enter's synthetic motion carries
     the enter's serial 777, the buttons 778/779, the key 781
-  - [ ] grabs
+  - [x] grabs — fdk_pointer_grab(win, grab): X11 wraps XGrabPointer
+    (async modes, the window as the grab target, ungrab with the
+    current time); Wayland clients cannot grab — the compositor owns
+    grabs, drags and popups get implicit ones — so it fails honestly
+    there, and the capwl scenario asserts the error names the
+    backend. E2E cross-process: the holder grabs through FDK and a
+    raw-Xlib peer's own grab is refused with AlreadyGrabbed — proof
+    the server pointer really changed hands — then the release lands
+    cleanly
   - [ ] pointer constraints
   - [ ] relative motion
   - [ ] button mapping

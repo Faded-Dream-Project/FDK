@@ -378,6 +378,8 @@ typedef struct fdk_backend {
     int (*clipboard_offer_manager)(int timeout_ms);
     bool (*supports)(int cap); /* B10: the capability matrix */
     int (*input_seat_count)(void); /* B11: NULL = one seat */
+    int (*pointer_grab)(fdk_window *win, bool grab); /* B11: NULL =
+        the backend cannot grab (honest failure from the core) */
     int (*primary_set)(const char *utf8, size_t len);
     int (*primary_get)(char *buf, size_t cap, int timeout_ms);
     /* D3 drag and drop: NULL when the backend cannot do it */

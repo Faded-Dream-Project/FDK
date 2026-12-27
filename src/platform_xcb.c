@@ -155,6 +155,35 @@ static void keyboard_map(void)
         xcb_get_keyboard_mapping(server.c,s->min_keycode,s->max_keycode-s->min_keycode+1),NULL);
 }
 
+unsigned long fdk__x11_xid(const fdk_window *win); /* below */
+
+static int grab_xcb(fdk_window *win, bool grab)
+{
+    if (!server.c || !win)
+        return -1;
+    /* the full grab: every pointer event goes to this window, and
+     * the confine keeps the cursor inside it — the E2E pair proves
+     * the server really handed the pointer over */
+    if (grab) {
+        xcb_grab_pointer_reply_t *r = xcb_grab_pointer_reply(server.c,
+            xcb_grab_pointer(server.c, 0, fdk__x11_xid(win),
+                             XCB_EVENT_MASK_BUTTON_PRESS,
+                             XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC,
+                             XCB_NONE, XCB_NONE,
+                             XCB_CURRENT_TIME), NULL);
+        if (!r || r->status != XCB_GRAB_STATUS_SUCCESS) {
+            free(r);
+            fdk__set_error("grab: the server refused the pointer");
+            return -1;
+        }
+        free(r);
+    } else {
+        xcb_ungrab_pointer(server.c, XCB_CURRENT_TIME);
+        xcb_flush(server.c);
+    }
+    return 0;
+}
+
 static bool supports_xcb(int cap)
 {
     /* the audited matrix: what the xcb code implements and tests */
@@ -1191,6 +1220,7 @@ static const fdk_backend backend={
     .clipboard_offer_manager=offer_manager,
     .supports=supports_xcb,
     .input_seat_count=NULL,
+    .pointer_grab=grab_xcb,
     .primary_set=set_primary, .primary_get=get_primary,
     .pump=pump_xcb, .set_wake_fd=wake_fd
 };

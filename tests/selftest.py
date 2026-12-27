@@ -1152,6 +1152,37 @@ def suite_x11():
                    "the primary replace leaves the clipboard alone",
                    ok, peer.stdout[-300:] + "|".join(plines[-2:]))
 
+        with scenario('pointer grab (X11)'):
+            # --- B11: the server pointer grab, proven by another
+            # --- process being refused
+            gp = os.path.join(BUILD, "clients", "grab_probe")
+            hold = subprocess.Popen([gp, "hold"], env=env,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT,
+                                    text=True)
+            hlines = []
+
+            def _gdrain():
+                for line in hold.stdout:
+                    hlines.append(line.rstrip("\n"))
+            _cth.Thread(target=_gdrain, daemon=True).start()
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if "grabbed" in hlines:
+                    break
+                time.sleep(0.1)
+            peer = subprocess.run([gp, "peer"], env=env,
+                                   capture_output=True, text=True,
+                                   timeout=15)
+            hold.wait(timeout=15)
+            report("B11 pointer grab (X11): the holder owns the "
+                   "server pointer (a peer's grab is refused)",
+                   peer.returncode == 0
+                   and "AlreadyGrabbed (the holder owns it)"
+                       in peer.stdout
+                   and hold.returncode == 0,
+                   peer.stdout[-200:])
+
         with scenario('capability audit (X11)'):
             # --- B10: fdk_backend_supports reports the audited matrix
             cap = os.path.join(BUILD, "clients", "cap_probe")

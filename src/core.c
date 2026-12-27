@@ -296,6 +296,24 @@ void fdk_shutdown(void)
     fdk_initialized = false;
 }
 
+int fdk_pointer_grab(fdk_window *win, bool grab)
+{
+    if (!fdk__backend) {
+        fdk__set_error("grab: no backend");
+        return -1;
+    }
+    if (!win || !win->backend) {
+        fdk__set_error("grab: no window");
+        return -1;
+    }
+    if (!fdk__backend->pointer_grab) {
+        fdk__set_error("grab: the %s backend has no pointer grab",
+                       fdk_backend_name());
+        return -1;
+    }
+    return fdk__backend->pointer_grab(win, grab);
+}
+
 int fdk_input_seat_count(void)
 {
     if (!fdk__backend) {
