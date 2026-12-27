@@ -157,6 +157,10 @@ static void keyboard_map(void)
 
 static void disconnect_xcb(void)
 {
+    /* B9: leave the clipboard with a running manager so the content
+     * survives this process (the freedesktop SaveTargets handshake) */
+    if ((selection.text || selection.count) && server.c)
+        offer_manager(800);
     clear_selection();
     if (server.c) xcb_disconnect(server.c);
     free(server.map);
@@ -1158,6 +1162,7 @@ static const fdk_backend backend={
     .clipboard_set=set_text, .clipboard_get=get_text,
     .clipboard_set_formats=set_formats, .clipboard_get_format=get_format,
     .clipboard_formats=formats_xcb,
+    .clipboard_offer_manager=offer_manager,
     .primary_set=set_primary, .primary_get=get_primary,
     .pump=pump_xcb, .set_wake_fd=wake_fd
 };

@@ -580,7 +580,17 @@ layout refactors.
     dispatched into the send handler, so takeovers never arrived),
     and X11 SelectionClear wiped the whole selection state when only
     the named selection was lost
-  - [ ] clipboard managers
+  - [x] clipboard managers — the freedesktop SaveTargets handshake:
+    fdk_clipboard_offer_manager(timeout) tells a running manager to
+    save this process's targets before exit, and fdk_shutdown offers
+    the clipboard automatically on X11 when it is owned. E2E with a
+    two-process probe: a minimal manager (raw Xlib) owns
+    CLIPBOARD_MANAGER, answers SaveTargets by reading the owner's
+    text and taking the CLIPBOARD ownership — the explicit handshake
+    and the automatic shutdown path both land, in the suite. Wayland
+    has no client-side manager: the compositor owns the session's
+    selections (zwp_data_control is not spoken) — documented in the
+    header, an honest -1
   - [ ] file promises
   - [x] drag previews — fdk_drag_set_preview(image) gives the next
     drag an icon: the Wayland drag builds a surface with a one-shot

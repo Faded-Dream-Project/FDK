@@ -29,6 +29,41 @@ static void init_selection(void)
     selection.property=atom("FDK_SELECTION");
 }
 
+/* B9: the freedesktop clipboard-manager handshake. If a manager
+ * owns the CLIPBOARD_MANAGER selection, tell it to save our targets
+ * (it then requests them through the ordinary selection machinery
+ * and takes the CLIPBOARD ownership itself). */
+static int offer_manager(int timeout_ms)
+{
+    xcb_atom_t mgr_atom = atom("CLIPBOARD_MANAGER");
+    xcb_get_selection_owner_reply_t *owner_r =
+        xcb_get_selection_owner_reply(server.c,
+            xcb_get_selection_owner(server.c, mgr_atom), NULL);
+    xcb_window_t mgr = owner_r ? owner_r->owner : XCB_NONE;
+    free(owner_r);
+    if (!mgr || mgr == server.clipboard)
+        return -1; /* no manager running */
+    xcb_client_message_event_t msg = {
+        .response_type = XCB_CLIENT_MESSAGE, .format = 32,
+        .window = server.clipboard, .type = mgr_atom,
+        .data = { .data32 = { atom("SAVE_TARGETS"),
+                             XCB_CURRENT_TIME } },
+    };
+    xcb_send_event(server.c, 0, mgr, XCB_EVENT_MASK_NO_EVENT,
+                   (const char *)&msg);
+    xcb_flush(server.c);
+    /* the manager answers by taking the CLIPBOARD ownership: wait for
+     * the SelectionClear (the B9 takeover event) */
+    uint64_t deadline = fdk_time_ms() + (uint64_t)(timeout_ms < 0
+                                                       ? 1000 : timeout_ms);
+    while (fdk_time_ms() < deadline) {
+        if (!selection.text && !selection.count)
+            return 0; /* the clear arrived: it took the clipboard */
+        pump_xcb(50);
+    }
+    return -1;
+}
+
 static void clear_selection(void)
 {
     /* the dynamic state goes; the atoms (clip, primary, targets,

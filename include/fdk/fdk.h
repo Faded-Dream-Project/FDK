@@ -2995,6 +2995,16 @@ FDK_API int fdk_clipboard_formats(char *buf, size_t cap, int timeout_ms);
  * before its own deadline. */
 FDK_API int fdk_clipboard_cancel(void);
 
+/* B9: hand the clipboard to a clipboard manager (the freedesktop
+ * SaveTargets handshake) so the content survives this process's exit.
+ * Called automatically by fdk_shutdown on X11 when a manager is
+ * running and this process owns the clipboard; explicit for apps
+ * that want control. Wayland has no client-side manager: the
+ * compositor owns the session's selections (zwp_data_control is not
+ * spoken). Returns 0 when a manager took it, -1 when none runs or
+ * the handshake timed out. */
+FDK_API int fdk_clipboard_offer_manager(int timeout_ms);
+
 FDK_API int fdk_primary_set_text(const char *utf8);
 FDK_API int fdk_primary_get_text(char *buf, size_t cap, int timeout_ms);
 

@@ -1152,6 +1152,60 @@ def suite_x11():
                    "the primary replace leaves the clipboard alone",
                    ok, peer.stdout[-300:] + "|".join(plines[-2:]))
 
+        with scenario('clipboard manager (X11)'):
+            # --- B9: the freedesktop SaveTargets handshake; the
+            # content survives the client's exit
+            import threading as _mth
+            probe = os.path.join(BUILD, "clients", "clip_manager_probe")
+            mlines = []
+            mgr = subprocess.Popen([probe, "manager"], env=env,
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True)
+
+            def _mdrain():
+                for line in mgr.stdout:
+                    mlines.append(line.rstrip("\n"))
+            _mth.Thread(target=_mdrain, daemon=True).start()
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if "manager ready" in mlines:
+                    break
+                time.sleep(0.1)
+            # 1. the explicit handshake
+            cl = subprocess.run([probe, "client"], env=env,
+                                capture_output=True, text=True, timeout=15)
+            # the manager's lines arrive through the drain thread:
+            # give them time to land before asserting on them
+            deadline = time.time() + 3
+            while (time.time() < deadline
+                   and "manager took the clipboard" not in mlines):
+                time.sleep(0.05)
+            ok = (cl.returncode == 0
+                  and "offer_manager rc=0" in cl.stdout
+                  and "manager read: 'manager survives'" in mlines
+                  and "manager took the clipboard" in mlines)
+            # 2. the automatic path: fdk_shutdown hands it over alone
+            if ok:
+                mlines.clear()
+                deadline = time.time() + 5
+                while time.time() < deadline:
+                    if "manager ready" in mlines:
+                        break
+                    time.sleep(0.1)
+                auto = subprocess.run([probe, "client-auto"], env=env,
+                                      capture_output=True, text=True,
+                                      timeout=15)
+                deadline = time.time() + 3
+                while (time.time() < deadline
+                       and "manager took the clipboard" not in mlines):
+                    time.sleep(0.05)
+                ok &= (auto.returncode == 0
+                       and "manager took the clipboard" in mlines)
+            mgr.kill()
+            report("B9 clipboard manager (X11): SaveTargets hands the "
+                   "clipboard over, explicitly and on shutdown",
+                   ok, "; ".join(mlines[-3:]))
+
         with scenario('split pane and labels'):
             # --- C rest: split pane + label upgrades
             sp = os.path.join(BUILD, "clients", "split_probe")

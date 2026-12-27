@@ -339,6 +339,16 @@ unsigned char *fdk_clipboard_get_file_list(char ***out_paths, int *out_n,
 /* ------------------------------------------------------------- primary ---
  * Text-only pair for the primary selection; backends with real
  * support override these. */
+FDK_API int fdk_clipboard_offer_manager(int timeout_ms)
+{
+    if (!fdk__backend || !fdk__backend->clipboard_offer_manager) {
+        fdk__set_error("clipboard: the %s backend has no clipboard "
+                       "manager support", fdk_backend_name());
+        return -1;
+    }
+    return fdk__backend->clipboard_offer_manager(timeout_ms);
+}
+
 /* list what the current owner offers: backends fill the buffer with
  * NUL-separated names; NULL vtable entry = the backend cannot list */
 int fdk_clipboard_formats(char *buf, size_t cap, int timeout_ms)

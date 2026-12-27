@@ -375,6 +375,7 @@ typedef struct fdk_backend {
                                             size_t *out_len,
                                             int timeout_ms);
     int (*clipboard_formats)(char *buf, size_t cap, int timeout_ms);
+    int (*clipboard_offer_manager)(int timeout_ms);
     int (*primary_set)(const char *utf8, size_t len);
     int (*primary_get)(char *buf, size_t cap, int timeout_ms);
     /* D3 drag and drop: NULL when the backend cannot do it */
