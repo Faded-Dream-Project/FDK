@@ -121,11 +121,14 @@ static int set_formats(const char *const *mimes,int n)
 }
 
 #include <stdlib.h>
+static bool xds_serve_xcb(xcb_selection_request_event_t *r);
 static void serve_xcb(xcb_selection_request_event_t *r)
 {
     xcb_atom_t key=r->property ? r->property : r->target;
     xcb_selection_notify_event_t reply={.response_type=XCB_SELECTION_NOTIFY,
         .requestor=r->requestor,.time=r->time,.target=r->target,.selection=r->selection};
+    if (r->selection==selection.drag && xds_serve_xcb(r))
+        return;
     if (r->target==selection.targets) {
         xcb_atom_t targets[19]={selection.targets,server.utf8,XCB_ATOM_STRING};
         memcpy(targets+3,selection.formats,selection.count*sizeof *targets);

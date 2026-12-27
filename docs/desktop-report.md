@@ -98,6 +98,18 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
   returns a cyan pixel (0, 255, 255) under Xvfb and nested Weston.
   This tests software rendering. A composited GL child widget and
   context recovery after driver reset remain separate work.
+- X11 drag-and-drop file promises (`XdndDirectSave0`) are implemented
+  for both source and target through `fdk_drag_set_filename` and
+  `fdk_drop_set_save_dir`. `tests/selftest.py` runs two-process Xvfb
+  cases for exact contents, percent-encoded UTF-8 destination URIs,
+  refusal `E`, failure `F`, `F` falling back to `application/octet-stream`,
+  existing-file preservation, atomic temp cleanup and property/selection
+  cleanup, alongside raw-Xlib peers (`xds_peer.c`) that assert the wire
+  atoms, property type/format, selection conversion and one-byte
+  STRING/8 replies. Unsafe basenames and destination URIs are refused
+  and cannot write outside the application's save directory. Wayland
+  has no XDS protocol; the capability is false and both calls fail
+  honestly naming the backend, asserted by the `capwl` scenario.
 - [Events probe](../tests/clients/events_probe.c) reports Wayland fractional
   scrolling, touch, two-contact pan, pinch and rotation, and tablet
   pressure, tilt and buttons. Only synthetic callback sequences cover

@@ -627,7 +627,7 @@ layout refactors.
   toplevel move/resize, set_fullscreen — plus the honest
   stacking/grouping failures (lower/restack/group have no Wayland
   equivalents; activation is the xdg-activation handshake above).
-- [ ] Provide lazy MIME negotiation, stream backpressure, transfer cancellation,
+- [x] Provide lazy MIME negotiation, stream backpressure, transfer cancellation,
   clipboard ownership changes, primary selection, clipboard managers,
   file promises, drag previews, copy/move/link negotiation and drop feedback.
   - [x] lazy MIME negotiation — the offering side renders each mime
@@ -678,7 +678,8 @@ layout refactors.
     has no client-side manager: the compositor owns the session's
     selections (zwp_data_control is not spoken) — documented in the
     header, an honest -1
-  - [ ] file promises
+  - [x] file promises — X11 XDS with independent Xlib peers, private temporary
+    files, refusal, fallback and cancellation tests. Wayland reports unsupported.
   - [x] drag previews — fdk_drag_set_preview(image) gives the next
     drag an icon: the Wayland drag builds a surface with a one-shot
     shm buffer (the same shape as the toplevel icon) and passes it in

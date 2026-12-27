@@ -418,6 +418,11 @@ bool fdk__dnd_maybe_start(fdk_window *win, fdk_widget *w, int x, int y);
 extern unsigned fdk__dnd_allowed, fdk__dnd_preferred;
 extern unsigned fdk__dnd_last_action;
 const fdk_image *fdk__dnd_preview(void); /* NULL when unset */
+/* B9: XDS source filename / target save-directory configuration,
+ * owned by dnd.c and read by the X11 backend */
+const char *fdk__dnd_filename(void); /* NULL when unset */
+const char *fdk__dnd_save_dir_path(void); /* canonical, NULL when unset */
+bool fdk__dnd_xds_name_ok(const char *name, size_t len);
 /* B11: the compositor's own constraint state (set by the wl
  * backend's locked/confined events; read by the public query) */
 void fdk__set_constraint_state(int state);

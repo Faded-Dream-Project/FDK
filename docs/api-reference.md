@@ -138,6 +138,29 @@ to `fdk_widget_textedit_replace_selection` to replace the range as a single
 edit. Use `fdk_widget_tabs_rename` to update the tab after saving under
 a new name. See [text_editor.c](../examples/text_editor.c).
 
+## Drag-and-drop file promises
+
+X11 drag sources and drop targets can speak the X Direct Save protocol
+through `fdk_drag_set_filename(name)` and `fdk_drop_set_save_dir(path)`.
+The source filename must be a non-empty single-component basename of at
+most 255 bytes without `/`, `\`, NUL/control bytes, `.` or `..`; NULL
+clears it. The target directory must already exist and be writable with
+search permission; the canonical path is retained and each drop
+revalidates it. The target resolves the source's basename under that
+directory, writes the percent-encoded canonical `file://` URI into the
+source's `XdndDirectSave0` property, and requests the XdndSelection
+`XdndDirectSave0` conversion. The source saves atomically with a
+temporary file in the destination directory and responds with a
+one-byte STRING/8 `S`, `F` or `E`; the target finishes successfully only
+for `S`, falling back to `application/octet-stream` after `F` when the
+source offered it (and clearing the URI property if not), while `E`
+leaves the existing destination and URI property untouched for cleanup.
+On failure or cancellation the source deletes the property and releases
+the selection. Wayland has no XDS equivalent: `FDK_CAP_FILE_PROMISES` is
+false and both calls return -1 naming the backend. See
+[xds_probe.c](../tests/clients/xds_probe.c) and
+[xds_peer.c](../tests/clients/xds_peer.c).
+
 ## Declaration index
 
 [A](#a) [B](#b) [C](#c) [D](#d) [F](#f) [G](#g) [H](#h) [I](#i) [J](#j) [L](#l) [M](#m) [N](#n) [O](#o) [P](#p) [R](#r) [S](#s) [T](#t) [U](#u) [V](#v) [W](#w)
@@ -239,6 +262,8 @@ a new name. See [text_editor.c](../examples/text_editor.c).
 - [`bool fdk_dialog_open_file(fdk_window *parent, const fdk_dialog_desc *desc, char *out, size_t cap);`](../include/fdk/fdk.h#L2120)
 - [`bool fdk_dialog_save_file(fdk_window *parent, const fdk_dialog_desc *desc, char *out, size_t cap);`](../include/fdk/fdk.h#L2122)
 - [`int fdk_drag_start(fdk_window *win, fdk_widget *source, const char *const *mimes, int n_mimes, fdk_clipboard_provider provider, void *user, fdk_drag_end_cb on_end);`](../include/fdk/fdk.h#L2037)
+- [`int fdk_drag_set_filename(const char *name);`](../include/fdk/fdk.h#L3116)
+- [`int fdk_drop_set_save_dir(const char *path);`](../include/fdk/fdk.h#L3117)
 
 ### F
 

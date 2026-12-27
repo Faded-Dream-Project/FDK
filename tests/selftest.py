@@ -1326,6 +1326,470 @@ def suite_x11():
             report("DnD XDND v5 cross-process (source/target in two "
                           "processes)", ok2, peer_out + dr2.stdout)
 
+        with scenario('B9 XDS file promises (X11)'):
+            # --- B9: XdndDirectSave0 between two X11 processes under Xvfb,
+            # plus raw-Xlib wire peers verifying the exact property, URI,
+            # selection conversion and S/F/E reply semantics.
+            xds_probe = os.path.join(BUILD, "clients", "xds_probe")
+            xds_peer = os.path.join(BUILD, "clients", "xds_peer")
+            from urllib.parse import quote as _xds_quote
+
+            def xds_missing(out, needles):
+                return [n for n in needles if n not in out]
+
+            def xds_run(args):
+                try:
+                    return subprocess.run(args, env=env, capture_output=True,
+                                          text=True, timeout=40)
+                except subprocess.TimeoutExpired as exc:
+                    return subprocess.CompletedProcess(
+                        args, 124, (exc.stdout or b"").decode(errors="replace"),
+                        (exc.stderr or b"").decode(errors="replace") + "\n[timeout]")
+
+            def xds_start_target(save_dir):
+                stop = save_dir + ".stop"
+                if os.path.exists(stop):
+                    os.unlink(stop)
+                proc = subprocess.Popen(
+                    [xds_probe, "target", save_dir, stop], env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True)
+                time.sleep(0.6)
+                return proc, stop
+
+            def xds_stop_target(proc, stop):
+                try:
+                    open(stop, "w").close()
+                    out, _ = proc.communicate(timeout=15)
+                    return proc.returncode, out
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    out, _ = proc.communicate()
+                    return 124, out + "\n[timeout]"
+
+            def xds_start_peer(args):
+                proc = subprocess.Popen(
+                    [xds_peer] + args, env=env, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True)
+                time.sleep(0.6)
+                return proc
+
+            def xds_stop_peer(proc):
+                try:
+                    out, _ = proc.communicate(timeout=15)
+                    return proc.returncode, out
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    out, _ = proc.communicate()
+                    return 124, out + "\n[timeout]"
+
+            def xds_no_temps(dirpath, allowed):
+                bad = [n for n in os.listdir(dirpath)
+                       if n.startswith(".fdk-xds-") or n not in allowed]
+                return bad
+
+            # 1. public API validation
+            ap = xds_run([xds_probe, "api"])
+            report("B9 XDS API validation (safe basenames, writable "
+                   "existing save dir)",
+                   ap.returncode == 0 and "api: cap=1" in ap.stdout
+                   and "api: validation=ok" in ap.stdout
+                   and "RESULT: PASS" in ap.stdout,
+                   ap.stdout + ap.stderr)
+
+            # 2. FDK source -> FDK target: success, percent-encoded UTF-8
+            # name, exact contents, property/selection cleanup
+            d = tempfile.mkdtemp(prefix="xds-ok-", dir=tmp)
+            tproc, stop = xds_start_target(d)
+            fname = "résumé final ✓.txt"
+            payload = "XDS payload with spaces\nsecond line\tand UTF-8 ✓"
+            sp = xds_run([xds_probe, "source", fname, payload,
+                          "--expect-copy"])
+            trc, tout = xds_stop_target(tproc, stop)
+            target_file = os.path.join(d, fname)
+            contents = (open(target_file, "rb").read()
+                        if os.path.isfile(target_file) else None)
+            extra = xds_no_temps(d, {fname})
+            ok = (sp.returncode == 0 and trc == 0
+                  and contents == payload.encode()
+                  and not (os.stat(target_file).st_mode & 0o077)
+                  and not extra
+                  and not xds_missing(sp.stdout, [
+                      "source-property-before: exact=1",
+                      "source-property-after: gone=1",
+                      "source-selection-after: released=1",
+                      "source-end: ended=1 cancelled=0 action=copy",
+                      "RESULT: PASS"])
+                  and not xds_missing(tout, [
+                      "target-end: stopped=1 last-action=copy",
+                      "RESULT: PASS"]))
+            report("B9 XDS two-process success: source + target save exact "
+                   "contents under the app save dir, cleanup complete",
+                   ok, sp.stdout + sp.stderr + "\n-- target --\n" + tout
+                   + f"\nextra={extra} contents={contents!r}")
+
+            # 3. refusal E: provider refuses -> existing file preserved
+            d = tempfile.mkdtemp(prefix="xds-refuse-", dir=tmp)
+            existing = os.path.join(d, "keep.txt")
+            with open(existing, "wb") as f:
+                f.write(b"OLD CONTENT MUST SURVIVE")
+            tproc, stop = xds_start_target(d)
+            sp = xds_run([xds_probe, "source", "keep.txt", "NEW DATA",
+                          "--empty", "--expect-cancel"])
+            trc, tout = xds_stop_target(tproc, stop)
+            kept = open(existing, "rb").read() if os.path.isfile(existing) else None
+            extra = xds_no_temps(d, {"keep.txt"})
+            ok = (sp.returncode == 0 and trc == 0
+                  and kept == b"OLD CONTENT MUST SURVIVE" and not extra
+                  and not xds_missing(sp.stdout, [
+                      "source-property-before: exact=1",
+                      "source-property-after: gone=1",
+                      "source-selection-after: released=1",
+                      "source-end: ended=1 cancelled=1 action=none",
+                      "RESULT: PASS"])
+                  and not xds_missing(tout, [
+                      "target-end: stopped=1 last-action=none",
+                      "RESULT: PASS"]))
+            report("B9 XDS refusal E: source sends E, target sends Finished "
+                   "failure, existing file preserved, cleanup done",
+                   ok, sp.stdout + sp.stderr + "\n-- target --\n" + tout
+                   + f"\nkept={kept!r} extra={extra}")
+
+            # 4. failure F: destination is an existing directory -> rename
+            # fails, target receives F, no fallback is offered, property
+            # cleared; directory and sentinel survive, temp file removed
+            d = tempfile.mkdtemp(prefix="xds-fail-", dir=tmp)
+            blocked = os.path.join(d, "blocked.txt")
+            os.mkdir(blocked)
+            sentinel = os.path.join(blocked, "sentinel")
+            with open(sentinel, "wb") as f:
+                f.write(b"KEEP")
+            tproc, stop = xds_start_target(d)
+            sp = xds_run([xds_probe, "source", "blocked.txt", "NEW DATA",
+                          "--expect-cancel"])
+            trc, tout = xds_stop_target(tproc, stop)
+            sent_ok = (os.path.isdir(blocked)
+                       and os.path.isfile(sentinel)
+                       and open(sentinel, "rb").read() == b"KEEP")
+            extra = xds_no_temps(d, {"blocked.txt"})
+            ok = (sp.returncode == 0 and trc == 0 and sent_ok and not extra
+                  and not xds_missing(sp.stdout, [
+                      "source-property-before: exact=1",
+                      "source-property-after: gone=1",
+                      "source-selection-after: released=1",
+                      "source-end: ended=1 cancelled=1 action=none",
+                      "RESULT: PASS"])
+                  and not xds_missing(tout, [
+                      "target-end: stopped=1 last-action=none",
+                      "RESULT: PASS"]))
+            report("B9 XDS failure F: atomic temp+rename fails without "
+                   "touching the existing destination, temp cleaned, source "
+                   "reports cancel",
+                   ok, sp.stdout + sp.stderr + "\n-- target --\n" + tout
+                   + f"\nsentinel={sent_ok} extra={extra}")
+
+            # 5. cancelled drag without a target: property + selection owner
+            # are removed
+            sp = xds_run([xds_probe, "source", "cancel.txt", "DATA",
+                          "--cancel", "--expect-cancel"])
+            ok = (sp.returncode == 0
+                  and not xds_missing(sp.stdout, [
+                      "source-property-before: exact=1",
+                      "source-property-after: gone=1",
+                      "source-selection-after: released=1",
+                      "source-end: ended=1 cancelled=1 action=none",
+                      "RESULT: PASS"]))
+            report("B9 XDS cancelled drag cleans up XdndDirectSave0 and "
+                   "XdndSelection ownership", ok, sp.stdout + sp.stderr)
+
+            # 6. raw-Xlib target verifies FDK source wire details and S/E/F
+            d = tempfile.mkdtemp(prefix="xds-rt-s-", dir=tmp)
+            fname = "héllo world.txt"
+            fp = os.path.join(d, fname)
+            uri = "file://" + d + "/" + _xds_quote(fname)
+            proc = xds_start_peer(
+                ["raw-target", "success", "xds-dst", fname, uri, fp,
+                 "hello xds contents"])
+            sr = xds_run([xds_probe, "source", fname,
+                          "hello xds contents", "--expect-copy"])
+            prc, pout = xds_stop_peer(proc)
+            missing = xds_missing(pout, [
+                "enter offers XdndDirectSave0 + text/plain;charset=utf-8",
+                "enter advertises XDND version >= 5",
+                "position carries XdndActionDirectSave",
+                "drop names the source window",
+                "source property is text/plain/8 exact basename (16 bytes)",
+                "selection notify names XdndDirectSave0 + reply property",
+                "source answered the selection request",
+                "reply is STRING/8 one byte 'S' (got 'S')",
+                "source wrote exact destination contents",
+                "source deleted XdndDirectSave0 after XdndFinished",
+                "RESULT: PASS"])
+            extra = xds_no_temps(d, {fname})
+            contents = open(fp, "rb").read() if os.path.isfile(fp) else None
+            ok = (sr.returncode == 0 and prc == 0 and not extra
+                  and contents == b"hello xds contents"
+                  and not xds_missing(sr.stdout, [
+                      "source-property-after: gone=1",
+                      "source-selection-after: released=1",
+                      "RESULT: PASS"])
+                  and not missing)
+            report("B9 XDS raw wire target: exact property/type/format, "
+                   "DirectSave action, XdndSelection conversion, STRING/8 "
+                   "reply, source write + property deletion",
+                   ok, sr.stdout + sr.stderr + "\n-- peer --\n" + pout
+                   + f"\nmissing={missing} extra={extra} contents={contents!r}")
+
+            # refusal E on the wire, existing file preserved
+            d = tempfile.mkdtemp(prefix="xds-rt-e-", dir=tmp)
+            fp = os.path.join(d, "keep.txt")
+            with open(fp, "wb") as f:
+                f.write(b"OLD")
+            uri = "file://" + fp
+            proc = xds_start_peer(
+                ["raw-target", "refuse", "xds-dst", "keep.txt", uri, fp, "OLD"])
+            sr = xds_run([xds_probe, "source", "keep.txt", "NEW", "--empty",
+                          "--expect-cancel"])
+            prc, pout = xds_stop_peer(proc)
+            missing = xds_missing(pout, [
+                "reply is STRING/8 one byte 'E' (got 'E')",
+                "existing file untouched after E refusal",
+                "source deleted XdndDirectSave0 after XdndFinished",
+                "RESULT: PASS"])
+            ok = (sr.returncode == 0 and prc == 0 and not missing
+                  and open(fp, "rb").read() == b"OLD")
+            report("B9 XDS raw wire target: refusal E reply, existing file "
+                   "preserved, source still deletes property", ok,
+                   sr.stdout + pout + f"\nmissing={missing}")
+
+            # failure F on the wire, destination directory preserved
+            d = tempfile.mkdtemp(prefix="xds-rt-f-", dir=tmp)
+            fp = os.path.join(d, "dir.txt")
+            os.mkdir(fp)
+            with open(os.path.join(fp, "sentinel"), "wb") as f:
+                f.write(b"KEEP")
+            uri = "file://" + fp
+            proc = xds_start_peer(
+                ["raw-target", "fail", "xds-dst", "dir.txt", uri, fp, "x"])
+            sr = xds_run([xds_probe, "source", "dir.txt", "NEW",
+                          "--expect-cancel"])
+            prc, pout = xds_stop_peer(proc)
+            missing = xds_missing(pout, [
+                "reply is STRING/8 one byte 'F' (got 'F')",
+                "existing destination directory untouched after F failure",
+                "source deleted XdndDirectSave0 after XdndFinished",
+                "RESULT: PASS"])
+            extra = xds_no_temps(d, {"dir.txt"})
+            sent_ok = (os.path.isdir(fp)
+                       and open(os.path.join(fp, "sentinel"), "rb").read() == b"KEEP")
+            ok = (sr.returncode == 0 and prc == 0 and not missing
+                  and not extra and sent_ok)
+            report("B9 XDS raw wire target: failure F reply, existing "
+                   "destination untouched, temp cleaned", ok,
+                   sr.stdout + pout + f"\nmissing={missing} extra={extra}")
+
+            # unsafe destination URIs from a target: .. and encoded slash
+            bad_results = []
+            for label, uri_fn, outside_fn in [
+                ("dotdot", lambda d: f"file://{d}/../escape.txt",
+                 lambda d: os.path.join(os.path.dirname(d), "escape.txt")),
+                ("pct2f", lambda d: f"file://{d}/sub%2Fescape.txt",
+                 lambda d: os.path.join(d, "sub", "escape.txt")),
+            ]:
+                d = tempfile.mkdtemp(prefix="xds-uri-", dir=tmp)
+                outside = outside_fn(d)
+                if os.path.exists(outside):
+                    os.unlink(outside)
+                path = os.path.join(d, "bad.txt")
+                proc = xds_start_peer(
+                    ["raw-target", "bad-uri", "xds-dst", "bad.txt",
+                     uri_fn(d), path, "NEW"])
+                time.sleep(0.1)
+                sr = xds_run([xds_probe, "source", "bad.txt", "NEW",
+                              "--expect-cancel"])
+                prc, pout = xds_stop_peer(proc)
+                ok_bad = (sr.returncode == 0 and prc == 0
+                          and not os.path.exists(outside)
+                          and not xds_missing(pout, [
+                              "reply is STRING/8 one byte 'E' (got 'E')",
+                              "RESULT: PASS"])
+                          and not xds_missing(sr.stdout, ["RESULT: PASS"]))
+                bad_results.append((label, ok_bad, outside,
+                                    sr.stdout + pout))
+            report("B9 XDS unsafe destination URI rejected: .. component "
+                   "and %2F cannot escape the target path",
+                   all(ok_bad for _, ok_bad, _, _ in bad_results),
+                   "\n".join(f"[{l}] ok={o} outside={p}\n{d}"
+                              for l, o, p, d in bad_results if not o))
+
+            # 7. raw-Xlib source verifies FDK target: exact destination URI,
+            # unsafe basenames refused, F -> octet fallback, F clear, E
+            # success-uri: exact percent-encoded UTF-8 destination URI
+            d0 = tempfile.mkdtemp(prefix="xds-sym-", dir=tmp)
+            real_dir = os.path.join(d0, "real")
+            os.mkdir(real_dir)
+            link = os.path.join(d0, "link")
+            os.symlink(real_dir, link)
+            # target via symlink -> canonical realpath in URI
+            tproc, stop = xds_start_target(link)
+            fname = "from raw ü.txt"
+            expect_uri = "file://" + os.path.realpath(real_dir) + "/" + _xds_quote(fname)
+            pr = xds_run([xds_peer, "raw-source", "success-uri", "xds-dst",
+                          fname, expect_uri,
+                          os.path.join(real_dir, fname), "x"])
+            trc, tout = xds_stop_target(tproc, stop)
+            missing = xds_missing(pr.stdout, [
+                "target status accepts the XDS position",
+                "status action reports copy on accept, none on refuse",
+                "target requested the XdndDirectSave0 selection",
+                "selection request is XdndSelection -> XdndDirectSave0",
+                "target wrote the exact file:// URI into the property",
+                "target sent XdndFinished with the right success/action",
+                "RESULT: PASS"])
+            ok = (pr.returncode == 0 and trc == 0 and not missing
+                  and not xds_missing(tout, [
+                      "target-end: stopped=1 last-action=copy",
+                      "RESULT: PASS"]))
+            report("B9 XDS raw wire source: FDK target canonicalizes the "
+                   "app-selected save dir, writes exact UTF-8 file:// URI, "
+                   "answers selection and finishes", ok,
+                   pr.stdout + pr.stderr + "\n-- target --\n" + tout
+                   + f"\nmissing={missing} uri={expect_uri}")
+
+            # unsafe basenames from a raw source are refused before any
+            # selection conversion and never escape the save directory
+            unsafe_names = ["../escape.txt", "sub/escape.txt",
+                            "..\\escape.txt", "..", "."]
+            unsafe_ok = True
+            unsafe_detail = []
+            d = tempfile.mkdtemp(prefix="xds-unsafe-", dir=tmp)
+            outside_candidates = [
+                os.path.join(os.path.dirname(d), "escape.txt"),
+                os.path.join(d, "sub", "escape.txt"),
+            ]
+            for nm in unsafe_names:
+                tproc, stop = xds_start_target(d)
+                uri = "file://" + os.path.join(d, "should-not-exist")
+                pr = xds_run([xds_peer, "raw-source", "unsafe", "xds-dst",
+                              nm, uri, os.path.join(d, "should-not-exist"), "x"])
+                trc, tout = xds_stop_target(tproc, stop)
+                missing = xds_missing(pr.stdout, [
+                    "target status refuses the XDS position",
+                    "status action reports copy on accept, none on refuse",
+                    "unsafe filename is refused (finished flags 0)",
+                    "unsafe filename never reaches a selection conversion",
+                    "target sent XdndFinished for the refused drop",
+                    "target did not write a URI for the unsafe name",
+                    "RESULT: PASS"])
+                escaped = any(os.path.exists(p) for p in outside_candidates)
+                if pr.returncode != 0 or trc != 0 or missing or escaped:
+                    unsafe_ok = False
+                    unsafe_detail.append(f"{nm!r}: rc={pr.returncode}/{trc} "
+                                         f"missing={missing} escaped={escaped}")
+            escaped = any(os.path.exists(p) for p in outside_candidates)
+            report("B9 XDS target refuses unsafe source basenames "
+                   "(../, slash, backslash, . / ..): no selection request, "
+                   "no write outside the save dir",
+                   unsafe_ok and not escaped,
+                   "\n".join(unsafe_detail) + f"\nescaped={escaped}")
+
+            # utf8 type variant, exact URI
+            d = tempfile.mkdtemp(prefix="xds-rs-utf8-", dir=tmp)
+            fp = os.path.join(d, "utf8.txt")
+            expect_uri = "file://" + _xds_quote(fp)
+            tproc, stop = xds_start_target(d)
+            pr = xds_run([xds_peer, "raw-source", "utf8-uri", "xds-dst",
+                          "utf8.txt", expect_uri, fp, "x"])
+            trc, tout = xds_stop_target(tproc, stop)
+            missing = xds_missing(pr.stdout, [
+                "target status accepts the XDS position",
+                "target wrote the exact file:// URI into the property",
+                "target sent XdndFinished with the right success/action",
+                "RESULT: PASS"])
+            ok = pr.returncode == 0 and trc == 0 and not missing
+            report("B9 XDS target accepts text/plain;charset=utf-8 in the "
+                   "source property and still writes the exact URI", ok,
+                   pr.stdout + tout + f"\nmissing={missing}")
+
+            # F -> application/octet-stream fallback writes exact bytes and
+            # leaves the URI property non-empty for the source to inspect
+            d = tempfile.mkdtemp(prefix="xds-rs-fb-", dir=tmp)
+            fp = os.path.join(d, "resp.txt")
+            with open(fp, "wb") as f:
+                f.write(b"OLD")
+            expect_uri = "file://" + _xds_quote(fp)
+            tproc, stop = xds_start_target(d)
+            pr = xds_run([xds_peer, "raw-source", "fallback", "xds-dst",
+                          "resp.txt", expect_uri, fp, "fallback payload ✓"])
+            trc, tout = xds_stop_target(tproc, stop)
+            missing = xds_missing(pr.stdout, [
+                "target requested the application/octet-stream fallback after F",
+                "fallback wrote exact file contents",
+                "fallback leaves the destination property non-empty",
+                "target sent XdndFinished with the right success/action",
+                "RESULT: PASS"])
+            got = open(fp, "rb").read() if os.path.isfile(fp) else None
+            ok = (pr.returncode == 0 and trc == 0 and not missing
+                  and got == "fallback payload ✓".encode()
+                  and not xds_missing(tout, [
+                      "target-end: stopped=1 last-action=copy",
+                      "RESULT: PASS"]))
+            report("B9 XDS F fallback: target requests octet-stream, writes "
+                   "exact bytes, keeps URI property for Finished check", ok,
+                   pr.stdout + tout + f"\nmissing={missing} got={got!r}")
+
+            # F without a fallback offer: property cleared to length 0,
+            # existing destination preserved, Finished failure
+            d = tempfile.mkdtemp(prefix="xds-rs-f-", dir=tmp)
+            fp = os.path.join(d, "nf.txt")
+            with open(fp, "wb") as f:
+                f.write(b"OLD")
+            expect_uri = "file://" + _xds_quote(fp)
+            tproc, stop = xds_start_target(d)
+            pr = xds_run([xds_peer, "raw-source", "no-fallback", "xds-dst",
+                          "nf.txt", expect_uri, fp, "OLD"])
+            trc, tout = xds_stop_target(tproc, stop)
+            missing = xds_missing(pr.stdout, [
+                "target cleared the source property to length zero after F",
+                "existing file preserved after F without fallback",
+                "target sent XdndFinished with the right success/action",
+                "RESULT: PASS"])
+            kept = open(fp, "rb").read() if os.path.isfile(fp) else None
+            ok = (pr.returncode == 0 and trc == 0 and not missing
+                  and kept == b"OLD"
+                  and not xds_missing(tout, [
+                      "target-end: stopped=1 last-action=none",
+                      "RESULT: PASS"]))
+            report("B9 XDS F without fallback: property cleared to length "
+                   "zero, existing file preserved, Finished reports failure",
+                   ok, pr.stdout + tout + f"\nmissing={missing} kept={kept!r}")
+
+            # E refusal: target leaves the URI property untouched, preserves
+            # the existing destination, and reports failure
+            d = tempfile.mkdtemp(prefix="xds-rs-e-", dir=tmp)
+            fp = os.path.join(d, "ref.txt")
+            with open(fp, "wb") as f:
+                f.write(b"OLD")
+            expect_uri = "file://" + _xds_quote(fp)
+            tproc, stop = xds_start_target(d)
+            pr = xds_run([xds_peer, "raw-source", "refuse", "xds-dst",
+                          "ref.txt", expect_uri, fp, "OLD"])
+            trc, tout = xds_stop_target(tproc, stop)
+            missing = xds_missing(pr.stdout, [
+                "existing file preserved after E refusal",
+                "E leaves the destination property untouched for cleanup",
+                "target sent XdndFinished with the right success/action",
+                "RESULT: PASS"])
+            kept = open(fp, "rb").read() if os.path.isfile(fp) else None
+            ok = (pr.returncode == 0 and trc == 0 and not missing
+                  and kept == b"OLD"
+                  and not xds_missing(tout, [
+                      "target-end: stopped=1 last-action=none",
+                      "RESULT: PASS"]))
+            report("B9 XDS E handling on the target: property untouched for "
+                   "source cleanup, existing file preserved, Finished failure",
+                   ok, pr.stdout + tout + f"\nmissing={missing} kept={kept!r}")
+
         with scenario('event phases and size negotiation'):
             # --- capture/target/bubble, arbitration, pinch claims,
             # both-directions size requests, baselines, app

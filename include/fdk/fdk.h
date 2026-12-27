@@ -126,6 +126,7 @@ FDK_API const char *fdk_backend_name(void);
  *   DND                    y       y        y
  *   DND_ACTIONS            y       y        n
  *   DRAG_PREVIEW           n       y        n   (X11's cursor is it)
+ *   FILE_PROMISES          y       n        n   (X11 XDS; no wl equivalent)
  *   CLIPBOARD_MANAGER      y       n        n   (wl: the compositor owns it)
  *   OCCLUSION_EVENTS       y       y        n
  *   DISPLAY_RECONNECT      y       n        n
@@ -149,6 +150,7 @@ typedef enum {
     FDK_CAP_WINDOW_GROUPING,
     FDK_CAP_WORK_AREAS,
     FDK_CAP_PER_MONITOR_SCALE,
+    FDK_CAP_FILE_PROMISES,
     FDK_CAP_COUNT_
 } fdk_capability;
 
@@ -3083,6 +3085,36 @@ FDK_API int fdk_drag_set_actions(unsigned allowed, unsigned preferred);
  * not shown; Windows has no drag support at all. NULL clears a
  * previous preview. The pixels are copied. */
 FDK_API int fdk_drag_set_preview(const fdk_image *img);
+
+/* B9 file promises on X11 (the X Direct Save protocol, XdndDirectSave0).
+ * fdk_drag_set_filename names the suggested destination basename for the
+ * next drag and advertises XdndDirectSave0 alongside the declared mimes;
+ * the drag source puts the name in the XdndDirectSave0 property with type
+ * text/plain and format 8, and positions with XdndActionDirectSave. When
+ * a target accepts and writes a destination file:// URI back into that
+ * property, the source saves its payload atomically there (temp file in
+ * the destination directory, then rename) and answers S on success, F on
+ * a write failure and E on refusal (for example no payload or an invalid
+ * URI) with STRING/8 one-byte replies. The suggested name must be a
+ * single safe basename: non-empty, at most 255 bytes, no '/' or '\\',
+ * no control/NUL bytes and not "." or "..". NULL clears it; an invalid
+ * name returns -1 leaving the previous setting unchanged. Wayland has no
+ * equivalent of XDS and rejects the call with fdk_last_error() naming
+ * the backend (see FDK_CAP_FILE_PROMISES).
+ *
+ * fdk_drop_set_save_dir selects the application's directory for XDS
+ * drops on X11. It must be an existing writable directory; the canonical
+ * absolute path is kept and used to resolve the source's basename into a
+ * file:// URI written to the source property before requesting the
+ * XdndDirectSave0 selection target. Unsafe source names are refused and
+ * destination paths are confined to this directory. The target receives
+ * S/F/E in the source reply property (STRING, format 8, one byte) and
+ * sends XdndFinished (on F it may fall back to application/octet-stream
+ * if the source offered it, otherwise the source property is cleared to
+ * length zero). NULL clears the directory. Wayland (FDK_CAP_FILE_PROMISES
+ * false) rejects the call naming the backend. */
+FDK_API int fdk_drag_set_filename(const char *name);
+FDK_API int fdk_drop_set_save_dir(const char *path);
 
 /* The action negotiated for the last finished drag: 0 when it was
  * cancelled or rejected, FDK_DND_COPY/MOVE/LINK otherwise. Valid for

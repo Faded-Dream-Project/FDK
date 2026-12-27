@@ -140,6 +140,22 @@ fdk_widget_set_drag_source(source, types, 1, my_provider_cb, user);
 See [the X11 widget probe](../tests/clients/dnd_widgets_probe.c) for text,
 images and URI lists. The Wayland test exercises the receiving side.
 
+On X11, the drag source can offer the X Direct Save protocol
+(`XdndDirectSave0`) by naming a safe destination basename before the
+drag (`fdk_drag_set_filename`) and supplying payload bytes through its
+normal provider. A target opts in by choosing an existing writable
+directory with `fdk_drop_set_save_dir`; the library appends the source's
+validated basename, writes the canonical `file://` URI into the source
+property, and requests the `XdndDirectSave0` selection. The source saves
+atomically in that directory and replies `S` (saved), `F` (write failed)
+or `E` (refused/invalid). Refused names (empty, over 255 bytes, `.`/`..`,
+slash, backslash or control bytes) and unsafe URIs never escape the
+chosen directory, and an existing destination is left untouched on
+refusal or failure. Wayland has no XDS equivalent: `fdk_backend_supports
+(FDK_CAP_FILE_PROMISES)` is false and both calls return -1 with
+fdk_last_error() naming the backend. See
+[xds_probe.c](../tests/clients/xds_probe.c) for a two-process example.
+
 ## 9. Dialogs and system integration
 
 ```c

@@ -38,6 +38,7 @@ int main(int argc, char **argv)
             [FDK_CAP_PRIMARY_SELECTION] = true,
             [FDK_CAP_DND] = true,
             [FDK_CAP_DND_ACTIONS] = true,
+            [FDK_CAP_FILE_PROMISES] = true,
             [FDK_CAP_CLIPBOARD_MANAGER] = true,
             [FDK_CAP_OCCLUSION_EVENTS] = true,
             [FDK_CAP_DISPLAY_RECONNECT] = true,
@@ -85,6 +86,29 @@ int main(int argc, char **argv)
             printf("WRONG: the clipboard-manager failure is not "
                    "honest\n");
             failures++;
+        }
+    }
+    /* B9 file promises: supported on X11 (XDS), an honest refusal
+     * naming the backend on Wayland (no XDS equivalent there) */
+    {
+        bool xds_cap = fdk_backend_supports(FDK_CAP_FILE_PROMISES);
+        int fnrc = fdk_drag_set_filename("cap-probe.txt");
+        bool fn_ok = xds_cap ? fnrc == 0
+                             : fnrc == -1
+                               && strstr(fdk_last_error(),
+                                         fdk_backend_name()) != NULL;
+        int sdrc = fdk_drop_set_save_dir("/tmp");
+        bool sd_ok = xds_cap ? sdrc == 0
+                             : sdrc == -1
+                               && strstr(fdk_last_error(),
+                                         fdk_backend_name()) != NULL;
+        printf("xds: filename %d save-dir %d %s\n", fnrc, sdrc,
+               (fn_ok && sd_ok) ? "honest" : "WRONG");
+        if (!fn_ok || !sd_ok)
+            failures++;
+        if (xds_cap) {
+            fdk_drag_set_filename(NULL);
+            fdk_drop_set_save_dir(NULL);
         }
     }
     /* the grab: 0 on X11, an honest -1 naming the backend on

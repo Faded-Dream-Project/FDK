@@ -2199,6 +2199,8 @@ def main():
               "grab: -1 honest" in client_out)
         check("capwl: no button map is claimed on wayland",
               "buttonmap: get 0 set -1" in client_out)
+        check("capwl: no XDS file promises on wayland (honest refusal)",
+              "xds: filename -1 save-dir -1 honest" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

@@ -11,9 +11,12 @@
 #include "fdk_internal.h"
 #include "widget_internal.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 void fdk_widget_set_drop_mimes(fdk_widget *w, const char *const *mimes,
@@ -211,6 +214,125 @@ int fdk_drag_set_preview(const fdk_image *img)
 const fdk_image *fdk__dnd_preview(void)
 {
     return fdk__dnd_preview_set ? &fdk__dnd_preview_img : NULL;
+}
+
+/* B9: XDS source filename and target save directory. Both are process
+ * configuration like the drag action/preview declarations; the X11
+ * backend consumes them for the wire protocol and the other backends
+ * fail honestly rather than pretending file promises exist. */
+static char *fdk__dnd_filename_buf;
+static char *fdk__dnd_save_dir_buf;
+
+bool fdk__dnd_xds_name_ok(const char *name, size_t len)
+{
+    if (!name || len == 0 || len > 255)
+        return false;
+    if ((len == 1 && name[0] == '.')
+        || (len == 2 && name[0] == '.' && name[1] == '.'))
+        return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c == 0 || c == '/' || c == '\\' || c < 0x20 || c == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+const char *fdk__dnd_filename(void)
+{
+    return fdk__dnd_filename_buf;
+}
+
+const char *fdk__dnd_save_dir_path(void)
+{
+    return fdk__dnd_save_dir_buf;
+}
+
+static bool dnd_xds_available(const char *what)
+{
+    if (!fdk__backend) {
+        fdk__set_error("%s: no backend", what);
+        return false;
+    }
+    if (!fdk_backend_supports(FDK_CAP_FILE_PROMISES)) {
+        fdk__set_error("%s: the %s backend has no XDS file promises",
+                       what, fdk_backend_name());
+        return false;
+    }
+    return true;
+}
+
+int fdk_drag_set_filename(const char *name)
+{
+    if (!dnd_xds_available("dnd filename"))
+        return -1;
+    if (!name) {
+        free(fdk__dnd_filename_buf);
+        fdk__dnd_filename_buf = NULL;
+        return 0;
+    }
+    size_t len = strlen(name);
+    if (!fdk__dnd_xds_name_ok(name, len)) {
+        fdk__set_error("dnd filename: not a safe single-component "
+                       "basename");
+        return -1;
+    }
+    char *copy = strdup(name);
+    if (!copy) {
+        fdk__set_error("dnd filename: out of memory");
+        return -1;
+    }
+    free(fdk__dnd_filename_buf);
+    fdk__dnd_filename_buf = copy;
+    return 0;
+}
+
+int fdk_drop_set_save_dir(const char *path)
+{
+    if (!dnd_xds_available("drop save dir"))
+        return -1;
+    if (!path) {
+        free(fdk__dnd_save_dir_buf);
+        fdk__dnd_save_dir_buf = NULL;
+        return 0;
+    }
+    if (!*path) {
+        fdk__set_error("drop save dir: empty path");
+        return -1;
+    }
+    char resolved[PATH_MAX];
+#ifdef _WIN32
+    if (!_fullpath(resolved, path, sizeof resolved)) {
+        fdk__set_error("drop save dir: invalid directory '%s': %s",
+                       path, strerror(errno));
+        return -1;
+    }
+#else
+    errno = 0;
+    if (!realpath(path, resolved)) {
+        fdk__set_error("drop save dir: invalid directory '%s': %s",
+                       path, strerror(errno));
+        return -1;
+    }
+#endif
+    struct stat st;
+    if (stat(resolved, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        fdk__set_error("drop save dir: '%s' is not a directory", path);
+        return -1;
+    }
+    if (access(resolved, W_OK | X_OK) != 0) {
+        fdk__set_error("drop save dir: '%s' is not writable: %s",
+                       path, strerror(errno));
+        return -1;
+    }
+    char *copy = strdup(resolved);
+    if (!copy) {
+        fdk__set_error("drop save dir: out of memory");
+        return -1;
+    }
+    free(fdk__dnd_save_dir_buf);
+    fdk__dnd_save_dir_buf = copy;
+    return 0;
 }
 
 int fdk_drag_set_actions(unsigned allowed, unsigned preferred)

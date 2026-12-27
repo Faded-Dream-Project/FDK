@@ -242,6 +242,7 @@ static bool supports_xcb(int cap)
     case FDK_CAP_PRIMARY_SELECTION:
     case FDK_CAP_DND:
     case FDK_CAP_DND_ACTIONS:
+    case FDK_CAP_FILE_PROMISES:
     case FDK_CAP_CLIPBOARD_MANAGER:
     case FDK_CAP_OCCLUSION_EVENTS:
     case FDK_CAP_DISPLAY_RECONNECT:
@@ -961,11 +962,12 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         if (xd.active && kind==XCB_BUTTON_RELEASE) {
             xd.active=false;
             xd_send(xd.destination,xd.drop,xd.source,0,input->time,0,0);
-            if (!xd.destination && xd.end) {
+            if (!xd.destination) {
                 fdk_drag_end_cb end=xd.end;
                 xd.end=NULL;
                 selection.provider=NULL;
-                end(win,true);
+                xd_source_cleanup();
+                if (end) end(win,true);
             }
             return;
         }
