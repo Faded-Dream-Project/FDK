@@ -10,6 +10,16 @@
 
 #include "fdk/fdk.h"
 
+static size_t drag_payload(const char *mime, void *user,
+                           unsigned char **out)
+{
+    (void)user;
+    if (strcmp(mime, "text/plain;charset=utf-8") != 0)
+        return 0;
+    *out = (unsigned char *)"drag-out payload";
+    return 18;
+}
+
 int main(void)
 {
     if (fdk_init(FDK_PLATFORM_WAYLAND) != 0) {
@@ -72,6 +82,35 @@ int main(void)
     printf("cancel: %s\n",
            strcmp(fdk_widget_text(entry), "from the mock compositor")
                        == 0 ? "no drop" : "WRONG: delivered anyway");
+
+    /* phase 4: the mock drives a drag OUT of the entry — the drag
+     * must carry the preview image as its icon surface, and end when
+     * the compositor cancels it */
+    {
+        static uint32_t pixels[24 * 24];
+        for (int i = 0; i < 24 * 24; i++)
+            pixels[i] = 0x8060c0ffu;
+        fdk_image img = { .w = 24, .h = 24, .pixels = pixels };
+        if (fdk_drag_set_preview(&img) != 0)
+            ok = false;
+        /* the drag arm needs a selected range in the entry */
+        fdk_widget_entry_select(entry, 0, -1);
+        const char *dm[] = { "text/plain;charset=utf-8" };
+        fdk_widget_set_drag_source(entry, dm, 1, drag_payload, NULL);
+        bool ended = false;
+        for (int i = 0; i < 60 && !ended; i++) {
+            fdk_event ev;
+            if (!fdk_wait_event(&ev, 50))
+                continue;
+            if (ev.type == FDK_EVENT_DRAG_END)
+                ended = true;
+            /* the press + motion must reach the widget layer for the
+             * drag-source gesture to arm and fire */
+            fdk_widget_dispatch(win, &ev);
+        }
+        printf("drag-out: %s\n", ended ? "ended" : "NEVER ENDED");
+        ok &= ended;
+    }
 
     printf("RESULT: %s\n", ok ? "PASS" : "FAIL");
     fdk_window_destroy(win);

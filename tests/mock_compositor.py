@@ -772,7 +772,23 @@ class Server:
             elif opcode == DATA_SOURCE_DESTROY:
                 self.log("source destroy")
         elif role == "wl_data_device":
-            if opcode == DATA_DEVICE_SET_SELECTION:
+            if opcode == 0:  # start_drag(source, origin?, icon?, serial)
+                if len(payload) < 16:
+                    raise ProtocolError("short start_drag")
+                source, origin, icon, serial = struct.unpack_from(
+                    "<IIII", payload, 0)
+                self.log(f"start_drag source={source} origin={origin} "
+                         f"icon={icon} serial={serial}")
+                # the drag-out phase: the icon must travel with the
+                # drag (a surface that had its buffer attached), then
+                # the compositor cancels the drag
+                if icon:
+                    self.drag_icon_surface = icon
+                    self.log("-> drag icon surface verified, cancelling")
+                    self.send(source, 2, b"")  # wl_data_source.cancelled
+                else:
+                    self.log("-> start_drag had NO icon")
+            elif opcode == DATA_DEVICE_SET_SELECTION:
                 sid = u32(payload, 0)
                 if sid != self.clip_source:
                     raise ProtocolError("set_selection: unknown source")
@@ -1545,10 +1561,27 @@ xkb_keymap {
                     elif nxt == 3:
                         self.drag_takeover(3, 150, 15)
                     elif nxt == 4:
-                        self.conn.settimeout(30.0)
                         self.dnd_phase = 4
-                        self.event_toplevel_close(self.toplevel)
-                        self.log("-> close (dnd phases complete)")
+                        # the drag-out: press on the entry + a motion
+                        # past the 8 px threshold starts the client's
+                        # drag (with its preview icon); the cancel and
+                        # the close follow from the start_drag handler
+                        self.event_pointer_enter(150, 15)
+                        self.event_pointer_button(True)
+                        self.event_pointer_motion(150, 28)
+                        self.log("-> press + motion past the threshold")
+                        self.dnd_next_at = _time.monotonic() + 0.6
+                if (self.scenario == "dnd" and self.dnd_phase == 4
+                        and getattr(self, "drag_icon_surface", 0)
+                        and getattr(self, "dnd_next_at", 0)
+                        and _time.monotonic() >= self.dnd_next_at):
+                    # the cancelled drag ended; close
+                    self.dnd_next_at = 0
+                    self.conn.settimeout(30.0)
+                    self.dnd_phase = 5
+                    self.event_toplevel_close(self.toplevel)
+                    self.log("-> close (dnd phases complete)")
+                    continue
                 if self.scenario == "dnd" and self.dnd_phase:
                     # the phase timers consumed this timeout: the drive
                     # is time-based between the client's answers
@@ -1887,6 +1920,9 @@ def main():
         check("wl dnd: the cancelled drag delivered nothing",
               "drag cancelled (leave)" in wire
               and "cancel: no drop" in client_out)
+        check("wl dnd: the drag-out carried the preview icon surface",
+              "drag icon surface verified, cancelling" in wire
+              and "drag-out: ended" in client_out)
         check("wl dnd: the client did not die on the connection",
               "connection error" not in client_out
               and "connection error" not in wire)

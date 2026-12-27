@@ -725,6 +725,9 @@ static const struct wl_interface wl_data_device_manager_interface = {
 static const struct wl_message data_source_requests[] = {
     { "offer", "s", NULL },
     { "destroy", "", NULL },
+    /* v3: the DnD action negotiation (B9) — the table and count must
+     * include it or marshaling the opcode aborts the client */
+    { "set_actions", "uu", NULL },
 };
 static const struct wl_message data_source_events[] = {
     { "target", "?s", NULL },
@@ -735,7 +738,7 @@ static const struct wl_message data_source_events[] = {
     { "action", "u", NULL },
 };
 static const struct wl_interface wl_data_source_interface = {
-    "wl_data_source", 1, 2, data_source_requests, 6, data_source_events,
+    "wl_data_source", 1, 3, data_source_requests, 6, data_source_events,
 };
 
 static const struct wl_interface *t_device_drag[] = {
@@ -941,6 +944,7 @@ static struct {
     char pending_mimes[8][40],drag_offer_mimes[8][40];
     struct wl_data_offer *paste_offer; /* current selection, or NULL */
     uint32_t drag_action, drag_offer_action; /* B9: the negotiated one */
+    struct wl_surface *drag_icon_surface; /* B9: the preview */
     bool paste_offer_is_text;          /* the offer has a text/plain mime */
     char paste_offer_mimes[8][40];     /* the selection's mimes (truncated) */
     int paste_offer_n_mimes;           /* how many it offered (<= 8) */
@@ -2389,8 +2393,22 @@ static const struct wl_data_source_listener {
 static void data_source_cancelled(void *data, struct wl_data_source *proxy)
 {
     (void)data;
-    if (wl.drag_source == proxy)
+    if (wl.drag_source == proxy) {
         fdk__dnd_set_last_action(0); /* rejected or aborted */
+        if (wl.drag_icon_surface) {
+            fdk__wl_proxy_marshal((struct wl_proxy *)wl.drag_icon_surface,
+                                  WL_SURFACE_DESTROY);
+            fdk__wl_proxy_destroy(
+                (struct wl_proxy *)wl.drag_icon_surface);
+            wl.drag_icon_surface = NULL;
+        }
+        /* B9: a cancelled drag must end like a finished one — the
+         * app's on_end/DRAG_END wait hangs otherwise */
+        fdk__push_event(&(fdk_event){
+            .type = FDK_EVENT_DRAG_END, .window = wl.kbd_focus,
+            .as = { .drag = { .cancelled = true } },
+        });
+    }
     if (wl.drag_source == proxy) {
         fdk__wl_proxy_marshal((struct wl_proxy *)proxy, DATA_SOURCE_DESTROY);
         fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
@@ -2638,13 +2656,16 @@ static int wl_clipboard_set_formats(const char *const *mimes, int n_mimes)
     for (int i = 0; i < n_mimes && mimes && mimes[i]; i++)
         fdk__wl_proxy_marshal((struct wl_proxy *)wl.clip_source,
                          DATA_SOURCE_OFFER, mimes[i]);
-    if (!wl.data_device)
+    bool fresh_device = !wl.data_device;
+    if (fresh_device)
         wl.data_device = (struct wl_data_device *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.ddm, DDM_GET_DATA_DEVICE,
             &wl_data_device_interface, NULL, wl.seat);
     if (!wl.data_device)
         return -1;
-    fdk__wl_proxy_add_listener((struct wl_proxy *)wl.data_device,
+    if (fresh_device) /* B9: the listener goes on once — re-adding it
+                       * aborts, so a second clipboard set crashed */
+        fdk__wl_proxy_add_listener((struct wl_proxy *)wl.data_device,
                           (void (**)(void))&data_device_listener_impl, NULL);
     fdk__wl_proxy_marshal((struct wl_proxy *)wl.data_device,
                      DATA_DEVICE_SET_SELECTION, wl.clip_source,
@@ -3003,9 +3024,70 @@ static int wl_drag_start(fdk_window *win, const char *const *mimes,
                          DATA_SOURCE_OFFER, mimes[i]);
     /* the source's payload comes from the clipboard formats state
      * (fdk_drag_start's callers registered it) */
+    /* B9: the drag preview — an icon surface with its own one-shot
+     * pool (the same shape as the toplevel icon). The buffer keeps
+     * the shm alive after the pool is gone. */
+    const fdk_image *preview = fdk__dnd_preview();
+    struct wl_surface *icon = NULL;
+    if (preview && preview->w > 0 && preview->h > 0) {
+        size_t bufbytes = (size_t)preview->w * 4u * (size_t)preview->h;
+        int fd = memfd_create("fdk-drag-icon", MFD_CLOEXEC);
+        if (fd >= 0 && ftruncate(fd, (off_t)bufbytes) != 0) {
+            close(fd);
+            fd = -1;
+        }
+        void *mem = fd < 0 ? MAP_FAILED
+                            : mmap(NULL, bufbytes, PROT_READ | PROT_WRITE,
+                                   MAP_SHARED, fd, 0);
+        if (mem == MAP_FAILED) {
+            if (fd >= 0)
+                close(fd);
+        } else {
+            memcpy(mem, preview->pixels, bufbytes);
+            struct wl_shm_pool *pool =
+                (struct wl_shm_pool *)fdk__wl_proxy_marshal_constructor(
+                    (struct wl_proxy *)wl.shm, WL_SHM_CREATE_POOL,
+                    &wl_shm_pool_interface, NULL, fd, (int32_t)bufbytes,
+                    NULL);
+            close(fd);
+            munmap(mem, bufbytes);
+            struct wl_buffer *ibuf =
+                (struct wl_buffer *)fdk__wl_proxy_marshal_constructor(
+                    (struct wl_proxy *)pool, WL_SHM_POOL_CREATE_BUFFER,
+                    &wl_buffer_interface, NULL, 0, (int32_t)preview->w,
+                    (int32_t)preview->h, (int32_t)(preview->w * 4),
+                    WL_SHM_ARGB8888, NULL);
+            icon = (struct wl_surface *)fdk__wl_proxy_marshal_constructor(
+                (struct wl_proxy *)wl.compositor, WL_COMPOSITOR_CREATE_SURFACE,
+                &wl_surface_interface, NULL);
+            if (pool && ibuf && icon) {
+                fdk__wl_proxy_marshal((struct wl_proxy *)icon,
+                                      WL_SURFACE_ATTACH, ibuf, 0, 0);
+                fdk__wl_proxy_marshal((struct wl_proxy *)icon,
+                                      WL_SURFACE_DAMAGE_BUFFER, 0, 0,
+                                      (int32_t)preview->w,
+                                      (int32_t)preview->h);
+                fdk__wl_proxy_marshal((struct wl_proxy *)icon,
+                                      WL_SURFACE_COMMIT);
+                fdk__wl_proxy_marshal((struct wl_proxy *)ibuf,
+                                      WL_BUFFER_DESTROY);
+                fdk__wl_proxy_marshal((struct wl_proxy *)pool,
+                                      WL_SHM_POOL_DESTROY);
+                wl.drag_icon_surface = icon;
+            } else {
+                if (icon) {
+                    fdk__wl_proxy_destroy((struct wl_proxy *)icon);
+                    icon = NULL;
+                }
+                if (pool) {
+                    fdk__wl_proxy_destroy((struct wl_proxy *)pool);
+                }
+            }
+        }
+    }
     fdk__wl_proxy_marshal((struct wl_proxy *)wl.data_device,
                      DATA_DEVICE_START_DRAG, wl.drag_source, st->surface,
-                     (struct wl_surface *)NULL, wl.last_serial);
+                     icon, wl.last_serial);
     wl__flush_requests();
     return 0;
 }

@@ -179,6 +179,40 @@ unsigned fdk__dnd_preferred = 0;
 unsigned fdk__dnd_last_action;
 static bool fdk__dnd_actions_set;
 
+static fdk_image fdk__dnd_preview_img;
+static bool fdk__dnd_preview_set;
+
+int fdk_drag_set_preview(const fdk_image *img)
+{
+    if (fdk__dnd_preview_img.pixels) {
+        free(fdk__dnd_preview_img.pixels);
+        memset(&fdk__dnd_preview_img, 0, sizeof fdk__dnd_preview_img);
+        fdk__dnd_preview_set = false;
+    }
+    if (!img)
+        return 0; /* cleared */
+    if (img->w <= 0 || img->h <= 0 || !img->pixels) {
+        fdk__set_error("dnd preview: empty image");
+        return -1;
+    }
+    size_t n = (size_t)img->w * (size_t)img->h;
+    fdk__dnd_preview_img.pixels = malloc(n * 4);
+    if (!fdk__dnd_preview_img.pixels) {
+        fdk__set_error("dnd preview: out of memory");
+        return -1;
+    }
+    memcpy(fdk__dnd_preview_img.pixels, img->pixels, n * 4);
+    fdk__dnd_preview_img.w = img->w;
+    fdk__dnd_preview_img.h = img->h;
+    fdk__dnd_preview_set = true;
+    return 0;
+}
+
+const fdk_image *fdk__dnd_preview(void)
+{
+    return fdk__dnd_preview_set ? &fdk__dnd_preview_img : NULL;
+}
+
 int fdk_drag_set_actions(unsigned allowed, unsigned preferred)
 {
     if (!allowed || (allowed & ~7u) || (preferred & ~7u)

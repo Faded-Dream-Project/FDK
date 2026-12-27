@@ -406,6 +406,7 @@ bool fdk__dnd_maybe_start(fdk_window *win, fdk_widget *w, int x, int y);
  * next drag + the negotiated result of the last finished one */
 extern unsigned fdk__dnd_allowed, fdk__dnd_preferred;
 extern unsigned fdk__dnd_last_action;
+const fdk_image *fdk__dnd_preview(void); /* NULL when unset */
 static inline void fdk__dnd_set_last_action(unsigned action)
 {
     fdk__dnd_last_action = action;

@@ -2957,6 +2957,14 @@ FDK_API int fdk_drag_start(fdk_window *win, fdk_widget *source,
  * there with fdk_last_error() naming the backend. */
 FDK_API int fdk_drag_set_actions(unsigned allowed, unsigned preferred);
 
+/* Give the NEXT drag an image to travel with: Wayland attaches it
+ * as the wl_data_device drag icon (a surface with a shm buffer,
+ * destroyed when the drag ends). X11 has no protocol icon — the
+ * drag cursor is the preview there, so the image is accepted and
+ * not shown; Windows has no drag support at all. NULL clears a
+ * previous preview. The pixels are copied. */
+FDK_API int fdk_drag_set_preview(const fdk_image *img);
+
 /* The action negotiated for the last finished drag: 0 when it was
  * cancelled or rejected, FDK_DND_COPY/MOVE/LINK otherwise. Valid for
  * both sides (the source's dnd end callback and the target's drop

@@ -582,7 +582,20 @@ layout refactors.
     the named selection was lost
   - [ ] clipboard managers
   - [ ] file promises
-  - [ ] drag previews
+  - [x] drag previews — fdk_drag_set_preview(image) gives the next
+    drag an icon: the Wayland drag builds a surface with a one-shot
+    shm buffer (the same shape as the toplevel icon) and passes it in
+    wl_data_device.start_drag; the surface is destroyed when the drag
+    ends. E2E: the mock receives start_drag with a non-null icon
+    surface and cancels the drag; the client reports the cancelled
+    end. X11 has no protocol icon (the drag cursor is the preview
+    there) — the image is accepted and not shown, documented in the
+    header. Three real bugs fixed on the way: the wl data-source
+    request table was missing set_actions (marshaling it aborted every
+    client that declared drag actions), wl_clipboard_set_formats
+    re-added the data-device listener on every call (a second
+    clipboard set crashed any Wayland app), and a cancelled drag never
+    pushed FDK_EVENT_DRAG_END (apps waiting for it hung)
   - [x] copy/move/link negotiation — fdk_drag_set_actions(allowed,
     preferred) + fdk_drag_last_action(): the wl source declares its
     actions and receives the negotiated one (the action event,
