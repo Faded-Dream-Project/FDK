@@ -1152,6 +1152,16 @@ def suite_x11():
                    "the primary replace leaves the clipboard alone",
                    ok, peer.stdout[-300:] + "|".join(plines[-2:]))
 
+        with scenario('capability audit (X11)'):
+            # --- B10: fdk_backend_supports reports the audited matrix
+            cap = os.path.join(BUILD, "clients", "cap_probe")
+            cp = subprocess.run([cap], env=env, capture_output=True,
+                                text=True, timeout=30)
+            report("B10 capability audit (X11): the matrix, the "
+                   "range check, the honest failure",
+                   cp.returncode == 0 and "audit: x11 PASS" in cp.stdout,
+                   cp.stdout[-200:])
+
         with scenario('clipboard manager (X11)'):
             # --- B9: the freedesktop SaveTargets handshake; the
             # content survives the client's exit
@@ -3189,6 +3199,11 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland clipboard (set + paste through the mock "
                  "selection)", rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = run_scenario([sys.executable, mock, "--scenario", "capwl"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland capability audit (fdk_backend_supports "
+                 "matrix + honest failures)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     rc = run_scenario([sys.executable, mock, "--scenario", "primary"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland primary selection (own shortcut, takeover "

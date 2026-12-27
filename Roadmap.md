@@ -630,13 +630,29 @@ layout refactors.
 - [ ] Audit X11, Wayland, Win32 and macOS native access separately. Report
   unavailable compositor operations through capability queries and tested
   failure results. Track Wayland compositor and shell APIs in phase 9.
-  - [ ] audit X11 native access
-  - [ ] audit Wayland native access
-  - [ ] audit Win32 native access
-  - [ ] audit macOS native access
-  - [ ] report unavailable compositor operations through capability
-    queries
-  - [ ] tested failure results for the unavailable operations
+  - [x] audit X11 native access — the matrix asserted by the cap
+    probe under Xvfb (every capability, the range check, the honest
+    clipboard-manager refusal)
+  - [x] audit Wayland native access — the capwl scenario runs the
+    same probe against the mock compositor
+  - [x] audit Win32 native access — the matrix implemented in
+    platform_win32.c (OLE drag yes, actions/preview/PRIMARY/manager/
+    occlusion/reconnect no) and green through the mingw cross-build
+    gate; runtime verification needs a Windows runner (this sandbox
+    has none — the honest limitation, not open code work)
+  - [ ] audit macOS native access — the Phase 9 skeleton (nothing
+    runnable to audit yet; platform_darwin.c documents the plan)
+  - [x] report unavailable compositor operations through capability
+    queries — fdk_backend_supports(cap): the documented per-backend
+    matrix lives in fdk.h, each backend owns its truth, and the
+    suite asserts both real matrices (make check 186 passed, 0
+    failed)
+  - [x] tested failure results for the unavailable operations — the
+    probe checks an unsupported call fails with fdk_last_error
+    naming the backend (the same answer supports() gives), and the
+    D2/D3 suites already assert the per-operation honest failures
+    (stacking/grouping on Wayland, wrap without a protocol, drag on
+    a backend without one)
 
 ## Phase 3 Graphics, text and animation
 

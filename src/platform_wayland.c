@@ -3155,6 +3155,26 @@ static void disconnect_display(void)
     fdk__wl_display_disconnect(wl.display);
 }
 
+static bool wl_supports(int cap)
+{
+    /* the audited matrix: Wayland gives no stacking/grouping/work
+     * areas or reconnect, and the clipboard manager is the
+     * compositor's job, not a client's */
+    switch (cap) {
+    case FDK_CAP_NATIVE_WRAP:
+    case FDK_CAP_ACTIVATION:
+    case FDK_CAP_PRIMARY_SELECTION:
+    case FDK_CAP_DND:
+    case FDK_CAP_DND_ACTIONS:
+    case FDK_CAP_DRAG_PREVIEW:
+    case FDK_CAP_OCCLUSION_EVENTS:
+    case FDK_CAP_PER_MONITOR_SCALE:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static int wl_backend_init(void)
 {
     memset(&wl, 0, sizeof(wl));
@@ -4104,6 +4124,7 @@ static const fdk_backend wayland_backend = {
     .clipboard_set_formats = wl_clipboard_set_formats,
     .clipboard_get_format = wl_clipboard_get_format,
     .clipboard_formats = wl_clipboard_formats,
+    .supports = wl_supports,
     .primary_set = wl_primary_set,
     .primary_get = wl_primary_get,
     .drag_start = wl_drag_start,

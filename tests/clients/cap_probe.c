@@ -1,0 +1,93 @@
+/*
+ * B10: the capability audit, per backend. Asserts that
+ * fdk_backend_supports() reports exactly the documented matrix for
+ * the running backend, that an out-of-range capability fails
+ * honestly, and that one unsupported operation's failure names the
+ * backend (the same answer supports() gives, so apps can branch
+ * without trying first).
+ */
+#include "../../include/fdk/fdk.h"
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+    const char *name;
+    bool caps[FDK_CAP_COUNT_];
+} matrix;
+
+int main(int argc, char **argv)
+{
+    /* accept both the mock's "--backend wayland" and a bare name */
+    bool wl = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "wayland") == 0
+            || (strcmp(argv[i], "--backend") == 0 && i + 1 < argc
+                && strcmp(argv[i + 1], "wayland") == 0))
+            wl = true;
+    }
+    if (fdk_init(wl ? FDK_PLATFORM_WAYLAND : FDK_PLATFORM_X11) != 0) {
+        printf("init failed: %s\n", fdk_last_error());
+        return 2;
+    }
+    const matrix x11 = {
+        .name = "x11",
+        .caps = {
+            [FDK_CAP_NATIVE_WRAP] = true,
+            [FDK_CAP_NATIVE_EMBED] = true,
+            [FDK_CAP_ACTIVATION] = true,
+            [FDK_CAP_PRIMARY_SELECTION] = true,
+            [FDK_CAP_DND] = true,
+            [FDK_CAP_DND_ACTIONS] = true,
+            [FDK_CAP_CLIPBOARD_MANAGER] = true,
+            [FDK_CAP_OCCLUSION_EVENTS] = true,
+            [FDK_CAP_DISPLAY_RECONNECT] = true,
+            [FDK_CAP_STACKING] = true,
+            [FDK_CAP_WINDOW_GROUPING] = true,
+            [FDK_CAP_WORK_AREAS] = true,
+        },
+    };
+    const matrix wayland = {
+        .name = "wayland",
+        .caps = {
+            [FDK_CAP_NATIVE_WRAP] = true,
+            [FDK_CAP_ACTIVATION] = true,
+            [FDK_CAP_PRIMARY_SELECTION] = true,
+            [FDK_CAP_DND] = true,
+            [FDK_CAP_DND_ACTIONS] = true,
+            [FDK_CAP_DRAG_PREVIEW] = true,
+            [FDK_CAP_OCCLUSION_EVENTS] = true,
+            [FDK_CAP_PER_MONITOR_SCALE] = true,
+        },
+    };
+    const matrix *m = strcmp(fdk_backend_name(), "wayland") == 0
+                          ? &wayland : &x11;
+
+    int failures = 0;
+    for (int c = 0; c < FDK_CAP_COUNT_; c++) {
+        bool got = fdk_backend_supports((fdk_capability)c);
+        if (got != m->caps[c]) {
+            printf("WRONG: capability %d reported %d on %s\n",
+                   c, got, m->name);
+            failures++;
+        }
+    }
+    /* the range check fails honestly */
+    if (fdk_backend_supports(FDK_CAP_COUNT_)) {
+        printf("WRONG: out-of-range capability answered true\n");
+        failures++;
+    }
+    /* an unsupported operation's failure names the backend: the
+     * same answer supports() gives. On wl the clipboard manager is
+     * the compositor's job; on X11 the preview has no protocol. */
+    if (!fdk_backend_supports(FDK_CAP_CLIPBOARD_MANAGER)) {
+        if (fdk_clipboard_offer_manager(100) != -1
+            || !strstr(fdk_last_error(), fdk_backend_name())) {
+            printf("WRONG: the clipboard-manager failure is not "
+                   "honest\n");
+            failures++;
+        }
+    }
+    printf("audit: %s %s\n", m->name, failures ? "FAIL" : "PASS");
+    fdk_shutdown();
+    return failures ? 1 : 0;
+}

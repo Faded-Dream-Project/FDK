@@ -1654,6 +1654,9 @@ def main():
             root, "build", "clients", "keymap_probe")
     elif scenario == "clipboard":
         example = os.path.join(root, "build", "clients", "clipboard_demo")
+    elif scenario == "capwl":
+        # B10: the capability audit probe on the wayland backend
+        example = os.path.join(root, "build", "clients", "cap_probe")
     elif scenario == "primary":
         # B9: the primary selection against the regular clipboard, both
         # through the mock's takeover offers
@@ -1727,7 +1730,7 @@ def main():
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
                                           "text_lcd", "csd", "wm",
-                                          "clipfmt", "primary", "dnd", "occlusion", "ime2",
+                                          "clipfmt", "primary", "dnd", "occlusion", "ime2", "capwl",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -1926,6 +1929,13 @@ def main():
         check("wl dnd: the client did not die on the connection",
               "connection error" not in client_out
               and "connection error" not in wire)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "capwl":
+        check("capwl: the audited matrix reports PASS",
+              "audit: wayland PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

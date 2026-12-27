@@ -155,6 +155,28 @@ static void keyboard_map(void)
         xcb_get_keyboard_mapping(server.c,s->min_keycode,s->max_keycode-s->min_keycode+1),NULL);
 }
 
+static bool supports_xcb(int cap)
+{
+    /* the audited matrix: what the xcb code implements and tests */
+    switch (cap) {
+    case FDK_CAP_NATIVE_WRAP:
+    case FDK_CAP_NATIVE_EMBED:
+    case FDK_CAP_ACTIVATION:
+    case FDK_CAP_PRIMARY_SELECTION:
+    case FDK_CAP_DND:
+    case FDK_CAP_DND_ACTIONS:
+    case FDK_CAP_CLIPBOARD_MANAGER:
+    case FDK_CAP_OCCLUSION_EVENTS:
+    case FDK_CAP_DISPLAY_RECONNECT:
+    case FDK_CAP_STACKING:
+    case FDK_CAP_WINDOW_GROUPING:
+    case FDK_CAP_WORK_AREAS:
+        return true;
+    default:
+        return false; /* no protocol drag preview, no per-monitor scale */
+    }
+}
+
 static void disconnect_xcb(void)
 {
     /* B9: leave the clipboard with a running manager so the content
@@ -1163,6 +1185,7 @@ static const fdk_backend backend={
     .clipboard_set_formats=set_formats, .clipboard_get_format=get_format,
     .clipboard_formats=formats_xcb,
     .clipboard_offer_manager=offer_manager,
+    .supports=supports_xcb,
     .primary_set=set_primary, .primary_get=get_primary,
     .pump=pump_xcb, .set_wake_fd=wake_fd
 };

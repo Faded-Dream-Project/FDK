@@ -112,6 +112,48 @@ FDK_API void fdk_shutdown(void);
 /* "x11", "wayland" or "none" before fdk_init(). */
 FDK_API const char *fdk_backend_name(void);
 
+/* B10: what the current backend can do — the audit in one call. Ask
+ * before using a native feature; an unsupported one fails honestly
+ * (fdk_last_error names the backend and the operation), and this
+ * answers the same question without trying. macOS is the Phase 9
+ * skeleton and reports nothing. The current matrix:
+ *
+ *                         X11    Wayland   Win32
+ *   NATIVE_WRAP            y       y        y
+ *   NATIVE_EMBED           y       n        y
+ *   ACTIVATION             y       y        y
+ *   PRIMARY_SELECTION      y       y        n
+ *   DND                    y       y        y
+ *   DND_ACTIONS            y       y        n
+ *   DRAG_PREVIEW           n       y        n   (X11's cursor is it)
+ *   CLIPBOARD_MANAGER      y       n        n   (wl: the compositor owns it)
+ *   OCCLUSION_EVENTS       y       y        n
+ *   DISPLAY_RECONNECT      y       n        n
+ *   STACKING               y       n        y
+ *   WINDOW_GROUPING        y       n        y
+ *   WORK_AREAS             y       n        y
+ *   PER_MONITOR_SCALE      n       y        n
+ */
+typedef enum {
+    FDK_CAP_NATIVE_WRAP = 0,
+    FDK_CAP_NATIVE_EMBED,
+    FDK_CAP_ACTIVATION,
+    FDK_CAP_PRIMARY_SELECTION,
+    FDK_CAP_DND,
+    FDK_CAP_DND_ACTIONS,
+    FDK_CAP_DRAG_PREVIEW,
+    FDK_CAP_CLIPBOARD_MANAGER,
+    FDK_CAP_OCCLUSION_EVENTS,
+    FDK_CAP_DISPLAY_RECONNECT,
+    FDK_CAP_STACKING,
+    FDK_CAP_WINDOW_GROUPING,
+    FDK_CAP_WORK_AREAS,
+    FDK_CAP_PER_MONITOR_SCALE,
+    FDK_CAP_COUNT_
+} fdk_capability;
+
+FDK_API bool fdk_backend_supports(fdk_capability cap);
+
 /* Description of the most recent failure; "" when there was none. */
 FDK_API const char *fdk_last_error(void);
 

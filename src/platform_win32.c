@@ -1560,6 +1560,25 @@ static DWORD WINAPI win32_drag_thread(void *user)
     return 0;
 }
 
+static bool win32_supports(int cap)
+{
+    /* the audited matrix: the OLE drag works, the action negotiation
+     * and the preview do not; no PRIMARY, no clipboard manager, no
+     * occlusion or reconnect events */
+    switch (cap) {
+    case FDK_CAP_NATIVE_WRAP:
+    case FDK_CAP_NATIVE_EMBED:
+    case FDK_CAP_ACTIVATION:
+    case FDK_CAP_DND:
+    case FDK_CAP_STACKING:
+    case FDK_CAP_WINDOW_GROUPING:
+    case FDK_CAP_WORK_AREAS:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static int win32_drag_start(fdk_window *win, const char *const *mimes,
                             int n_mimes)
 {
@@ -1802,6 +1821,7 @@ static const fdk_backend win32_backend = {
     .clipboard_get = win32_clipboard_get,
     .clipboard_set_formats = win32_clipboard_set_formats,
     .clipboard_get_format = win32_clipboard_get_format,
+    .supports = win32_supports,
     .drag_start = win32_drag_start,
     .subpixel = NULL,
 };

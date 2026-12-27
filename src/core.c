@@ -296,6 +296,19 @@ void fdk_shutdown(void)
     fdk_initialized = false;
 }
 
+bool fdk_backend_supports(fdk_capability cap)
+{
+    if (!fdk__backend || !fdk__backend->supports) {
+        fdk__set_error("capability: no backend");
+        return false;
+    }
+    if ((int)cap < 0 || cap >= FDK_CAP_COUNT_) {
+        fdk__set_error("capability: unknown capability %d", (int)cap);
+        return false;
+    }
+    return fdk__backend->supports((int)cap);
+}
+
 const char *fdk_backend_name(void)
 {
     return fdk__backend ? fdk__backend->name : "none";
