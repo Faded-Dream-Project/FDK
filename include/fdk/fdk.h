@@ -1057,6 +1057,10 @@ typedef enum {
      * compositor owns the session); its loss is fatal as before. */
     FDK_EVENT_DISPLAY_LOST,
     FDK_EVENT_DISPLAY_REGAINED,
+    /* B9: another client took the clipboard (or cleared it) while we
+     * owned it; window is NULL. X11 reports SelectionClear, Wayland
+     * the data source's cancelled event. */
+    FDK_EVENT_CLIPBOARD_LOST,
     /* D3: a drag-and-drop gesture ended (as.drag.cancelled: the user
      * dropped on nothing that accepts, or cancelled with Escape) */
     FDK_EVENT_DRAG_END,
@@ -2943,6 +2947,23 @@ FDK_API int fdk_drag_start(fdk_window *win, fdk_widget *source,
  * mirrors fdk_clipboard_get_text. When the backend has no primary
  * selection support it fails with fdk_last_error() saying so.
  */
+/* The MIME types on the clipboard RIGHT NOW, as NUL-separated names
+ * ending in a double NUL ("text/plain\0image/png\0\0"). Returns
+ * the count, 0 for an empty clipboard, -1 on error (no owner answer
+ * in time, or the backend lists no formats). X11 asks the current
+ * owner for TARGETS; Wayland lists the data offer it announced. The
+ * lazy half of MIME negotiation: apps enumerate first, fetch what
+ * they can use with fdk_clipboard_get_format. */
+FDK_API int fdk_clipboard_formats(char *buf, size_t cap, int timeout_ms);
+
+/* Abort an in-flight fdk_clipboard_get_format / get_text /
+ * get_image / clipboard_formats wait — safe from another thread.
+ * The wait returns -1/NULL with fdk_last_error() naming the cancel.
+ * It takes effect at the next poll iteration of the waiting thread:
+ * pass a finite timeout_ms, an unbounded wait cannot be interrupted
+ * before its own deadline. */
+FDK_API int fdk_clipboard_cancel(void);
+
 FDK_API int fdk_primary_set_text(const char *utf8);
 FDK_API int fdk_primary_get_text(char *buf, size_t cap, int timeout_ms);
 

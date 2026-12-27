@@ -31,10 +31,22 @@ static void init_selection(void)
 
 static void clear_selection(void)
 {
+    /* the dynamic state goes; the atoms (clip, primary, targets,
+     * incr, property) STAY: they name the display's selections, not
+     * this client's ownership — zeroing them would break every
+     * clipboard call after a takeover (B9) */
     free(selection.bytes);
     free(selection.text);
     free(selection.selection);
-    memset(&selection,0,sizeof selection);
+    selection.bytes=NULL;
+    selection.text=NULL;
+    selection.selection=NULL;
+    selection.size=0;
+    selection.offset=0;
+    selection.count=0;
+    selection.answer=false;
+    selection.accepted=false;
+    selection.ready=false;
 }
 
 static int own_selection(xcb_atom_t which)
@@ -73,6 +85,7 @@ static int set_formats(const char *const *mimes,int n)
     return own_selection(selection.clip);
 }
 
+#include <stdlib.h>
 static void serve_xcb(xcb_selection_request_event_t *r)
 {
     xcb_atom_t key=r->property ? r->property : r->target;
@@ -162,10 +175,66 @@ static bool wait_xcb(bool *flag,uint64_t deadline)
 {
     while (!*flag) {
         uint64_t now=fdk_time_ms();
+        if (fdk__clip_cancel) return false; /* B9: aborted */
         if (now>=deadline || xcb_connection_has_error(server.c)) return false;
-        pump_xcb((int)(deadline-now));
+        /* bounded slices: a cancel from another thread must be seen
+         * within one slice, not after the whole timeout */
+        uint64_t left=deadline-now;
+        pump_xcb((int)(left>200?200:left));
     }
     return true;
+}
+
+/* B9: what the current owner offers. One TARGETS round-trip, then a
+ * name per atom; the standard text atoms keep their wire names. */
+static int formats_xcb(char *buf,size_t cap,int ms)
+{
+    uint64_t deadline=fdk_time_ms()+(uint64_t)(ms<0?1000:ms);
+    free(selection.bytes);
+    selection.bytes=NULL; selection.size=0;
+    selection.answer=false; selection.accepted=false;
+    selection.ready=false;
+    xcb_delete_property(server.c,server.clipboard,selection.property);
+    xcb_convert_selection(server.c,server.clipboard,selection.clip,
+                          selection.targets,selection.property,0);
+    xcb_flush(server.c);
+    if (!wait_xcb(&selection.answer,deadline) || !selection.accepted) {
+        fdk__set_error("clipboard formats: the owner did not answer "
+                       "the TARGETS request in time");
+        return -1;
+    }
+    selection.ready=false;
+    xcb_get_property_reply_t *r=xcb_get_property_reply(server.c,
+        xcb_get_property(server.c,1,server.clipboard,selection.property,
+                         XCB_ATOM_ANY,0,0x1000),NULL);
+    if (!r || r->type!=XCB_ATOM_ATOM || r->format!=32) { free(r); return -1; }
+    xcb_atom_t *atoms=xcb_get_property_value(r);
+    size_t used=0; int n=0;
+    int count=(int)(r->value_len);
+    if (count>16) count=16;
+    for (int i=0;i<count;i++) {
+        char name[64];
+        xcb_atom_t a=atoms[i];
+        if (a==server.utf8) strcpy(name,"UTF8_STRING");
+        else if (a==XCB_ATOM_PRIMARY) continue;
+        else {
+            xcb_get_atom_name_reply_t *ar=xcb_get_atom_name_reply(server.c,
+                xcb_get_atom_name(server.c,a),NULL);
+            if (!ar) continue;
+            int len=xcb_get_atom_name_name_length(ar);
+            if (len<0 || (size_t)len>=sizeof name) { free(ar); continue; }
+            memcpy(name,xcb_get_atom_name_name(ar),(size_t)len);
+            name[len]=0;
+            free(ar);
+        }
+        size_t len=strlen(name)+1;
+        if (used+len+1>cap) break;
+        memcpy(buf+used,name,len);
+        used+=len; n++;
+    }
+    free(r);
+    buf[used]=0;
+    return n;
 }
 
 static unsigned char *read_xcb(xcb_atom_t which,xcb_atom_t target,size_t *len,int ms)

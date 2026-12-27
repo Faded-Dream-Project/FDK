@@ -1760,6 +1760,14 @@ def main():
               "png 768 bytes exact" in client_out)
         check("wl formats: uri-list parsed",
               "uri-list 1 paths exact" in client_out)
+        # B9: enumeration, ownership loss, and the cross-thread cancel
+        check("wl formats: a cancelled formats wait aborts",
+              "cancel ok" in client_out)
+        check("wl formats: the takeover is reported as lost",
+              "clipboard-lost 1" in client_out)
+        check("wl formats: the takeover offer is enumerated",
+              "formats list (4): text/plain;charset=utf-8 image/png "
+              "text/uri-list application/x-fdk-probe" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

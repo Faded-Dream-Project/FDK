@@ -543,10 +543,29 @@ layout refactors.
 - [ ] Provide lazy MIME negotiation, stream backpressure, transfer cancellation,
   clipboard ownership changes, primary selection, clipboard managers,
   file promises, drag previews, copy/move/link negotiation and drop feedback.
-  - [ ] lazy MIME negotiation
-  - [ ] stream backpressure
-  - [ ] transfer cancellation
-  - [ ] clipboard ownership changes
+  - [x] lazy MIME negotiation — the offering side renders each mime
+    on demand through the provider (X11 SelectionRequest, Wayland
+    data_source.send), and the receiving side enumerates before it
+    fetches: fdk_clipboard_formats lists the current owner's mimes
+    (a cross-process TARGETS round-trip on X11, the data offer on
+    Wayland), E2E on both backends
+  - [x] stream backpressure — X11 serves large data in INCR chunks
+    driven by the reader's property deletes; the Wayland writer uses
+    non-blocking fds, stops on EAGAIN and resumes from the pump,
+    and abandons dead readers on EPIPE; the 2,097,171-byte transfer
+    is E2E on both backends
+  - [x] transfer cancellation — fdk_clipboard_cancel() aborts an
+    in-flight formats/get wait from another thread; the wait loops
+    pump in bounded slices so the cancel is seen within one slice
+    (not after the whole timeout). E2E: a thread's 8 s formats wait
+    returns in under 1.5 s after the cancel in the clipfmt scenario
+  - [x] clipboard ownership changes — FDK_EVENT_CLIPBOARD_LOST:
+    X11 SelectionClear, Wayland the data source's cancelled event.
+    E2E on both backends (a second process steals the clipboard;
+    the holder reports the loss and then enumerates the new owner's
+    formats through it). Fixed on the way: clear_selection zeroed
+    the display-constant atoms, so any app that lost the clipboard
+    could not use it again in the same process
   - [ ] primary selection
   - [ ] clipboard managers
   - [ ] file promises

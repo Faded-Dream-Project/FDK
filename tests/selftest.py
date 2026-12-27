@@ -1088,6 +1088,38 @@ def suite_x11():
                    "adopted window, embed under a verified parent",
                    ok, f"xid={fxid} parent={parent} own={own_id}")
 
+        with scenario('clipboard ownership and formats (X11)'):
+            # --- B9: the SELECTION_CLEAR takeover event and the
+            # TARGETS enumeration, across two real processes
+            import threading as _cth
+            probe = os.path.join(BUILD, "clients", "clipboard_own_probe")
+            clines = []
+            holder = subprocess.Popen([probe, "hold"], env=env,
+                                      stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT,
+                                      text=True)
+
+            def _cdrain():
+                for line in holder.stdout:
+                    clines.append(line.rstrip("\n"))
+            _cth.Thread(target=_cdrain, daemon=True).start()
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if "holding" in clines:
+                    break
+                time.sleep(0.1)
+            steal = subprocess.run([probe, "steal"], env=env,
+                                   capture_output=True, text=True,
+                                   timeout=15)
+            hrc = holder.wait(timeout=10)
+            ok = (hrc == 0 and steal.returncode == 0
+                  and "clipboard-lost" in clines
+                  and any("x-fdk/steal" in l and l.startswith("formats:")
+                          for l in clines))
+            report("B9 clipboard ownership (X11): the takeover is "
+                   "reported and the new owner's formats enumerated",
+                   ok, "; ".join(clines[-4:]))
+
         with scenario('split pane and labels'):
             # --- C rest: split pane + label upgrades
             sp = os.path.join(BUILD, "clients", "split_probe")

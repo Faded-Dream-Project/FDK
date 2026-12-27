@@ -98,6 +98,23 @@ int fdk_clipboard_set_formats(const char *const *mimes, int n_mimes,
     return fdk__backend->clipboard_set_formats(mimes, n_mimes);
 }
 
+/* B9: the cross-thread cancel flag. The wait loops below (and the
+ * per-backend receive loops in platform_wayland.c and
+ * xcb_clipboard.inc) check it between poll iterations. */
+volatile int fdk__clip_cancel;
+
+int fdk_clipboard_cancel(void)
+{
+    fdk__clip_cancel = 1;
+    return 0;
+}
+
+/* every public get starts here: a stale cancel must not poison it */
+static void clip_cancel_reset(void)
+{
+    fdk__clip_cancel = 0;
+}
+
 unsigned char *fdk_clipboard_get_format(const char *mime, size_t *out_len,
                                         int timeout_ms)
 {
@@ -105,6 +122,7 @@ unsigned char *fdk_clipboard_get_format(const char *mime, size_t *out_len,
         fdk__set_error("clipboard: empty mime");
         return NULL;
     }
+    clip_cancel_reset();
     if (!fdk__backend || !fdk__backend->clipboard_get_format) {
         fdk__set_error("clipboard: the %s backend has no format support",
                        fdk_backend_name());
@@ -321,7 +339,25 @@ unsigned char *fdk_clipboard_get_file_list(char ***out_paths, int *out_n,
 /* ------------------------------------------------------------- primary ---
  * Text-only pair for the primary selection; backends with real
  * support override these. */
-int fdk_primary_set_text(const char *utf8)
+/* list what the current owner offers: backends fill the buffer with
+ * NUL-separated names; NULL vtable entry = the backend cannot list */
+int fdk_clipboard_formats(char *buf, size_t cap, int timeout_ms)
+{
+    if (!buf || !cap) {
+        fdk__set_error("clipboard: no buffer");
+        return -1;
+    }
+    buf[0] = 0;
+    clip_cancel_reset();
+    if (!fdk__backend || !fdk__backend->clipboard_formats) {
+        fdk__set_error("clipboard: the %s backend does not list "
+                       "formats", fdk_backend_name());
+        return -1;
+    }
+    return fdk__backend->clipboard_formats(buf, cap, timeout_ms);
+}
+
+FDK_API int fdk_primary_set_text(const char *utf8)
 {
     if (!utf8 || !*utf8) {
         fdk__set_error("primary: empty text");

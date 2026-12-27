@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 #include "fdk/fdk.h"
 
@@ -38,6 +39,33 @@ static size_t provider(const char *mime, void *user,
     return 0;
 }
 
+/* the cancel self-test: a thread waits for formats, the main thread
+ * aborts it; the wait must return within a second of the cancel */
+#include <pthread.h>
+static void *cancel_waiter(void *arg)
+{
+    char *buf = arg;
+    int rc = fdk_clipboard_formats(buf, 512, 8000);
+    return (void *)(intptr_t)rc;
+}
+int fdk__cancel_thread_demo(void)
+{
+    static char buf[512];
+    pthread_t t;
+    if (pthread_create(&t, NULL, cancel_waiter, buf) != 0)
+        return -1;
+    struct timespec ts = { .tv_sec = 0, .tv_nsec = 300000000 };
+    nanosleep(&ts, NULL);
+    uint64_t t0 = fdk_time_ms();
+    fdk_clipboard_cancel();
+    void *ret;
+    pthread_join(t, &ret);
+    uint64_t dt = fdk_time_ms() - t0;
+    if ((intptr_t)ret != -1 || dt > 1500)
+        return -1; /* not cancelled, or far too slow */
+    return 0;
+}
+
 int main(void)
 {
     if (fdk_init(FDK_PLATFORM_WAYLAND) != 0) {
@@ -46,6 +74,19 @@ int main(void)
     }
     fdk_window_desc d = { .width = 120, .height = 80, .title = "wlclip" };
     fdk_window *win = fdk_window_create(&d);
+
+    /* B9: an in-flight formats wait aborts from another thread. No
+     * selection exists yet (nothing offered a paste), so the formats
+     * call really waits for one */
+    {
+        extern int fdk__cancel_thread_demo(void);
+        if (fdk__cancel_thread_demo() != 0) {
+            printf("cancel FAILED\n");
+            return 1;
+        }
+        printf("cancel ok\n");
+        fflush(stdout);
+    }
 
     const char *mimes[] = { "text/plain;charset=utf-8", "image/png",
                             "text/uri-list", "application/x-fdk-probe" };
@@ -92,6 +133,46 @@ int main(void)
             free(paths[i]);
         free(paths);
     }
+    /* B9: the mock took over the selection (the source got
+     * cancelled): the loss must be reported, and the offered formats
+     * must list the mock's takeover offer */
+    bool lost = false;
+    char list[512];
+    fdk_event ev;
+    for (int i = 0; i < 40; i++) {
+        if (!fdk_wait_event(&ev, 250))
+            continue;
+        if (ev.type == FDK_EVENT_CLIPBOARD_LOST) {
+            lost = true;
+            break;
+        }
+    }
+    printf("clipboard-lost %d\n", lost ? 1 : 0);
+    fflush(stdout);
+    int nf = fdk_clipboard_formats(list, sizeof list, 3000);
+    if (nf < 0) {
+        printf("formats list FAILED: %s\n", fdk_last_error());
+        failures++;
+    } else {
+        printf("formats list (%d):", nf);
+        for (const char *p = list; *p; p += strlen(p) + 1)
+            printf(" %s", p);
+        printf("\n");
+        /* strstr stops at the first NUL: walk the NUL-separated list */
+        bool has_png = false, has_probe = false;
+        for (const char *p = list; *p; p += strlen(p) + 1) {
+            if (!strcmp(p, "image/png"))
+                has_png = true;
+            if (!strcmp(p, "application/x-fdk-probe"))
+                has_probe = true;
+        }
+        if (nf != 4 || !has_png || !has_probe) {
+            printf("formats list WRONG\n");
+            failures++;
+        }
+    }
+    fflush(stdout);
+
     printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
     fdk_window_destroy(win);
     fdk_shutdown();

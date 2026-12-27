@@ -1314,6 +1314,8 @@ static int64_t wl_us(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
+extern volatile int fdk__clip_cancel; /* src/clipboard_formats.c */
+
 static void wl_check_occlusion(void)
 {
     int64_t now = wl_us();
@@ -2354,7 +2356,41 @@ static void data_source_cancelled(void *data, struct wl_data_source *proxy)
         fdk__wl_proxy_marshal((struct wl_proxy *)proxy, DATA_SOURCE_DESTROY);
         fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
         wl.clip_source = NULL;
+        /* B9: someone else owns the clipboard now */
+        fdk_event ev = { .type = FDK_EVENT_CLIPBOARD_LOST };
+        fdk__push_event(&ev);
     }
+}
+
+/* B9: the offer's mime list, as the clipboard_formats backend */
+static int wl_clipboard_formats(char *buf, size_t cap, int timeout_ms)
+{
+    uint64_t deadline =
+        fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000 : timeout_ms);
+    while (!wl.paste_offer) {
+        if (wl.fatal || fdk__clip_cancel)
+            return -1;
+        uint64_t now = fdk_time_ms();
+        if (now >= deadline)
+            return 0;
+        /* bounded slices: a cancel from another thread must be seen
+         * within one slice, not after the whole timeout */
+        uint64_t left = deadline - now;
+        wl_pump((int)(left > 200 ? 200 : left));
+    }
+    size_t used = 0;
+    int n = 0;
+    for (int i = 0; i < wl.paste_offer_n_mimes; i++) {
+        const char *name = wl.paste_offer_mimes[i];
+        size_t len = strlen(name) + 1;
+        if (used + len + 1 > cap)
+            break; /* the buffer bounds the list */
+        memcpy(buf + used, name, len);
+        used += len;
+        n++;
+    }
+    buf[used] = 0; /* the double NUL */
+    return n;
 }
 
 /* the drag landed: the target read our payload (the compositor
@@ -2568,10 +2604,15 @@ static unsigned char *wl_clipboard_get_format(const char *mime,
     while (!wl.paste_offer) {
         if (wl.fatal)
             return NULL;
+        if (fdk__clip_cancel) {
+            fdk__set_error("clipboard: cancelled");
+            return NULL;
+        }
         uint64_t now = fdk_time_ms();
         if (now >= deadline)
             return NULL;
-        wl_pump((int)(deadline - now));
+        uint64_t left = deadline - now;
+        wl_pump((int)(left > 200 ? 200 : left));
     }
     const char *chosen=NULL;
     for (int i=0;i<wl.paste_offer_n_mimes;i++) {
@@ -2596,6 +2637,7 @@ static unsigned char *wl_clipboard_get_format(const char *mime,
     while (buf) {
         struct pollfd p={.fd=fds[0],.events=POLLIN};
         uint64_t now=fdk_time_ms();
+        if (fdk__clip_cancel) { free(buf); close(fds[0]); fdk__set_error("clipboard: cancelled"); return NULL; }
         if (now>=deadline) break;
         int rc=poll(&p,1,(int)(deadline-now));
         if (rc<0 && errno==EINTR) continue;
@@ -3778,6 +3820,7 @@ static const fdk_backend wayland_backend = {
     .clipboard_read = wl_read_text,
     .clipboard_set_formats = wl_clipboard_set_formats,
     .clipboard_get_format = wl_clipboard_get_format,
+    .clipboard_formats = wl_clipboard_formats,
     .primary_set = wl_primary_set,
     .primary_get = wl_primary_get,
     .drag_start = wl_drag_start,

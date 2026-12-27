@@ -6,6 +6,7 @@
 #include "fdk/fdk_unicode.h"
 #include <xcb/xcb.h>
 #include <time.h> /* clock_gettime: the reconnect backoff clock */
+extern volatile int fdk__clip_cancel; /* src/clipboard_formats.c */
 #ifdef FDK_HAVE_XCB_SHAPE
 #include <xcb/shape.h>   /* input regions; the Makefile probes for it */
 #endif
@@ -745,6 +746,15 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
     xcb_configure_notify_event_t *cfg=(void *)raw;
     switch (kind) {
     case XCB_SELECTION_REQUEST: serve_xcb((void *)raw); return;
+    case XCB_SELECTION_CLEAR: {
+        /* B9: another client owns the selection now */
+        xcb_selection_clear_event_t *sc=(void *)raw;
+        clear_selection();
+        (void)sc;
+        fdk_event ev={.type=FDK_EVENT_CLIPBOARD_LOST};
+        fdk__push_event(&ev);
+        return;
+    }
     case XCB_SELECTION_NOTIFY:
         selection.answer=true;
         selection.accepted=((xcb_selection_notify_event_t *)raw)->property==selection.property;
@@ -1139,6 +1149,7 @@ static const fdk_backend backend={
     .present=present_xcb, .present_damage=damage_xcb,
     .clipboard_set=set_text, .clipboard_get=get_text,
     .clipboard_set_formats=set_formats, .clipboard_get_format=get_format,
+    .clipboard_formats=formats_xcb,
     .primary_set=set_primary, .primary_get=get_primary,
     .pump=pump_xcb, .set_wake_fd=wake_fd
 };
