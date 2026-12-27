@@ -3199,6 +3199,11 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland clipboard (set + paste through the mock "
                  "selection)", rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = run_scenario([sys.executable, mock, "--scenario", "seats"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland multi-seat (a second seat bound, its events "
+                 "tagged with their seat)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     rc = run_scenario([sys.executable, mock, "--scenario", "inputts"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland input timestamps + serials (the events "

@@ -1190,6 +1190,7 @@ static const fdk_backend backend={
     .clipboard_formats=formats_xcb,
     .clipboard_offer_manager=offer_manager,
     .supports=supports_xcb,
+    .input_seat_count=NULL,
     .primary_set=set_primary, .primary_get=get_primary,
     .pump=pump_xcb, .set_wake_fd=wake_fd
 };

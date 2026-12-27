@@ -154,6 +154,14 @@ typedef enum {
 
 FDK_API bool fdk_backend_supports(fdk_capability cap);
 
+/* B11: how many seats the session exposed (the Wayland registry may
+ * name several; X11 and Windows have exactly one). Input events
+ * carry their seat in fdk_event.seat. FDK tracks one pointer and one
+ * keyboard focus at a time — the last seat to act owns them — which
+ * matches the single-widget interaction model; the seat field is the
+ * full per-event truth. */
+FDK_API int fdk_input_seat_count(void);
+
 /* Description of the most recent failure; "" when there was none. */
 FDK_API const char *fdk_last_error(void);
 
@@ -1186,6 +1194,8 @@ typedef struct {
      * serial to activate popups or start drags with. 0 otherwise;
      * X11 has no serials. Only input events carry these. */
     uint32_t time, serial;
+    uint8_t seat; /* B11: which seat the input came from (0 = the
+                     only seat; see fdk_input_seat_count) */
     union {
         struct { int width, height; } resize;
         struct { int x, y; } motion;

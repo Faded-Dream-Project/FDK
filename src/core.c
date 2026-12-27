@@ -296,6 +296,17 @@ void fdk_shutdown(void)
     fdk_initialized = false;
 }
 
+int fdk_input_seat_count(void)
+{
+    if (!fdk__backend) {
+        fdk__set_error("seats: no backend");
+        return 0;
+    }
+    if (!fdk__backend->input_seat_count)
+        return 1;
+    return fdk__backend->input_seat_count();
+}
+
 bool fdk_backend_supports(fdk_capability cap)
 {
     if (!fdk__backend || !fdk__backend->supports) {

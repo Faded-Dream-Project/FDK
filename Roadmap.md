@@ -421,7 +421,15 @@ layout refactors.
 - [ ] Expose seats, physical devices, axes, timestamps, serials, grabs,
   pointer constraints, relative motion, button mapping, stylus tools,
   erasers, tablet pads, gesture cancellation, momentum and high-rate input.
-  - [ ] seats
+  - [x] seats — fdk_input_seat_count() + fdk_event.seat: the wl
+    backend binds every seat the registry names (up to four) and tags
+    pointer/keyboard events with the seat they came from; X11 and
+    Win32 report exactly one. E2E: the seats mock scenario advertises
+    a second wl_seat and drives both pointers — the client sees two
+    seats and every event carries the right tag ('motion 1201 seat
+    1', 'button 1202 seat 1'). One pointer and one keyboard focus
+    are tracked at a time (the last seat to act owns them — the
+    single-widget interaction model, documented in the header)
   - [ ] physical devices
   - [ ] axes
   - [x] timestamps — fdk_event.time: the platform's input clock in

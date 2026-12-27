@@ -1822,6 +1822,7 @@ static const fdk_backend win32_backend = {
     .clipboard_set_formats = win32_clipboard_set_formats,
     .clipboard_get_format = win32_clipboard_get_format,
     .supports = win32_supports,
+    .input_seat_count = NULL,
     .drag_start = win32_drag_start,
     .subpixel = NULL,
 };

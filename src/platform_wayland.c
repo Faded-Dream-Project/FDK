@@ -905,6 +905,12 @@ static struct {
     struct wl_shm *shm;
     struct wl_seat *seat;
     struct wl_pointer *pointer;
+    /* B11: every seat the registry names; the first keeps the
+     * single-pointer model above, later seats get their own pointer
+     * proxies so their events carry the right seat */
+    struct wl_seat *seats[4];
+    struct wl_proxy *seat_pointer[4], *seat_keyboard[4];
+    int n_seats;
     struct wl_keyboard *keyboard;
     struct wl_proxy *touch, *tablet_manager, *tablet_seat;
     fdk_event contacts[32];
@@ -1438,7 +1444,8 @@ static void pointer_axis(void *data, struct wl_pointer *proxy,
     if (!wl.ptr_focus || axis > 1 || !value) return;
     double delta = (double)value / (axis ? 2560.0 : -2560.0);
     fdk_event smooth = { .type = FDK_EVENT_SCROLL,
-                         .window = wl.ptr_focus, .time = time };
+                         .window = wl.ptr_focus, .time = time,
+                         .seat = (uint8_t)(uintptr_t)data };
     if (axis) smooth.as.scroll.dx = (float)delta;
     else smooth.as.scroll.dy = (float)delta;
     fdk__push_event(&smooth);
@@ -1447,7 +1454,8 @@ static void pointer_axis(void *data, struct wl_pointer *proxy,
     wl.axis_remainder[axis] -= notches;
     if (!notches) return;
     fdk_event ev = { .type = FDK_EVENT_POINTER_WHEEL,
-                     .window = wl.ptr_focus, .time = time };
+                     .window = wl.ptr_focus, .time = time,
+                     .seat = (uint8_t)(uintptr_t)data };
     if (axis == 0)
         ev.as.wheel.dy = notches;
     else
@@ -1493,13 +1501,15 @@ static void pointer_enter(void *data, struct wl_pointer *proxy,
         wl.ptr_x = (int)(sx / 256.0 * s);
         wl.ptr_y = (int)(sy / 256.0 * s);
         fdk_event ev = { .type = FDK_EVENT_POINTER_MOTION, .window = win,
-                         .serial = serial };
+                         .serial = serial,
+                         .seat = (uint8_t)(uintptr_t)data };
         ev.as.motion.x = wl.ptr_x;
         ev.as.motion.y = wl.ptr_y;
         fdk__push_event(&ev);
         /* D1: the public enter event alongside the first motion */
         fdk_event en = { .type = FDK_EVENT_POINTER_ENTER, .window = win,
-                         .serial = serial };
+                         .serial = serial,
+                         .seat = (uint8_t)(uintptr_t)data };
         en.as.motion.x = wl.ptr_x;
         en.as.motion.y = wl.ptr_y;
         fdk__push_event(&en);
@@ -1541,7 +1551,8 @@ static void pointer_motion(void *data, struct wl_pointer *proxy,
             return;
         }
         fdk_event ev = { .type = FDK_EVENT_POINTER_MOTION,
-                         .window = wl.ptr_focus, .time = time };
+                         .window = wl.ptr_focus, .time = time,
+                         .seat = (uint8_t)(uintptr_t)data };
         ev.as.motion.x = wl.ptr_x;
         ev.as.motion.y = wl.ptr_y;
         fdk__push_event(&ev);
@@ -1651,7 +1662,8 @@ static void pointer_button(void *data, struct wl_pointer *proxy,
         }
         fdk_event ev = { .type = FDK_EVENT_POINTER_BUTTON,
                          .window = wl.ptr_focus, .time = time,
-                         .serial = serial };
+                         .serial = serial,
+                         .seat = (uint8_t)(uintptr_t)data };
         ev.as.button.button = normalize_button(button);
         ev.as.button.down = (state == 1);
         ev.as.button.x = wl.ptr_x; /* last known position */
@@ -1819,7 +1831,8 @@ static void keyboard_key(void *data, struct wl_keyboard *proxy,
     }
 
     fdk_event ev = { .type = FDK_EVENT_KEY, .window = wl.kbd_focus,
-                     .time = time, .serial = serial };
+                     .time = time, .serial = serial,
+                     .seat = (uint8_t)(uintptr_t)data };
     ev.as.key.down = state != 0;
     ev.as.key.repeat = state == 2;
     ev.as.key.mods = (mods & 1 ? FDK_MOD_SHIFT : 0) |
@@ -1895,7 +1908,32 @@ static const struct wl_keyboard_listener {
 static void seat_capabilities(void *data, struct wl_seat *proxy,
                               uint32_t caps)
 {
-    (void)data;
+    int idx = (int)(intptr_t)data;
+    if (idx > 0) {
+        /* later seats: their own pointer/keyboard proxies so their
+         * events carry the seat; the shared focus state stays with
+         * the last seat that acted (the documented single-pointer
+         * model) */
+        if ((caps & 1u) && !wl.seat_pointer[idx]) {
+            wl.seat_pointer[idx] = fdk__wl_proxy_marshal_constructor(
+                (struct wl_proxy *)proxy, WL_SEAT_GET_POINTER,
+                &wl_pointer_interface, NULL);
+            if (wl.seat_pointer[idx])
+                fdk__wl_proxy_add_listener(wl.seat_pointer[idx],
+                                  (void (**)(void))&pointer_listener_impl,
+                                  (void *)(intptr_t)idx);
+        }
+        if ((caps & 2u) && !wl.seat_keyboard[idx]) {
+            wl.seat_keyboard[idx] = fdk__wl_proxy_marshal_constructor(
+                (struct wl_proxy *)proxy, WL_SEAT_GET_KEYBOARD,
+                &wl_keyboard_interface, NULL);
+            if (wl.seat_keyboard[idx])
+                fdk__wl_proxy_add_listener(wl.seat_keyboard[idx],
+                                  (void (**)(void))&keyboard_listener_impl,
+                                  (void *)(intptr_t)idx);
+        }
+        return;
+    }
     if ((caps & 4u) && !wl.touch) {
         wl.touch = fdk__wl_proxy_marshal_constructor((struct wl_proxy *)proxy,
                                                     2, &wl_touch_interface, NULL);
@@ -1912,7 +1950,7 @@ static void seat_capabilities(void *data, struct wl_seat *proxy,
         if (wl.pointer)
             fdk__wl_proxy_add_listener((struct wl_proxy *)wl.pointer,
                                   (void (**)(void))&pointer_listener_impl,
-                                  NULL);
+                                  (void *)(intptr_t)0);
     }
     if (!(caps & 2u) && wl.keyboard) {
         keyboard_reset();
@@ -1927,7 +1965,7 @@ static void seat_capabilities(void *data, struct wl_seat *proxy,
         if (wl.keyboard)
             fdk__wl_proxy_add_listener((struct wl_proxy *)wl.keyboard,
                                   (void (**)(void))&keyboard_listener_impl,
-                                  NULL);
+                                  (void *)(intptr_t)0);
     }
 }
 
@@ -2119,14 +2157,20 @@ static void registry_global(void *data, struct wl_registry *proxy,
         wl.tablet_manager = fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
             &zwp_tablet_manager_v2_interface, name, interface, 1u, NULL);
-    } else if (strcmp(interface, "wl_seat") == 0 && !wl.seat) {
-        wl.seat = (struct wl_seat *)fdk__wl_proxy_marshal_constructor(
+    } else if (strcmp(interface, "wl_seat") == 0 && wl.n_seats < 4) {
+        int idx = wl.n_seats++;
+        struct wl_seat *seat = (struct wl_seat *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
             &wl_seat_interface, name, "wl_seat", version < 4 ? version : 4u, NULL);
-        wl.have_seat = !!wl.seat;
-        if (wl.seat)
-            fdk__wl_proxy_add_listener((struct wl_proxy *)wl.seat,
-                                  (void (**)(void))&seat_listener_impl, NULL);
+        wl.seats[idx] = seat;
+        if (!idx) {
+            wl.seat = seat;
+            wl.have_seat = !!seat;
+        }
+        if (seat)
+            fdk__wl_proxy_add_listener((struct wl_proxy *)seat,
+                                  (void (**)(void))&seat_listener_impl,
+                                  (void *)(intptr_t)idx);
     }
 }
 
@@ -3155,6 +3199,9 @@ static void disconnect_display(void)
          * proxies libwayland never frees at disconnect */
         wl.primary_pending_offer, wl.primary_paste_offer,
         wl.drag_icon_surface,
+        wl.seat_pointer[1], wl.seat_pointer[2], wl.seat_pointer[3],
+        wl.seat_keyboard[1], wl.seat_keyboard[2], wl.seat_keyboard[3],
+        wl.seats[1], wl.seats[2], wl.seats[3],
         wl.data_device, wl.ddm, wl.primary_source, wl.primary_device,
         wl.primary_mgr, wl.pointer, wl.keyboard, wl.seat,
         wl.icon_mgr, wl.deco_mgr, wl.wm_base, wl.shm, wl.compositor,
@@ -3184,6 +3231,11 @@ static bool wl_supports(int cap)
     default:
         return false;
     }
+}
+
+static int wl_input_seat_count(void)
+{
+    return wl.n_seats ? wl.n_seats : 1;
 }
 
 static int wl_backend_init(void)
@@ -4136,6 +4188,7 @@ static const fdk_backend wayland_backend = {
     .clipboard_get_format = wl_clipboard_get_format,
     .clipboard_formats = wl_clipboard_formats,
     .supports = wl_supports,
+    .input_seat_count = wl_input_seat_count,
     .primary_set = wl_primary_set,
     .primary_get = wl_primary_get,
     .drag_start = wl_drag_start,

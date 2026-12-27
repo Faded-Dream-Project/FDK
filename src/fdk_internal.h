@@ -377,6 +377,7 @@ typedef struct fdk_backend {
     int (*clipboard_formats)(char *buf, size_t cap, int timeout_ms);
     int (*clipboard_offer_manager)(int timeout_ms);
     bool (*supports)(int cap); /* B10: the capability matrix */
+    int (*input_seat_count)(void); /* B11: NULL = one seat */
     int (*primary_set)(const char *utf8, size_t len);
     int (*primary_get)(char *buf, size_t cap, int timeout_ms);
     /* D3 drag and drop: NULL when the backend cannot do it */
@@ -409,6 +410,10 @@ bool fdk__dnd_maybe_start(fdk_window *win, fdk_widget *w, int x, int y);
 extern unsigned fdk__dnd_allowed, fdk__dnd_preferred;
 extern unsigned fdk__dnd_last_action;
 const fdk_image *fdk__dnd_preview(void); /* NULL when unset */
+/* B11: seats seen by the backend (1 on X11/Win32, the registry's
+ * count on Wayland) — a vtable entry, not a symbol, so the backends
+ * coexist in one library */
+int fdk__input_seat_count(void); /* core.c: dispatches through */
 static inline void fdk__dnd_set_last_action(unsigned action)
 {
     fdk__dnd_last_action = action;

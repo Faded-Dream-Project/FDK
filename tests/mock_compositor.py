@@ -291,6 +291,10 @@ class Server:
                                   "zxdg_decoration_manager_v1", 1)
                 self.event_global(self.registry, 10, "xdg_activation_v1",
                                   1)
+                if self.scenario == "seats":
+                    # B11: a second seat exists; the client must bind
+                    # it too and tag its events
+                    self.event_global(self.registry, 12, "wl_seat", 1)
                 if self.scenario == "primary":
                     # B9: the primary-selection protocol, advertised only
                     # when the scenario exercises it
@@ -356,7 +360,10 @@ class Server:
                 self.send(new_id, 1)
                 self.log("-> icon_size 32, done")
             elif iface == "wl_seat":
-                self.seat = new_id
+                if not getattr(self, "seat", 0):
+                    self.seat = new_id
+                else:
+                    self.seat2 = new_id
                 self.event_seat_caps(new_id, 3)  # pointer + keyboard
             elif iface == "xdg_activation_v1":
                 self.activation = new_id
@@ -634,6 +641,23 @@ class Server:
             elif opcode == XDG_SURFACE_ACK_CONFIGURE:
                 self.acks.append(u32(payload, 0))
                 self.log(f"ack_configure {self.acks[-1]}")
+                if (self.scenario == "seats"
+                        and getattr(self, "pointer2", 0)
+                        and not getattr(self, "seats_sent", False)
+                        and self.acks):
+                    self.seats_sent = True
+                    # first the primary seat's pointer...
+                    self.event_pointer_enter_s(800, 30, 40)
+                    self.event_pointer_motion_t(1200, 30, 40)
+                    # ...then the second seat's own pointer
+                    ser = 810
+                    self.send(self.pointer2, 0, struct.pack(
+                        "<IIii", ser, self.surface, 90 << 8, 40 << 8))
+                    self.send(self.pointer2, 2, struct.pack(
+                        "<Iii", 1201, 90 << 8, 40 << 8))
+                    self.send(self.pointer2, 3, struct.pack(
+                        "<IIII", 811, 1202, 272, 1))
+                    self.log("-> both seats' pointers moved")
                 if (self.scenario == "inputts"
                         and not getattr(self, "inputts_sent", False)):
                     self.inputts_sent = True
@@ -723,8 +747,13 @@ class Server:
                 self.log("toplevel destroy")
         elif role == "wl_seat":
             if opcode == WL_SEAT_GET_POINTER:
-                self.pointer = u32(payload, 0)
-                self.roles[self.pointer] = "wl_pointer"
+                pid = u32(payload, 0)
+                self.roles[pid] = "wl_pointer"
+                if getattr(self, "seat2", 0) and obj == self.seat2:
+                    self.pointer2 = pid
+                    self.log("second seat pointer")
+                else:
+                    self.pointer = pid
             elif opcode == WL_SEAT_GET_KEYBOARD:
                 self.keyboard = u32(payload, 0)
                 self.roles[self.keyboard] = "wl_keyboard"
@@ -1697,6 +1726,9 @@ def main():
     elif scenario == "capwl":
         # B10: the capability audit probe on the wayland backend
         example = os.path.join(root, "build", "clients", "cap_probe")
+    elif scenario == "seats":
+        # B11: two seats, events tagged with the seat they came from
+        example = os.path.join(root, "build", "clients", "seat_demo")
     elif scenario == "inputts":
         # B11: input timestamps and serials survive to the events
         example = os.path.join(root, "build", "clients", "input_ts_demo")
@@ -1774,7 +1806,7 @@ def main():
                                           "calc", "theme", "ime", "async",
                                           "text_lcd", "csd", "wm",
                                           "clipfmt", "primary", "dnd", "occlusion", "ime2", "capwl",
-                                          "inputts",
+                                          "inputts", "seats",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -1980,6 +2012,20 @@ def main():
     if scenario == "capwl":
         check("capwl: the audited matrix reports PASS",
               "audit: wayland PASS" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "seats":
+        check("seats: the client saw two seats",
+              "seats: 2" in client_out)
+        check("seats: the first seat's motion is tagged 0",
+              "motion 0 seat 0" in client_out
+              and "motion 1200 seat 0" in client_out)
+        check("seats: the second seat's events are tagged 1",
+              "motion 1201 seat 1" in client_out
+              and "button 1202 seat 1" in client_out)
+        check("seats: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
