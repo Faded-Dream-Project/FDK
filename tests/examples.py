@@ -130,12 +130,14 @@ def check(tmp):
     os.chdir(tmp)
     OUTPUT.mkdir(exist_ok=True)
     names = {p.stem for p in (ROOT / "examples").glob("*.c")}
-    if names != TITLES.keys() | {"typography", "gl_surface"}:
+    if names != TITLES.keys() | {"typography", "gl_surface",
+                                 "shortcuts"}:
         raise RuntimeError("Update the example list in tests/examples.py")
     run(APPS / "typography")
     image = OUTPUT / "typography.ppm"
     image.write_bytes(Path("typography.ppm").read_bytes())
     print(run(APPS / "gl_surface").strip())
+    print(run(APPS / "shortcuts").strip())
     files = Path("files")
     files.mkdir()
     for i in range(30):
