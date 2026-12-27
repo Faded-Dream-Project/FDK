@@ -99,6 +99,8 @@ struct fdk_window {
     bool csd;                /* FDK draws the window chrome (deco.c) */
     bool maximized;          /* platform-confirmed maximized state */
     double pixel_scale;
+    double ime_scale;
+    int ime_x, ime_y, ime_w, ime_h;
     int buffer_scale;       /* Wayland wl_output scale (1 = none): the
                              * widget tree's metric scale starts at it */
     /* deco.c interaction state (chrome hover, press, drag, double click) */
@@ -269,6 +271,9 @@ bool fdk__events_pending(void);
 
 /* the platform hook behind fdk_ime_enable/disable (window.c provides
  * the no-op default; platform_wayland overrides it) */
+void fdk__wl_ime_rect(fdk_window *win);
+void fdk__xcb_ime_rect(fdk_window *win);
+bool fdk__ime_private(void);
 void fdk__ime_notify(fdk_window *win, bool enable);
 /* src/xim.c — the native XIM client the XCB backend speaks through
  * (raw C17, no Xlib, no xcb-imdkit). The root and focus handles are

@@ -487,6 +487,13 @@ class Server:
                 slen = u32(payload, 0)
                 stext = payload[4:4 + max(0, slen - 1)].decode(
                     errors="replace")
+                cursor, anchor = struct.unpack_from("<ii",payload,4+((slen+3)&~3))
+                if self.ime_password_seen and (stext or cursor or anchor):
+                    raise ProtocolError("private surrounding state leaked")
+                if not (0 <= cursor < slen and 0 <= anchor < slen):
+                    raise ProtocolError("invalid IME offsets")
+                if self.scenario == "fractional" and stext == "aéz":
+                    self.log(f"selection {cursor} {anchor}")
                 self.ime_surrounding = stext
                 self.log(f"text_input set_surrounding_text "
                          f"'{stext}'")
@@ -518,14 +525,16 @@ class Server:
                     self.send(ti, 5, struct.pack("<I", 1))
                     self.log("-> enter, preedit_string H\u00e9llo, done")
             elif opcode == 5:  # set_content_type: purpose, hints
-                purpose = u32(payload, 0)
+                purpose = u32(payload, 4)
                 if self.scenario == "ime2" and purpose == 8:
                     # the password hint: from here no surrounding text
                     # may reach the wire
                     self.ime_password_seen = True
                 self.log("text_input set_content_type "
                          f"{purpose}")
-            elif opcode in (0, 4, 6):
+            elif opcode == 6:
+                self.log(f"ime rect {struct.unpack('<iiii',payload)}")
+            elif opcode in (0, 4):
                 pass  # destroy, change cause, cursor rect
             else:
                 raise ProtocolError(f"text_input opcode {opcode}")
@@ -1082,8 +1091,8 @@ class Server:
                 o = off + y * stride + x * 4
                 return u32(mem[o:o + 4], 0)
 
-            # red at content (15,15) -> buffer (15sc, 15sc); grey one
-            # content pixel LEFT of it (13sc)
+            # Red interior at (15sc,15sc). Sample grey exactly one
+            # buffer pixel outside the rectangle.
             bx, by = int(15 * sc), int(15 * sc)
             gx, gy = int(10 * sc) - 1, by
             red = fpx(bx, by)
@@ -2230,6 +2239,9 @@ def main():
         check("fractional: the client saw both scales",
               "scale: 1.500 canvas: 150x120" in client_out
               and "scale: 2.000 canvas: 200x160" in client_out)
+        check("fractional: UTF-8 selection and scale-adjusted IME anchor",
+              "selection 3 1" in wire and "ime rect (40, 20, 2, 12)" in wire
+              and "ime rect (30, 15, 2, 9)" in wire)
         check("fractional: A, A+B at 1.5, then B at 2", "membership: 1 3 2" in client_out)
         check("fractional: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
@@ -2386,7 +2398,7 @@ def main():
         wire = "".join(log_lines)
         ok = ("delete: 11,0" in client_out and rc == 0
               and "commit: Hello world" in client_out
-              and "secret" not in wire)
+              and "ime rect " in wire and "secret" not in wire)
         if "delete: 11,0" not in client_out:
             print(f"ime2 missing client line: delete: 11,0 (rc={rc})")
         if "commit: Hello world" not in client_out:

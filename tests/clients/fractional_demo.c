@@ -20,6 +20,9 @@ int main(void)
     fdk_window *win = fdk_window_create(&d);
     if (!win)
         return 2;
+    fdk_ime_enable(win);
+    fdk_ime_set_surrounding(win,"aéz",3,1);
+    fdk_ime_set_cursor_rect(win,60,30,3,18);
     printf("fractional up\n");
     fflush(stdout);
 

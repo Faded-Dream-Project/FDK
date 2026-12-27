@@ -280,3 +280,43 @@ either endpoint dying unbinds the binding automatically — unref it
 exactly once when done. A transform function converts the value
 (and may decline an update); without one the property types must
 match.
+
+### Input methods and tablet input
+
+Rebuild clients against the updated header. The event union grew to hold
+the XIM feedback array. Read `event.as.ime.feedback[i]` by character
+index on a preedit event. The flags follow the
+[XIM protocol](https://www.x.org/releases/current/doc/libX11/XIM/xim.html).
+Surrounding text uses UTF-8 byte offsets. FDK retains up to 255 bytes
+around the caret. An oversized selection collapses to the caret in the
+context sent to the IM. PASSWORD and PIN send an empty context and zero
+offsets. The entry and text editor update the candidate position when
+they paint the caret. Custom editors call `fdk_ime_set_cursor_rect` in
+canvas pixels. Wayland converts these to surface coordinates.
+
+For an in-app keyboard, keep focus on the editor. Call
+`fdk_ime_virtual_key(editor, FDK_KEY_NONE, "é")` for text or
+`fdk_ime_virtual_key(editor, FDK_KEY_BACKSPACE, NULL)` for editing.
+To reconvert a selection, call `fdk_ime_reconvert(editor)`. The original
+selection remains until the next commit replaces it. Text commits and
+reconversion previews accept up to 63 UTF-8 bytes per event.
+`fdk_ime_handwrite` takes strokes with a start flag on the first point
+of each stroke. Supply a synchronous recognizer that returns borrowed
+UTF-8 or NULL. The toolkit handles delivery to the focused editor.
+Applications supply the keyboard layout, candidate choices and recognition
+engine. See [the editor input tests](../tests/input_regression.c).
+
+On Linux, `fdk_input_devices(NULL, 0)` returns a snapshot count.
+Pass a buffer and capacity to obtain node names and hardware identifiers.
+The result can exceed capacity after hotplug. These identifiers describe
+Linux input nodes. Wayland seats do not identify their underlying nodes.
+
+Wayland reports pen and eraser frames through `FDK_EVENT_TABLET`.
+Use `FDK_EVENT_TABLET_PAD` for buttons, group mode changes, ring angles
+in degrees and strip positions from zero to one. The stopped flag marks
+the end of ring or strip interaction. The contact regression drives these
+listeners with synthetic input.
+
+`fdk_window_on_output(win, index)` queries Wayland surface membership
+using the current monitor list. A window that spans an output boundary
+can belong to both outputs while its preferred scale stays unchanged.

@@ -150,7 +150,8 @@ static void preedit_draw(int caret, int chg_first, int chg_length,
                          const char *str)
 {
     size_t n = strlen(str);
-    size_t len = 4 + 20 + 2 + n + pad4(2 + n);
+    size_t feedback = 4 + 20 + 2 + n + pad4(2 + n);
+    size_t len = feedback + 4 + n*4;
     uint8_t *pkt = calloc(1, len);
     pkt[0] = XIM_PREEDIT_DRAW;
     put16(pkt, 2, (uint16_t)(len / 4 - 1));
@@ -159,7 +160,8 @@ static void preedit_draw(int caret, int chg_first, int chg_length,
     put32(pkt, 8, (uint32_t)caret);
     put32(pkt, 12, (uint32_t)chg_first);
     put32(pkt, 16, (uint32_t)chg_length);
-    put32(pkt, 20, 2); /* no feedback */
+    put16(pkt,feedback,(uint16_t)(n*4));
+    for (size_t i=0;i<n;i++) put32(pkt,feedback+4+i*4,i ? 2 : 1);
     put16(pkt, 24, (uint16_t)n);
     memcpy(pkt + 26, str, n);
     xim_send(pkt, len);

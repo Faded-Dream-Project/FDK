@@ -141,20 +141,62 @@ void fdk_ime_set_hint(fdk_window *win, fdk_ime_purpose purpose)
     if ((unsigned)purpose > FDK_IME_TERMINAL)
         purpose = FDK_IME_NORMAL;
     ime_purpose = purpose;
-    fdk__wl_ime_update(ime_purpose, ime_text_for_backend(),
-                       ime_cursor, ime_anchor);
+    if (purpose == FDK_IME_PASSWORD || purpose == FDK_IME_PIN) {
+        memset(ime_surrounding,0,sizeof ime_surrounding);
+        ime_cursor = ime_anchor = 0;
+    }
+    fdk__wl_ime_update(ime_purpose, ime_text_for_backend(), ime_cursor, ime_anchor);
+}
+
+bool fdk__ime_private(void)
+{
+    return ime_purpose == FDK_IME_PASSWORD || ime_purpose == FDK_IME_PIN;
 }
 
 void fdk_ime_set_surrounding(fdk_window *win, const char *text,
                              unsigned cursor, unsigned anchor)
 {
-    if (!win || !text)
-        return;
-    snprintf(ime_surrounding, sizeof ime_surrounding, "%s", text);
-    ime_cursor = cursor;
-    ime_anchor = anchor;
-    fdk__wl_ime_update(ime_purpose, ime_text_for_backend(),
-                       ime_cursor, ime_anchor);
+    if (!win || !text) return;
+    if (fdk__ime_private()) {
+        text = "";
+        cursor = anchor = 0;
+    }
+    size_t len = strlen(text);
+    if (cursor > len) cursor = (unsigned)len;
+    if (anchor > len) anchor = (unsigned)len;
+    while (cursor && (text[cursor]&0xc0)==0x80) cursor--;
+    while (anchor && (text[anchor]&0xc0)==0x80) anchor--;
+    size_t cap = sizeof ime_surrounding - 1;
+    size_t lo = cursor < anchor ? cursor : anchor;
+    size_t hi = cursor > anchor ? cursor : anchor;
+    size_t start = hi > cap ? hi-cap : 0;
+    if (start > lo) {
+        anchor = cursor;
+        start = cursor > cap ? cursor-cap : 0;
+    }
+    while ((text[start]&0xc0)==0x80) start++;
+    size_t end = len-start > cap ? start+cap : len;
+    while (end>start && (text[end]&0xc0)==0x80) end--;
+    memcpy(ime_surrounding,text+start,end-start);
+    ime_surrounding[end-start] = 0;
+    ime_cursor = cursor-start;
+    ime_anchor = anchor-start;
+    fdk__wl_ime_update(ime_purpose,ime_surrounding,ime_cursor,ime_anchor);
+}
+
+void fdk_ime_set_cursor_rect(fdk_window *win,int x,int y,int w,int h)
+{
+    if (!win || !win->backend_name || w<1 || h<1) return;
+    if (win->ime_x==x && win->ime_y==y && win->ime_w==w && win->ime_h==h &&
+        win->ime_scale==fdk_window_scale(win)) return;
+    win->ime_x=x; win->ime_y=y; win->ime_w=w; win->ime_h=h;
+    win->ime_scale=fdk_window_scale(win);
+#ifdef FDK_HAVE_WAYLAND
+    if (!strcmp(win->backend_name,"wayland")) fdk__wl_ime_rect(win);
+#endif
+#ifdef FDK_HAVE_XCB
+    if (!strcmp(win->backend_name,"x11")) fdk__xcb_ime_rect(win);
+#endif
 }
 
 void fdk_ime_enable(fdk_window *win)

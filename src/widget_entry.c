@@ -227,6 +227,9 @@ void fdk_widget_set_password_mode(fdk_widget *entry, bool password)
     if (!entry || entry->type != FDK_W_ENTRY)
         return;
     entry->password = password;
+    widget_win *ws=fdk__w_wstate(entry->win);
+    if (ws && ws->focus==entry)
+        fdk_ime_set_hint(entry->win,password ? FDK_IME_PASSWORD : FDK_IME_NORMAL);
     fdk__w_mark_dirty(entry);
 }
 

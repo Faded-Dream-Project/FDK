@@ -1164,6 +1164,12 @@ static void pump_xcb(int ms)
 /* the fdk_ime_enable/disable hook for the X11 backend: native XIM.
  * The spot starts at the focused entry's caret — the position a
  * server hangs its candidate window on. */
+void fdk__xcb_ime_rect(fdk_window *win)
+{
+    if (xim && xim_win==win)
+        fdk__xim_set_spot(xim,win->ime_x,win->ime_y+win->ime_h/2);
+}
+
 void fdk__xcb_ime_notify(fdk_window *win, bool enable)
 {
     if (enable) {

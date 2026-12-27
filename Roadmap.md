@@ -535,7 +535,7 @@ layout refactors.
   the widget layer. tests/shortcut_regression.c drives 51 checks
   without a display; examples/shortcuts.c demonstrates every half of
   the item as it runs.
-- [ ] Handle surrounding text, deletion requests, preedit attributes,
+- [x] Handle surrounding text, deletion requests, preedit attributes,
   selection and cursor offsets, reconversion, handwriting, virtual keyboards,
   input hints, privacy modes and candidate geometry across scale changes.
   - [x] input hints — the public API (fdk_ime_set_hint with the zwp
@@ -558,12 +558,17 @@ layout refactors.
     (content_type 8) stops every surrounding byte on the wire while
     the client keeps calling set_surrounding, and the client exits
     cleanly after the close
-  - [ ] preedit attributes (XIM feedback arrays)
-  - [ ] selection and cursor offsets into the IM
-  - [ ] reconversion
-  - [ ] handwriting
-  - [ ] virtual keyboards
-  - [ ] candidate geometry across scale changes
+  - [x] preedit attributes (XIM feedback arrays) — per-character flags
+    exposed on preedit events, tested against the live XIM test server
+  - [x] selection and cursor offsets into the IM — UTF-8 byte offsets
+    on Wayland, with private context and both offsets cleared
+  - [x] reconversion — focused selection to preedit and replacement commit
+  - [x] handwriting — stroke input through an application-supplied
+    recognizer, tested with a deterministic callback
+  - [x] virtual keyboards — in-process text and editing key delivery
+    through the focused editor (tests/input_regression.c)
+  - [x] candidate geometry across scale changes — XIM spot and
+    Wayland cursor rectangles at 1.5× and 2× in the fractional scenario
 - [x] Cover transient windows, window groups, embedded native children,
   foreign handles, activation tokens, work areas, safe margins, stacking,
   fullscreen on selected outputs, decorations, transparency, input regions,

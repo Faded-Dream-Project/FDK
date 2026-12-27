@@ -1462,6 +1462,8 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                              shown, -1, fg);
         /* caret: 1px line at the insertion point, focused only; the
          * IME preedit renders right after it, underlined */
+        if (wstate(w->win)->focus == w)
+            fdk_ime_set_cursor_rect(w->win,w->x+t->pad+car_px-hs,w->y+4,1,w->h-8);
         if (wstate(w->win)->focus == w && (!empty || w->preedit[0])) {
             int cw = fdk_text_width(font, edisp, w->caret);
             fdk_canvas_fill_rect(cv, w->x + t->pad + cw - hs, w->y + 4, 1,
@@ -1932,6 +1934,62 @@ void fdk_widget_set_text(fdk_widget *w, const char *utf8)
     layout_root(w->win); /* text changed the content size */
 }
 
+static bool ime_editor(fdk_widget *w)
+{
+    return w && (w->type==FDK_W_ENTRY || w->type==FDK_W_TEXTEDIT);
+}
+
+static void ime_sync(fdk_widget *w)
+{
+    if (!ime_editor(w) || wstate(w->win)->focus!=w) return;
+    int anchor = w->type==FDK_W_ENTRY ? w->esel_anchor : w->sel_anchor;
+    fdk_ime_set_surrounding(w->win,w->password ? "" : fdk_widget_text(w),
+                            w->caret,anchor<0 ? w->caret : anchor);
+}
+
+bool fdk_ime_reconvert(fdk_widget *w)
+{
+    if (!ime_editor(w) || wstate(w->win)->focus!=w || w->password ||
+        fdk__ime_private()) return false;
+    int anchor = w->type==FDK_W_ENTRY ? w->esel_anchor : w->sel_anchor;
+    if (anchor<0 || anchor==w->caret) return false;
+    int start = anchor<w->caret ? anchor : w->caret;
+    int n = abs(anchor-w->caret);
+    if ((size_t)n>=sizeof w->preedit) return false;
+    fdk_event ev = {.type=FDK_EVENT_IME,.window=w->win};
+    ev.as.ime.kind=FDK_IME_PREEDIT;
+    memcpy(ev.as.ime.utf8,fdk_widget_text(w)+start,(size_t)n);
+    fdk_widget_dispatch(w->win,&ev);
+    return true;
+}
+
+bool fdk_ime_virtual_key(fdk_widget *w, fdk_key key, const char *text)
+{
+    if (!ime_editor(w) || wstate(w->win)->focus!=w) return false;
+    fdk_event ev = {.window=w->win};
+    if (key!=FDK_KEY_NONE) {
+        ev.type=FDK_EVENT_KEY;
+        ev.as.key.down=true;
+        ev.as.key.sym=key;
+        return fdk_widget_dispatch(w->win,&ev);
+    }
+    if (!text || !*text || strlen(text)>=sizeof ev.as.ime.utf8) return false;
+    ev.type=FDK_EVENT_IME;
+    ev.as.ime.kind=FDK_IME_COMMIT;
+    memcpy(ev.as.ime.utf8,text,strlen(text)+1);
+    fdk_widget_dispatch(w->win,&ev);
+    return true;
+}
+
+bool fdk_ime_handwrite(fdk_widget *w,const fdk_ink_point *points,size_t count,
+                       fdk_ink_recognizer recognize,void *user)
+{
+    if (!ime_editor(w) || wstate(w->win)->focus!=w || w->password ||
+        fdk__ime_private() || !points || !count || !points[0].stroke_start ||
+        !recognize) return false;
+    return fdk_ime_virtual_key(w,FDK_KEY_NONE,recognize(points,count,user));
+}
+
 void fdk_widget_focus(fdk_widget *w)
 {
     if (!w || !w->win)
@@ -1941,12 +1999,15 @@ void fdk_widget_focus(fdk_widget *w)
         return;
     if (ws->focus == w)
         return;
-    if (ws->focus && ws->focus->type == FDK_W_ENTRY)
-        fdk_ime_disable(w->win);
+    if (ime_editor(ws->focus)) fdk_ime_disable(w->win);
     if (ws->focus) mark_dirty(ws->focus);
     ws->focus = w;
-    if (w->type == FDK_W_ENTRY)
+    if (ime_editor(w)) {
+        fdk_ime_set_surrounding(w->win,"",0,0);
+        fdk_ime_set_hint(w->win,w->password ? FDK_IME_PASSWORD : FDK_IME_NORMAL);
+        ime_sync(w);
         fdk_ime_enable(w->win);
+    }
     mark_dirty(w);
     layout_root(w->win);
     for (fdk_widget *p = w->parent; p; p = p->parent) {
@@ -2876,6 +2937,7 @@ static void te_paint(fdk_widget *w, fdk_canvas *cv, const fdk_theme *t,
             w->caret <= vl->end) {
             int cx = fdk_text_width(font, w->etext + vl->start,
                                     w->caret - vl->start);
+            fdk_ime_set_cursor_rect(w->win,w->x+pad+cx,ly,2,lh);
             if (w->preedit[0]) {
                 int px = w->x + pad + cx + 2;
                 int width = fdk_text_width(font, w->preedit, -1);
@@ -2951,6 +3013,7 @@ void fdk_widget_textedit_select(fdk_widget *edit, int start_byte,
     while (end_byte>0 && (edit->etext[end_byte]&0xc0)==0x80) end_byte--;
     edit->sel_anchor = start_byte;
     edit->caret = end_byte;
+    ime_sync(edit);
     if (edit->h>0 && edit->w>0) {
         fdk_theme theme=theme_of(wstate(edit->win));
         fdk_font *font=default_font(theme.font_size);
@@ -3433,6 +3496,7 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
         if (!down && ws->press
             && (ws->press->type == FDK_W_ENTRY
                 || ws->press->type == FDK_W_TEXTEDIT)) {
+            ime_sync(ws->press);
             /* a finished selection becomes the PRIMARY selection */
             if (ws->press->type == FDK_W_ENTRY) {
                 const char *sel = fdk_widget_entry_selected_text(ws->press);
@@ -3651,12 +3715,8 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             return true;
         }
         if (hit->type == FDK_W_ENTRY || hit->type == FDK_W_TEXTVIEW) {
-            if (ws->focus && ws->focus != hit
-                && ws->focus->type == FDK_W_ENTRY)
-                fdk_ime_disable(win); /* an entry lost focus */
-            ws->focus = hit; /* click to focus */
-            if (hit->type == FDK_W_ENTRY)
-                fdk_ime_enable(win);
+            fdk_widget_focus(hit);
+            ime_sync(hit);
             mark_dirty(hit);
             return true;
         }
@@ -3740,6 +3800,7 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             e->preedit[0] = '\0';
             if (e->type == FDK_W_TEXTEDIT) {
                 te_replace(e,utf8,strlen(utf8));
+                ime_sync(e);
                 return false;
             }
             fdk__entry_insert(e,utf8,strlen(utf8));
@@ -3747,8 +3808,7 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
         mark_dirty(e);
         layout_root(win);
         /* keep the input method's view of the context current */
-        fdk_ime_set_surrounding(win, fdk_widget_text(e),
-                                (unsigned)e->caret, (unsigned)e->caret);
+        ime_sync(e);
         if (ev->as.ime.kind == FDK_IME_COMMIT && e->handlers.on_edit)
             e->handlers.on_edit(e, e->user);
         return false; /* apps observe FDK_EVENT_IME too */
@@ -3829,7 +3889,9 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
         }
         if (e->type == FDK_W_TEXTEDIT) {
             fdk_theme t = theme_of(ws);
-            return te_key(e, ev, &t);
+            bool handled=te_key(e, ev, &t);
+            if (handled) ime_sync(e);
+            return handled;
         }
         if (e->type == FDK_W_ENTRY) {
             /* B1: the full entry key handling (selection, clipboard,
@@ -3838,6 +3900,7 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             fdk_font *f = default_font(t.font_size);
             bool used = fdk__entry_key(e, ev, f);
             if (used) {
+                ime_sync(e);
                 mark_dirty(e);
                 layout_root(win);
             }

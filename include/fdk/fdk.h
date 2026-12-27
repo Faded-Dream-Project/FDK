@@ -1279,6 +1279,9 @@ typedef struct {
         struct { int dx, dy; } wheel; /* notches; dy > 0 = wheel up */
         struct { uint8_t kind; /* PREEDIT / COMMIT / DELETE */
                  char utf8[64]; /* NUL-terminated */
+                 /* XIM feedback flags per preedit character (reverse=1,
+                  * underline=2, highlight=4), zero when unavailable. */
+                 uint32_t feedback[64];
                  unsigned before, after; /* FDK_IME_DELETE:
                                           * characters around the
                                           * caret to delete */ } ime;
@@ -2030,6 +2033,18 @@ FDK_API void fdk_ime_set_hint(fdk_window *win,
                               fdk_ime_purpose purpose);
 FDK_API void fdk_ime_set_surrounding(fdk_window *win, const char *text,
                                      unsigned cursor, unsigned anchor);
+/* Candidate anchor in canvas pixels. The Wayland backend converts
+ * to surface coordinates. Entry/textedit send their caret automatically. */
+FDK_API void fdk_ime_set_cursor_rect(fdk_window *win, int x, int y, int w, int h);
+/* In-process input methods. Start reconversion on a selection, preview
+ * replacements and commit one through the normal editor pipeline. */
+FDK_API bool fdk_ime_reconvert(fdk_widget *editor);
+FDK_API bool fdk_ime_virtual_key(fdk_widget *editor, fdk_key key, const char *text);
+typedef struct { float x, y, pressure; bool stroke_start; } fdk_ink_point;
+/* The recognizer returns borrowed UTF-8. NULL rejects the strokes. */
+typedef const char *(*fdk_ink_recognizer)(const fdk_ink_point *, size_t, void *);
+FDK_API bool fdk_ime_handwrite(fdk_widget *editor, const fdk_ink_point *points,
+                                size_t count, fdk_ink_recognizer recognize, void *user);
 FDK_API void fdk_ime_disable(fdk_window *win);
 
 /* The widget tree as an accessibility outline (Phase 4): one node per

@@ -57,6 +57,7 @@ static void update_scale(fdk_window *win)
                           st->scale);
     if (win->widgets) fdk_widget_set_scale(win,win->pixel_scale);
     if (st->configured) fit_surface(win);
+    fdk__wl_ime_rect(win);
 }
 
 static void scale_preferred(void *data, struct wl_proxy *proxy, uint32_t scale)

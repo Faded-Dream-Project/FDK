@@ -101,6 +101,19 @@ int main(void)
     args[0].i=90*256; RING(1); RING(3);
     e=next(FDK_EVENT_TABLET_PAD);
     assert(e.as.pad.kind==FDK_PAD_RING && e.as.pad.value==90);
+    RING(2); RING(3);
+    assert(next(FDK_EVENT_TABLET_PAD).as.pad.stopped);
+    tablet_device strip={.pad=&pad,.event.type=FDK_EVENT_TABLET_PAD};
+#define STRIP(i) tablet_dispatch(&zwp_tablet_pad_strip_v2_interface,&strip,i,zwp_tablet_pad_strip_v2_events+i,args)
+    args[0].u=65535; STRIP(1); STRIP(3);
+    e=next(FDK_EVENT_TABLET_PAD);
+    assert(e.as.pad.kind==FDK_PAD_STRIP && e.as.pad.value==1);
+    tablet_device group={.pad=&pad,.event.type=FDK_EVENT_TABLET_PAD};
+    args[0].u=33; args[1].u=67; args[2].u=2;
+    tablet_dispatch(&zwp_tablet_pad_group_v2_interface,&group,5,
+                    zwp_tablet_pad_group_v2_events+5,args);
+    e=next(FDK_EVENT_TABLET_PAD);
+    assert(e.as.pad.kind==FDK_PAD_MODE && e.as.pad.mode==2 && e.serial==67);
     PAD(6); PAD(4);
     assert(!fdk__events_pending());
     fdk_input_device dev;

@@ -2183,7 +2183,7 @@ def suite_x11():
                 r = subprocess.run([probe], env=env, capture_output=True,
                                    text=True, timeout=60)
                 out = r.stdout
-                for line in ("ime: preedit 'ni'", "ime: preedit 'nihao'",
+                for line in ("feedback: 1 2", "ime: preedit 'ni'", "ime: preedit 'nihao'",
                              "ime: preedit ''", "ime: commit 'nihao'",
                              "key: z", "entry: 'nihaoz'", "RESULT: PASS"):
                     if line not in out:

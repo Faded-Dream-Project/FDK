@@ -34,6 +34,8 @@ static void pump(int ms, bool print_keys)
         }
         fdk_widget_dispatch(ev.window, &ev);
         if (ev.type == FDK_EVENT_IME) {
+            if (ev.as.ime.kind == FDK_IME_PREEDIT)
+                printf("feedback: %u %u\n",ev.as.ime.feedback[0],ev.as.ime.feedback[1]);
             printf("ime: %s '%s'\n",
                    ev.as.ime.kind == FDK_IME_COMMIT ? "commit" : "preedit",
                    ev.as.ime.utf8);

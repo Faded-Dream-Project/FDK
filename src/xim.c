@@ -82,6 +82,7 @@ struct fdk_xim {
     xim_attr_ids ids_cached;   /* attribute ids from the OPEN_REPLY */
     char preedit[256];
     int preedit_caret;
+    uint32_t feedback[256];
     fdk_window *win;           /* events are pushed for this window */
     /* stashed ClientMessage chunks of an in-flight inline packet */
     uint8_t chunk[20 * 16];
@@ -139,6 +140,8 @@ static void push_ime(fdk_xim *xim, uint8_t kind, const char *utf8)
     fdk_event e = { .type = FDK_EVENT_IME, .window = xim->win };
     e.as.ime.kind = kind;
     snprintf(e.as.ime.utf8, sizeof e.as.ime.utf8, "%s", utf8);
+    if (kind == FDK_IME_PREEDIT && utf8[0])
+        memcpy(e.as.ime.feedback,xim->feedback,sizeof e.as.ime.feedback);
     fdk__push_event(&e);
 }
 
@@ -249,34 +252,39 @@ static void parse_attr_list(const uint8_t *list, size_t n,
     }
 }
 
-/* apply a preedit draw delta to the running string; returns the new
- * caret, and pushes the event */
-static void preedit_apply(fdk_xim *xim, int32_t caret, int32_t chg_first,
-                          int32_t chg_length, const char *str,
-                          size_t str_len)
+/* XIM ranges and feedback use characters, while UTF-8 uses bytes. */
+static size_t xim_offset(const char *s, size_t count)
 {
-    char buf[512];
-    size_t len = strlen(xim->preedit);
-    if (chg_first < 0)
-        chg_first = 0;
-    if ((size_t)chg_first > len)
-        chg_first = (int32_t)len;
-    if (chg_length < 0 || (size_t)(chg_first + chg_length) > len)
-        chg_length = (int32_t)(len - (size_t)chg_first);
-    size_t tail = len - (size_t)(chg_first + chg_length);
-    if (chg_first + str_len + tail >= sizeof buf)
-        str_len = 0; /* absurd preedit: keep what fits */
-    memcpy(buf, xim->preedit, (size_t)chg_first);
-    if (str_len)
-        memcpy(buf + chg_first, str, str_len);
-    memcpy(buf + chg_first + str_len,
-           xim->preedit + chg_first + chg_length, tail);
-    buf[chg_first + str_len + tail] = '\0';
-    size_t out = strlen(buf);
-    if (out >= sizeof xim->preedit)
-        out = sizeof xim->preedit - 1;
-    memcpy(xim->preedit, buf, out);
-    xim->preedit[out] = '\0';
+    size_t i = 0;
+    while (s[i] && count) {
+        i++;
+        while ((s[i] & 0xc0) == 0x80) i++;
+        count--;
+    }
+    return i;
+}
+
+static void preedit_apply(fdk_xim *xim, int32_t caret, uint32_t first,
+                          uint32_t removed, const char *str, size_t bytes,
+                          const uint8_t *feedback, size_t nfeedback)
+{
+    size_t chars = 0, added = 0;
+    for (size_t i=0; xim->preedit[i]; i++)
+        chars += (xim->preedit[i] & 0xc0) != 0x80;
+    for (size_t i=0; i<bytes; i++) added += (str[i] & 0xc0) != 0x80;
+    if (first > chars || removed > chars-first) return;
+    size_t begin = xim_offset(xim->preedit,first);
+    size_t end = xim_offset(xim->preedit,first+removed);
+    size_t tail = strlen(xim->preedit+end);
+    if (begin+bytes+tail >= sizeof xim->preedit) return;
+    memmove(xim->preedit+begin+bytes,xim->preedit+end,tail+1);
+    memcpy(xim->preedit+begin,str,bytes);
+    uint32_t *flags = xim->feedback+first;
+    memmove(flags+added,flags+removed,(chars-first-removed)*sizeof *flags);
+    for (size_t i=0; i<added; i++)
+        flags[i] = i<nfeedback ? get32(feedback,4*i) : 0;
+    memset(flags+added+chars-first-removed,0,
+           (256-(chars-removed+added))*sizeof *flags);
     xim->preedit_caret = caret >= 0 ? caret : 0;
     push_ime(xim, FDK_IME_PREEDIT, xim->preedit);
 }
@@ -358,15 +366,17 @@ static void xim_packet(fdk_xim *xim, const uint8_t *pkt, size_t len)
                 str_len = sn;
             }
         }
-        char copy[512];
-        if (str_len) {
-            memcpy(copy, str, str_len);
-            copy[str_len] = '\0';
-            str = copy;
+        size_t pos = 22 + str_len + pad4(2 + str_len);
+        size_t nf = 0;
+        const uint8_t *feedback = NULL;
+        if (!(status & 2) && pos+4 <= n) {
+            size_t bytes = get16(b,pos);
+            if (bytes % 4 || bytes > n-pos-4) break;
+            feedback = b+pos+4;
+            nf = bytes/4;
         }
-        preedit_apply(xim, (int32_t)get32(b, 4), (int32_t)get32(b, 8),
-                      (int32_t)get32(b, 12), str,
-                      status & 1 ? 0 : str_len);
+        preedit_apply(xim,(int32_t)get32(b,4),get32(b,8),get32(b,12),
+                      str,str_len,feedback,nf);
         break;
     }
     case XIM_PREEDIT_CARET: {

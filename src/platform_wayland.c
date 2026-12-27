@@ -2371,14 +2371,15 @@ void fdk__wl_ime_update(fdk_ime_purpose purpose, const char *text,
                         unsigned cursor, unsigned anchor)
 {
     wl_ime_state.purpose = purpose;
-    snprintf(wl_ime_state.text, sizeof wl_ime_state.text, "%s",
-             text ? text : "");
+    if (text != wl_ime_state.text)
+        snprintf(wl_ime_state.text,sizeof wl_ime_state.text,"%s",text ? text : "");
     wl_ime_state.cursor = cursor;
     wl_ime_state.anchor = anchor;
     if (!wl.text_input || !wl.ime_enabled)
         return;
     fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
-                   5 /* set_content_type */, (uint32_t)purpose, 0u);
+                   5 /* hints, purpose */, (purpose==FDK_IME_PASSWORD ||
+                   purpose==FDK_IME_PIN) ? 0xc0u : 0u, (uint32_t)purpose);
     fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
                    3 /* set_surrounding_text */, wl_ime_state.text,
                    (int32_t)cursor, (int32_t)anchor);
@@ -2388,6 +2389,16 @@ void fdk__wl_ime_update(fdk_ime_purpose purpose, const char *text,
 
 /* the platform hook behind fdk_ime_enable/disable: turns the
  * zwp_text_input_v3 machinery on for the focused entry */
+void fdk__wl_ime_rect(fdk_window *win)
+{
+    if (!wl.text_input || !wl.ime_enabled || wl.ime_win!=win || !win->ime_w) return;
+    double scale = fdk_window_scale(win);
+    int w = (int)ceil(win->ime_w/scale), h = (int)ceil(win->ime_h/scale);
+    struct wl_proxy *ti = (struct wl_proxy *)wl.text_input;
+    fdk__wl_proxy_marshal(ti,6u,(int)(win->ime_x/scale),(int)(win->ime_y/scale),w,h);
+    fdk__wl_proxy_marshal(ti,7u);
+}
+
 void fdk__wl_ime_notify(fdk_window *win, bool enable)
 {
     if (!wl.ti_manager || !wl.seat || !win)
@@ -2412,6 +2423,7 @@ void fdk__wl_ime_notify(fdk_window *win, bool enable)
         wl.ime_enabled = true;
         fdk__wl_ime_update(wl_ime_state.purpose, wl_ime_state.text,
                            wl_ime_state.cursor, wl_ime_state.anchor);
+        fdk__wl_ime_rect(win);
     } else {
         fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
                          2 /* disable */);
@@ -3902,6 +3914,10 @@ static void wl_window_destroy(fdk_window *win)
     wl_window *st = wl_state(win);
     if (!st)
         return;
+    if (wl.ime_win == win) {
+        fdk__wl_ime_notify(win,false);
+        wl.ime_win=NULL;
+    }
     if (wl.drag_focus == win) device_leave(NULL,NULL);
     if (wl.ptr_focus == win)
         wl.ptr_focus = NULL;
