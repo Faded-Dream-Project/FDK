@@ -791,22 +791,43 @@ static const struct wl_message psource_requests[] = {
     { "destroy", "", NULL },
 };
 static const struct wl_message psource_events[] = {
+    /* the real protocol order: send(0), cancelled(1) — the table was
+     * missing send, which slid cancelled into its slot (B9) */
+    { "send", "sh", NULL },
     { "cancelled", "", NULL },
 };
 static const struct wl_interface zwp_primary_selection_source_v1_interface = {
-    "zwp_primary_selection_source_v1", 1, 1, psource_requests, 1,
+    "zwp_primary_selection_source_v1", 1, 1, psource_requests, 2,
     psource_events,
 };
+static const struct wl_interface zwp_primary_selection_offer_v1_interface;
 static const struct wl_interface *t_pdevice_selection_ev[] = {
     &zwp_primary_selection_source_v1_interface
+};
+static const struct wl_interface *t_pdevice_offer[] = {
+    &zwp_primary_selection_offer_v1_interface
 };
 static const struct wl_message pdevice_requests[] = {
     { "set_selection", "?ou", t_pdevice_selection_ev },
     { "destroy", "", NULL },
 };
+/* the selection event carries an OFFER, not a source — the original
+ * table pointed at the source interface (B9: fixed for the real read
+ * path); data_offer creates the offer proxy */
 static const struct wl_message pdevice_events[] = {
-    { "data_offer", "na", NULL },
-    { "selection", "o?", t_pdevice_selection_ev },
+    { "data_offer", "n", t_pdevice_offer },
+    { "selection", "?o", t_pdevice_offer },
+};
+static const struct wl_message poffer_requests[] = {
+    { "receive", "sh", NULL },
+    { "destroy", "", NULL },
+};
+static const struct wl_message poffer_events[] = {
+    { "offer", "s", NULL },
+};
+static const struct wl_interface zwp_primary_selection_offer_v1_interface = {
+    "zwp_primary_selection_offer_v1", 1, 1, poffer_requests, 1,
+    poffer_events,
 };
 static const struct wl_interface zwp_primary_selection_device_v1_interface = {
     "zwp_primary_selection_device_v1", 1, 1, pdevice_requests, 2,
@@ -922,6 +943,11 @@ static struct {
     /* the primary selection: zwp_primary_selection_device_v1 when the
      * compositor has the protocol (else the hooks stay NULL) */
     struct zwp_primary_selection_device_manager_v1 *primary_mgr;
+    /* B9: the peer's primary offer, for the real read path */
+    struct zwp_primary_selection_offer_v1 *primary_pending_offer,
+        *primary_paste_offer;
+    char primary_paste_mimes[8][64];
+    int primary_paste_count;
     struct zwp_primary_selection_device_v1 *primary_device;
     struct zwp_primary_selection_source_v1 *primary_source;
     char *primary_text;
@@ -2668,6 +2694,7 @@ static unsigned char *wl_clipboard_get_format(const char *mime,
 enum { PSM_CREATE_SOURCE = 1, PSM_GET_DEVICE = 2 };
 enum { PSOURCE_OFFER = 0, PSOURCE_DESTROY = 1 };
 enum { PDEVICE_SET_SELECTION = 0, PDEVICE_DESTROY = 1 };
+enum { POFFER_RECEIVE = 0, POFFER_DESTROY = 1 };
 
 /* the primary source's events: send(mime, fd) writes our primary
  * text to the reader's pipe; cancelled retires the source */
@@ -2703,6 +2730,10 @@ static void primary_source_cancelled(void *data,
     if (wl.primary_source == proxy) {
         fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
         wl.primary_source = NULL;
+        /* B9: another client owns the primary now — the own-text
+         * shortcut must not answer reads with stale local text */
+        free(wl.primary_text);
+        wl.primary_text = NULL;
     }
 }
 
@@ -2714,6 +2745,88 @@ static const struct zwp_primary_selection_source_v1_listener {
                        struct zwp_primary_selection_source_v1 *proxy);
 } primary_source_listener_impl = { primary_source_send,
                                      primary_source_cancelled };
+
+/* B9: the primary device's offer events, the same shape as the
+ * clipboard's — pending offer, its mimes, then selection accepts it */
+static void poffer_offer(void *data,
+                         struct zwp_primary_selection_offer_v1 *offer,
+                         const char *mime)
+{
+    (void)data;
+    if (offer == wl.primary_pending_offer && mime
+        && wl.primary_paste_count < 8
+        && strlen(mime) < sizeof wl.primary_paste_mimes[0])
+        strcpy(wl.primary_paste_mimes[wl.primary_paste_count++], mime);
+}
+
+static const struct {
+    void (*offer)(void *, struct zwp_primary_selection_offer_v1 *,
+                  const char *);
+} poffer_listener_impl = { poffer_offer };
+
+static void pdevice_data_offer(
+    void *data, struct zwp_primary_selection_device_v1 *device,
+    struct zwp_primary_selection_offer_v1 *offer)
+{
+    (void)data;
+    (void)device;
+    if (wl.primary_pending_offer) {
+        fdk__wl_proxy_marshal(
+            (struct wl_proxy *)wl.primary_pending_offer, POFFER_DESTROY);
+        fdk__wl_proxy_destroy(
+            (struct wl_proxy *)wl.primary_pending_offer);
+    }
+    wl.primary_pending_offer = offer;
+    wl.primary_paste_count = 0;
+    fdk__wl_proxy_add_listener((struct wl_proxy *)offer,
+                               (void (**)(void))&poffer_listener_impl,
+                               NULL);
+}
+
+static void pdevice_selection(
+    void *data, struct zwp_primary_selection_device_v1 *device,
+    struct zwp_primary_selection_offer_v1 *offer)
+{
+    (void)data;
+    (void)device;
+    if (wl.primary_paste_offer) {
+        fdk__wl_proxy_marshal(
+            (struct wl_proxy *)wl.primary_paste_offer, POFFER_DESTROY);
+        fdk__wl_proxy_destroy(
+            (struct wl_proxy *)wl.primary_paste_offer);
+    }
+    wl.primary_paste_offer = NULL;
+    if (!offer || offer != wl.primary_pending_offer)
+        return;
+    wl.primary_paste_offer = offer;
+    wl.primary_pending_offer = NULL;
+}
+
+static const struct {
+    void (*data_offer)(void *, struct zwp_primary_selection_device_v1 *,
+                       struct zwp_primary_selection_offer_v1 *);
+    void (*selection)(void *, struct zwp_primary_selection_device_v1 *,
+                      struct zwp_primary_selection_offer_v1 *);
+} pdevice_listener_impl = { pdevice_data_offer, pdevice_selection };
+
+/* the device is created lazily; the listener must be attached before
+ * the compositor's selection event can arrive */
+static struct zwp_primary_selection_device_v1 *primary_device_ensure(void)
+{
+    if (wl.primary_device)
+        return wl.primary_device;
+    if (!wl.primary_mgr || !wl.seat)
+        return NULL;
+    wl.primary_device = (struct zwp_primary_selection_device_v1 *)
+        fdk__wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.primary_mgr, PSM_GET_DEVICE,
+            &zwp_primary_selection_device_v1_interface, NULL, wl.seat);
+    if (wl.primary_device)
+        fdk__wl_proxy_add_listener((struct wl_proxy *)wl.primary_device,
+                              (void (**)(void))&pdevice_listener_impl,
+                              NULL);
+    return wl.primary_device;
+}
 
 static int wl_primary_set(const char *utf8, size_t len)
 {
@@ -2741,12 +2854,7 @@ static int wl_primary_set(const char *utf8, size_t len)
                           NULL);
     fdk__wl_proxy_marshal((struct wl_proxy *)wl.primary_source, PSOURCE_OFFER,
                      "text/plain;charset=utf-8");
-    if (!wl.primary_device)
-        wl.primary_device = (struct zwp_primary_selection_device_v1 *)
-            fdk__wl_proxy_marshal_constructor(
-                (struct wl_proxy *)wl.primary_mgr, PSM_GET_DEVICE,
-                &zwp_primary_selection_device_v1_interface, NULL, wl.seat);
-    if (!wl.primary_device)
+    if (!primary_device_ensure())
         return -1;
     fdk__wl_proxy_marshal((struct wl_proxy *)wl.primary_device,
                      PDEVICE_SET_SELECTION, wl.primary_source,
@@ -2769,11 +2877,62 @@ static int wl_primary_get(char *buf, size_t cap, int timeout_ms)
         buf[n] = '\0';
         return n;
     }
-    (void)timeout_ms; /* the zwp primary read path needs the device's
-                         selection event; the mock test covers set + our
-                         own get; a real peer's primary read lands with
-                         the DnD session */
-    return 0;
+    if (!primary_device_ensure()) {
+        fdk__set_error("primary: no primary-selection device");
+        return -1;
+    }
+    /* wait for a peer's offer (bounded slices: a cancel from another
+     * thread must be seen within one slice) */
+    uint64_t deadline =
+        fdk_time_ms() + (uint64_t)(timeout_ms < 0 ? 1000 : timeout_ms);
+    while (!wl.primary_paste_offer) {
+        if (wl.fatal || fdk__clip_cancel)
+            return -1;
+        uint64_t now = fdk_time_ms();
+        if (now >= deadline)
+            return 0;
+        uint64_t left = deadline - now;
+        wl_pump((int)(left > 200 ? 200 : left));
+    }
+    int fds[2];
+    if (pipe(fds) != 0)
+        return -1;
+    int fl = fcntl(fds[0], F_GETFL);
+    fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.primary_paste_offer,
+                     POFFER_RECEIVE, "text/plain;charset=utf-8", fds[1]);
+    wl__flush_requests();
+    close(fds[1]);
+    size_t used = 0;
+    int n = 0;
+    while (used + 1 < cap) {
+        struct pollfd p = { .fd = fds[0], .events = POLLIN };
+        uint64_t now = fdk_time_ms();
+        if (fdk__clip_cancel) {
+            close(fds[0]);
+            fdk__set_error("primary: cancelled");
+            return -1;
+        }
+        if (now >= deadline)
+            break;
+        int rc = poll(&p, 1, (int)(deadline - now));
+        if (rc < 0 && errno == EINTR)
+            continue;
+        if (rc <= 0)
+            break;
+        ssize_t got = read(fds[0], buf + used, cap - 1 - used);
+        if (got > 0) {
+            used += (size_t)got;
+            n = (int)used;
+            continue;
+        }
+        if (got < 0 && errno == EINTR)
+            continue;
+        break; /* EOF or the pipe is drained for now */
+    }
+    close(fds[0]);
+    buf[used] = '\0';
+    return n;
 }
 
 /* D3 drag and drop: the source side. The mimes come through the same

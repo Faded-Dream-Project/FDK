@@ -1120,6 +1120,38 @@ def suite_x11():
                    "reported and the new owner's formats enumerated",
                    ok, "; ".join(clines[-4:]))
 
+        with scenario('primary selection across processes (X11)'):
+            # --- B9: PRIMARY and CLIPBOARD stay independent when a
+            # second process reads both, then replaces only the primary
+            probe = os.path.join(BUILD, "clients", "primary_probe")
+            plines = []
+            holder = subprocess.Popen([probe, "hold"], env=env,
+                                      stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT,
+                                      text=True)
+
+            def _pdrain():
+                for line in holder.stdout:
+                    plines.append(line.rstrip("\n"))
+            _cth.Thread(target=_pdrain, daemon=True).start()
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if "holding" in plines:
+                    break
+                time.sleep(0.1)
+            peer = subprocess.run([probe, "peer"], env=env,
+                                  capture_output=True, text=True,
+                                  timeout=15)
+            hrc = holder.wait(timeout=10)
+            ok = (hrc == 0 and peer.returncode == 0
+                  and "peer clip: holder clip text" in peer.stdout
+                  and "peer primary: holder primary text" in peer.stdout
+                  and "after: clip 'holder clip text' "
+                      "primary 'peer primary text'" in peer.stdout)
+            report("B9 primary selection (X11): cross-process reads, "
+                   "the primary replace leaves the clipboard alone",
+                   ok, peer.stdout[-300:] + "|".join(plines[-2:]))
+
         with scenario('split pane and labels'):
             # --- C rest: split pane + label upgrades
             sp = os.path.join(BUILD, "clients", "split_probe")
@@ -3101,6 +3133,11 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland clipboard (set + paste through the mock "
                  "selection)", rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = run_scenario([sys.executable, mock, "--scenario", "primary"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland primary selection (own shortcut, takeover "
+                 "offers, clipboard stays independent)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     rc = run_scenario([sys.executable, mock, "--scenario", "clipfmt"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland multi-format clipboard (4 mimes, png/uri/custom "

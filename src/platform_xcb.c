@@ -747,12 +747,20 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
     switch (kind) {
     case XCB_SELECTION_REQUEST: serve_xcb((void *)raw); return;
     case XCB_SELECTION_CLEAR: {
-        /* B9: another client owns the selection now */
+        /* B9: another client owns a selection — but only THE ONE the
+         * event names: losing PRIMARY must not drop the clipboard
+         * text we still serve (and vice versa) */
         xcb_selection_clear_event_t *sc=(void *)raw;
-        clear_selection();
-        (void)sc;
-        fdk_event ev={.type=FDK_EVENT_CLIPBOARD_LOST};
-        fdk__push_event(&ev);
+        if (sc->selection==selection.clip) {
+            free(selection.text);
+            selection.text=NULL;
+            selection.count=0;
+            fdk_event ev={.type=FDK_EVENT_CLIPBOARD_LOST};
+            fdk__push_event(&ev);
+        } else if (sc->selection==selection.primary) {
+            free(selection.selection);
+            selection.selection=NULL;
+        }
         return;
     }
     case XCB_SELECTION_NOTIFY:

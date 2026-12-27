@@ -566,7 +566,20 @@ layout refactors.
     formats through it). Fixed on the way: clear_selection zeroed
     the display-constant atoms, so any app that lost the clipboard
     could not use it again in the same process
-  - [ ] primary selection
+  - [x] primary selection — set/get on both backends, now with
+    cross-process E2E: on X11 two processes prove PRIMARY and the
+    clipboard stay independent (a peer reads both from the holder,
+    replaces only the primary, and the clipboard still serves the
+    holder's text); on Wayland the real peer read path landed
+    (zwp_primary_selection_offer_v1 + the device's data_offer/
+    selection handlers and the pipe receive), E2E against the mock:
+    the client's own text answers through the shortcut, the mock's
+    takeovers serve two DIFFERENT texts, and each selection reads
+    its own. Two real bugs fixed on the way: the zwp source event
+    table was missing `send` (cancelled sat in its opcode slot and
+    dispatched into the send handler, so takeovers never arrived),
+    and X11 SelectionClear wiped the whole selection state when only
+    the named selection was lost
   - [ ] clipboard managers
   - [ ] file promises
   - [ ] drag previews

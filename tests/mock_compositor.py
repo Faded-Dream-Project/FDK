@@ -276,6 +276,12 @@ class Server:
                                   "zxdg_decoration_manager_v1", 1)
                 self.event_global(self.registry, 10, "xdg_activation_v1",
                                   1)
+                if self.scenario == "primary":
+                    # B9: the primary-selection protocol, advertised only
+                    # when the scenario exercises it
+                    self.event_global(self.registry, 11,
+                                      "zwp_primary_selection_device_manager_v1",
+                                      1)
                 if self.scenario == "icon":
                     # the toplevel-icon protocol: the manager must be
                     # bound and used to attach an icon to the toplevel
@@ -686,6 +692,57 @@ class Server:
             self.cursor_requests.append((serial, sid, hx, hy))
             self.log(f"set_cursor serial {serial} surface {sid} "
                      f"hotspot {hx},{hy}")
+        elif role == "zwp_primary_selection_device_manager_v1":
+            # requests: destroy(0), create_source(1), get_device(2)
+            if opcode == 1:
+                self.primary_source = u32(payload, 0)
+                self.roles[self.primary_source] = "zwp_primary_source"
+                self.log("primary create_source")
+            elif opcode == 2:
+                self.primary_device = u32(payload, 0)
+                self.roles[self.primary_device] = "zwp_primary_device"
+                self.log("primary get_device")
+        elif role == "zwp_primary_source":
+            # requests: offer(0), destroy(1); events: cancelled(0)
+            if opcode == 0:
+                slen = u32(payload, 0)
+                mime = payload[4:4 + slen - 1].decode()
+                self.log(f"primary source offers {mime!r}")
+            elif opcode == 1:
+                self.log("primary source destroy")
+        elif role == "zwp_primary_device":
+            # requests: set_selection(0), destroy(1)
+            if opcode == 0:
+                sid = u32(payload, 0)
+                if sid != getattr(self, "primary_source", 0):
+                    raise ProtocolError("primary set_selection: "
+                                        "unknown source")
+                self.log("primary set_selection -> mock takes over")
+                # the client lost the primary: tell it, then announce
+                # our own offer so its reads go through the real path
+                self.send(sid, 1, b"")  # source cancelled (opcode 1)
+                offer_id = self.server_next
+                self.server_next += 1
+                self.roles[offer_id] = "zwp_primary_offer"
+                # device events: data_offer(0), selection(1)
+                self.send(self.primary_device, 0,
+                          struct.pack("<I", offer_id))
+                self.send(offer_id, 0,
+                          self.send_string_arg("text/plain;charset=utf-8"))
+                self.send(self.primary_device, 1,
+                          struct.pack("<I", offer_id))
+                self.log("-> mock primary offer announced")
+        elif role == "zwp_primary_offer":
+            # requests: receive(0), destroy(1); events: offer(0)
+            if opcode == 0:
+                slen = u32(payload, 0)
+                payload[4:4 + slen - 1].decode()
+                fd = self.take_fd()
+                if fd is None:
+                    raise ProtocolError("primary receive without an fd")
+                os.write(fd, b"mock primary text")
+                os.close(fd)
+                self.log("primary receive -> mock wrote its text")
         elif role == "wl_data_device_manager":
             if opcode == DDM_CREATE_DATA_SOURCE:
                 self.clip_source = u32(payload, 0)
@@ -1495,6 +1552,11 @@ def main():
             root, "build", "clients", "keymap_probe")
     elif scenario == "clipboard":
         example = os.path.join(root, "build", "clients", "clipboard_demo")
+    elif scenario == "primary":
+        # B9: the primary selection against the regular clipboard, both
+        # through the mock's takeover offers
+        example = os.path.join(root, "build", "clients",
+                               "wl_primary_demo")
     elif scenario == "clipfmt":
         example = os.path.join(root, "build", "clients",
                                "wl_clipfmt_demo")
@@ -1563,7 +1625,7 @@ def main():
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
                                           "text_lcd", "csd", "wm",
-                                          "clipfmt", "dnd", "occlusion", "ime2",
+                                          "clipfmt", "primary", "dnd", "occlusion", "ime2",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -1747,6 +1809,23 @@ def main():
         check("wl dnd: the client did not die on the connection",
               "connection error" not in client_out
               and "connection error" not in "\n".join(log_lines))
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "primary":
+        # the client's own primary answers through the shortcut; after
+        # the mock's takeovers each selection reads the mock's OWN
+        # payload for THAT selection and nothing else
+        check("primary: own text through the shortcut",
+              "own: client primary text" in client_out)
+        check("primary: the clipboard takeover is reported",
+              "clipboard-lost 1" in client_out)
+        check("primary: the clipboard reads the mock's text",
+              "clip: from the mock compositor" in client_out)
+        check("primary: the primary reads the mock's primary text",
+              "primary: mock primary text" in client_out)
+        check("primary: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
