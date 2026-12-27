@@ -1437,7 +1437,8 @@ static void pointer_axis(void *data, struct wl_pointer *proxy,
     (void)time;
     if (!wl.ptr_focus || axis > 1 || !value) return;
     double delta = (double)value / (axis ? 2560.0 : -2560.0);
-    fdk_event smooth = { .type = FDK_EVENT_SCROLL, .window = wl.ptr_focus };
+    fdk_event smooth = { .type = FDK_EVENT_SCROLL,
+                         .window = wl.ptr_focus, .time = time };
     if (axis) smooth.as.scroll.dx = (float)delta;
     else smooth.as.scroll.dy = (float)delta;
     fdk__push_event(&smooth);
@@ -1446,7 +1447,7 @@ static void pointer_axis(void *data, struct wl_pointer *proxy,
     wl.axis_remainder[axis] -= notches;
     if (!notches) return;
     fdk_event ev = { .type = FDK_EVENT_POINTER_WHEEL,
-                     .window = wl.ptr_focus };
+                     .window = wl.ptr_focus, .time = time };
     if (axis == 0)
         ev.as.wheel.dy = notches;
     else
@@ -1491,12 +1492,14 @@ static void pointer_enter(void *data, struct wl_pointer *proxy,
         double s = fdk_window_scale(win);
         wl.ptr_x = (int)(sx / 256.0 * s);
         wl.ptr_y = (int)(sy / 256.0 * s);
-        fdk_event ev = { .type = FDK_EVENT_POINTER_MOTION, .window = win };
+        fdk_event ev = { .type = FDK_EVENT_POINTER_MOTION, .window = win,
+                         .serial = serial };
         ev.as.motion.x = wl.ptr_x;
         ev.as.motion.y = wl.ptr_y;
         fdk__push_event(&ev);
         /* D1: the public enter event alongside the first motion */
-        fdk_event en = { .type = FDK_EVENT_POINTER_ENTER, .window = win };
+        fdk_event en = { .type = FDK_EVENT_POINTER_ENTER, .window = win,
+                         .serial = serial };
         en.as.motion.x = wl.ptr_x;
         en.as.motion.y = wl.ptr_y;
         fdk__push_event(&en);
@@ -1538,7 +1541,7 @@ static void pointer_motion(void *data, struct wl_pointer *proxy,
             return;
         }
         fdk_event ev = { .type = FDK_EVENT_POINTER_MOTION,
-                         .window = wl.ptr_focus };
+                         .window = wl.ptr_focus, .time = time };
         ev.as.motion.x = wl.ptr_x;
         ev.as.motion.y = wl.ptr_y;
         fdk__push_event(&ev);
@@ -1647,7 +1650,8 @@ static void pointer_button(void *data, struct wl_pointer *proxy,
             return;
         }
         fdk_event ev = { .type = FDK_EVENT_POINTER_BUTTON,
-                         .window = wl.ptr_focus };
+                         .window = wl.ptr_focus, .time = time,
+                         .serial = serial };
         ev.as.button.button = normalize_button(button);
         ev.as.button.down = (state == 1);
         ev.as.button.x = wl.ptr_x; /* last known position */
@@ -1814,7 +1818,8 @@ static void keyboard_key(void *data, struct wl_keyboard *proxy,
         wl_kbd.due = fdk_time_ms() + wl_kbd.delay;
     }
 
-    fdk_event ev = { .type = FDK_EVENT_KEY, .window = wl.kbd_focus };
+    fdk_event ev = { .type = FDK_EVENT_KEY, .window = wl.kbd_focus,
+                     .time = time, .serial = serial };
     ev.as.key.down = state != 0;
     ev.as.key.repeat = state == 2;
     ev.as.key.mods = (mods & 1 ? FDK_MOD_SHIFT : 0) |

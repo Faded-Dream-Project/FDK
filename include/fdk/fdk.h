@@ -1179,6 +1179,13 @@ typedef enum {
 typedef struct {
     fdk_event_type type;
     fdk_window *window; /* the window this event belongs to */
+    /* B11: the input's timestamp in ms (Wayland's compositor clock,
+     * X11's server time; 0 when the platform provides none) and the
+     * Wayland serial of the event where the protocol carries one
+     * (pointer enter/buttons, keys, touch down, gesture begin) — the
+     * serial to activate popups or start drags with. 0 otherwise;
+     * X11 has no serials. Only input events carry these. */
+    uint32_t time, serial;
     union {
         struct { int width, height; } resize;
         struct { int x, y; } motion;

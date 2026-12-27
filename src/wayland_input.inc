@@ -36,6 +36,8 @@ static void touch_down(void *data, struct wl_proxy *proxy, uint32_t serial,
         if (e->window) continue;
         e->type = FDK_EVENT_TOUCH;
         e->window = win;
+        e->time = time;
+        e->serial = serial;
         e->as.touch.id = id;
         e->as.touch.x = input_coord(win,x);
         e->as.touch.y = input_coord(win,y);
@@ -50,8 +52,10 @@ static void touch_up(void *data, struct wl_proxy *proxy, uint32_t serial,
     (void)data; (void)proxy; (void)time;
     wl.last_serial = serial;
     for (int i = 0; i < 32; i++)
-        if (wl.contacts[i].window && wl.contacts[i].as.touch.id == id)
+        if (wl.contacts[i].window && wl.contacts[i].as.touch.id == id) {
+            wl.contacts[i].time = time;
             touch_emit(&wl.contacts[i], FDK_CONTACT_END);
+        }
 }
 
 static void touch_motion(void *data, struct wl_proxy *proxy, uint32_t time,
@@ -77,7 +81,8 @@ static void touch_motion(void *data, struct wl_proxy *proxy, uint32_t time,
         float ay = e->as.touch.y - other->as.touch.y;
         float bx = nx - other->as.touch.x, by = ny - other->as.touch.y;
         float length = hypotf(ax,ay);
-        fdk_event g = { .type = FDK_EVENT_GESTURE, .window = e->window };
+        fdk_event g = { .type = FDK_EVENT_GESTURE, .window = e->window,
+                        .time = time };
         g.as.gesture.dx = (bx - ax) / 2;
         g.as.gesture.dy = (by - ay) / 2;
         g.as.gesture.scale = length ? hypotf(bx,by) / length : 1;
@@ -86,6 +91,7 @@ static void touch_motion(void *data, struct wl_proxy *proxy, uint32_t time,
     }
     e->as.touch.x = nx;
     e->as.touch.y = ny;
+    e->time = time;
     touch_emit(e, FDK_CONTACT_UPDATE);
 }
 

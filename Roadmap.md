@@ -424,8 +424,18 @@ layout refactors.
   - [ ] seats
   - [ ] physical devices
   - [ ] axes
-  - [ ] timestamps
-  - [ ] serials
+  - [x] timestamps — fdk_event.time: the platform's input clock in
+    ms (the compositor's on Wayland, the X server's on X11 — motion,
+    buttons, keys, wheels, scroll, touch, gestures). E2E: the inputts
+    mock scenario sends deterministic times and the demo reports
+    them back exactly ('motion 1111 0', 'button 1112 778',
+    'key 1114 781')
+  - [x] serials — fdk_event.serial: the Wayland request serial where
+    the protocol carries one (pointer enter, buttons, keys, touch
+    down, gesture begin — the serial to activate popups or start
+    drags with); 0 otherwise, and X11 has none (its timestamps ride
+    fdk_event.time). Same E2E: the enter's synthetic motion carries
+    the enter's serial 777, the buttons 778/779, the key 781
   - [ ] grabs
   - [ ] pointer constraints
   - [ ] relative motion

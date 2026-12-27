@@ -848,6 +848,7 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         if (kind==XCB_LEAVE_NOTIFY) fdk__deco_leave(win);
         e.type=kind==XCB_ENTER_NOTIFY ? FDK_EVENT_POINTER_ENTER : FDK_EVENT_POINTER_LEAVE;
         e.as.motion.x=input->event_x; e.as.motion.y=input->event_y;
+        e.time=input->time; /* B11: the server's clock */
         break;
     case XCB_KEY_PRESS: case XCB_KEY_RELEASE:
         /* a press goes through the input method first; consumed
@@ -855,6 +856,7 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         if (kind==XCB_KEY_PRESS && xim && fdk__xim_active(xim)
             && fdk__xim_filter_key(xim,(const uint8_t *)raw))
             return;
+        e.time=input->time; /* B11 */
         key_xcb(&e,input,kind==XCB_KEY_PRESS);
         break;
     case XCB_MOTION_NOTIFY:
@@ -873,10 +875,12 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
             return;
         }
         e.type=FDK_EVENT_POINTER_MOTION;
+        e.time=input->time; /* B11 */
         e.as.motion.x=input->event_x;
         e.as.motion.y=input->event_y;
         break;
     case XCB_BUTTON_PRESS: case XCB_BUTTON_RELEASE: {
+        e.time=input->time; /* B11: buttons and the wheel alike */
         if (xd.active && kind==XCB_BUTTON_RELEASE) {
             xd.active=false;
             xd_send(xd.destination,xd.drop,xd.source,0,input->time,0,0);

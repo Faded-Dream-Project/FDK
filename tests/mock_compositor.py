@@ -243,6 +243,18 @@ class Server:
         self.send(self.pointer, 3,
                   struct.pack("<IIII", serial, 1000, 272, 1 if down else 0))
 
+    def event_pointer_enter_s(self, serial, sx, sy):
+        self.pointer_serial = serial
+        self.send(self.pointer, 0,
+                  struct.pack("<IIii", serial, self.surface, sx << 8, sy << 8))
+
+    def event_pointer_motion_t(self, time, sx, sy):
+        self.send(self.pointer, 2, struct.pack("<Iii", time, sx << 8, sy << 8))
+
+    def event_pointer_button_ts(self, serial, time, down):
+        self.send(self.pointer, 3,
+                  struct.pack("<IIII", serial, time, 272, 1 if down else 0))
+
     def event_pointer_axis(self, dy):
         # wl_pointer.axis (opcode 4), vertical axis 0; 10 units = 1
         # wheel notch (the client is bound at seat v1: no frame event,
@@ -622,6 +634,34 @@ class Server:
             elif opcode == XDG_SURFACE_ACK_CONFIGURE:
                 self.acks.append(u32(payload, 0))
                 self.log(f"ack_configure {self.acks[-1]}")
+                if (self.scenario == "inputts"
+                        and not getattr(self, "inputts_sent", False)):
+                    self.inputts_sent = True
+                    # deterministic times and serials for the demo to
+                    # report back exactly
+                    self.event_pointer_enter_s(777, 60, 40)
+                    self.event_pointer_motion_t(1111, 60, 40)
+                    self.event_pointer_button_ts(778, 1112, True)
+                    self.event_pointer_button_ts(779, 1113, False)
+                    self.log("-> pointer events with known time/serial")
+                    if self.keyboard and not getattr(self,
+                                                     "inputts_key_sent",
+                                                     False):
+                        self.inputts_key_sent = True
+                        kb = self.keyboard
+                        import tempfile
+                        f = tempfile.TemporaryFile()
+                        data = self.KEYMAP.encode()
+                        f.write(data)
+                        f.flush()
+                        self.send(kb, 0, struct.pack("<II", 1, len(data)),
+                                  fd=f.fileno())
+                        f.close()
+                        self.send(kb, 1, struct.pack("<III", 780,
+                                                     self.surface, 0))
+                        self.send(kb, 3, struct.pack("<IIII", 781, 1114,
+                                                     30, 1))
+                        self.log("-> key with known time/serial")
                 if getattr(self, "dnd_armed", False):
                     # the surface exists and is configured: run the
                     # drag gesture now (the demo commits nothing further
@@ -1657,6 +1697,9 @@ def main():
     elif scenario == "capwl":
         # B10: the capability audit probe on the wayland backend
         example = os.path.join(root, "build", "clients", "cap_probe")
+    elif scenario == "inputts":
+        # B11: input timestamps and serials survive to the events
+        example = os.path.join(root, "build", "clients", "input_ts_demo")
     elif scenario == "primary":
         # B9: the primary selection against the regular clipboard, both
         # through the mock's takeover offers
@@ -1731,6 +1774,7 @@ def main():
                                           "calc", "theme", "ime", "async",
                                           "text_lcd", "csd", "wm",
                                           "clipfmt", "primary", "dnd", "occlusion", "ime2", "capwl",
+                                          "inputts",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -1936,6 +1980,18 @@ def main():
     if scenario == "capwl":
         check("capwl: the audited matrix reports PASS",
               "audit: wayland PASS" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "inputts":
+        # the enter's synthetic motion carries the enter's serial;
+        # the real motion its time; buttons and keys both
+        for line in ("motion 0 777", "motion 1111 0",
+                     "button 1112 778", "button 1113 779",
+                     "key 1114 781"):
+            check(f"inputts: {line}", line in client_out)
+        check("inputts: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
