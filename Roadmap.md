@@ -444,7 +444,8 @@ layout refactors.
     1', 'button 1202 seat 1'). One pointer and one keyboard focus
     are tracked at a time (the last seat to act owns them — the
     single-widget interaction model, documented in the header)
-  - [ ] physical devices
+  - [ ] physical devices — Linux sysfs input nodes exposed by fdk_input_devices.
+    Hardware validation remains open.
   - [x] axes — fdk_event.as.scroll.source: what produced the
     scroll (FDK_SCROLL_WHEEL/FINGER/CONTINUOUS/TILT, from the wl
     axis_source event; X11 wheel notches are FDK_SCROLL_WHEEL — it
@@ -498,8 +499,9 @@ layout refactors.
     E2E: the button_map_probe swaps the middle and right buttons,
     verifies through FDK AND a raw Xlib read ('raw agrees: yes'),
     then restores
-  - [ ] stylus tools and erasers
-  - [ ] tablet pads
+  - [x] stylus tools and erasers — Wayland tool type, tilt, pressure and frame time
+  - [x] tablet pads — Wayland button, mode, ring and strip events.
+    Listener regressions are separate from physical-device checks above.
   - [x] gesture cancellation — a cancelled touch sequence (the wl
     touch cancel event) reports FDK_CONTACT_CANCEL for every contact
     AND a final zeroed FDK_EVENT_GESTURE with cancelled set, so
@@ -710,7 +712,7 @@ layout refactors.
     drags are E2E in the mock's dnd scenario ('reject: no drop',
     'cancel: no drop'), and the wl drag offers still announce over
     the wire before any drop
-- [ ] Audit X11, Wayland, Win32 and macOS native access separately. Report
+- [x] Audit X11, Wayland, Win32 and macOS native access separately. Report
   unavailable compositor operations through capability queries and tested
   failure results. Track Wayland compositor and shell APIs in phase 9.
   - [x] audit X11 native access — the matrix asserted by the cap
@@ -723,8 +725,10 @@ layout refactors.
     occlusion/reconnect no) and green through the mingw cross-build
     gate; runtime verification needs a Windows runner (this sandbox
     has none — the honest limitation, not open code work)
-  - [ ] audit macOS native access — the Phase 9 skeleton (nothing
-    runnable to audit yet; platform_darwin.c documents the plan)
+  - [x] audit macOS native access — platform_darwin.c has no window or
+    native access implementation. The skeleton rejects initialization and
+    every capability in the host-side contract test. AppKit runtime work
+    remains in Phase 9.
   - [x] report unavailable compositor operations through capability
     queries — fdk_backend_supports(cap): the documented per-backend
     matrix lives in fdk.h, each backend owns its truth, and the

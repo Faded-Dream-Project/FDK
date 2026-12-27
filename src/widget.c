@@ -3248,6 +3248,7 @@ static bool phase_event(const fdk_event *ev)
     case FDK_EVENT_POINTER_WHEEL:
     case FDK_EVENT_SCROLL:
     case FDK_EVENT_TOUCH:
+    case FDK_EVENT_TABLET_PAD:
     case FDK_EVENT_TABLET:
     case FDK_EVENT_GESTURE:
     case FDK_EVENT_KEY:
@@ -3278,7 +3279,7 @@ bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev)
         target = hit_test(ws->root, (int)ev->as.touch.x, (int)ev->as.touch.y);
     } else if (ev->type == FDK_EVENT_TABLET) {
         target = hit_test(ws->root, (int)ev->as.tablet.x, (int)ev->as.tablet.y);
-    } else if (ev->type == FDK_EVENT_GESTURE ||
+    } else if (ev->type == FDK_EVENT_TABLET_PAD || ev->type == FDK_EVENT_GESTURE ||
                ev->type == FDK_EVENT_KEY || ev->type == FDK_EVENT_IME ||
                ev->type == FDK_EVENT_WINDOW_FOCUS_IN || ev->type == FDK_EVENT_WINDOW_FOCUS_OUT) {
         target = ws->focus;

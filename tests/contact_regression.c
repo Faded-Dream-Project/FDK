@@ -83,6 +83,29 @@ int main(void)
     fdk_event e = next(FDK_EVENT_TABLET);
     assert(e.window == &w && e.as.tablet.x==3 && e.as.tablet.y==2 &&
            e.as.tablet.down && e.as.tablet.pressure==1);
+    args[0].u=FDK_TOOL_ERASER; SEND(0);
+    args[0].i=-256; args[1].i=512; SEND(13);
+    args[0].u=300; SEND(18);
+    e=next(FDK_EVENT_TABLET);
+    assert(e.time==300 && e.as.tablet.tool==FDK_TOOL_ERASER &&
+           e.as.tablet.tilt_x==-1 && e.as.tablet.tilt_y==2);
+    tablet_device pad={.event.type=FDK_EVENT_TABLET_PAD};
+    pad.pad=&pad;
+#define PAD(i) tablet_dispatch(&zwp_tablet_pad_v2_interface,&pad,i,zwp_tablet_pad_v2_events+i,args)
+    PAD(5);
+    args[0].u=77; args[1].u=3; args[2].u=1; PAD(4);
+    e=next(FDK_EVENT_TABLET_PAD);
+    assert(e.window==&w && e.time==77 && e.as.pad.index==3 && e.as.pad.value==1);
+    tablet_device ring={.pad=&pad,.event.type=FDK_EVENT_TABLET_PAD};
+#define RING(i) tablet_dispatch(&zwp_tablet_pad_ring_v2_interface,&ring,i,zwp_tablet_pad_ring_v2_events+i,args)
+    args[0].i=90*256; RING(1); RING(3);
+    e=next(FDK_EVENT_TABLET_PAD);
+    assert(e.as.pad.kind==FDK_PAD_RING && e.as.pad.value==90);
+    PAD(6); PAD(4);
+    assert(!fdk__events_pending());
+    fdk_input_device dev;
+    assert(fdk_input_devices(NULL,1)==-1);
+    if (fdk_input_devices(&dev,1)>0) assert(!strncmp(dev.node,"/dev/input/event",16));
     wl.n_outputs=2;
     wl.outputs[0].scale=1; wl.outputs[1].scale=2;
     wl_window surface = { .entered = 1 };

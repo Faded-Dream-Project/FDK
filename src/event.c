@@ -9,6 +9,53 @@
 #include <time.h>
 #include <stdlib.h>
 
+#ifdef __linux__
+#include <dirent.h>
+static void device_field(const char *node, const char *field, char *out, size_t size)
+{
+    char path[384];
+    snprintf(path,sizeof path,"/sys/class/input/%s/device/%s",node,field);
+    FILE *f = fopen(path,"r");
+    out[0] = 0;
+    if (f) {
+        if (fgets(out,(int)size,f)) out[strcspn(out,"\n")] = 0;
+        fclose(f);
+    }
+}
+#endif
+
+int fdk_input_devices(fdk_input_device *out, int capacity)
+{
+    if (capacity < 0 || (capacity && !out)) return -1;
+#ifdef __linux__
+    DIR *dir = opendir("/sys/class/input");
+    if (!dir) return -1;
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        const char *node = entry->d_name;
+        if (strncmp(node,"event",5) || !node[5] ||
+            node[5+strspn(node+5,"0123456789")]) continue;
+        if (count < capacity) {
+            fdk_input_device *d = out + count;
+            char id[32];
+            snprintf(d->node,sizeof d->node,"/dev/input/%.20s",node);
+            device_field(node,"name",d->name,sizeof d->name);
+            device_field(node,"id/vendor",id,sizeof id);
+            d->vendor = (unsigned)strtoul(id,NULL,16);
+            device_field(node,"id/product",id,sizeof id);
+            d->product = (unsigned)strtoul(id,NULL,16);
+        }
+        count++;
+    }
+    closedir(dir);
+    return count;
+#else
+    fdk__set_error("input device enumeration requires Linux sysfs");
+    return -1;
+#endif
+}
+
 #define FDK_EVENT_QUEUE 256
 
 static fdk_event initial[FDK_EVENT_QUEUE];

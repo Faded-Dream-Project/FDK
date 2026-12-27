@@ -1,10 +1,16 @@
 #include "fdk_internal.h"
 #include <assert.h>
+#define FDK_TEST_DARWIN
+#define fdk__darwin_backend test_darwin_backend
+#include "../src/platform_darwin.c"
 #include <stdio.h>
 #include <stdlib.h>
 
 int main(void)
 {
+    const fdk_backend *mac = fdk__darwin_backend();
+    assert(mac->init() == -1 && !mac->window_create);
+    for (int cap=0;cap<FDK_CAP_COUNT_;cap++) assert(!mac->supports(cap));
     fdk_window win = {0};
     fdk__window_list = &win;
     fdk_widget *root = fdk_widget_create(&win);

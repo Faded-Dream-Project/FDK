@@ -124,7 +124,8 @@ static void (*touch_listener[])(void) = {
 /* Each server-created proxy has its own state. The same dispatcher
  * follows the protocol's new_id events for pads, groups and tools. */
 typedef struct tablet_device {
-    struct tablet_device *next;
+    struct tablet_device *next, *pad;
+    unsigned rings, strips, groups;
     struct wl_proxy *proxy;
     fdk_event event;
 } tablet_device;
@@ -142,6 +143,21 @@ static int tablet_dispatch(const void *impl, void *target, uint32_t opcode,
         devices = child;
         child->proxy = args[0].object;
         child->event.type = FDK_EVENT_TABLET;
+        if (msg->types[0] == &zwp_tablet_pad_v2_interface) {
+            child->pad = child;
+        } else if (iface == &zwp_tablet_pad_v2_interface ||
+                   iface == &zwp_tablet_pad_group_v2_interface) {
+            tablet_device *parent = fdk__wl_proxy_get_user_data(target);
+            child->pad = parent->pad;
+            if (child->pad) {
+                if (!strcmp(msg->name,"ring"))
+                    child->event.as.pad.index = child->pad->rings++;
+                else if (!strcmp(msg->name,"strip"))
+                    child->event.as.pad.index = child->pad->strips++;
+                else child->event.as.pad.index = child->pad->groups++;
+            }
+        }
+        if (child->pad) child->event.type = FDK_EVENT_TABLET_PAD;
         return add_dispatcher(child->proxy, tablet_dispatch, msg->types[0], child);
     }
     tablet_device *device = fdk__wl_proxy_get_user_data(target);
@@ -149,6 +165,9 @@ static int tablet_dispatch(const void *impl, void *target, uint32_t opcode,
     fdk_event *e = &device->event;
     const char *name = msg->name;
     if (!strcmp(name,"removed")) {
+        if (device->pad == device)
+            for (tablet_device *d = devices; d; d = d->next)
+                if (d->pad == device) d->pad = NULL;
         tablet_device **p = &devices;
         while (*p && *p != device) p = &(*p)->next;
         if (*p) *p = device->next;
@@ -157,10 +176,46 @@ static int tablet_dispatch(const void *impl, void *target, uint32_t opcode,
         free(device);
         return 0;
     }
+    if (device->pad) {
+        fdk_event *pad = &device->pad->event;
+        if (!strcmp(name,"enter")) {
+            pad->window = fdk__wl_proxy_get_user_data(args[2].object);
+            pad->serial = args[0].u;
+        } else if (!strcmp(name,"leave")) {
+            pad->window = NULL;
+        } else if (!strcmp(name,"button")) {
+            pad->time = args[0].u;
+            pad->as.pad.kind = FDK_PAD_BUTTON;
+            pad->as.pad.index = args[1].u;
+            pad->as.pad.value = args[2].u != 0;
+            if (pad->window) fdk__push_event(pad);
+        } else if (!strcmp(name,"mode_switch")) {
+            e->time = args[0].u;
+            e->serial = args[1].u;
+            e->as.pad.kind = FDK_PAD_MODE;
+            e->as.pad.mode = args[2].u;
+            e->window = pad->window;
+            if (e->window) fdk__push_event(e);
+        } else if (!strcmp(name,"angle")) {
+            e->as.pad.value = args[0].i / 256.f;
+        } else if (!strcmp(name,"position")) {
+            e->as.pad.value = args[0].u / 65535.f;
+        } else if (!strcmp(name,"stop")) {
+            e->as.pad.stopped = true;
+        } else if (!strcmp(name,"frame")) {
+            e->as.pad.kind = iface == &zwp_tablet_pad_ring_v2_interface ?
+                             FDK_PAD_RING : FDK_PAD_STRIP;
+            e->window = pad->window;
+            e->time = args[0].u;
+            if (e->window) fdk__push_event(e);
+            e->as.pad.stopped = false;
+        }
+        return 0;
+    }
     if (iface != &zwp_tablet_tool_v2_interface) return 0;
     if (!strcmp(name,"type")) e->as.tablet.tool = args[0].u;
     if (!strcmp(name,"proximity_in")) {
-        wl.last_serial = args[0].u;
+        e->serial = wl.last_serial = args[0].u;
         e->window = args[2].object ? fdk__wl_proxy_get_user_data(args[2].object) : NULL;
         e->as.tablet.proximity = true;
     }
@@ -181,6 +236,7 @@ static int tablet_dispatch(const void *impl, void *target, uint32_t opcode,
         e->as.tablet.proximity = false;
         e->as.tablet.down = false;
     } else if (!strcmp(name,"frame")) {
+        e->time = args[0].u;
         fdk__push_event(e);
         e->as.tablet.button = 0;
         if (!e->as.tablet.proximity) e->window = NULL;

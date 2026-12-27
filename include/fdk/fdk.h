@@ -1166,8 +1166,19 @@ typedef enum {
     /* B11: a relative pointer delta (opt-in through
      * fdk_pointer_relative): as.motion.x/y carry dx/dy */
     FDK_EVENT_POINTER_RELATIVE,
+    FDK_EVENT_TABLET_PAD,
 } fdk_event_type;
 
+/* Linux input node metadata. Snapshot only, no event stream is opened.
+ * Returns total available, even when capacity is smaller, or -1 on error. */
+typedef struct {
+    char node[32], name[128];
+    unsigned vendor, product;
+} fdk_input_device;
+FDK_API int fdk_input_devices(fdk_input_device *out, int capacity);
+
+enum { FDK_TOOL_PEN = 0x140, FDK_TOOL_ERASER = 0x141 };
+enum { FDK_PAD_BUTTON, FDK_PAD_RING, FDK_PAD_STRIP, FDK_PAD_MODE };
 typedef enum { FDK_CONTACT_BEGIN, FDK_CONTACT_UPDATE, FDK_CONTACT_END,
                FDK_CONTACT_CANCEL } fdk_contact_phase;
 
@@ -1284,6 +1295,7 @@ typedef struct {
         struct { float dx, dy, scale, rotation; bool cancelled; } gesture;
         struct { float x, y, pressure, tilt_x, tilt_y; uint32_t tool, button;
                  bool down, proximity, button_down; } tablet;
+        struct { unsigned kind, index, mode; float value; bool stopped; } pad;
     } as;
 } fdk_event;
 

@@ -35,7 +35,7 @@
  * working example.
  */
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(FDK_TEST_DARWIN)
 
 #include "fdk_internal.h"
 
@@ -46,9 +46,16 @@ static int darwin_init(void)
     return -1;
 }
 
+static bool darwin_supports(int cap)
+{
+    (void)cap;
+    return false;
+}
+
 static const fdk_backend darwin_backend = {
     .name = "darwin",
     .init = darwin_init,
+    .supports = darwin_supports,
     .shutdown = NULL,
     .window_create = NULL,
     .window_destroy = NULL,
