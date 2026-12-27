@@ -3071,8 +3071,10 @@ static int wl_drag_start(fdk_window *win, const char *const *mimes,
                                       WL_SURFACE_COMMIT);
                 fdk__wl_proxy_marshal((struct wl_proxy *)ibuf,
                                       WL_BUFFER_DESTROY);
+                fdk__wl_proxy_destroy((struct wl_proxy *)ibuf);
                 fdk__wl_proxy_marshal((struct wl_proxy *)pool,
                                       WL_SHM_POOL_DESTROY);
+                fdk__wl_proxy_destroy((struct wl_proxy *)pool);
                 wl.drag_icon_surface = icon;
             } else {
                 if (icon) {
@@ -3144,6 +3146,10 @@ static void disconnect_display(void)
         wl.scale_manager, wl.viewporter, wl.activation,
         wl.touch, wl.tablet_seat, wl.tablet_manager,
         wl.text_input, wl.ti_manager, wl.pending_offer, wl.drag_offer, wl.paste_offer, wl.clip_source, wl.drag_source,
+        /* B9: the primary peer offer + the drag icon surface — live
+         * proxies libwayland never frees at disconnect */
+        wl.primary_pending_offer, wl.primary_paste_offer,
+        wl.drag_icon_surface,
         wl.data_device, wl.ddm, wl.primary_source, wl.primary_device,
         wl.primary_mgr, wl.pointer, wl.keyboard, wl.seat,
         wl.icon_mgr, wl.deco_mgr, wl.wm_base, wl.shm, wl.compositor,
