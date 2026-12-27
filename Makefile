@@ -138,7 +138,8 @@ $(BUILD)/examples/messages-ru.fdkmo: examples/messages-ru.fdkmo | $(BUILD)/examp
 -include $(OBJS:.o=.d) $(EXAMPLES:%=%.d) $(CLIENTS:%=%.d)
 
 # the suite tests what is in build/: never run it on stale objects
-check: all clients regressions $(BUILD)/editor_regression $(BUILD)/menu_regression
+check: all clients regressions $(BUILD)/editor_regression \
+	$(BUILD)/menu_regression $(BUILD)/x11_helper $(BUILD)/x11_cursor_helper
 	@readelf -d $(LIB_SO) | grep NEEDED
 	@if readelf -d $(LIB_SO) | grep -q libX11; then exit 1; fi
 	@tests/check_win32.sh

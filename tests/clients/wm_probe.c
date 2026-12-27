@@ -118,8 +118,13 @@ int main(void)
     /* the token's done event must arrive before the activate request
      * can go out: pump the queue until the handshake drains */
     fdk_event ev8;
-    for (int i = 0; i < 50 && fdk_wait_event(&ev8, 50); i++) {
-        if (ev8.type == FDK_EVENT_NONE)
+    for (int i = 0; i < 50; i++) {
+        /* pump the full window: the token's done (and the activate
+         * that follows it) is not an FDK event, so a timeout must
+         * not end the wait early */
+        if (!fdk_wait_event(&ev8, 50))
+            continue;
+        if (ev8.type == FDK_EVENT_WINDOW_CLOSE)
             break;
     }
 

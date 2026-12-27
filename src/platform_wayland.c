@@ -897,6 +897,7 @@ static struct {
     } outputs[8];
     int n_outputs;
     struct wl_proxy *scale_manager, *viewporter, *activation;
+    uint32_t activation_name; /* the global's name, bound lazily */
     int output_subpixel;       /* wl_output.geometry subpixel (0 unknown) */
     struct wl_data_device_manager *ddm;
     struct zwp_text_input_manager_v3 *ti_manager; /* input methods */
@@ -2050,12 +2051,10 @@ static void registry_global(void *data, struct wl_registry *proxy,
                 (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
                 &zwp_text_input_manager_v3_interface, name,
                 "zwp_text_input_manager_v3", 1u, NULL);
-    } else if (strcmp(interface, "xdg_activation_v1") == 0
-               && !wl.activation) {
-        wl.activation = fdk__wl_proxy_marshal_constructor(
-            (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
-            &xdg_activation_v1_interface, name, "xdg_activation_v1",
-            1u, NULL);
+    } else if (strcmp(interface, "xdg_activation_v1") == 0) {
+        /* remembered, bound on the first activate: clients that never
+         * activate never own the proxy */
+        wl.activation_name = name;
     } else if (strcmp(interface,
                       "zwp_primary_selection_device_manager_v1") == 0 &&
                !wl.primary_mgr) {
@@ -3075,6 +3074,9 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
     wl__flush_requests();
 }
 
+static void wl_activation_teardown(void); /* defined with the token
+ * machinery below; called from wl_backend_shutdown */
+
 static void wl_backend_shutdown(void)
 {
     for (size_t i=0;i<sizeof writers/sizeof *writers;i++) finish_writer(&writers[i]);
@@ -3087,6 +3089,7 @@ static void wl_backend_shutdown(void)
      * failure seen on the wire; a real user loses the last frame
      * the same way. wl_pump's EAGAIN/POLLOUT path keeps the flush
      * complete; the roundtrip keeps the close graceful. */
+    wl_activation_teardown(); /* an unpumped token still owns a proxy */
     cursor_pool_destroy();
     if (wl.display) {
         fdk__wl_display_flush(wl.display);
@@ -3924,6 +3927,17 @@ static const struct {
     activation_token_done
 };
 
+static void wl_activation_teardown(void)
+{
+    if (wl_pending_activation.token) {
+        /* a client that never pumped the done event still owns its
+         * token proxy */
+        fdk__wl_proxy_destroy(wl_pending_activation.token);
+        wl_pending_activation.token = NULL;
+        wl_pending_activation.win = NULL;
+    }
+}
+
 int fdk__wl_window_activate(fdk_window *win)
 {
     if (!win || !win->backend) {
@@ -3931,9 +3945,19 @@ int fdk__wl_window_activate(fdk_window *win)
         return -1;
     }
     if (!wl.activation) {
-        fdk__set_error("activate: this compositor offers no "
-                       "xdg-activation protocol");
-        return -1;
+        if (!wl.activation_name) {
+            fdk__set_error("activate: this compositor offers no "
+                           "xdg-activation protocol");
+            return -1;
+        }
+        wl.activation = fdk__wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+            &xdg_activation_v1_interface, wl.activation_name,
+            "xdg_activation_v1", 1u, NULL);
+        if (!wl.activation) {
+            fdk__set_error("activate: binding xdg_activation_v1 failed");
+            return -1;
+        }
     }
     if (wl_pending_activation.token) {
         fdk__set_error("activate: an activation token is already "
