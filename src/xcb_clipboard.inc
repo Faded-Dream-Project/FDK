@@ -332,3 +332,63 @@ static int read_text(xcb_atom_t which,char *out,size_t cap,int ms)
 }
 static int get_text(char *out,size_t cap,int ms) { return read_text(selection.clip,out,cap,ms); }
 static int get_primary(char *out,size_t cap,int ms) { return read_text(selection.primary,out,cap,ms); }
+
+static struct {
+    xcb_window_t window;
+    xcb_atom_t target;
+    bool ready,incr,failed;
+    unsigned sequence;
+} async_read;
+
+void fdk__xcb_async_reset(void)
+{
+    if (async_read.window && server.c) {
+        if (async_read.sequence) xcb_discard_reply(server.c,async_read.sequence);
+        if (selection.peer==async_read.window) {
+            free(selection.bytes);
+            selection.bytes=NULL;
+            selection.peer=0;
+        }
+        xcb_destroy_window(server.c,async_read.window);
+        xcb_flush(server.c);
+    }
+    memset(&async_read,0,sizeof async_read);
+}
+
+int fdk__xcb_async_step(bool start,const char *mime)
+{
+    if (!x11_ready()) return -1;
+    if (start) {
+        async_read.window=xcb_generate_id(server.c);
+        async_read.target=atom(mime);
+        uint32_t events=XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_create_window(server.c,0,async_read.window,server.screen->root,0,0,1,1,0,
+                          XCB_WINDOW_CLASS_INPUT_ONLY,0,XCB_CW_EVENT_MASK,&events);
+        xcb_convert_selection(server.c,async_read.window,selection.clip,
+                              async_read.target,selection.property,0);
+        xcb_flush(server.c);
+        return 0;
+    }
+    if (!async_read.window || async_read.failed) return -1;
+    if (async_read.ready && !async_read.sequence) {
+        async_read.ready=false;
+        async_read.sequence=xcb_get_property(server.c,1,async_read.window,
+            selection.property,XCB_ATOM_ANY,0,0x1fffffff).sequence;
+        xcb_flush(server.c);
+    }
+    void *reply=NULL;
+    if (!async_read.sequence ||
+        !xcb_poll_for_reply(server.c,async_read.sequence,&reply,NULL)) return 0;
+    async_read.sequence=0;
+    xcb_get_property_reply_t *r=reply;
+    if (!r) return -1;
+    int result=-1;
+    if (!async_read.incr && r->type==selection.incr && r->format==32) {
+        async_read.incr=true;
+        result=0;
+    } else if (!r->bytes_after && r->format==8 && r->type==async_read.target &&
+               !fdk__clip_append(xcb_get_property_value(r),r->value_len))
+        result=!async_read.incr || !r->value_len;
+    free(r);
+    return result;
+}

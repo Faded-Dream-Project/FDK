@@ -326,7 +326,8 @@ static void packet(const uint8_t *pkt, size_t len)
          * the nested preeditAttributes */
         uint32_t client = 0, focus = 0;
         int spot_x = -1, spot_y = -1;
-        size_t o = 2;
+        if (n<4 || get16(b,2)!=n-4) break;
+        size_t o = 4;
         while (o + 4 <= n) {
             uint16_t id = get16(b, o);
             uint16_t vlen = get16(b, o + 2);

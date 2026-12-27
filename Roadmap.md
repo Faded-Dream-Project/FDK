@@ -405,6 +405,12 @@ layout refactors.
     positions pass at 1.5 AND at 2.0 (see the scenario's checks:
     exact red at the scaled interior and grey one buffer pixel
     outside the left edge, on every frame)
+  - [x] [RandR virtual monitors](tests/randr.sh) move one open window from
+    1× to 2× and back. Xvfb needs a screen change notification after a
+    logical monitor deletion. The test verifies that the window returns
+    to 1× when that notification arrives.
+  - [x] The Wayland mock removes output A after the window moves to B.
+    The client observes one remaining output and B moves to index zero.
   - Physical monitor hotplug has not been tested.
 - [ ] Exercise touch, gestures and pen input on physical devices. The
   [contact regression](tests/contact_regression.c) calls listeners directly.
@@ -414,21 +420,30 @@ layout refactors.
 
 | Capability | FDK |
 | --- | --- |
-| Full XKB behaviour (layouts, latch, lock, AltGr, dead keys, compose) | 🟡 four groups and levels, limited XKB types and actions |
-| Input methods with inline preedit and candidate positioning (XIM plus IBus/Fcitx on X11, text-input on Wayland) | 🟡 XIM is native on XCB (src/xim.c, raw C17, E2E against a live XIM server) and text-input covers Wayland; surrounding text, deletion requests, input hints and candidate geometry remain open (the Phase 2 text-input item) |
-| Touch, multi-touch gestures | 🟡 Wayland callbacks tested synthetically, X11 XI2 pending |
-| Tablet and pen pressure and tilt | 🟡 Wayland callbacks only |
-| Smooth and kinetic scrolling | 🟡 fractional Wayland scroll events |
-| Multiple windows, modality, parenting | 🟡 |
-| Popup surfaces that extend beyond the window, with edge placement | 🟡 popups exist inside the widget tree |
-| Window state events (minimized, maximized, tiled, focus) | 🟡 focus in/out events available |
-| Monitor hotplug and change events | ❌ |
-| Per-monitor scaling, fractional scaling, automatic X11 HiDPI | 🟡 Wayland output tracking and fractional viewport, X11 XSETTINGS. Mixed-DPI tests pending |
-| Blurred background protocol (GTK 4.24) | ❌ |
-| Session save and restore (planned for GTK 4.26, present in Qt) | ❌ |
-| Clipboard: any type, asynchronous, large transfers | 🟡 2,097,171-byte text transfer tested under Xvfb and Weston. Async API pending |
-| Drag and drop with actions and drag icons | 🟡 |
-| Cursors, custom and animated | 🟡 named theme cursors and hotspots tested |
+| Full XKB behaviour (layouts, latch, lock, AltGr, dead keys, compose) | 🟡 X11 GetMap types and Wayland named level maps, four groups, up to 16 levels, AltGr, dead keys and compose. The server applies latch and lock actions. A remapped LevelThree is tested. Arbitrary virtual modifier definitions are still limited. |
+| Input methods with inline preedit and candidate positioning (XIM plus IBus/Fcitx on X11, text-input on Wayland) | ✅ X11 XIM preedit and spot location, including IBus and Fcitx5 via their XIM servers. Wayland text-input covers surrounding text, deletion, hints and cursor rectangles. |
+| Touch, multi-touch gestures | ✅ Wayland and X11 XI2 touch contacts and pinch gestures. Synthetic coverage only. |
+| Tablet and pen pressure and tilt | ✅ Wayland tablet events and XI2 pressure and tilt valuators. Synthetic coverage only. |
+| Smooth and kinetic scrolling | ✅ Fractional scroll distances and time-based deceleration on finger stop in scrollable widgets. X11 core wheels use detents. |
+| Multiple windows, modality, parenting | ✅ Native transient parents and parent-scoped modal input filtering. Unrelated windows remain interactive. |
+| Popup surfaces that extend beyond the window, with edge placement | ✅ Wayland xdg_popup with positioner constraints and X11 override-redirect popups with edge flipping and clamping. |
+| Window state events (minimized, maximized, tiled, focus) | 🟡 Focus transitions, X11 window manager state and Wayland maximized, fullscreen and tiled configure events. Wayland does not report minimization. |
+| Monitor hotplug and change events | ✅ Wayland output updates and removal, X11 RandR 1.5 notifications. Refresh the output list on FDK_EVENT_MONITORS_CHANGED. |
+| Per-monitor scaling, fractional scaling, automatic X11 HiDPI | ✅ Wayland fractional viewports and live scale changes. X11 RandR monitor density with XSETTINGS fallback. Xvfb verifies 1× → 2× → 1× and a screen change after output removal. Physical monitor changes remain untested. |
+| Blurred background protocol (GTK 4.24) | ✅ Wayland ext-background-effect-v1 and X11 KDE blur regions where advertised. The compositor controls the visual result. |
+| Session save and restore (planned for GTK 4.26, present in Qt) | 🟡 Application checkpoint for one window, restoring size, maximization and X11 position. X11 WM_SAVE_YOURSELF support. Desktop-managed relaunch is outside this API. |
+| Clipboard: any type, asynchronous, large transfers | ✅ Event-loop MIME reads with cancellation and timeout on X11 and Wayland. Xvfb verifies 2,097,171 binary bytes during timer dispatch. |
+| Drag and drop with actions and drag icons | ✅ Wayland drag icon surfaces and XDND pointer-following preview windows with negotiated actions. |
+| Cursors, custom and animated | ✅ Named cursors, custom hotspots and copied frame sequences on X11 and Wayland. X11 uses monochrome cursor masks. |
+
+The [desktop regression](tests/desktop_regression.c) feeds synthetic XI2
+packets and checks kinetic scrolling and modal input. The
+[Wayland regression](tests/contact_regression.c) covers contact callbacks
+and animated cursor backpressure. The [desktop probe](tests/clients/desktop_probe.c)
+checks popup placement, window state, blur, session geometry and asynchronous
+binary clipboard reads. [Real XIM peers](tests/xim_bridges.sh) check IBus
+and Fcitx5 input context creation. Preedit text and commit assertions use
+the fake XIM server. These checks do not certify physical hardware.
 
 ### Native integration and input edge cases
 
@@ -688,9 +703,9 @@ layout refactors.
     wl_data_device.start_drag; the surface is destroyed when the drag
     ends. E2E: the mock receives start_drag with a non-null icon
     surface and cancels the drag; the client reports the cancelled
-    end. X11 has no protocol icon (the drag cursor is the preview
-    there) — the image is accepted and not shown, documented in the
-    header. Three real bugs fixed on the way: the wl data-source
+    end. X11 moves a preview window with the pointer. The XDND
+    probe checks for that window during the drag. Three real bugs
+    fixed on the way: the wl data-source
     request table was missing set_actions (marshaling it aborted every
     client that declared drag actions), wl_clipboard_set_formats
     re-added the data-device listener on every call (a second

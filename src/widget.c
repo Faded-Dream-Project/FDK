@@ -1793,10 +1793,14 @@ void fdk__widgets_destroy(fdk_window *win)
         fdk_widget_destroy(ws->root);
 }
 
+#include <math.h>
+#include "kinetic.inc"
+
 void fdk_widget_destroy(fdk_widget *w)
 {
     if (!w)
         return;
+    scroll_stop(w);
     if (w->type == FDK_W_MENUBAR)
         fdk__menu_destroy(w);
     if (w->type == FDK_W_IMAGE)
@@ -3722,7 +3726,10 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
         }
         return false;
     }
+    case FDK_EVENT_SCROLL:
+        return scroll_smooth(hit_test(ws->root,ws->ptr_x,ws->ptr_y),ev);
     case FDK_EVENT_POINTER_WHEEL: {
+        if (ev->as.wheel.smooth) return false;
         /* the wheel scrolls the widget under the pointer (it never
          * clicks: X11 once delivered Button4/5 as plain button clicks
          * and wheeling over a list selected rows) */

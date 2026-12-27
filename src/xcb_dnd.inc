@@ -241,12 +241,15 @@ static bool xds_property_nonempty(xcb_window_t win)
     return ok;
 }
 
+#include "xcb_preview.inc"
+
 /* End of a drag (cancelled, finished or replaced): remove the XDS
  * property from the source window and release XdndSelection. The
  * selection owner must go away with the drag; a provider is not
  * cleared here because the caller owns the callback order. */
 static void xd_source_cleanup(void)
 {
+    preview_close();
     if (server.c) {
         if (xd.source && xd.directsave && xd.xds)
             xcb_delete_property(server.c,xd.source,xd.directsave);
@@ -464,6 +467,7 @@ int fdk__xcb_drag(fdk_window *win,const char *const *mimes,int n,
     }
     xd.source=xid(win);
     xd.active=true;
+    preview_open();
     xd.destination=0;
     xd.end=end;
     selection.provider=provider;
@@ -481,6 +485,7 @@ int fdk__xcb_drag(fdk_window *win,const char *const *mimes,int n,
 
 static void xd_move(int x,int y,uint32_t time)
 {
+    preview_move(x,y);
     xcb_window_t parent=server.screen->root,target=0;
     for (int i=0;i<32;i++) {
         xcb_translate_coordinates_reply_t *r=xcb_translate_coordinates_reply(server.c,

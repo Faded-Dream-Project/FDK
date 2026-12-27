@@ -125,7 +125,8 @@ fdk_window *fdk_window_create(const fdk_window_desc *desc)
     win->resizable = d.resizable;
     win->min_w = d.min_width;
     win->min_h = d.min_height;
-    win->csd = csd_from_desc(d.csd);
+    win->popup_parent=d.popup_parent;
+    win->csd = !d.popup_parent && csd_from_desc(d.csd);
     win->buffer_scale = 1;
     win->pixel_scale = 1;
     if (!strcmp(fdk__backend->name,"x11")) {
@@ -173,6 +174,16 @@ void fdk_window_destroy(fdk_window *win)
     if (!win)
         return;
 
+    fdk__cursor_stop(win);
+    for (;;) {
+        fdk_window *child=NULL;
+        for (fdk_window *it=fdk__window_list; it; it=it->next) {
+            if (it->modal_parent==win) it->modal_parent=NULL;
+            if (it->popup_parent==win) { child=it; break; }
+        }
+        if (!child) break;
+        fdk_window_destroy(child);
+    }
     /* unlink first so backend events for this window are ignored */
     if (win->prev)
         win->prev->next = win->next;
@@ -196,6 +207,7 @@ int fdk_window_set_cursor(fdk_window *win, fdk_cursor cursor)
         return -1;
     if (cursor < 0 || cursor >= FDK_CURSOR_COUNT)
         return -1;
+    fdk__cursor_stop(win);
     fdk__backend->window_set_cursor(win, cursor);
     return 0;
 }

@@ -215,6 +215,23 @@ void fdk__push_event(const fdk_event *ev)
 {
     if (!ev)
         return;
+    if (ev->window && (ev->type==FDK_EVENT_WINDOW_FOCUS_IN ||
+                       ev->type==FDK_EVENT_WINDOW_FOCUS_OUT))
+        fdk__state(ev->window,FDK_STATE_FOCUSED,
+                   ev->type==FDK_EVENT_WINDOW_FOCUS_IN ? FDK_STATE_FOCUSED : 0);
+    if (ev->window) {
+        switch (ev->type) {
+        case FDK_EVENT_POINTER_MOTION: case FDK_EVENT_POINTER_BUTTON:
+        case FDK_EVENT_POINTER_WHEEL: case FDK_EVENT_KEY: case FDK_EVENT_IME:
+        case FDK_EVENT_SCROLL: case FDK_EVENT_TOUCH: case FDK_EVENT_TABLET:
+        case FDK_EVENT_GESTURE: case FDK_EVENT_TABLET_PAD:
+        case FDK_EVENT_POINTER_RELATIVE:
+            for (fdk_window *it=fdk__window_list;it;it=it->next)
+                if (it->modal_parent==ev->window) return;
+            break;
+        default: break;
+        }
+    }
     if (count==capacity) {
         fdk_event *next=capacity<=SIZE_MAX/2/sizeof *next ?
             malloc(2*capacity*sizeof *next) : NULL;

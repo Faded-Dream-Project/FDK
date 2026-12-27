@@ -27,6 +27,7 @@ typedef struct {
     bool pressed[256];
     uint32_t release, click_time;
     int key, button, clicks, x, y;
+    double desktop_scale;
     bool foreign;          /* adopted id: destroy skips it */
 } native;
 
@@ -34,7 +35,7 @@ static struct {
     xcb_connection_t *c;
     xcb_screen_t *screen;
     int index, wake;
-    xcb_atom_t protocols, close, utf8, state;
+    xcb_atom_t protocols, close, utf8, state, save, hidden, max_h, max_v, full, tiled;
     xcb_get_keyboard_mapping_reply_t *map;
     fdk_compose *compose;
     fdk_keymap *groups;
@@ -87,6 +88,10 @@ static void set_property(xcb_window_t id, xcb_atom_t key, xcb_atom_t type,
     xcb_change_property(server.c,XCB_PROP_MODE_REPLACE,id,key,type,bits,count,data);
 }
 
+static void resize_xcb(fdk_window *,int,int);
+#include "xcb_devices.inc"
+#include "xcb_monitors.inc"
+#include "xcb_desktop.inc"
 #include "xcb_clipboard.inc"
 #include "xcb_dnd.inc"
 
@@ -133,7 +138,7 @@ static void enable_xkb(void)
 static void refresh_xkb(void)
 {
     if (!server.xkb_event) return;
-    uint16_t map[14]={0,0,0x100,2};
+    uint16_t map[14]={0,0,0x100,3}; /* KeyTypes and KeySyms */
     unsigned seq=xkb_request(8,false,map,sizeof map);
     unsigned char *reply=xcb_wait_for_reply(server.c,seq,NULL);
     fdk__keymap_free(server.groups);
@@ -142,7 +147,7 @@ static void refresh_xkb(void)
     uint32_t units;
     memcpy(&units,reply+4,4);
     if (units>=2 && units<1048576)
-        server.groups=fdk__keymap_xkb_symbols(reply+40,(units-2)*4,reply[17],reply[20]);
+        server.groups=fdk__keymap_xkb_map(reply+40,(units-2)*4,reply[15],reply[17],reply[20]);
     free(reply);
 }
 
@@ -248,10 +253,14 @@ static bool supports_xcb(int cap)
     case FDK_CAP_DISPLAY_RECONNECT:
     case FDK_CAP_STACKING:
     case FDK_CAP_WINDOW_GROUPING:
+#ifdef FDK_HAVE_RANDR
+    case FDK_CAP_PER_MONITOR_SCALE: return monitors.event!=0;
+#endif
+    case FDK_CAP_DRAG_PREVIEW:
     case FDK_CAP_WORK_AREAS:
         return true;
     default:
-        return false; /* no protocol drag preview, no per-monitor scale */
+        return false;
     }
 }
 
@@ -261,6 +270,8 @@ static void disconnect_xcb(void)
      * survives this process (the freedesktop SaveTargets handshake) */
     if ((selection.text || selection.count) && server.c)
         offer_manager(800);
+    preview_close();
+    fdk__xcb_async_reset();
     clear_selection();
     if (server.c) xcb_disconnect(server.c);
     free(server.map);
@@ -287,6 +298,14 @@ static int init_xcb(void)
     server.close=atom("WM_DELETE_WINDOW");
     server.utf8=atom("UTF8_STRING");
     server.state=atom("_NET_WM_STATE");
+    server.hidden=atom("_NET_WM_STATE_HIDDEN");
+    server.max_h=atom("_NET_WM_STATE_MAXIMIZED_HORZ");
+    server.max_v=atom("_NET_WM_STATE_MAXIMIZED_VERT");
+    server.full=atom("_NET_WM_STATE_FULLSCREEN");
+    server.tiled=atom("_NET_WM_STATE_TILED");
+    server.save=atom("WM_SAVE_YOURSELF");
+    monitor_start();
+    xi_start();
     init_selection();
     xd_init();
     server.compose=fdk_compose_open(fdk__keymap_resolve);
@@ -337,9 +356,12 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
         free(err); free(st); return -1;
     }
     win->backend=st;
+    st->desktop_scale=win->pixel_scale;
+    xi_select(st->id);
+    if (desc->popup_parent) position_popup(win,desc);
     set_property(st->id,xd.aware,XCB_ATOM_ATOM,32,1,(uint32_t[]){5});
     xcb_create_gc(server.c,st->gc,st->id,0,NULL);
-    set_property(st->id,server.protocols,XCB_ATOM_ATOM,32,1,&server.close);
+    set_property(st->id,server.protocols,XCB_ATOM_ATOM,32,2,(uint32_t[]){server.close,server.save});
     if (win->csd) {
         uint32_t motif[]={3,1,0,0,0};
         xcb_atom_t hints=atom("_MOTIF_WM_HINTS");
@@ -361,6 +383,8 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
 
 static void destroy_xcb(fdk_window *win)
 {
+    xi_forget(win);
+    if (xd.source==xid(win)) xd_source_cleanup();
     if (xim && xim_win==win) {
         fdk__xim_close(xim);   /* reset, destroy the IC, disconnect */
         xim=NULL; xim_win=NULL;
@@ -752,9 +776,22 @@ int x11_set_icon(fdk_window *win,const uint32_t *pixels,int w,int h)
     xcb_flush(server.c);
     return 0;
 }
-int x11_output_count(const fdk_window *win) { return win ? 1 : -1; }
+int x11_output_count(const fdk_window *win)
+{
+#ifdef FDK_HAVE_RANDR
+    if (win && monitors.count) return monitors.count;
+#endif
+    return win ? 1 : -1;
+}
 int x11_output_at(const fdk_window *win,int index,fdk_output *out)
 {
+#ifdef FDK_HAVE_RANDR
+    if (win && out && monitors.count) {
+        if (index<0 || index>=monitors.count) return -1;
+        *out=monitors.outputs[index];
+        return 0;
+    }
+#endif
     if (!win || index || !out) return -1;
     *out=(fdk_output){.width=server.screen->width_in_pixels,
         .height=server.screen->height_in_pixels,.scale=win->buffer_scale};
@@ -837,6 +874,8 @@ static void start_drag(fdk_window *win,fdk__deco_action action)
 static void dispatch_xcb(xcb_generic_event_t *raw)
 {
     unsigned kind=raw->response_type&127;
+    if (monitor_event(kind)) return;
+    if (kind==XCB_GE_GENERIC) { xi_event((void *)raw); return; }
     if (server.xkb_event && kind==server.xkb_event) {
         if (((uint8_t *)raw)[1]<=1) keyboard_map();
         else if (((uint8_t *)raw)[1]==2) server.group=((uint8_t *)raw)[13]&3;
@@ -868,10 +907,24 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         return;
     }
     case XCB_SELECTION_NOTIFY:
+        if (async_read.window && ((xcb_selection_notify_event_t *)raw)->requestor==async_read.window) {
+            async_read.failed=((xcb_selection_notify_event_t *)raw)->property!=selection.property;
+            async_read.ready=true;
+            return;
+        }
         selection.answer=true;
         selection.accepted=((xcb_selection_notify_event_t *)raw)->property==selection.property;
         return;
-    case XCB_PROPERTY_NOTIFY: selection_property((void *)raw); return;
+    case XCB_PROPERTY_NOTIFY: {
+        xcb_property_notify_event_t *p=(void *)raw;
+        if ((async_read.incr || async_read.sequence) && p->window==async_read.window &&
+            p->atom==selection.property && p->state==XCB_PROPERTY_NEW_VALUE)
+            async_read.ready=true;
+        selection_property(p);
+        if (p->atom!=server.state) return;
+        id=p->window;
+        break;
+    }
     case XCB_MAPPING_NOTIFY: keyboard_map(); return;
     case XCB_EXPOSE: id=((xcb_expose_event_t *)raw)->window; break;
     case XCB_CONFIGURE_NOTIFY: id=cfg->window; break;
@@ -892,8 +945,11 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
     fdk_event e={.window=win};
     fdk__deco_action act=FDK__DECO_ACT_NONE;
     switch (kind) {
+    case XCB_PROPERTY_NOTIFY: x11_window_state(win); return;
     case XCB_CLIENT_MESSAGE:
-        if (client->type==server.protocols && client->data.data32[0]==server.close)
+        if (client->type==server.protocols && client->data.data32[0]==server.save)
+            e.type=FDK_EVENT_SESSION_SAVE;
+        else if (client->type==server.protocols && client->data.data32[0]==server.close)
             e.type=FDK_EVENT_WINDOW_CLOSE;
         else xd_receive(win,client);
         break;
@@ -904,6 +960,7 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         break;
     }
     case XCB_CONFIGURE_NOTIFY:
+        monitor_fit(win);
         if (win->canvas.w!=cfg->width || win->canvas.h!=cfg->height) {
             fdk__window_resized(win,cfg->width,cfg->height);
             e.type=FDK_EVENT_WINDOW_EXPOSE;
@@ -914,6 +971,7 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         e.as.occlusion.occluded=true;
         break;
     case XCB_MAP_NOTIFY:
+        monitor_fit(win);
         e.type=FDK_EVENT_WINDOW_OCCLUSION;
         e.as.occlusion.occluded=false;
         break;
@@ -961,6 +1019,7 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         e.time=input->time; /* B11: buttons and the wheel alike */
         if (xd.active && kind==XCB_BUTTON_RELEASE) {
             xd.active=false;
+            preview_close();
             xd_send(xd.destination,xd.drop,xd.source,0,input->time,0,0);
             if (!xd.destination) {
                 fdk_drag_end_cb end=xd.end;
@@ -1217,9 +1276,11 @@ static fdk_subpixel subpixel_xcb(void)
 static void cursor_xcb(fdk_window *win,fdk_cursor shape)
 {
     if ((unsigned)shape>=FDK_CURSOR_COUNT) return;
-    xcb_cursor_t *cursor=&server.cursors[shape];
+    xcb_cursor_t temp=0;
+    const fdk_cursor_image *custom=fdk__cursor_frame(win);
+    xcb_cursor_t *cursor=custom ? &temp : &server.cursors[shape];
     if (!*cursor) {
-        const fdk_cursor_image *img=shape==FDK_CURSOR_NONE ? NULL : fdk__cursor_load(shape);
+        const fdk_cursor_image *img=custom ? custom : shape==FDK_CURSOR_NONE ? NULL : fdk__cursor_load(shape);
         if (!img && shape!=FDK_CURSOR_NONE) {
             xcb_font_t font=xcb_generate_id(server.c);
             xcb_open_font(server.c,font,6,"cursor");
@@ -1260,6 +1321,7 @@ static void cursor_xcb(fdk_window *win,fdk_cursor shape)
         }
     }
     xcb_change_window_attributes(server.c,xid(win),XCB_CW_CURSOR,cursor);
+    if (temp) xcb_free_cursor(server.c,temp);
     xcb_flush(server.c);
 }
 

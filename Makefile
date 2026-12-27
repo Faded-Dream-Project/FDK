@@ -55,10 +55,25 @@ $(info FDK xcb-shape: no (X11 input regions fail honestly))
 endif
 endif
 
+# Optional XCB protocol bindings, with a header-only prefix override for CI.
+XCB_EXTRA :=
+ifneq ($(wildcard $(FDK_XCB_SHAPE_DIR)/include/xcb/randr.h),)
+BACKEND_FLAGS += -DFDK_HAVE_RANDR=1
+XCB_EXTRA += -lxcb-randr
+endif
+ifneq ($(wildcard $(FDK_XCB_SHAPE_DIR)/include/xcb/xinput.h),)
+BACKEND_FLAGS += -DFDK_HAVE_XI2=1
+XCB_EXTRA += -lxcb-xinput
+endif
+ifneq ($(strip $(XCB_EXTRA)),)
+BACKEND_FLAGS += -I$(FDK_XCB_SHAPE_DIR)/include
+BACKEND_LIBS += -L$(FDK_XCB_SHAPE_DIR)/lib/x86_64-linux-gnu $(XCB_EXTRA)
+endif
+
 # what linking an archive consumer must add (the suite reads this, so
 # there is exactly one list of libfdk.a's link needs)
 print-archive-libs:
-	@echo -lxcb $(XCB_SHAPE_LIBS)
+	@echo $(BACKEND_LIBS)
 # The async jobs (src/async.c) use C11 threads: in libc since glibc 2.34,
 # a separate library before; -pthread is harmless on either. Without
 # <threads.h> the jobs run inline on the main thread.
@@ -123,6 +138,7 @@ $(LIB_SO): $(OBJS)
 	$(CC) -shared -o $@ $^ $(THREAD_FLAGS) $(BACKEND_LIBS) $(LIBM)
 
 # Independent X11 peers in the conformance probes still use Xlib.
+$(BUILD)/clients/xim_bridge $(BUILD)/clients/cap_probe: CFLAGS += $(BACKEND_FLAGS)
 $(addprefix $(BUILD)/clients/,dialog_probe dnd_probe dnd_widgets_probe xds_probe xds_peer stdlib_dialog_probe xim_test clip_manager_probe grab_probe button_map_probe): BACKEND_LIBS += -lX11
 $(BUILD)/clients/%: tests/clients/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/clients
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) -Iexamples $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
@@ -208,7 +224,7 @@ install: $(LIB_A) $(LIB_SO)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
 	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
 
-REGRESSIONS := keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression
+REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression
 .PHONY: regressions
 regressions: $(REGRESSIONS:%=$(BUILD)/%)
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done
@@ -232,6 +248,9 @@ check-desktop: all clients $(BUILD)/keyboard_regression $(BUILD)/emoji_test
 	$(BUILD)/keyboard_regression $(BUILD)/layouts.xkb
 	$(BUILD)/emoji_test "$(EMOJI_FONT)"
 	sh tests/x11_groups.sh
+ifneq ($(filter -lxcb-randr,$(XCB_EXTRA)),)
+	sh tests/randr.sh
+endif
 	sh tests/weston.sh
 	sh tests/weston_scale.sh
 

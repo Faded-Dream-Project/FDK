@@ -297,7 +297,7 @@ class Server:
                 # advertise exactly what a minimal compositor needs
                 self.event_global(self.registry, 1, "wl_compositor", 4)
                 self.event_global(self.registry, 2, "wl_shm", 1)
-                self.event_global(self.registry, 3, "xdg_wm_base", 1)
+                self.event_global(self.registry, 3, "xdg_wm_base", 2 if self.scenario=="fractional" else 1)
                 self.event_global(self.registry, 4, "wl_seat", 1)
                 self.event_global(self.registry, 5,
                                   "wl_data_device_manager", 1)
@@ -317,6 +317,7 @@ class Server:
                     self.event_global(self.registry, 13,
                                       "zwp_pointer_constraints_v1", 1)
                 if self.scenario == "fractional":
+                    self.event_global(self.registry, 63, "ext_background_effect_manager_v1", 1)
                     self.event_global(self.registry, 61, "wl_output", 2)
                     self.event_global(self.registry, 62, "wl_output", 2)
                     self.outputs = {}
@@ -389,6 +390,8 @@ class Server:
                               + struct.pack("<i", 0))
                     self.send(new_id, 2)
                     self.log("-> output geometry: rgb subpixels")
+            elif iface == "ext_background_effect_manager_v1":
+                self.send(new_id,0,struct.pack("<I",1))
             elif iface == "zwp_text_input_manager_v3":
                 self.ti_manager = new_id
             elif iface == "zxdg_decoration_manager_v1":
@@ -613,16 +616,23 @@ class Server:
                 self.log(f"buffer {obj} destroy")
             else:
                 raise ProtocolError("buffer opcode")
+        elif role == "ext_background_effect_manager_v1":
+            if opcode == 1:
+                self.roles[u32(payload,0)] = "ext_background_effect_surface_v1"
+        elif role == "ext_background_effect_surface_v1":
+            if opcode == 1:
+                region = u32(payload,0)
+                self.log(f"blur {self.region_rects[region] if region else None}")
         elif role == "wl_region":
-            # add(0) / subtract(1): the rects that become the input
+            # add(1) / subtract(2): the rects that become the input
             # region when the surface adopts them
-            if opcode in (0, 1):
+            if opcode in (1, 2):
                 x, y, w, h = struct.unpack_from("<iiii", payload, 0)
                 self.region_rects[obj].append(
-                    ("+" if opcode == 0 else "-", (x, y, w, h)))
-                self.log(f"region {'add' if opcode == 0 else 'subtract'}"
+                    ("+" if opcode == 1 else "-", (x, y, w, h)))
+                self.log(f"region {'add' if opcode == 1 else 'subtract'}"
                          f" {(x, y, w, h)}")
-            # destroy(2): the object goes away; adopted regions keep
+            # destroy(0): the object goes away; adopted regions keep
             # their effect
         elif role == "wl_surface":
             if opcode == WL_SURFACE_ATTACH:
@@ -1062,7 +1072,10 @@ class Server:
             # first commit: reply with configure, expect an ack
             self.configured = True
             # 0x0: use your own size — the app knows what it asked for
-            self.event_toplevel_configure(self.toplevel, 0, 0)
+            if self.scenario == "fractional":
+                self.send(self.toplevel,0,struct.pack("<iiII",0,0,4,5))
+            else:
+                self.event_toplevel_configure(self.toplevel, 0, 0)
             self.event_xdg_configure(self.xdg_surface, 1)
             self.log("-> configure (own size), serial 1")
             if self.scenario in ("calc", "theme", "widgets", "csd"):
@@ -1104,6 +1117,9 @@ class Server:
             self.buf_frames += 1
             if self.buf_frames == 1:
                 self.send(self.surface, 0, struct.pack("<I", self.outputs[62]))
+                self.send(self.outputs[62],2)
+                self.event_toplevel_configure(self.toplevel,0,0)
+                self.event_xdg_configure(self.xdg_surface,2)
             elif self.buf_frames == 2:
                 self.send(self.surface, 1, struct.pack("<I", self.outputs[61]))
                 # The live change follows a separate enter at the old scale. An
@@ -1111,7 +1127,9 @@ class Server:
                 self.expect_frac = 240
                 self.send(self.fractional, 0, struct.pack("<I", 240))
                 self.log("-> preferred scale 240 (2.0), live")
-            elif self.buf_frames >= 3:
+            elif self.buf_frames == 3:
+                # A has left the surface. Removing it must move B to index 0.
+                self.send(self.registry, 1, struct.pack("<I", 61))
                 self.event_toplevel_close(self.toplevel)
                 self.log("-> close (both scales verified)")
             self.event_release(self.current_buffer)
@@ -2239,6 +2257,8 @@ def main():
         check("fractional: the client saw both scales",
               "scale: 1.500 canvas: 150x120" in client_out
               and "scale: 2.000 canvas: 200x160" in client_out)
+        check("fractional: blur region and removal",
+              "blur [('+', (1, 2, 30, 20))]" in wire and "blur None" in wire)
         check("fractional: UTF-8 selection and scale-adjusted IME anchor",
               "selection 3 1" in wire and "ime rect (40, 20, 2, 12)" in wire
               and "ime rect (30, 15, 2, 9)" in wire)
@@ -2342,6 +2362,7 @@ def main():
     if scenario == "clipfmt":
         check("wl formats: the four mimes offered",
               "\n".join(log_lines).count("source offers") >= 4)
+        check("async MIME pipe completed","async bytes: 1" in client_out)
         check("wl formats: custom mime bytes exact",
               "custom 11 bytes exact" in client_out)
         check("wl formats: png bytes through the pipe",

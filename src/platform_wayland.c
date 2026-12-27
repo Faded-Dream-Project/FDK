@@ -126,8 +126,6 @@ enum {
 #define XDG_TOPLEVEL_EDGE_BOTTOM 2u
 #define XDG_TOPLEVEL_EDGE_LEFT 4u
 #define XDG_TOPLEVEL_EDGE_RIGHT 8u
-/* xdg_toplevel.state values in the configure array */
-#define XDG_TOPLEVEL_STATE_MAXIMIZED 3u
 enum { ZXDG_TOPLEVEL_DECORATION_SET_MODE = 1 };
 enum {
     DDM_CREATE_DATA_SOURCE = 0,
@@ -382,8 +380,8 @@ static const struct wl_interface wl_output_interface = {
 /* wl_region: created by wl_compositor.create_region for the input
  * region (add/subtract take effect when a surface adopts it) */
 static const struct wl_message region_requests[] = {
-    { "add", "iiii", NULL }, { "subtract", "iiii", NULL },
-    { "destroy", "", NULL },
+    { "destroy", "", NULL }, { "add", "iiii", NULL },
+    { "subtract", "iiii", NULL },
 };
 /* xdg-activation v1: the compositor hands out tokens that a client
  * may spend to focus one of its windows (wayland's answer to
@@ -425,7 +423,7 @@ static const struct wl_message touch_events[] = {
     {"motion","uiff",NULL}, {"frame","",NULL}, {"cancel","",NULL}
 };
 static const struct wl_interface wl_touch_interface = {
-    "wl_touch", 4, 1, touch_requests, 5, touch_events,
+    "wl_touch", 5, 1, touch_requests, 5, touch_events,
 };
 
 /* wl_compositor */
@@ -487,7 +485,7 @@ static const struct wl_message seat_events[] = {
     { "name", "2s", NULL },
 };
 static const struct wl_interface wl_seat_interface = {
-    "wl_seat", 4, 4, seat_requests, 2, seat_events,
+    "wl_seat", 5, 4, seat_requests, 2, seat_events,
 };
 
 /* wl_pointer (v1 events; the later event entries exist so the array is
@@ -516,7 +514,7 @@ static const struct wl_message pointer_events[] = {
     { "axis_discrete", "ui", NULL },
 };
 static const struct wl_interface wl_pointer_interface = {
-    "wl_pointer", 4, 2, pointer_requests, 9, pointer_events,
+    "wl_pointer", 5, 2, pointer_requests, 9, pointer_events,
 };
 
 /* wl_keyboard */
@@ -535,7 +533,7 @@ static const struct wl_message keyboard_events[] = {
     { "repeat_info", "ii", NULL },
 };
 static const struct wl_interface wl_keyboard_interface = {
-    "wl_keyboard", 4, 1, keyboard_requests, 6, keyboard_events,
+    "wl_keyboard", 5, 1, keyboard_requests, 6, keyboard_events,
 };
 
 /* xdg_wm_base */
@@ -561,10 +559,22 @@ static const struct wl_message wm_base_events[] = {
     { "ping", "u", NULL },
 };
 static const struct wl_interface xdg_wm_base_interface = {
-    "xdg_wm_base", 1, 4, wm_base_requests, 1, wm_base_events,
+    "xdg_wm_base", 2, 4, wm_base_requests, 1, wm_base_events,
+};
+static const struct wl_message positioner_requests[]={
+    {"destroy","",NULL},{"set_size","ii",NULL},{"set_anchor_rect","iiii",NULL},
+    {"set_anchor","u",NULL},{"set_gravity","u",NULL},
+    {"set_constraint_adjustment","u",NULL},{"set_offset","ii",NULL}
 };
 static const struct wl_interface xdg_positioner_interface = {
-    "xdg_positioner", 1, 0, NULL, 0, NULL,
+    "xdg_positioner", 1, 7, positioner_requests, 0, NULL,
+};
+static const struct wl_message popup_requests[]={{"destroy","",NULL}};
+static const struct wl_message popup_events[]={
+    {"configure","iiii",NULL},{"popup_done","",NULL}
+};
+static const struct wl_interface popup_iface={
+    "xdg_popup",1,1,popup_requests,2,popup_events
 };
 
 /* xdg_surface */
@@ -574,14 +584,14 @@ static const struct wl_interface *t_xdg_toplevel[] = {
 /* the types array follows the XML arg order: (id: new_id<xdg_popup>,
  * parent: object<xdg_surface>?, positioner: object<xdg_positioner>) —
  * the new_id slot needs no entry (the constructor interface supplies it) */
-static const struct wl_interface *t_xdg_popup[] = { NULL,
+static const struct wl_interface *t_xdg_popup[] = { &popup_iface,
                                                     &xdg_surface_interface,
                                                     &xdg_positioner_interface };
 static const struct wl_message xdg_surface_requests[] = {
     { "destroy", "", NULL },
     { "get_toplevel", "n", t_xdg_toplevel },
     /* XML order: get_popup(id: new_id, parent: object?, positioner: object) */
-    { "get_popup", "noon", t_xdg_popup },
+    { "get_popup", "n?oo", t_xdg_popup },
     { "set_window_geometry", "iiii", NULL },
     { "ack_configure", "u", NULL },
 };
@@ -589,7 +599,7 @@ static const struct wl_message xdg_surface_events[] = {
     { "configure", "u", NULL },
 };
 static const struct wl_interface xdg_surface_interface = {
-    "xdg_surface", 1, 5, xdg_surface_requests, 1, xdg_surface_events,
+    "xdg_surface", 2, 5, xdg_surface_requests, 1, xdg_surface_events,
 };
 
 /* xdg_toplevel */
@@ -601,7 +611,7 @@ static const struct wl_interface *t_toplevel_fullscreen[] = {
 };
 static const struct wl_message xdg_toplevel_requests[] = {
     { "destroy", "", NULL },
-    { "set_parent", "o?", t_toplevel_parent },
+    { "set_parent", "?o", t_toplevel_parent },
     { "set_title", "s", NULL },
     { "set_app_id", "s", NULL },
     /* seat object first, then the serial — the xdg-shell.xml order (a
@@ -614,7 +624,7 @@ static const struct wl_message xdg_toplevel_requests[] = {
     { "set_min_size", "ii", NULL },
     { "set_maximized", "", NULL },
     { "unset_maximized", "", NULL },
-    { "set_fullscreen", "o?", t_toplevel_fullscreen },
+    { "set_fullscreen", "?o", t_toplevel_fullscreen },
     { "unset_fullscreen", "", NULL },
     { "set_minimized", "", NULL },
 };
@@ -625,7 +635,7 @@ static const struct wl_message xdg_toplevel_events[] = {
     { "wm_capabilities", "a", NULL },
 };
 static const struct wl_interface xdg_toplevel_interface = {
-    "xdg_toplevel", 1, 14, xdg_toplevel_requests, 4, xdg_toplevel_events,
+    "xdg_toplevel", 2, 14, xdg_toplevel_requests, 4, xdg_toplevel_events,
 };
 
 /* zxdg_decoration_manager_v1 / zxdg_toplevel_decoration_v1 (CSD):
@@ -668,7 +678,7 @@ static const struct wl_interface *t_icon_set[] = {
 static const struct wl_message icon_mgr_requests[] = {
     { "destroy", "", NULL },
     { "create_icon", "n", t_icon_create },
-    { "set_icon", "oo?", t_icon_set },
+    { "set_icon", "o?o", t_icon_set },
 };
 static const struct wl_message icon_mgr_events[] = {
     { "icon_size", "i", NULL },
@@ -941,6 +951,7 @@ typedef struct wl_window {
     struct wl_surface *surface;
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *toplevel;
+    struct wl_proxy *popup, *blur;
     struct zxdg_toplevel_decoration_v1 *decoration; /* CSD mode request */
     bool deco_forced_server; /* the compositor ignored CLIENT mode */
     struct wl_callback *frame_cb; /* pending frame callback or NULL */
@@ -1002,6 +1013,9 @@ static struct {
         uint32_t name;
     } outputs[8];
     int n_outputs;
+    struct wl_proxy *effects;
+    bool can_blur;
+    uint32_t effects_name;
     struct wl_proxy *scale_manager, *viewporter, *activation;
     uint32_t activation_name; /* the global's name, bound lazily */
     int output_subpixel;       /* wl_output.geometry subpixel (0 unknown) */
@@ -1329,15 +1343,17 @@ static void toplevel_configure(void *data, struct xdg_toplevel *proxy,
         st->pending_h = height;
     /* the state array (uint32 values) carries the maximized bit the
      * chrome's button paints from */
-    bool maximized = false;
+    unsigned flags = 0;
     if (states && states->data) {
         const uint32_t *p = (const uint32_t *)states->data;
         size_t n = states->size / sizeof(uint32_t);
-        for (size_t i = 0; i < n; i++)
-            if (p[i] == XDG_TOPLEVEL_STATE_MAXIMIZED)
-                maximized = true;
+        for (size_t i = 0; i < n; i++) {
+            if (p[i]==1) flags|=FDK_STATE_MAXIMIZED;
+            if (p[i]==2) flags|=FDK_STATE_FULLSCREEN;
+            if (p[i]>=5 && p[i]<=8) flags|=FDK_STATE_TILED;
+        }
     }
-    ((fdk_window *)data)->maximized = maximized;
+    fdk__state(data,FDK_STATE_MAXIMIZED|FDK_STATE_FULLSCREEN|FDK_STATE_TILED,flags);
 }
 
 /* the decoration configure event: the compositor's answer to the
@@ -1496,6 +1512,7 @@ static inline int fixed_to_int(int32_t v)
     return (v >= 0) ? (int)((v + 128) / 256) : -(int)((-v + 128) / 256);
 }
 
+static void wl_set_cursor(fdk_window *,fdk_cursor);
 static void pointer_enter(void *data, struct wl_pointer *proxy,
                           uint32_t serial, struct wl_surface *surface,
                           int32_t sx, int32_t sy);
@@ -1530,6 +1547,8 @@ static void pointer_axis(void *data, struct wl_pointer *proxy,
     fdk_event ev = { .type = FDK_EVENT_POINTER_WHEEL,
                      .window = wl.ptr_focus, .time = time,
                      .seat = (uint8_t)(uintptr_t)data };
+    ev.as.wheel.smooth=wl.scroll_source==FDK_SCROLL_FINGER ||
+                       wl.scroll_source==FDK_SCROLL_CONTINUOUS;
     if (axis == 0)
         ev.as.wheel.dy = notches;
     else
@@ -1541,6 +1560,17 @@ static void pointer_axis_source(void *data, struct wl_pointer *proxy,
                                 uint32_t source);
 static void pointer_axis_stop(void *data, struct wl_pointer *proxy,
                               uint32_t time, uint32_t axis);
+
+static void axis_frame(void *data,struct wl_pointer *pointer)
+{
+    (void)data; (void)pointer;
+    wl.scroll_source=FDK_SCROLL_WHEEL;
+}
+
+static void axis_discrete(void *data,struct wl_pointer *pointer,uint32_t axis,int steps)
+{
+    (void)data; (void)pointer; (void)axis; (void)steps;
+}
 
 static const struct wl_pointer_listener {
     void (*enter)(void *data, struct wl_pointer *proxy, uint32_t serial,
@@ -1562,7 +1592,7 @@ static const struct wl_pointer_listener {
                           uint32_t axis, int32_t discrete);
 } pointer_listener_impl = {
     pointer_enter, pointer_leave, pointer_motion, pointer_button,
-    pointer_axis, NULL, pointer_axis_source, pointer_axis_stop, NULL,
+    pointer_axis, axis_frame, pointer_axis_source, pointer_axis_stop, axis_discrete,
 };
 
 /* B11: the axis_source names what produced the axis events of this
@@ -1604,6 +1634,8 @@ static void pointer_enter(void *data, struct wl_pointer *proxy,
     fdk_window *win = surface ? fdk__wl_proxy_get_user_data((struct wl_proxy *)surface) : NULL;
     memset(wl.axis_remainder, 0, sizeof wl.axis_remainder);
     wl.ptr_focus = win;
+    wl.cursor_current=(fdk_cursor)-1;
+    if (win && win->cursor_frames) wl_set_cursor(win,FDK_CURSOR_DEFAULT);
     if (win) {
         double s = fdk_window_scale(win);
         wl.ptr_x = (int)(sx / 256.0 * s);
@@ -2091,6 +2123,8 @@ static const struct wl_seat_listener {
 
 /* -------------------------------------------------------------- registry --- */
 
+#include "wayland_desktop.inc"
+
 static int output_slot(struct wl_output *proxy)
 {
     for (int i = 0; i < wl.n_outputs; i++)
@@ -2152,6 +2186,7 @@ static void output_mode(void *data, struct wl_output *proxy,
 static void output_done(void *data, struct wl_output *proxy)
 {
     (void)data; (void)proxy;
+    if (fdk__window_list) push_event(NULL,FDK_EVENT_MONITORS_CHANGED);
 }
 
 static const struct wl_output_listener {
@@ -2186,7 +2221,7 @@ static void registry_global(void *data, struct wl_registry *proxy,
     } else if (strcmp(interface, "xdg_wm_base") == 0 && !wl.wm_base) {
         wl.wm_base = (struct xdg_wm_base *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
-            &xdg_wm_base_interface, name, "xdg_wm_base", 1u, NULL);
+            &xdg_wm_base_interface, name, "xdg_wm_base", version < 2 ? version : 2u, NULL);
         wl.have_wm_base = !!wl.wm_base;
         if (wl.wm_base)
             fdk__wl_proxy_add_listener((struct wl_proxy *)wl.wm_base,
@@ -2205,6 +2240,12 @@ static void registry_global(void *data, struct wl_registry *proxy,
     } else if (!strcmp(interface,"wp_viewporter") && !wl.viewporter) {
         wl.viewporter = fdk__wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
             WL_REGISTRY_BIND,&viewporter_iface,name,interface,1u,NULL);
+    } else if (!strcmp(interface,effects_iface.name) && !wl.effects) {
+        wl.effects=fdk__wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
+                          WL_REGISTRY_BIND,&effects_iface,name,interface,1u,NULL);
+        wl.effects_name=name;
+        if (wl.effects)
+            fdk__wl_proxy_add_listener(wl.effects,(void (**)(void))effects_listener,NULL);
     } else if (!strcmp(interface,"wl_output") && wl.n_outputs < 8) {
         struct wl_output *out = (struct wl_output *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
@@ -2283,7 +2324,7 @@ static void registry_global(void *data, struct wl_registry *proxy,
         int idx = wl.n_seats++;
         struct wl_seat *seat = (struct wl_seat *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
-            &wl_seat_interface, name, "wl_seat", version < 4 ? version : 4u, NULL);
+            &wl_seat_interface, name, "wl_seat", version < 5 ? version : 5u, NULL);
         wl.seats[idx] = seat;
         if (!idx) {
             wl.seat = seat;
@@ -2437,10 +2478,16 @@ static void registry_global_remove(void *data, struct wl_registry *proxy,
 {
     (void)data;
     (void)proxy;
+    if (wl.effects && wl.effects_name==name) {
+        drop_proxy(wl.effects);
+        wl.effects=NULL;
+        wl.can_blur=false;
+    }
     for (int i = 0; i < wl.n_outputs; i++) {
         if (wl.outputs[i].name != name) continue;
         fdk__wl_proxy_destroy((struct wl_proxy *)wl.outputs[i].proxy);
         int last = --wl.n_outputs;
+        push_event(NULL,FDK_EVENT_MONITORS_CHANGED);
         wl.outputs[i] = wl.outputs[last];
         wl.output = last ? wl.outputs[0].proxy : NULL;
         for (fdk_window *win = fdk__window_list; win; win = win->next) {
@@ -2858,6 +2905,8 @@ static int wl_clipboard_set_formats(const char *const *mimes, int n_mimes)
 }
 
 /* read one mime from the current selection offer */
+#include "wayland_async.inc"
+
 static unsigned char *wl_clipboard_get_format(const char *mime,
                                                 size_t *out_len,
                                                 int timeout_ms)
@@ -3326,7 +3375,7 @@ static void disconnect_display(void)
     for (int i = 0; i < wl.n_outputs; i++)
         fdk__wl_proxy_destroy((struct wl_proxy *)wl.outputs[i].proxy);
     void *proxies[] = {
-        wl.scale_manager, wl.viewporter, wl.activation,
+        wl.effects, wl.scale_manager, wl.viewporter, wl.activation,
         wl.touch, wl.tablet_seat, wl.tablet_manager,
         wl.text_input, wl.ti_manager, wl.pending_offer, wl.drag_offer, wl.paste_offer, wl.clip_source, wl.drag_source,
         /* B9: the primary peer offer + the drag icon surface — live
@@ -3694,10 +3743,12 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
         wl.cursor_current = shape;
         return;
     }
-    if (wl.cursor_current == shape)
+    if (win->cursor_frames && wl.ptr_focus!=win) return;
+    if (!win->cursor_frames && wl.cursor_current == shape)
         return; /* buffer already on the surface */
 
-    const fdk_cursor_image *img = fdk__cursor_load(shape);
+    const fdk_cursor_image *img = fdk__cursor_frame(win);
+    if (!img) img=fdk__cursor_load(shape);
     if (!img) {
         /* no theme image: compositor default */
         fdk__wl_proxy_marshal((struct wl_proxy *)wl.pointer, WL_POINTER_SET_CURSOR,
@@ -3721,6 +3772,8 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
     else if (!wl.cursor_inflight[1])
         back = 1;
     else {
+        /* Animated cursors retry on the next timer tick. */
+        if (fdk__cursor_animated(win)) return;
         for (int try = 0; try < 50; try++) {
             if (fdk__wl_display_dispatch_pending(wl.display) == -1)
                 return;
@@ -3758,7 +3811,7 @@ static void wl_set_cursor(fdk_window *win, fdk_cursor shape)
                      WL_SURFACE_COMMIT);
     wl.cursor_inflight[back] = true;
     wl.cursor_front = back;
-    wl.cursor_current = shape;
+    wl.cursor_current = win->cursor_frames ? (fdk_cursor)-1 : shape;
     wl__flush_requests();
 }
 
@@ -3830,6 +3883,9 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     fdk__wl_proxy_add_listener((struct wl_proxy *)st->xdg_surface,
                           (void (**)(void))&xdg_surface_listener_impl, win);
 
+    if (desc->popup_parent) {
+        if (!assign_popup(win,desc)) goto fail;
+    } else {
     st->toplevel = (struct xdg_toplevel *)fdk__wl_proxy_marshal_constructor(
         (struct wl_proxy *)st->xdg_surface, XDG_SURFACE_GET_TOPLEVEL,
         &xdg_toplevel_interface, NULL);
@@ -3856,6 +3912,8 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
         }
     }
 
+    }
+
     /* per-monitor scale: the canvas allocates at scale x logical and
      * the widget tree grows with it (fonts, pads, fixed sizes), so a
      * scale-2 surface renders sharp 2x pixels; input arrives logical
@@ -3878,6 +3936,7 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     }
     update_scale(win);
 
+    if (st->toplevel) {
     fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
                      win->title);
     if (desc->app_id && *desc->app_id)
@@ -3893,6 +3952,7 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
                          win->min_h + FDK_DECO_TITLE_PX + edge);
     }
 
+    }
     /* initial commit with no buffer; the surface maps after configure +
      * ack + the first present() */
     fdk__wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_COMMIT);
@@ -3943,9 +4003,9 @@ static void wl_window_destroy(fdk_window *win)
                              0 /* destroy */);
             fdk__wl_proxy_destroy((struct wl_proxy *)st->decoration);
         }
-        fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
-                         XDG_TOPLEVEL_DESTROY);
-        fdk__wl_proxy_destroy((struct wl_proxy *)st->toplevel);
+        drop_proxy(st->blur);
+        drop_proxy(st->popup);
+        drop_proxy((struct wl_proxy *)st->toplevel);
         fdk__wl_proxy_marshal((struct wl_proxy *)st->xdg_surface,
                          XDG_SURFACE_DESTROY);
         fdk__wl_proxy_destroy((struct wl_proxy *)st->xdg_surface);
@@ -3964,6 +4024,7 @@ static void wl_window_destroy(fdk_window *win)
 static void wl_window_set_title(fdk_window *win, const char *title)
 {
     wl_window *st = wl_state(win);
+    if (!st->toplevel) return;
     fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel, XDG_TOPLEVEL_SET_TITLE,
                      title);
     wl__flush_requests();
@@ -4549,14 +4610,14 @@ int fdk__wl_window_input_region(fdk_window *win, const int *rects,
         return -1;
     }
     for (unsigned i = 0; i < n; i++)
-        fdk__wl_proxy_marshal(region, 0 /* wl_region.add */,
+        fdk__wl_proxy_marshal(region, 1 /* wl_region.add */,
                               (int32_t)rects[i * 4],
                               (int32_t)rects[i * 4 + 1],
                               (int32_t)rects[i * 4 + 2],
                               (int32_t)rects[i * 4 + 3]);
     fdk__wl_proxy_marshal((struct wl_proxy *)st->surface,
                           5 /* wl_surface.set_input_region */, region);
-    fdk__wl_proxy_marshal(region, 2 /* wl_region.destroy */);
+    fdk__wl_proxy_marshal(region, 0 /* wl_region.destroy */);
     fdk__wl_proxy_destroy(region); /* the request went out; free the
                                      * client-side proxy too */
     return 0;
@@ -4723,6 +4784,7 @@ int fdk__wl_window_fullscreen(fdk_window *win, bool on)
         return -1;
     }
     wl_window *st = win->backend;
+    if (!st->toplevel) return -1;
     if (on) {
         /* set_fullscreen(output?) — the optional output may be NULL
          * (fullscreen on the current one), but this libwayland
@@ -4752,6 +4814,7 @@ int fdk__wl_window_min_size(fdk_window *win, int w, int h)
         return -1;
     }
     wl_window *st = win->backend;
+    if (!st->toplevel) return -1;
     int edge = win->resizable ? FDK_DECO_EDGE_PX : FDK_DECO_EDGE_FIXED_PX;
     fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_MIN_SIZE, w + 2 * edge,
@@ -4783,6 +4846,7 @@ int fdk__wl_window_set_icon(fdk_window *win, const uint32_t *argb,
         return -1;
     }
     wl_window *st = win->backend;
+    if (!st->toplevel) return -1;
     /* a fresh icon per set call; a previous one is destroyed after the
      * replacement is in place (the protocol allows re-setting) */
     struct xdg_toplevel_icon_v1 *icon =
@@ -4858,6 +4922,7 @@ int fdk__wl_window_max_size(fdk_window *win, int w, int h)
         return -1;
     }
     wl_window *st = win->backend;
+    if (!st->toplevel) return -1;
     int edge = win->resizable ? FDK_DECO_EDGE_PX : FDK_DECO_EDGE_FIXED_PX;
     fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_MAX_SIZE, w + 2 * edge,
@@ -4874,15 +4939,13 @@ int fdk__wl_window_transient(fdk_window *win, fdk_window *parent)
         return -1;
     }
     wl_window *st = win->backend;
-    if (!parent || !parent->backend) {
-        /* this libwayland refuses NULL for the optional object arg, so
-         * unlinking a parent is not wired; the honest failure beats a
-         * fake success */
-        fdk__set_error("transient: unlinking needs a NULL parent the "
-                       "wire library here refuses to marshal");
-        return -1;
+    if (!st->toplevel) return -1;
+    void *parent_proxy=NULL;
+    if (parent) {
+        if (!parent->backend || parent==win) return -1;
+        parent_proxy=((wl_window *)parent->backend)->toplevel;
+        if (!parent_proxy) return -1;
     }
-    void *parent_proxy = ((wl_window *)parent->backend)->toplevel;
     fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
                      XDG_TOPLEVEL_SET_PARENT, parent_proxy);
     wl__flush_requests();

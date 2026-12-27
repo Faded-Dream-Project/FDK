@@ -411,7 +411,7 @@ static void chooser_state_free(void *state)
     free(d);
 }
 
-static bool dialog_run(const char *title, const char *start_dir, bool save,
+static bool dialog_run(fdk_window *parent,const char *title, const char *start_dir, bool save,
                        const char *suggested, const char *filters,
                        char *out, size_t cap)
 {
@@ -421,6 +421,7 @@ static bool dialog_run(const char *title, const char *start_dir, bool save,
                                    &d);
     if (!win)
         return false;
+    if (parent) fdk_window_set_modal(win,parent);
     fdk_event ev;
     for (;;) {
         if (fdk_window_should_close(d->win) || d->accepted ||
@@ -464,7 +465,7 @@ static void chooser_deliver(int result, void *state, void *user)
     free(req);
 }
 
-static bool dialog_run_async(const char *title, const char *start_dir,
+static bool dialog_run_async(fdk_window *parent,const char *title, const char *start_dir,
                              bool save, const char *suggested,
                              const char *filters,
                              void (*on_path)(char *path, void *user),
@@ -475,6 +476,7 @@ static bool dialog_run_async(const char *title, const char *start_dir,
                                    &d);
     if (!win)
         return false;
+    if (parent) fdk_window_set_modal(win,parent);
     async_choice_req *req = malloc(sizeof(*req));
     if (!req) {
         dialog_free(d);
@@ -500,8 +502,7 @@ bool fdk_dialog_open_file_async(fdk_window *parent,
                                 void (*on_path)(char *path, void *user),
                                 void *user, fdk_main_context *ctx)
 {
-    (void)parent; /* the dialog is a window of its own */
-    return dialog_run_async(desc && desc->title ? desc->title : "Open",
+    return dialog_run_async(parent,desc && desc->title ? desc->title : "Open",
                             desc ? desc->start_dir : NULL, false,
                             desc ? desc->suggested : NULL,
                             desc ? desc->filters : NULL, on_path, user,
@@ -513,8 +514,7 @@ bool fdk_dialog_save_file_async(fdk_window *parent,
                                 void (*on_path)(char *path, void *user),
                                 void *user, fdk_main_context *ctx)
 {
-    (void)parent;
-    return dialog_run_async(desc && desc->title ? desc->title
+    return dialog_run_async(parent,desc && desc->title ? desc->title
                                                 : "Save as",
                             desc ? desc->start_dir : NULL, true,
                             desc ? desc->suggested : NULL,
@@ -526,7 +526,7 @@ bool fdk_dialog_open_file(fdk_window *parent, const fdk_dialog_desc *desc,
                           char *out, size_t cap)
 {
     (void)parent; /* the dialog is a window of its own */
-    return dialog_run(desc && desc->title ? desc->title : "Open",
+    return dialog_run(parent,desc && desc->title ? desc->title : "Open",
                       desc ? desc->start_dir : NULL, false,
                       desc ? desc->suggested : NULL,
                       desc ? desc->filters : NULL, out, cap);
@@ -535,8 +535,7 @@ bool fdk_dialog_open_file(fdk_window *parent, const fdk_dialog_desc *desc,
 bool fdk_dialog_save_file(fdk_window *parent, const fdk_dialog_desc *desc,
                           char *out, size_t cap)
 {
-    (void)parent;
-    return dialog_run(desc && desc->title ? desc->title : "Save as",
+    return dialog_run(parent,desc && desc->title ? desc->title : "Save as",
                       desc ? desc->start_dir : NULL, true,
                       desc ? desc->suggested : NULL,
                       desc ? desc->filters : NULL, out, cap);

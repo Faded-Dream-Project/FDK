@@ -13,6 +13,24 @@ static fdk_event press(unsigned key, unsigned depressed, unsigned latched, unsig
 }
 int main(int argc, char **argv)
 {
+    const char typed[] =
+        "xkb_keycodes { <AC01> = 38; };"
+        "xkb_types { type \"CUSTOM\" { modifiers=Shift+Mod3+Control;"
+        "map[Control]=2; map[Mod3+Shift]=Level5; }; };"
+        "xkb_symbols { key <AC01> { type[Group1]=\"CUSTOM\", [ a,b,c,d,e ] }; };";
+    fdk_keymap *types=fdk__keymap_parse(typed,strlen(typed));
+    EXPECT(fdk__keymap_group(types,30,4,0)=='b');
+    EXPECT(fdk__keymap_group(types,30,33,0)=='e');
+    EXPECT(fdk__keymap_group(types,30,1,0)=='a');
+    fdk__keymap_free(types);
+    const char rebound[] =
+        "xkb_keycodes { <AC01> = 38; <LVL3> = 92; };"
+        "xkb_types { type \"ALTGR\" { modifiers=LevelThree; map[LevelThree]=2; }; };"
+        "xkb_symbols { key <AC01> { type=\"ALTGR\", [ a,b ] }; modifier_map Mod3 { <LVL3> }; };";
+    types=fdk__keymap_parse(rebound,strlen(rebound));
+    EXPECT(fdk__keymap_group(types,30,32,0)=='b');
+    EXPECT(fdk__keymap_group(types,30,128,0)=='a');
+    fdk__keymap_free(types);
     static char data[1024*1024] =
         "xkb_keycodes { <AC01> = 38; <AE12> = 21; <AD01> = 24; <AD03> = 26; <AB01> = 52; };"
         "xkb_symbols { key <AC01> { symbols[Group1]= [ a, A ], symbols[Group2]= [ Cyrillic_ef, Cyrillic_EF ], symbols[Group3]= [ a,A ], symbols[Group4]= [ a,A,abreve,Abreve ] };"

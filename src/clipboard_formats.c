@@ -399,3 +399,94 @@ int fdk_primary_get_text(char *buf, size_t cap, int timeout_ms)
     buf[n] = '\0';
     return n;
 }
+
+/* Never call a blocking clipboard getter from a timer. The selection
+ * notify/property events or a nonblocking offer pipe advance the read. */
+static struct {
+    char *mime;
+    unsigned char *data;
+    size_t size, capacity;
+    uint64_t deadline;
+    fdk_timer timer;
+    fdk_clipboard_done done;
+    void *user;
+    int (*step)(bool,const char *);
+    void (*reset)(void);
+    bool started;
+} transfer;
+
+int fdk__clip_append(const void *p,size_t n)
+{
+    if (!transfer.done || n>SIZE_MAX-1-transfer.size) return -1;
+    size_t needed=transfer.size+n+1;
+    if (needed>transfer.capacity) {
+        size_t cap=needed<=SIZE_MAX/2 ? needed*2 : needed;
+        void *copy=realloc(transfer.data,cap);
+        if (!copy) return -1;
+        transfer.data=copy;
+        transfer.capacity=cap;
+    }
+    if (n) memcpy(transfer.data+transfer.size,p,n);
+    transfer.size+=n;
+    transfer.data[transfer.size]=0;
+    return 0;
+}
+
+void fdk__clip_async_reset(void)
+{
+    if (transfer.timer) fdk_timer_cancel(transfer.timer);
+    if (transfer.reset) transfer.reset();
+    free(transfer.mime);
+    free(transfer.data);
+    memset(&transfer,0,sizeof transfer);
+}
+
+static void transfer_poll(void *unused)
+{
+    (void)unused;
+    int result=-1;
+    if (!fdk__clip_cancel && fdk_time_ms()<transfer.deadline)
+        result=transfer.step(!transfer.started,transfer.mime);
+    transfer.started=true;
+    if (!result) return;
+    fdk_clipboard_done done=transfer.done;
+    void *user=transfer.user;
+    unsigned char *data=transfer.data;
+    size_t n=transfer.size;
+    transfer.data=NULL;
+    fdk__clip_async_reset();
+    done(result>0 ? data : NULL,result>0 ? n : 0,user);
+    free(data);
+}
+
+int fdk_clipboard_get_async(const char *mime,int timeout_ms,
+                            fdk_clipboard_done done,void *user)
+{
+    if (!mime || !*mime || !done || !fdk__backend || transfer.done) return -1;
+#ifdef FDK_HAVE_XCB
+    if (!strcmp(fdk_backend_name(),"x11")) {
+        transfer.step=fdk__xcb_async_step;
+        transfer.reset=fdk__xcb_async_reset;
+    }
+#endif
+#ifdef FDK_HAVE_WAYLAND
+    if (!strcmp(fdk_backend_name(),"wayland")) {
+        transfer.step=fdk__wl_async_step;
+        transfer.reset=fdk__wl_async_reset;
+    }
+#endif
+    if (!transfer.step) {
+        fdk__set_error("async clipboard unsupported by this backend");
+        return -1;
+    }
+    transfer.mime=strdup(mime);
+    transfer.done=done;
+    transfer.user=user;
+    transfer.deadline=fdk_time_ms()+(timeout_ms<0 ? 5000 : timeout_ms);
+    clip_cancel_reset();
+    if (!transfer.mime || !(transfer.timer=fdk_timer_every(2,transfer_poll,NULL))) {
+        fdk__clip_async_reset();
+        return -1;
+    }
+    return 0;
+}

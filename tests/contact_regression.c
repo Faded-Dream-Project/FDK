@@ -138,5 +138,20 @@ int main(void)
     fdk__wl_proxy_add_listener=listen_source;
     fdk__wl_display_flush=flush_source;
     assert(wl_drag_start(&w,(const char *[]){"text/plain"},1)==0 && sent==1);
+    /* A timer must skip a frame if both buffers still belong to the
+     * compositor. No dispatch function is installed on this fake display. */
+    fdk__backend=&wayland_backend;
+    w.backend_name="wayland";
+    wl.ptr_focus=&w;
+    wl.pointer=(struct wl_pointer *)&w;
+    wl.cursor_ready=true;
+    wl.cursor_w=wl.cursor_h=1;
+    wl.cursor_inflight[0]=wl.cursor_inflight[1]=true;
+    uint32_t frames[]={0xff010203,0xff040506};
+    assert(!fdk_window_set_cursor_frames(&w,frames,1,1,0,0,2,20));
+    frames[0]=0;
+    assert(fdk__cursor_frame(&w)->argb[0]==0xff010203);
+    fdk__cursor_stop(&w);
+    fdk__async_shutdown();
     return 0;
 }

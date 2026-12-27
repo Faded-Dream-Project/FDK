@@ -94,7 +94,7 @@ static fdk_window *message_build(fdk_window *parent, const char *title,
     if (!win)
         return NULL;
     if (parent)
-        fdk_window_set_transient_for(win, parent);
+        fdk_window_set_modal(win, parent);
     fdk_widget *root = fdk_widget_create(win);
     fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
 
@@ -384,7 +384,7 @@ bool fdk_dialog_about(fdk_window *parent, const char *app,
     if (!win)
         return false;
     if (parent)
-        fdk_window_set_transient_for(win, parent);
+        fdk_window_set_modal(win, parent);
     fdk_widget *root = fdk_widget_create(win);
     fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
 
@@ -501,7 +501,7 @@ bool fdk_dialog_color(fdk_window *parent, const char *title,
     if (!win)
         return false;
     if (parent)
-        fdk_window_set_transient_for(win, parent);
+        fdk_window_set_modal(win, parent);
     fdk_widget *root = fdk_widget_create(win);
     fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
 
@@ -650,7 +650,7 @@ bool fdk_dialog_font(fdk_window *parent, const char *title,
     if (!win)
         return false;
     if (parent)
-        fdk_window_set_transient_for(win, parent);
+        fdk_window_set_modal(win, parent);
     fdk_widget *root = fdk_widget_create(win);
     fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
 

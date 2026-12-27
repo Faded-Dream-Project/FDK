@@ -14,7 +14,7 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev libxcb1-dev libxcb-shape0-dev at-spi2-core libglib2.0-bin libgl1-mesa-dri libegl1 xvfb dbus gcc-mingw-w64-x86-64-posix pkg-config
+          sudo apt-get install -y libx11-dev libxcb1-dev libxcb-shape0-dev libxcb-randr0-dev libxcb-xinput-dev at-spi2-core libglib2.0-bin libgl1-mesa-dri libegl1 xvfb dbus gcc-mingw-w64-x86-64-posix pkg-config
 
       # --require: no silent skip in CI - a missing toolchain is a red
       # build. Builds AND links the library and every Windows-capable
@@ -45,7 +45,7 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev libxcb1-dev libxcb-shape0-dev at-spi2-core libglib2.0-bin libgl1-mesa-dri libegl1 xvfb dbus pkg-config
+          sudo apt-get install -y libx11-dev libxcb1-dev libxcb-shape0-dev libxcb-randr0-dev libxcb-xinput-dev at-spi2-core libglib2.0-bin libgl1-mesa-dri libegl1 xvfb dbus pkg-config
       # the whole suite with the leak checker on: memory errors
       # surface here, not in users apps
       - name: Full suite under ASan+UBSan+LSan

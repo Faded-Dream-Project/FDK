@@ -554,7 +554,7 @@ fdk_xim *fdk__xim_open(fdk_window *win, uint32_t focus_xid,
                        uint32_t root_xid, int spot_x, int spot_y)
 {
     xcb_window_t root = root_xid;
-    if (!root || !win || !focus_xid)
+    if (!win || !focus_xid)
         return NULL;
     fdk_xim *xim = calloc(1, sizeof(*xim));
     if (!xim)
@@ -572,6 +572,8 @@ fdk_xim *fdk__xim_open(fdk_window *win, uint32_t focus_xid,
     xcb_screen_iterator_t it = xcb_setup_roots_iterator(setup);
     for (int i = 0; i < screen_no && it.rem; i++)
         xcb_screen_next(&it);
+    if (!it.rem) goto fail;
+    if (!root) xim->root=it.data->root;
     xim->proto = intern(xim->c, "_XIM_PROTOCOL");
     xim->xconnect = intern(xim->c, "_XIM_XCONNECT");
     xim->moredata = intern(xim->c, "_XIM_MOREDATA");
@@ -596,6 +598,20 @@ fdk_xim *fdk__xim_open(fdk_window *win, uint32_t focus_xid,
     memcpy(server_atoms, xcb_get_property_value(r),
            n_servers * sizeof(xcb_atom_t));
     free(r);
+    const char *mods=getenv("XMODIFIERS");
+    const char *im=mods ? strstr(mods,"@im=") : NULL;
+    xcb_atom_t preferred=0;
+    if (im && im[4]) {
+        char name[256];
+        snprintf(name,sizeof name,"@server=%.*s",(int)strcspn(im+4,"@"),im+4);
+        preferred=intern(xim->c,name);
+        for (uint32_t j=0;j<n_servers;j++) {
+            if (server_atoms[j]!=preferred) continue;
+            server_atoms[j]=server_atoms[0];
+            server_atoms[0]=preferred;
+            break;
+        }
+    }
     for (uint32_t i = 0; i < n_servers; i++) {
         xcb_get_selection_owner_cookie_t so =
             xcb_get_selection_owner(xim->c, server_atoms[i]);
@@ -618,7 +634,7 @@ fdk_xim *fdk__xim_open(fdk_window *win, uint32_t focus_xid,
                       xim->root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
                       XCB_COPY_FROM_PARENT, 0, NULL);
     char transport[128];
-    xcb_atom_t prop = intern(xim->c, "_XIM_TRANSPORT");
+    xcb_atom_t prop = intern(xim->c, "TRANSPORT");
     if (!xim_read_selection(xim->c, xim->lib_win, xim->server_atom,
                             intern(xim->c, "TRANSPORT"), prop,
                             transport, sizeof transport))
@@ -708,7 +724,7 @@ fdk_xim *fdk__xim_open(fdk_window *win, uint32_t focus_xid,
         uint8_t body[128];
         size_t o = 0;
         put16(body, o, xim->im_id);
-        o += 2;
+        o += 4; /* input method ID and attribute byte count */
         uint32_t style = XIM_PREEDIT_CALLBACKS | XIM_STATUS_NOTHING;
         attr_put(body, &o, ids.input_style, &style, 4);
         uint32_t xid = focus_xid;
@@ -722,6 +738,7 @@ fdk_xim *fdk__xim_open(fdk_window *win, uint32_t focus_xid,
             attr_put(nested, &no, ids.spot_location, spot, 4);
             attr_put(body, &o, ids.preedit_attrs, nested, no);
         }
+        put16(body,2,(uint16_t)(o-4));
         xim_send_pkt(xim, XIM_CREATE_IC, body, o);
         if (!xim_wait(xim, 2000) || !xim->has_ic)
             goto fail;

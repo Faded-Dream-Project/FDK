@@ -223,6 +223,10 @@ int main(int argc, char **argv)
         printf("set_actions failed: %s\n", fdk_last_error());
         return 1;
     }
+    uint32_t swatch[16*16];
+    for (unsigned j=0;j<256;j++) swatch[j]=0xff0099ff;
+    fdk_image icon={.w=16,.h=16,.pixels=swatch};
+    if (fdk_drag_set_preview(&icon)) return 1;
     if (fdk_drag_start(src, NULL, mimes, 1, provider, NULL, NULL) != 0) {
         printf("drag_start failed: %s\n", fdk_last_error());
         return 1;
@@ -247,6 +251,19 @@ int main(int argc, char **argv)
                 break;
         }
     }
+    Window root_check, parent_check, *children=NULL;
+    unsigned nchildren=0;
+    int preview=0;
+    if (XQueryTree(d,DefaultRootWindow(d),&root_check,&parent_check,&children,&nchildren)) {
+        for (unsigned i=0;i<nchildren;i++) {
+            XWindowAttributes attr;
+            if (XGetWindowAttributes(d,children[i],&attr) && attr.override_redirect &&
+                attr.map_state==IsViewable && attr.width==16 && attr.height==16)
+                preview++;
+        }
+        if (children) XFree(children);
+    }
+    if (!preview) { puts("missing drag preview"); return 1; }
     if (!got)
         send_release(d, dst_x, 340 + 50, over_y);
     for (int spin = 0; spin < 40 && !got; spin++) {

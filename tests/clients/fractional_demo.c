@@ -27,11 +27,21 @@ int main(void)
     fflush(stdout);
 
     int failures = 0, printed = 0;
+    bool tiled=false,untiled=false,monitor=false,removed=false;
     int last_w = 0, step = 0;
     int seen[3] = {0};
     for (int i = 0; i < 600; i++) {
         fdk_event ev;
         bool got = fdk_wait_event(&ev, 25);
+        if (got && ev.type==FDK_EVENT_WINDOW_STATE) {
+            if (ev.as.state.flags&FDK_STATE_TILED) tiled=true;
+            else if (tiled) untiled=true;
+        }
+        if (got && ev.type==FDK_EVENT_MONITORS_CHANGED) {
+            if (fdk_window_output_count(win)==2) monitor=true;
+            if (fdk_window_output_count(win)==1 && fdk_window_on_output(win,0))
+                removed=true;
+        }
         int mask = fdk_window_on_output(win,0) + 2*fdk_window_on_output(win,1);
         if (step < 3 && mask > 0 && (!step || seen[step-1] != mask))
             seen[step++] = mask;
@@ -56,6 +66,8 @@ int main(void)
             last_w = w;
             printed++;
         }
+        if (changed && fdk_window_set_blur(win,1,2,printed==1 ? 30 : 0,
+                                            printed==1 ? 20 : 0)) failures++;
         fdk_canvas_clear(cv, FDK_RGB(240, 240, 240));
         /* the pattern: red at CONTENT (10..30) x (10..30) — the
          * buffer position it lands at is the scale's own doing */
@@ -68,6 +80,7 @@ int main(void)
             fflush(stdout);
         }
     }
+    if (!tiled || !untiled || !monitor || !removed) failures++;
     printf("membership: %d %d %d\n", seen[0], seen[1], seen[2]);
     if (printed < 2) {
         printf("scale changes MISSING (%d)\n", printed);

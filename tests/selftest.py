@@ -502,6 +502,13 @@ def suite_x11():
     env.pop("WAYLAND_DISPLAY", None)
 
     try:
+        with scenario("desktop integration"):
+            dtest=subprocess.run([os.path.join(BUILD,"clients","desktop_probe")],
+                                  env=dict(env,XDG_CONFIG_HOME=tmp),timeout=15,
+                                  capture_output=True,text=True)
+            report("X11 popup, state, session and asynchronous INCR",
+                   dtest.returncode==0 and "desktop integration: PASS" in dtest.stdout,
+                   dtest.stdout+dtest.stderr)
         with scenario("Xvfb lifetime"):
             report("Xvfb survives a last-client disconnect", check_xvfb_lifetime(display))
         hello = os.path.join(BUILD, "examples", "hello_window")

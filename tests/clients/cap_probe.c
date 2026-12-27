@@ -38,7 +38,11 @@ int main(int argc, char **argv)
             [FDK_CAP_PRIMARY_SELECTION] = true,
             [FDK_CAP_DND] = true,
             [FDK_CAP_DND_ACTIONS] = true,
+#ifdef FDK_HAVE_RANDR
+            [FDK_CAP_PER_MONITOR_SCALE] = true,
+#endif
             [FDK_CAP_FILE_PROMISES] = true,
+            [FDK_CAP_DRAG_PREVIEW] = true,
             [FDK_CAP_CLIPBOARD_MANAGER] = true,
             [FDK_CAP_OCCLUSION_EVENTS] = true,
             [FDK_CAP_DISPLAY_RECONNECT] = true,
@@ -79,7 +83,7 @@ int main(int argc, char **argv)
     }
     /* an unsupported operation's failure names the backend: the
      * same answer supports() gives. On wl the clipboard manager is
-     * the compositor's job; on X11 the preview has no protocol. */
+     * the compositor's job. */
     if (!fdk_backend_supports(FDK_CAP_CLIPBOARD_MANAGER)) {
         if (fdk_clipboard_offer_manager(100) != -1
             || !strstr(fdk_last_error(), fdk_backend_name())) {

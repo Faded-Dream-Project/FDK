@@ -320,3 +320,59 @@ listeners with synthetic input.
 `fdk_window_on_output(win, index)` queries Wayland surface membership
 using the current monitor list. A window that spans an output boundary
 can belong to both outputs while its preferred scale stays unchanged.
+
+## Desktop windows and input on Linux
+
+Set `popup_parent` and the four `anchor_*` fields in a window descriptor
+to open a separate popup at a parent-relative rectangle in logical pixels.
+On Wayland the compositor can flip or slide the popup. On X11 FDK fits it
+to the output containing the anchor. Destroying the parent destroys its
+popups. For a dialog, call `fdk_window_set_modal(dialog, parent)` to
+block input to the parent. Passing NULL releases the input restriction.
+
+Read `fdk_window_state(win)` for the latest flags. A
+`FDK_EVENT_WINDOW_STATE` carries the new flags and a changed-bit mask.
+Wayland does not confirm minimization. A `FDK_EVENT_MONITORS_CHANGED`
+applies to the whole display. Refresh output indices and geometry before
+using them again. On X11 FDK uses RandR 1.5 and the monitor containing the
+window centre. Set `FDK_SCALE` to override automatic scale changes.
+
+Pass a logical rectangle to `fdk_window_set_blur` and present the next
+frame to apply the effect. Pass zero width and height to clear it.
+Handle an unsupported compositor by drawing an opaque background.
+`fdk_window_set_cursor_frames` copies contiguous ARGB images with a
+common hotspot. A single frame is static. A named cursor stops animation.
+X11 converts the images to cursor masks.
+
+Call `fdk_window_session_save(app, win)` before destroying the window
+or in response to `FDK_EVENT_SESSION_SAVE` on X11. This replaces the
+application's session string. Use `fdk_window_session_restore(app, &desc)`
+at startup to create one window from that checkpoint. The descriptor
+supplies defaults when no checkpoint exists. The app owns relaunch and
+document recovery. Wayland placement belongs to the compositor.
+
+Request a clipboard MIME type with
+`fdk_clipboard_get_async(mime, timeout_ms, done, user)`. Keep dispatching
+events. Only one request may be pending. A negative timeout selects five
+seconds. The callback receives borrowed binary data and its byte count.
+Copy it before returning. NULL signals failure, timeout or cancellation.
+Call `fdk_clipboard_cancel()` to cancel. Shutdown discards pending reads.
+
+Use `XMODIFIERS=@im=ibus` or `XMODIFIERS=@im=fcitx` with the corresponding
+XIM server running. `build/clients/xim_bridge` opens an input context,
+sets focus, moves the candidate spot and closes the context. The mock
+server tests preedit and commit separately.
+
+The X11 input path requires XI2 2.2 for touch and pressure valuators.
+On Wayland a finger scroll ending with axis stop can start kinetic
+scrolling in lists, text views and scroll containers. Widgets consuming
+both scroll and wheel events should skip wheel events marked `smooth`
+when they already handled the fractional distance.
+
+For the optional live input-method checks, install IBus, Fcitx5, Xvfb,
+xprop and dbus-run-session, build the clients and run
+`sh tests/xim_bridges.sh`. Set `IBUS_X11` if ibus-x11 lives outside
+`/usr/libexec`. The tests use isolated displays and configuration directories.
+With RandR enabled, `make check-desktop` also uses xrandr to create two
+virtual monitors, move a window between densities and send a screen
+change after deleting the high-density monitor.

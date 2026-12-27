@@ -16,21 +16,30 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FDK_MAX_SYMS 4
+#define FDK_MAX_SYMS 16
 #define FDK_MAX_ALIASES 512
 
 typedef struct {
     uint32_t syms[FDK_MAX_SYMS];
     int nsyms;
+    unsigned type;
 } kkey;
 
+typedef struct {
+    char name[64];
+    uint8_t mask,level[256];
+} key_type;
+
 struct fdk_keymap {
+    key_type types[256];
+    unsigned ntypes;
     kkey keys[256][4]; /* indexed by xkb keycode (evdev + 8), 0 = empty */
     unsigned groups[256];
     bool no_repeat[256];
     int nkeys;
     uint32_t shift_mask;  /* canonical 0x01, overridable by keymap */
     uint32_t lock_mask;   /* 0x02 */
+    uint32_t level5_mask, num_mask;
     uint32_t level3_mask; /* usually Mod5 0x80 */
 };
 
@@ -285,6 +294,8 @@ static void parse_mod_map(cursor_t *c, fdk_keymap *km, const char *modname)
         c->p++;
 }
 
+#include "key_types.inc"
+
 static void parse_symbols(cursor_t *c, char aliases[][8],
                           uint32_t codes[FDK_MAX_ALIASES], int nalias,
                           fdk_keymap *km)
@@ -327,8 +338,16 @@ static void parse_symbols(cursor_t *c, char aliases[][8],
                         km->no_repeat[code] = word_is(c, "no") || word_is(c, "false");
                     }
                     continue;
-                } else if (word_is(c, "type") || word_is(c, "actions")) {
-                    while (c->p < c->end && *c->p != ',' && *c->p != ';') c->p++;
+                } else if (word_is(c,"type")) {
+                    assign_type(c,km,code);
+                    continue;
+                } else if (word_is(c,"actions")) {
+                    /* Do not interpret commas in action lists as symbols. */
+                    while (c->p<c->end && *c->p!='=' && *c->p!=';') c->p++;
+                    if (eat(c,'=')) {
+                        while (c->p<c->end && *c->p!=']' && *c->p!=';') c->p++;
+                        eat(c,']');
+                    }
                     continue;
                 } else if (*c->p != '[') {
                     c->p++;
@@ -353,7 +372,7 @@ static void parse_symbols(cursor_t *c, char aliases[][8],
             while (c->p < c->end && *c->p != ';') c->p++;
             eat(c, ';');
         } else if (word_is(c, "modifier_map")) {
-            c->p += 13;
+            c->p += 12;
             skip_ws(c);
             const char *n = c->p;
             while (c->p < c->end && *c->p != ' ' && *c->p != '{')
@@ -389,6 +408,7 @@ fdk_keymap *fdk__keymap_parse(const char *text, size_t len)
     int nalias = 0;
 
     cursor_t c = { text, text + len };
+    modifier_bindings(c,km);
     while (c.p < c.end) {
         if (word_is(&c, "xkb_keycodes")) {
             c.p += 12;
@@ -404,7 +424,10 @@ fdk_keymap *fdk__keymap_parse(const char *text, size_t len)
             if (c.p < c.end)
                 c.p++;
             parse_symbols(&c, al, cd, nalias, km);
-        } else if (word_is(&c, "xkb_types") || word_is(&c, "xkb_compat") ||
+        } else if (word_is(&c,"xkb_types")) {
+            c.p+=9;
+            parse_types(&c,km);
+        } else if (word_is(&c, "xkb_compat") ||
                    word_is(&c, "xkb_geometry")) {
             /* sections FDK does not need: skip the whole brace block */
             skip_section(&c, NULL);
@@ -412,7 +435,6 @@ fdk_keymap *fdk__keymap_parse(const char *text, size_t len)
             c.p++;
         }
     }
-    if (!km->level3_mask) km->level3_mask = 0x80;
     return km;
 }
 
@@ -454,6 +476,11 @@ uint32_t fdk__keymap_group(const fdk_keymap *km, unsigned key,
     unsigned code = key + 8, count = km->groups[code];
     if (!count) return 0;
     const kkey *k = &km->keys[code][group % count];
+    if (k->type && k->type<=km->ntypes) {
+        const key_type *type=&km->types[k->type-1];
+        unsigned level=type->level[mods & type->mask];
+        return level<(unsigned)k->nsyms ? k->syms[level] : 0;
+    }
     unsigned level = k->nsyms >= 3 && (mods & km->level3_mask) ? 2 : 0;
     if (level + 1 < (unsigned)k->nsyms) {
         bool shift = (mods & km->shift_mask) != 0;
@@ -525,6 +552,7 @@ fdk_keymap *fdk__keymap_xkb_symbols(const unsigned char *p,size_t bytes,
         map->groups[key]=groups;
         for (unsigned g=0;g<groups;g++) {
             kkey *k=&map->keys[key][g];
+            k->type=(p-8)[g]+1;
             k->nsyms=width>FDK_MAX_SYMS ? FDK_MAX_SYMS : (int)width;
             memcpy(k->syms,p+4*width*g,4*(size_t)k->nsyms);
             while (k->nsyms && !k->syms[k->nsyms-1]) k->nsyms--;
@@ -536,4 +564,34 @@ fdk_keymap *fdk__keymap_xkb_symbols(const unsigned char *p,size_t bytes,
 fail:
     free(map);
     return NULL;
+}
+
+/* GetMap places variable-length key types before the symbol records.
+ * The server has already resolved virtual modifier bindings. */
+fdk_keymap *fdk__keymap_xkb_map(const unsigned char *p,size_t bytes,
+                               unsigned ntypes,unsigned first,unsigned count)
+{
+    const unsigned char *records=p;
+    if (ntypes>256) return NULL;
+    for (unsigned i=0;i<ntypes;i++) {
+        if (bytes<8) return NULL;
+        size_t len=8+p[5]*(p[6] ? 12 : 8);
+        if (len>bytes) return NULL;
+        bytes-=len;
+        p+=len;
+    }
+    fdk_keymap *map=fdk__keymap_xkb_symbols(p,bytes,first,count);
+    if (!map) return NULL;
+    map->ntypes=ntypes;
+    p=records;
+    for (unsigned i=0;i<ntypes;i++) {
+        key_type *t=&map->types[i];
+        t->mask=p[0];
+        unsigned n=p[5],preserve=p[6];
+        p+=8;
+        for (unsigned j=0;j<n;j++,p+=8)
+            if (p[0]) t->level[p[1]]=p[2];
+        if (preserve) p+=4*n;
+    }
+    return map;
 }

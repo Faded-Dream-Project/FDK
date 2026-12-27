@@ -88,6 +88,10 @@ struct fdk_widget {
     double value;          /* scrollbar: 0..1 */
     int thumb_grab;        /* pointer offset within a dragged thumb */
     double thumb;          /* scrollbar: visible fraction */
+    fdk_timer inertia;
+    uint64_t inertia_time;
+    uint32_t scroll_time;
+    double velocity, fraction;
     int scroll;            /* list/textview: vertical px offset */
     char **items;          /* list rows */
     int n_items, cap_items;

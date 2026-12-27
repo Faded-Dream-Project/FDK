@@ -279,6 +279,7 @@ void fdk_shutdown(void)
     /* running jobs finish and the workers are joined before anything a
      * job or callback could touch goes away; no one writes to the wake
      * pipe after this */
+    fdk__clip_async_reset();
     fdk__async_shutdown();
     fdk__portal_close();
     next_preferences = 0;

@@ -125,7 +125,7 @@ FDK_API const char *fdk_backend_name(void);
  *   PRIMARY_SELECTION      y       y        n
  *   DND                    y       y        y
  *   DND_ACTIONS            y       y        n
- *   DRAG_PREVIEW           n       y        n   (X11's cursor is it)
+ *   DRAG_PREVIEW           y       y        n
  *   FILE_PROMISES          y       n        n   (X11 XDS; no wl equivalent)
  *   CLIPBOARD_MANAGER      y       n        n   (wl: the compositor owns it)
  *   OCCLUSION_EVENTS       y       y        n
@@ -133,7 +133,7 @@ FDK_API const char *fdk_backend_name(void);
  *   STACKING               y       n        y
  *   WINDOW_GROUPING        y       n        y
  *   WORK_AREAS             y       n        y
- *   PER_MONITOR_SCALE      n       y        n
+ *   PER_MONITOR_SCALE      y       y        n   (X11 requires RandR 1.5)
  */
 typedef enum {
     FDK_CAP_NATIVE_WRAP = 0,
@@ -904,6 +904,10 @@ typedef struct {
     int min_height;        /* 0 = no constraint                             */
     bool resizable;        /* default true                                   */
     fdk_csd_mode csd;      /* FDK-drawn title bar; default follows FDK_CSD  */
+    /* A non-NULL parent requests a native popup. Anchor coordinates
+     * are parent surface logical pixels, measured from its top left. */
+    fdk_window *popup_parent;
+    int anchor_x, anchor_y, anchor_width, anchor_height;
 } fdk_window_desc;
 
 /*
@@ -1005,6 +1009,12 @@ FDK_API int fdk_window_set_max_size(fdk_window *win, int width, int height);
 FDK_API int fdk_window_set_position(fdk_window *win, int x, int y);
 FDK_API int fdk_window_get_position(const fdk_window *win, int *x, int *y);
 FDK_API int fdk_window_set_always_on_top(fdk_window *win, bool on_top);
+enum { FDK_STATE_FOCUSED=1, FDK_STATE_MINIMIZED=2, FDK_STATE_MAXIMIZED=4,
+       FDK_STATE_TILED=8, FDK_STATE_FULLSCREEN=16, FDK_STATE_SUSPENDED=32 };
+FDK_API unsigned fdk_window_state(const fdk_window *win);
+FDK_API int fdk_window_set_modal(fdk_window *dialog, fdk_window *parent);
+/* Logical surface coordinates. Zero width and height clear the effect. */
+FDK_API int fdk_window_set_blur(fdk_window *win,int x,int y,int width,int height);
 FDK_API int fdk_window_set_transient_for(fdk_window *win, fdk_window *parent);
 FDK_API int fdk_window_set_opacity(fdk_window *win, double opacity);
 
@@ -1108,6 +1118,9 @@ typedef enum {
     FDK_CURSOR_COUNT
 } fdk_cursor;
 
+/* Straight ARGB, contiguous frames, copied. A named cursor stops animation. */
+FDK_API int fdk_window_set_cursor_frames(fdk_window *win, const uint32_t *pixels,
+    int width, int height, int hot_x, int hot_y, int frames, int interval_ms);
 FDK_API int fdk_window_set_cursor(fdk_window *win, fdk_cursor cursor);
 
 /* The drawable canvas of this window; valid until the window is destroyed
@@ -1167,6 +1180,8 @@ typedef enum {
      * fdk_pointer_relative): as.motion.x/y carry dx/dy */
     FDK_EVENT_POINTER_RELATIVE,
     FDK_EVENT_TABLET_PAD,
+    FDK_EVENT_WINDOW_STATE, FDK_EVENT_MONITORS_CHANGED,
+    FDK_EVENT_SESSION_SAVE,
 } fdk_event_type;
 
 /* Linux input node metadata. Snapshot only, no event stream is opened.
@@ -1276,7 +1291,7 @@ typedef struct {
                  bool down;
                  uint32_t mods;      /* FDK_MOD_* flags held at the key */
                  bool repeat;        /* D1: the platform's key repeat */ } key;
-        struct { int dx, dy; } wheel; /* notches; dy > 0 = wheel up */
+        struct { int dx, dy; bool smooth; } wheel; /* notches; dy > 0 = wheel up */
         struct { uint8_t kind; /* PREEDIT / COMMIT / DELETE */
                  char utf8[64]; /* NUL-terminated */
                  /* XIM feedback flags per preedit character (reverse=1,
@@ -1286,6 +1301,7 @@ typedef struct {
                                           * characters around the
                                           * caret to delete */ } ime;
         struct { bool cancelled; } drag; /* FDK_EVENT_DRAG_END */
+        struct { unsigned flags, changed; } state;
         struct { bool occluded; } occlusion; /* FDK_EVENT_WINDOW_OCCLUSION */
         /* fractional notches, positive up/right. source: what
          * produced it (wheel, touchpad finger, continuous fling —
@@ -1360,6 +1376,10 @@ FDK_API int fdk_app_holds(fdk_app *app);
  * $XDG_CONFIG_HOME/<id>/session.conf. save overwrites (NULL or an
  * empty state removes it); load returns a heap copy the app owns
  * (free it) or NULL when none exists. */
+/* The checkpoint occupies the app session slot. Restore before showing
+ * the first frame. Placement is applied where the window system allows. */
+FDK_API int fdk_window_session_save(fdk_app *app, fdk_window *win);
+FDK_API fdk_window *fdk_window_session_restore(fdk_app *app, const fdk_window_desc *fallback);
 FDK_API int fdk_app_session_save(fdk_app *app, const char *state);
 FDK_API char *fdk_app_session_load(fdk_app *app);
 
@@ -3033,6 +3053,11 @@ typedef size_t (*fdk_clipboard_provider)(const char *mime, void *user,
 
 FDK_API int fdk_clipboard_set_formats(const char *const *mimes, int n_mimes,
                               fdk_clipboard_provider provider, void *user);
+/* Completion runs on the event loop. Data is borrowed until callback return.
+ * A NULL pointer signals timeout, cancellation or failure. One pending read. */
+typedef void (*fdk_clipboard_done)(const unsigned char *data,size_t size,void *user);
+FDK_API int fdk_clipboard_get_async(const char *mime,int timeout_ms,
+                                     fdk_clipboard_done done,void *user);
 FDK_API unsigned char *fdk_clipboard_get_format(const char *mime, size_t *out_len,
                                          int timeout_ms);
 
@@ -3109,9 +3134,8 @@ FDK_API int fdk_drag_set_actions(unsigned allowed, unsigned preferred);
 
 /* Give the NEXT drag an image to travel with: Wayland attaches it
  * as the wl_data_device drag icon (a surface with a shm buffer,
- * destroyed when the drag ends). X11 has no protocol icon — the
- * drag cursor is the preview there, so the image is accepted and
- * not shown; Windows has no drag support at all. NULL clears a
+ * destroyed when the drag ends). X11 moves a separate preview
+ * window with the pointer. Windows lacks drag support. NULL clears a
  * previous preview. The pixels are copied. */
 FDK_API int fdk_drag_set_preview(const fdk_image *img);
 

@@ -94,6 +94,9 @@ struct fdk_window {
                                * NULL while the backend runs) */
     char *title;             /* owned copy, never NULL */
     bool should_close;
+    unsigned state_flags;
+    fdk_window *modal_parent, *popup_parent;
+    struct cursor_frames *cursor_frames;
     bool resizable;
     int min_w, min_h;
     bool csd;                /* FDK draws the window chrome (deco.c) */
@@ -308,6 +311,7 @@ uint32_t fdk__keysym_key(uint32_t);
 bool fdk__keymap_repeats(const fdk_keymap *, unsigned, unsigned);
 
 fdk_keymap *fdk__keymap_parse(const char *text, size_t len);
+fdk_keymap *fdk__keymap_xkb_map(const unsigned char *,size_t,unsigned,unsigned,unsigned);
 fdk_keymap *fdk__keymap_xkb_symbols(const unsigned char *,size_t,unsigned,unsigned);
 void fdk__keymap_free(fdk_keymap *km);
 /* evdev keycode (the raw wl_keyboard.key value); keysym or 0 */
@@ -474,6 +478,16 @@ typedef struct {
 
 /* The image for a shape from the current cursor theme (XCURSOR_THEME /
  * XCURSOR_SIZE), or NULL when the theme has none. Cached per shape. */
+bool fdk__cursor_animated(const fdk_window *win);
+const fdk_cursor_image *fdk__cursor_frame(fdk_window *win);
+void fdk__cursor_stop(fdk_window *win);
+void fdk__state(fdk_window *win, unsigned mask, unsigned value);
+void fdk__clip_async_reset(void);
+int fdk__clip_append(const void *data, size_t size);
+int fdk__xcb_async_step(bool start,const char *mime);
+void fdk__xcb_async_reset(void);
+int fdk__wl_async_step(bool start,const char *mime);
+void fdk__wl_async_reset(void);
 const fdk_cursor_image *fdk__cursor_load(fdk_cursor shape);
 /* Free the per-shape cache (called by fdk_shutdown). */
 void fdk__cursor_shutdown(void);

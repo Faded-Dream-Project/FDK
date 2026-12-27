@@ -66,6 +66,13 @@ int fdk__cancel_thread_demo(void)
     return 0;
 }
 
+static int async_result;
+static void check_async(const unsigned char *bytes,size_t n,void *user)
+{
+    (void)user;
+    async_result=bytes && n==11 && !memcmp(bytes,"probe-bytes",11) ? 1 : -1;
+}
+
 int main(void)
 {
     if (fdk_init(FDK_PLATFORM_WAYLAND) != 0) {
@@ -173,6 +180,11 @@ int main(void)
     }
     fflush(stdout);
 
+    if (fdk_clipboard_get_async("application/x-fdk-probe",2000,check_async,NULL))
+        failures++;
+    for (int i=0;i<200 && !async_result;i++) fdk_wait_event(&ev,20);
+    if (async_result!=1) failures++;
+    printf("async bytes: %d\n",async_result);
     printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
     fdk_window_destroy(win);
     fdk_shutdown();

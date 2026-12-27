@@ -20,6 +20,7 @@ weston -B x11 --renderer=pixman --shell=kiosk-shell.so --socket=test --idle-time
 compositor=$!
 for i in $(seq 1 100); do test -S "$dir/test" && break; sleep .05; done
 test -S "$dir/test" || { cat "$dir/log"; exit 1; }
+timeout 10 build/clients/desktop_probe wayland
 timeout 10 build/examples/gl_surface
 build/clients/events_probe --backend wayland --wait-close >"$dir/keys" &
 app=$!
