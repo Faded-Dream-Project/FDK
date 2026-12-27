@@ -812,6 +812,47 @@ static const struct wl_interface *t_pdevice_selection_ev[] = {
 static const struct wl_interface *t_pdevice_offer[] = {
     &zwp_primary_selection_offer_v1_interface
 };
+/* zwp_pointer_constraints_v1 (B11): destroy(0), lock(1) and
+ * confine(2) each create a constraint object; the locked pointer
+ * reports locked(0)/unlocked(1), the confined one
+ * confined(0)/unconfined(1). Region NULL: the whole surface. */
+static const struct wl_interface zwp_locked_pointer_v1_interface,
+    zwp_confined_pointer_v1_interface;
+static const struct wl_interface *t_pcs_lock[] = {
+    &zwp_locked_pointer_v1_interface, &wl_surface_interface,
+    &wl_pointer_interface, &wl_region_interface
+};
+static const struct wl_message pcs_requests[] = {
+    { "destroy", "", NULL },
+    { "lock", "n?oo?ou", t_pcs_lock },
+    { "confine", "n?oo?ou", t_pcs_lock },
+};
+static const struct wl_interface zwp_pointer_constraints_v1_interface = {
+    "zwp_pointer_constraints_v1", 1, 1, pcs_requests, 0, NULL,
+};
+static const struct wl_message locked_pointer_requests[] = {
+    { "destroy", "", NULL },
+};
+static const struct wl_message locked_pointer_events[] = {
+    { "locked", "", NULL },
+    { "unlocked", "", NULL },
+};
+static const struct wl_interface zwp_locked_pointer_v1_interface = {
+    "zwp_locked_pointer_v1", 1, 1, locked_pointer_requests, 2,
+    locked_pointer_events,
+};
+static const struct wl_message confined_pointer_requests[] = {
+    { "destroy", "", NULL },
+};
+static const struct wl_message confined_pointer_events[] = {
+    { "confined", "", NULL },
+    { "unconfined", "", NULL },
+};
+static const struct wl_interface zwp_confined_pointer_v1_interface = {
+    "zwp_confined_pointer_v1", 1, 1, confined_pointer_requests, 2,
+    confined_pointer_events,
+};
+
 static const struct wl_message pdevice_requests[] = {
     { "set_selection", "?ou", t_pdevice_selection_ev },
     { "destroy", "", NULL },
@@ -916,6 +957,9 @@ static struct {
     fdk_event contacts[32];
     double axis_remainder[2];
     uint8_t scroll_source; /* B11: the current frame's axis_source */
+    /* B11: the pointer constraint objects + what the compositor
+     * actually activated */
+    struct wl_proxy *constraint_mgr, *locked_pointer, *confined_pointer;
     struct xdg_wm_base *wm_base;
     bool have_compositor, have_shm, have_wm_base, have_seat;
     bool fatal;
@@ -2193,6 +2237,13 @@ static void registry_global(void *data, struct wl_registry *proxy,
         wl.tablet_manager = fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
             &zwp_tablet_manager_v2_interface, name, interface, 1u, NULL);
+    } else if (strcmp(interface,
+                      "zwp_pointer_constraints_v1") == 0
+               && !wl.constraint_mgr) {
+        wl.constraint_mgr = fdk__wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+            &zwp_pointer_constraints_v1_interface, name,
+            "zwp_pointer_constraints_v1", 1u, NULL);
     } else if (strcmp(interface, "wl_seat") == 0 && wl.n_seats < 4) {
         int idx = wl.n_seats++;
         struct wl_seat *seat = (struct wl_seat *)fdk__wl_proxy_marshal_constructor(
@@ -3238,6 +3289,7 @@ static void disconnect_display(void)
         wl.seat_pointer[1], wl.seat_pointer[2], wl.seat_pointer[3],
         wl.seat_keyboard[1], wl.seat_keyboard[2], wl.seat_keyboard[3],
         wl.seats[1], wl.seats[2], wl.seats[3],
+        wl.constraint_mgr, wl.locked_pointer, wl.confined_pointer,
         wl.data_device, wl.ddm, wl.primary_source, wl.primary_device,
         wl.primary_mgr, wl.pointer, wl.keyboard, wl.seat,
         wl.icon_mgr, wl.deco_mgr, wl.wm_base, wl.shm, wl.compositor,
@@ -3247,6 +3299,98 @@ static void disconnect_display(void)
         if (proxies[i])
             fdk__wl_proxy_destroy(proxies[i]);
     fdk__wl_display_disconnect(wl.display);
+}
+
+/* the constraint events: the compositor's own word on whether the
+ * lock or confine actually took (and when it ended) */
+static void locked_pointer_locked(void *data,
+                                  struct wl_proxy *proxy)
+{
+    (void)data;
+    (void)proxy;
+    fdk__set_constraint_state(FDK_CONSTRAINT_LOCK);
+}
+
+static void locked_pointer_unlocked(void *data,
+                                    struct wl_proxy *proxy)
+{
+    (void)data;
+    (void)proxy;
+    fdk__set_constraint_state(FDK_CONSTRAINT_NONE);
+}
+
+static void (*locked_pointer_listener[])(void) = {
+    (void (*)(void))locked_pointer_locked,
+    (void (*)(void))locked_pointer_unlocked,
+};
+
+static void confined_pointer_confined(void *data,
+                                      struct wl_proxy *proxy)
+{
+    (void)data;
+    (void)proxy;
+    fdk__set_constraint_state(FDK_CONSTRAINT_CONFINE);
+}
+
+static void confined_pointer_unconfined(void *data,
+                                        struct wl_proxy *proxy)
+{
+    (void)data;
+    (void)proxy;
+    fdk__set_constraint_state(FDK_CONSTRAINT_NONE);
+}
+
+static void (*confined_pointer_listener[])(void) = {
+    (void (*)(void))confined_pointer_confined,
+    (void (*)(void))confined_pointer_unconfined,
+};
+
+static void constraint_release(void)
+{
+    if (wl.locked_pointer) {
+        fdk__wl_proxy_marshal(wl.locked_pointer, 0); /* destroy */
+        fdk__wl_proxy_destroy(wl.locked_pointer);
+        wl.locked_pointer = NULL;
+    }
+    if (wl.confined_pointer) {
+        fdk__wl_proxy_marshal(wl.confined_pointer, 0); /* destroy */
+        fdk__wl_proxy_destroy(wl.confined_pointer);
+        wl.confined_pointer = NULL;
+    }
+    fdk__set_constraint_state(FDK_CONSTRAINT_NONE);
+}
+
+static int wl_pointer_constraint(fdk_window *win, int mode)
+{
+    wl_window *st = win ? wl_state(win) : NULL;
+    if (!st || !st->surface || !wl.constraint_mgr || !wl.pointer) {
+        fdk__set_error("constraint: no manager, pointer or surface");
+        return -1;
+    }
+    constraint_release(); /* one at a time */
+    if (mode == FDK_CONSTRAINT_NONE) {
+        wl__flush_requests();
+        return 0;
+    }
+    /* lifetime 2 = persistent: survives unlock/unconfine cycles */
+    if (mode == FDK_CONSTRAINT_LOCK) {
+        wl.locked_pointer = fdk__wl_proxy_marshal_constructor(
+            wl.constraint_mgr, 1, &zwp_locked_pointer_v1_interface,
+            NULL, st->surface, wl.pointer, NULL, 2);
+        if (wl.locked_pointer)
+            fdk__wl_proxy_add_listener(wl.locked_pointer,
+                                       locked_pointer_listener, NULL);
+    } else {
+        wl.confined_pointer = fdk__wl_proxy_marshal_constructor(
+            wl.constraint_mgr, 2, &zwp_confined_pointer_v1_interface,
+            NULL, st->surface, wl.pointer, NULL, 2);
+        if (wl.confined_pointer)
+            fdk__wl_proxy_add_listener(wl.confined_pointer,
+                                       confined_pointer_listener,
+                                       NULL);
+    }
+    wl__flush_requests();
+    return 0;
 }
 
 static bool wl_supports(int cap)
@@ -4225,6 +4369,7 @@ static const fdk_backend wayland_backend = {
     .clipboard_formats = wl_clipboard_formats,
     .supports = wl_supports,
     .input_seat_count = wl_input_seat_count,
+    .pointer_constraint = wl_pointer_constraint,
     .primary_set = wl_primary_set,
     .primary_get = wl_primary_get,
     .drag_start = wl_drag_start,

@@ -458,7 +458,15 @@ layout refactors.
     raw-Xlib peer's own grab is refused with AlreadyGrabbed — proof
     the server pointer really changed hands — then the release lands
     cleanly
-  - [ ] pointer constraints
+  - [x] pointer constraints — fdk_pointer_constraint(win,
+    LOCK/CONFINE/NONE) over zwp_pointer_constraints_v1 (persistent
+    lifetime, the whole surface as the region) +
+    fdk_pointer_constraint_state() reporting the compositor's own
+    activation events (locked/unlocked, confined/unconfined) — never
+    the request's echo. X11 has no protocol equivalent: the honest
+    failure names the backend (the cap probe asserts it). E2E: the
+    constraint mock scenario locks, releases, confines and releases
+    — each state change is the mock's activation event
   - [ ] relative motion
   - [ ] button mapping
   - [ ] stylus tools and erasers

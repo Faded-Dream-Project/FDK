@@ -303,6 +303,10 @@ class Server:
                                   "zxdg_decoration_manager_v1", 1)
                 self.event_global(self.registry, 10, "xdg_activation_v1",
                                   1)
+                if self.scenario == "constraint":
+                    # B11: the pointer-constraints protocol
+                    self.event_global(self.registry, 13,
+                                      "zwp_pointer_constraints_v1", 1)
                 if self.scenario == "seats":
                     # B11: a second seat exists; the client must bind
                     # it too and tag its events
@@ -787,6 +791,19 @@ class Server:
             self.cursor_requests.append((serial, sid, hx, hy))
             self.log(f"set_cursor serial {serial} surface {sid} "
                      f"hotspot {hx},{hy}")
+        elif role == "zwp_pointer_constraints_v1":
+            # requests: destroy(0), lock(1), confine(2)
+            if opcode in (1, 2):
+                cid, sid, pid = struct.unpack_from("<III", payload, 0)
+                self.roles[cid] = ("zwp_locked_pointer"
+                                   if opcode == 1
+                                   else "zwp_confined_pointer")
+                kind = "locked" if opcode == 1 else "confined"
+                self.send(cid, 0, b"")  # the activation event
+                self.log(f"-> {kind}: the compositor activated it")
+        elif role in ("zwp_locked_pointer", "zwp_confined_pointer"):
+            if opcode == 0:
+                self.log("constraint released (destroy)")
         elif role == "zwp_primary_selection_device_manager_v1":
             # requests: destroy(0), create_source(1), get_device(2)
             if opcode == 1:
@@ -1749,6 +1766,10 @@ def main():
     elif scenario == "capwl":
         # B10: the capability audit probe on the wayland backend
         example = os.path.join(root, "build", "clients", "cap_probe")
+    elif scenario == "constraint":
+        # B11: lock and confine, activated by the compositor
+        example = os.path.join(root, "build", "clients",
+                               "constraint_demo")
     elif scenario == "axes":
         # B11: the scroll source and the momentum stop
         example = os.path.join(root, "build", "clients", "axes_demo")
@@ -1833,6 +1854,7 @@ def main():
                                           "text_lcd", "csd", "wm",
                                           "clipfmt", "primary", "dnd", "occlusion", "ime2", "capwl",
                                           "inputts", "seats", "axes",
+                                          "constraint",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -2040,6 +2062,22 @@ def main():
               "audit: wayland PASS" in client_out)
         check("capwl: the pointer grab fails honestly on wayland",
               "grab: -1 honest" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "constraint":
+        wire = "\n".join(log_lines)
+        check("constraint: the lock was requested and activated",
+              "-> locked: the compositor activated it" in wire
+              and "state: 1 (locked)" in client_out)
+        check("constraint: the confine was requested and activated",
+              "-> confined: the compositor activated it" in wire
+              and "state: 2 (confined)" in client_out)
+        check("constraint: the release landed on both sides",
+              "constraint released (destroy)" in wire
+              and "state: 0" in client_out)
+        check("constraint: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

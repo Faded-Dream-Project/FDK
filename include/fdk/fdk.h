@@ -854,6 +854,22 @@ typedef struct fdk_window fdk_window;
  * grabs — drags and popups get implicit ones), so it fails honestly
  * there with fdk_last_error naming the backend. */
 FDK_API int fdk_pointer_grab(fdk_window *win, bool grab);
+
+/* B11: pointer constraints. LOCK pins the cursor to a point,
+ * CONFINE keeps it inside the window's bounds; FDK_CONSTRAINT_NONE
+ * releases. Wayland implements both through
+ * zwp_pointer_constraints_v1 (activated and deactivated surface as
+ * locked/unlocked and confined/unconfined events). X11 has no
+ * protocol equivalent — it fails honestly with fdk_last_error
+ * naming the backend (a grab is the nearest thing there). */
+#define FDK_CONSTRAINT_NONE 0
+#define FDK_CONSTRAINT_LOCK 1
+#define FDK_CONSTRAINT_CONFINE 2
+FDK_API int fdk_pointer_constraint(fdk_window *win, int mode);
+
+/* B11: what the compositor actually activated — FDK_CONSTRAINT_NONE,
+ * LOCK or CONFINE (the events update it; on X11 always NONE). */
+FDK_API int fdk_pointer_constraint_state(fdk_window *win);
 typedef struct fdk_widget fdk_widget; /* defined in the widgets section */
 typedef struct fdk_canvas fdk_canvas;
 

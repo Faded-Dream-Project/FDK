@@ -104,6 +104,21 @@ int main(int argc, char **argv)
             fdk_pointer_grab(gw, false);
         fdk_window_destroy(gw);
     }
+    /* X11 has no constraint protocol: the call must fail honestly
+     * (naming the backend), never pretend */
+    if (strcmp(fdk_backend_name(), "x11") == 0) {
+        fdk_window_desc d2 = { .width = 30, .height = 20,
+                               .title = "capc" };
+        fdk_window *cw = fdk_window_create(&d2);
+        int crc = fdk_pointer_constraint(cw, FDK_CONSTRAINT_LOCK);
+        const char *cerr = fdk_last_error();
+        printf("constraint: %d %s\n", crc,
+               crc != 0 && strstr(cerr, fdk_backend_name())
+                          ? "honest" : "WRONG");
+        if (crc == 0 || !strstr(cerr, fdk_backend_name()))
+            failures++;
+        fdk_window_destroy(cw);
+    }
     printf("audit: %s %s\n", m->name, failures ? "FAIL" : "PASS");
     fdk_shutdown();
     return failures ? 1 : 0;

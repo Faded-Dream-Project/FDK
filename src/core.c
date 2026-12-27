@@ -314,6 +314,41 @@ int fdk_pointer_grab(fdk_window *win, bool grab)
     return fdk__backend->pointer_grab(win, grab);
 }
 
+int fdk_pointer_constraint(fdk_window *win, int mode)
+{
+    if (!fdk__backend) {
+        fdk__set_error("constraint: no backend");
+        return -1;
+    }
+    if (!win || !win->backend) {
+        fdk__set_error("constraint: no window");
+        return -1;
+    }
+    if (mode < FDK_CONSTRAINT_NONE || mode > FDK_CONSTRAINT_CONFINE) {
+        fdk__set_error("constraint: unknown mode %d", mode);
+        return -1;
+    }
+    if (!fdk__backend->pointer_constraint) {
+        fdk__set_error("constraint: the %s backend has no pointer "
+                       "constraints", fdk_backend_name());
+        return -1;
+    }
+    return fdk__backend->pointer_constraint(win, mode);
+}
+
+static int g_constraint_state; /* FDK_CONSTRAINT_* */
+
+void fdk__set_constraint_state(int state)
+{
+    g_constraint_state = state;
+}
+
+int fdk_pointer_constraint_state(fdk_window *win)
+{
+    (void)win; /* the constraint is session-wide: the events say so */
+    return g_constraint_state;
+}
+
 int fdk_input_seat_count(void)
 {
     if (!fdk__backend) {
