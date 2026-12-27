@@ -155,7 +155,7 @@ xim_test.c).
   The code now stores the first successful reallocation before attempting
   the second. Test retry and teardown after either allocation fails.
 - [x] Triage the other analyzer warnings: possible NULL dereferences (`widget.c`, `widget_menu.c`, `platform_x11.c`), unchecked `fdopen` (`dnd.c`, `clipboard_formats.c`), possible leaks. Fixed: the future use-after-free in `fdk_future_after`/`map_common`, both unchecked `fdopen` paths, the state-less MENUBAR child `fdk_widget_menu_add`/`fdk_menu_create` left behind, the unchecked selection-set growth in the list, and the `memcpy(NULL, 0)` on the empty join. The false positives and their reasons are in [docs/analyzer-triage.md](docs/analyzer-triage.md); `platform_x11.c` is gone and `platform_xcb.c` is clean.
-- [ ] Add the cursor parser to the fuzzer and exercise allocation failures across parsers.
+- [x] Add the cursor parser to the fuzzer and exercise allocation failures across parsers. The fuzzer gained the cursor parse through the internal in-memory entry `fdk__cursor_parse_mem` (left_ptr + text .xcur seeds, 6,000 mutated iterations accepted or rejected cleanly), and `tests/parser_oom_regression.c` fails every allocation ordinal of the Xcursor, PNG and TTF parses in isolation: clean failure each time, no leaks under LSan, allocation-free retry succeeding.
 
 Close this phase when tests establish a fix or rule out each reported fault.
 
@@ -393,7 +393,7 @@ layout refactors.
 | Capability | FDK |
 | --- | --- |
 | Full XKB behaviour (layouts, latch, lock, AltGr, dead keys, compose) | 🟡 four groups and levels, limited XKB types and actions |
-| Input methods with inline preedit and candidate positioning (XIM plus IBus/Fcitx on X11, text-input on Wayland) | 🟡 XCB has Compose but lacks XIM |
+| Input methods with inline preedit and candidate positioning (XIM plus IBus/Fcitx on X11, text-input on Wayland) | 🟡 XIM is native on XCB (src/xim.c, raw C17, E2E against a live XIM server) and text-input covers Wayland; surrounding text, deletion requests, input hints and candidate geometry remain open (the Phase 2 text-input item) |
 | Touch, multi-touch gestures | 🟡 Wayland callbacks tested synthetically, X11 XI2 pending |
 | Tablet and pen pressure and tilt | 🟡 Wayland callbacks only |
 | Smooth and kinetic scrolling | 🟡 fractional Wayland scroll events |
