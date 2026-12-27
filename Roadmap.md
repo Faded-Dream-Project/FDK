@@ -387,8 +387,16 @@ layout refactors.
 - [x] Allocate 1600×1000 buffers for an 800×500 logical surface at 2×
   under [headless Weston](tests/weston_scale.sh).
 - [ ] Test live changes across mixed-DPI displays and fractional sharpness.
+  - [ ] a live scale change on a window that is open at the time
+    (hotplug or a settings change, not a setup-time query)
+  - [ ] the window's output-set membership updates through the change
+  - [ ] fractional sharpness holds through the change (no blurry
+    re-render at the new scale)
 - [ ] Exercise touch, gestures and pen input on physical devices. The
   [contact regression](tests/contact_regression.c) calls listeners directly.
+  - [ ] touch on real hardware
+  - [ ] multi-touch gestures on real hardware
+  - [ ] pen input (pressure and tilt) on real hardware
 
 | Capability | FDK |
 | --- | --- |
@@ -413,6 +421,20 @@ layout refactors.
 - [ ] Expose seats, physical devices, axes, timestamps, serials, grabs,
   pointer constraints, relative motion, button mapping, stylus tools,
   erasers, tablet pads, gesture cancellation, momentum and high-rate input.
+  - [ ] seats
+  - [ ] physical devices
+  - [ ] axes
+  - [ ] timestamps
+  - [ ] serials
+  - [ ] grabs
+  - [ ] pointer constraints
+  - [ ] relative motion
+  - [ ] button mapping
+  - [ ] stylus tools and erasers
+  - [ ] tablet pads
+  - [ ] gesture cancellation
+  - [ ] momentum
+  - [ ] high-rate input
 - [x] Support multi-stroke shortcuts, alternative bindings, application,
   window and widget scope, conflicts, user remapping, keyboard navigation,
   access keys, shortcut recording and platform-specific key names. The
@@ -432,57 +454,94 @@ layout refactors.
 - [ ] Handle surrounding text, deletion requests, preedit attributes,
   selection and cursor offsets, reconversion, handwriting, virtual keyboards,
   input hints, privacy modes and candidate geometry across scale changes.
-  Landed so far: the public hint/surrounding API (fdk_ime_set_hint with
-  the zwp purposes, fdk_ime_set_surrounding) with the privacy gate
-  (PASSWORD/PIN never leave the entry — event.c), the Wayland batch
-  (set_content_type + set_surrounding_text + commit through
-  fdk__wl_ime_update, including on enable), the FDK_IME_DELETE event
-  delivered from zwp delete_surrounding_text with the focused entry
-  applying it (widget.c), and the entry refreshing its context after
-  every IME event. The mock now logs set_content_type and
-  set_surrounding_text with their values. Still open: a dedicated
-  mock-scenario E2E for the delete/privacy flow (the first attempt
-  leaves the client's lifecycle unverified), preedit attribute spans
-  (XIM feedback arrays), selection/cursor offsets into the IM,
-  reconversion, handwriting, virtual keyboards and candidate
-  geometry across scale changes.
+  - [x] input hints — the public API (fdk_ime_set_hint with the zwp
+    purposes) sets the content type on Wayland (set_content_type +
+    commit through fdk__wl_ime_update, including on enable); the mock
+    logs it with its values
+  - [x] surrounding text — fdk_ime_set_surrounding and the Wayland
+    batch (set_surrounding_text + commit through fdk__wl_ime_update);
+    the entry refreshes its context after every IME event
+  - [x] deletion requests — the FDK_IME_DELETE event delivered from
+    zwp delete_surrounding_text, with the focused entry applying it
+    (widget.c)
+  - [x] privacy modes — the gate that keeps PASSWORD/PIN from ever
+    leaving the entry (event.c)
+  - [ ] a dedicated mock-scenario E2E for the delete/privacy flow —
+    the first attempt leaves the client's lifecycle unverified (the
+    client must exit cleanly after the scenario)
+  - [ ] preedit attributes (XIM feedback arrays)
+  - [ ] selection and cursor offsets into the IM
+  - [ ] reconversion
+  - [ ] handwriting
+  - [ ] virtual keyboards
+  - [ ] candidate geometry across scale changes
 - [ ] Cover transient windows, window groups, embedded native children,
   foreign handles, activation tokens, work areas, safe margins, stacking,
   fullscreen on selected outputs, decorations, transparency, input regions,
   system move and resize, occlusion and display reconnects.
-  Landed so far: transient windows, decorations and transparency ship
-  with the D2 window API. New in this pass: window groups (X11
-  WM_CLIENT_LEADER plus the WM_HINTS window_group), stacking
-  (fdk_window_lower / fdk_window_restack; X11 configure requests, Win32
-  SetWindowPos, honest Wayland failures), input regions
-  (fdk_window_set_input_region with an empty-region mode plus
-  fdk_window_reset_input_region; X11 through libxcb-shape — a new
-  xcb-family dependency the Makefile probes for and CI installs —
-  Wayland through wl_region, the reset sends no region object),
-  interactive system move/resize (fdk_window_system_move /
-  fdk_window_system_resize with fdk_resize_edge; X11 _NET_WM_MOVERESIZE,
-  Wayland xdg_toplevel.move/resize, Win32 WM_SYSCOMMAND), work areas
-  (fdk_monitor_work_area: X11 _NET_WORKAREA clamped to the monitor with
-  the full-geometry fallback, Win32 rcWork, Wayland's honest
-  full-output answer), safe margins (fdk_monitor_safe_margins, zeros on
-  today's desktops), fullscreen on a chosen output
-  (fdk_window_fullscreen_on), and activation (X11 _NET_ACTIVE_WINDOW,
-  Win32 SetForegroundWindow). E2E: the D2 X11 probe covers every new
-  call under Xvfb (EWMH-gated ones assert the honest failure without
-  a WM), and the Wayland wm scenario asserts the wire requests —
-  region create/add, set_input_region with and without a region
-  object, toplevel move/resize, set_fullscreen — plus the honest
-  stacking/grouping/activation failures. Still open: embedded native
-  children and foreign handles (reparenting / wrapping foreign
-  windows), activation tokens (the Wayland xdg-activation protocol —
-  activation currently fails honestly there), occlusion events, and
-  display reconnects.
+  - [x] transient windows (the D2 window API: set_transient_for)
+  - [x] window groups — X11 WM_CLIENT_LEADER plus the WM_HINTS
+    window_group
+  - [x] work areas — fdk_monitor_work_area: X11 _NET_WORKAREA clamped
+    to the monitor with the full-geometry fallback, Win32 rcWork,
+    Wayland's honest full-output answer
+  - [x] safe margins — fdk_monitor_safe_margins (zeros on today's
+    desktops, the query exists for the platforms that report insets)
+  - [x] stacking — fdk_window_lower / fdk_window_restack; X11
+    configure requests, Win32 SetWindowPos, honest Wayland failures
+  - [x] fullscreen on selected outputs — fdk_window_fullscreen_on
+    (X11 position plus EWMH state, Wayland set_fullscreen(output),
+    Win32)
+  - [x] decorations (the CSD toggle and zxdg_decoration negotiation)
+  - [x] transparency (fdk_window_set_opacity)
+  - [x] input regions — fdk_window_set_input_region with the
+    empty-region mode plus fdk_window_reset_input_region; X11 through
+    libxcb-shape (a new xcb-family dependency the Makefile probes for
+    and CI installs), Wayland through wl_region, the reset sends no
+    region object
+  - [x] system move and resize — fdk_window_system_move /
+    fdk_window_system_resize with fdk_resize_edge; X11
+    _NET_WM_MOVERESIZE, Wayland xdg_toplevel.move/resize, Win32
+    WM_SYSCOMMAND
+  - [x] activation without tokens — X11 _NET_ACTIVE_WINDOW, Win32
+    SetForegroundWindow
+  - [ ] embedded native children (reparenting foreign windows into an
+    FDK window)
+  - [ ] foreign handles (wrapping a native window or surface into an
+    fdk_window)
+  - [ ] activation tokens (the Wayland xdg-activation protocol;
+    activation currently fails honestly there)
+  - [ ] occlusion
+  - [ ] display reconnects
+  E2E for the landed parts: the D2 X11 probe covers every new call
+  under Xvfb (EWMH-gated ones assert the honest failure without a WM),
+  and the Wayland wm scenario asserts the wire requests — region
+  create/add, set_input_region with and without a region object,
+  toplevel move/resize, set_fullscreen — plus the honest
+  stacking/grouping/activation failures.
 - [ ] Provide lazy MIME negotiation, stream backpressure, transfer cancellation,
   clipboard ownership changes, primary selection, clipboard managers,
   file promises, drag previews, copy/move/link negotiation and drop feedback.
+  - [ ] lazy MIME negotiation
+  - [ ] stream backpressure
+  - [ ] transfer cancellation
+  - [ ] clipboard ownership changes
+  - [ ] primary selection
+  - [ ] clipboard managers
+  - [ ] file promises
+  - [ ] drag previews
+  - [ ] copy/move/link negotiation
+  - [ ] drop feedback
 - [ ] Audit X11, Wayland, Win32 and macOS native access separately. Report
   unavailable compositor operations through capability queries and tested
   failure results. Track Wayland compositor and shell APIs in phase 9.
+  - [ ] audit X11 native access
+  - [ ] audit Wayland native access
+  - [ ] audit Win32 native access
+  - [ ] audit macOS native access
+  - [ ] report unavailable compositor operations through capability
+    queries
+  - [ ] tested failure results for the unavailable operations
 
 ## Phase 3 Graphics, text and animation
 

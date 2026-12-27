@@ -97,6 +97,9 @@ for implementation notes and verification gaps.
 ## Quick start
 
 Build with a C17 compiler, make and the libxcb development headers.
+libxcb-shape0-dev (optional) enables X11 input regions —
+`fdk_window_set_input_region` — through the SHAPE extension; without
+it the build still works and X11 input regions fail honestly.
 Independent test clients use Xlib headers.
 See [test prerequisites](docs/desktop-report.md) for the extended suite.
 
