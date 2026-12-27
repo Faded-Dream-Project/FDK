@@ -213,13 +213,19 @@ int main(void)
     check(conn >= 0, "the forward connected to the rival");
     if (conn >= 0) {
         uint32_t argc2 = 0;
-        read(conn, &argc2, 4);
-        check(argc2 == 3, "the forwarded argc");
+        ssize_t got = read(conn, &argc2, 4);
+        check(got == 4 && argc2 == 3,
+              "the forwarded argc (whole read, 3 args)");
         char first[64] = "";
         uint32_t len = 0;
-        read(conn, &len, 4);
-        if (len < sizeof(first))
-            read(conn, first, len);
+        got = read(conn, &len, 4);
+        check(got == 4, "the forwarded argv length arrives whole");
+        if (got == 4 && len < sizeof(first)) {
+            got = read(conn, first, len);
+            check(got == (ssize_t)len, "the forwarded argv arrives whole");
+        } else {
+            check(false, "the forwarded argv arrives whole");
+        }
         check(strcmp(first, "demo") == 0, "the forwarded argv");
         close(conn);
     }
