@@ -466,13 +466,14 @@ layout refactors.
     (widget.c)
   - [x] privacy modes — the gate that keeps PASSWORD/PIN from ever
     leaving the entry (event.c)
-  - [ ] a dedicated mock-scenario E2E for the delete/privacy flow —
-    the first attempt leaves the client's lifecycle unverified, and
-    two more (this session) sent the zwp delete_surrounding_text
-    correctly on the wire (the mock logs it, the client exits
-    cleanly) but the FDK_IME_DELETE event never surfaced in the
-    client's queue — the text-input event path needs a debugging
-    pass before the scenario can assert it
+  - [x] a dedicated mock-scenario E2E for the delete/privacy flow
+    (tests/mock_compositor.py --scenario ime2): a committed string
+    reaches the entry, zwp delete_surrounding_text 11,0 is applied
+    ("Hello world" becomes empty, the surrounding update on the wire
+    proves it), preedits drive the loop, the PASSWORD switch
+    (content_type 8) stops every surrounding byte on the wire while
+    the client keeps calling set_surrounding, and the client exits
+    cleanly after the close
   - [ ] preedit attributes (XIM feedback arrays)
   - [ ] selection and cursor offsets into the IM
   - [ ] reconversion
@@ -518,19 +519,27 @@ layout refactors.
   - [x] activation tokens (the Wayland xdg-activation protocol:
     fdk_window_activate commits a token and spends it in the done
     handler; the wm scenario asserts the whole handshake)
-  - [x] occlusion (FDK_EVENT_WINDOW_OCCLUSION: Wayland infers it
-    from frame callbacks that stay unanswered for 750 ms while a frame
-    is pending, X11 reports unmap/map; both E2E)  - [x] display reconnects (X11: the connection loss is reported as
+  - [x] occlusion (Wayland): FDK_EVENT_WINDOW_OCCLUSION inferred from
+    frame callbacks that stay unanswered for 750 ms while a frame is
+    pending, recovery when frames arrive again — E2E against the mock
+    (it holds the first callback and releases it on a timer)
+  - [x] occlusion (X11): the same event on unmap/map; the helper
+    drives --unmap/--remap against the probe under Xvfb
+  - [x] display reconnects (X11): the connection loss is reported as
     FDK_EVENT_DISPLAY_LOST, the backend retries and re-creates every
     window on the next server generation — FDK_EVENT_DISPLAY_REGAINED
-    with an EXPOSE per window, tested by killing Xvfb under the probe;
-    Wayland has no client-side reconnect, the compositor owns the
-    session, and reports its loss as fatal as before)  E2E for the landed parts: the D2 X11 probe covers every new call
-  under Xvfb (EWMH-gated ones assert the honest failure without a WM),
-  and the Wayland wm scenario asserts the wire requests — region
+    with an EXPOSE per window, tested by killing Xvfb under the probe
+  - [ ] display reconnects (Wayland) — not implementable client-side:
+    the compositor owns the session and its loss stays fatal (this is
+    a platform limitation, not open work; it needs no code)
+
+  E2E for the landed parts: the D2 X11 probe covers every new call
+  under Xvfb (EWMH-gated ones assert the honest failure without a
+  WM), and the Wayland wm scenario asserts the wire requests — region
   create/add, set_input_region with and without a region object,
   toplevel move/resize, set_fullscreen — plus the honest
-  stacking/grouping/activation failures.
+  stacking/grouping failures (lower/restack/group have no Wayland
+  equivalents; activation is the xdg-activation handshake above).
 - [ ] Provide lazy MIME negotiation, stream backpressure, transfer cancellation,
   clipboard ownership changes, primary selection, clipboard managers,
   file promises, drag previews, copy/move/link negotiation and drop feedback.

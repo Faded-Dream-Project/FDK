@@ -115,6 +115,8 @@ class Server:
         self.text_input = None
         self.ime_enabled = False
         self.ime_fired = False
+        self.ime_password_seen = False
+        self.ime_closed = False
         self.ime_surrounding = None
         self.log = log
         self.scenario = scenario
@@ -418,7 +420,21 @@ class Server:
                          f"'{stext}'")
             elif opcode == 7:  # commit: the state batch takes effect
                 self.log("text_input commit")
-                if (self.ime_enabled and self.scenario == "ime"
+                if (self.scenario == "ime2" and self.ime_enabled
+                        and not self.ime_fired):
+                    # seed the entry with text first: the deletion must
+                    # have something to delete, and the surrounding
+                    # update that follows proves text flows when the
+                    # field is NOT a password
+                    self.ime_fired = True
+                    self.send(self.text_input, 0,
+                              struct.pack("<I", self.surface or 0))
+                    self.send(self.text_input, 3,
+                              self.send_string_arg("Hello world"))
+                    self.send(self.text_input, 5, struct.pack("<I", 2))
+                    self.log("-> enter, commit_string 'Hello world', "
+                             "done 2")
+                elif (self.ime_enabled and self.scenario == "ime"
                         and not self.ime_fired):
                     self.ime_fired = True
                     # the scripted input method: enter + a preedit batch
@@ -430,8 +446,13 @@ class Server:
                     self.send(ti, 5, struct.pack("<I", 1))
                     self.log("-> enter, preedit_string H\u00e9llo, done")
             elif opcode == 5:  # set_content_type: purpose, hints
+                purpose = u32(payload, 0)
+                if self.scenario == "ime2" and purpose == 8:
+                    # the password hint: from here no surrounding text
+                    # may reach the wire
+                    self.ime_password_seen = True
                 self.log("text_input set_content_type "
-                         f"{u32(payload, 0)}")
+                         f"{purpose}")
             elif opcode in (0, 4, 6):
                 pass  # destroy, change cause, cursor rect
             else:
@@ -801,6 +822,34 @@ class Server:
         elif self.scenario == "ime" and self.buf_frames == 2:
             self.dump_buffer_ppm(scratch("fdk-mock-ime.ppm"))
             self.log("-> ime window dumped")
+            self.event_toplevel_close(self.toplevel)
+        elif self.scenario == "ime2" and self.buf_frames == 1:
+            # the commit landed and was redrawn: delete the 11
+            # characters after the caret ("Hello world" -> ""). Frame 1
+            # is the right moment: the callback it answers carries no
+            # FDK event, so nothing else would drive the client on
+            # the caret sits at the END after the commit: the 11
+            # characters to delete are BEFORE it
+            self.send(self.text_input, 4, struct.pack("<ii", 11, 0))
+            self.send(self.text_input, 5, struct.pack("<I", 3))
+            self.log("-> delete_surrounding 11,0, done 3")
+        elif self.scenario == "ime2" and self.buf_frames in (2, 3, 4):
+            # preedits with content drive the client's loop towards
+            # its password switch (six presented frames are needed; an
+            # empty preedit redraws nothing)
+            n = self.buf_frames - 1
+            self.send(self.text_input, 2,
+                      self.send_string_arg("x" * n)
+                      + struct.pack("<ii", n, n))
+            self.send(self.text_input, 5, struct.pack("<I", 3 + n))
+            self.log(f"-> preedit {'x' * n}, done")
+        elif (self.scenario == "ime2" and self.ime_password_seen
+              and not self.ime_closed):
+            # the password batch arrived: its surrounding text was
+            # gated on the wire, this is the last frame
+            self.ime_closed = True
+            self.dump_buffer_ppm(scratch("fdk-mock-ime2.ppm"))
+            self.log("-> ime2 window dumped (password gated)")
             self.event_toplevel_close(self.toplevel)
         elif self.scenario == "async" and self.buf_frames == 10:
             # ten frames reached the compositor with no input sent at
@@ -1462,6 +1511,10 @@ def main():
         example = os.path.join(root, "build", "examples", "hello_window")
     elif scenario == "ime":
         example = os.path.join(root, "build", "clients", "ime_test")
+    elif scenario == "ime2":
+        # the delete/privacy flow: a deletion request reaches the
+        # entry, and a PASSWORD field never sends surrounding text
+        example = os.path.join(root, "build", "clients", "ime_test")
     elif scenario == "widgets":
         example = os.path.join(root, "build", "examples", "widget_gallery")
     elif scenario == "calc":
@@ -1510,7 +1563,7 @@ def main():
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
                                           "text_lcd", "csd", "wm",
-                                          "clipfmt", "dnd", "occlusion",
+                                          "clipfmt", "dnd", "occlusion", "ime2",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -1738,6 +1791,28 @@ def main():
             print("ime missing output:", m)
         print(f"ime: {ink} ink pixels, rc={rc}")
         check("ime: text-input preedit + commit + rendered entry", ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
+
+    if scenario == "ime2":
+        # the deletion reached the entry as an FDK_IME_DELETE, the
+        # password field never leaked its surrounding text, and the
+        # client exited cleanly after the close
+        wire = "".join(log_lines)
+        ok = ("delete: 11,0" in client_out and rc == 0
+              and "commit: Hello world" in client_out
+              and "secret" not in wire)
+        if "delete: 11,0" not in client_out:
+            print(f"ime2 missing client line: delete: 11,0 (rc={rc})")
+        if "commit: Hello world" not in client_out:
+            print("ime2 missing client line: commit: Hello world")
+        if "secret" in wire:
+            print("ime2: the PASSWORD field leaked its surrounding text")
+        if rc != 0:
+            print(f"ime2: client exit code {rc}")
+        check("ime2: delete_surrounding applied and PASSWORD "
+              "surrounding gated (clean exit)", ok)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
               else "WAYLAND MOCK COMPOSITOR: FAILED")
         return 0 if ok else 1

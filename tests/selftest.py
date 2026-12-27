@@ -3060,6 +3060,11 @@ def suite_wayland():
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland IME (zwp_text_input_v3 preedit + commit)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = run_scenario([sys.executable, mock, "--scenario", "ime2"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland IME delete + privacy (delete_surrounding "
+                 "applied, PASSWORD surrounding gated, clean exit)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     rc = run_scenario([sys.executable, mock, "--scenario", "clipboard"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland clipboard (set + paste through the mock "
