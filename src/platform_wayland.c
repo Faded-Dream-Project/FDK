@@ -4873,6 +4873,13 @@ int fdk__wl_window_transient(fdk_window *win, fdk_window *parent)
     return 0;
 }
 
+int fdk__wl_on_output(const fdk_window *win, int index)
+{
+    const wl_window *st = win->backend;
+    if (!st || index < 0 || index >= wl.n_outputs) return -1;
+    return !!(st->entered & (1u << index));
+}
+
 int fdk__wl_output_count(void);
 int fdk__wl_output_count(void)
 {

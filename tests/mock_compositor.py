@@ -317,6 +317,9 @@ class Server:
                     self.event_global(self.registry, 13,
                                       "zwp_pointer_constraints_v1", 1)
                 if self.scenario == "fractional":
+                    self.event_global(self.registry, 61, "wl_output", 2)
+                    self.event_global(self.registry, 62, "wl_output", 2)
+                    self.outputs = {}
                     # B12: the fractional-scale path: the client must
                     # build the viewport + fractional objects and
                     # follow the preferred scale
@@ -366,6 +369,10 @@ class Server:
                 self.wm_base = new_id
             elif iface == "wl_output":
                 self.output = new_id
+                if self.scenario == "fractional":
+                    self.outputs[name] = new_id
+                    self.send(new_id, 3, struct.pack("<i", name - 60))
+                    self.send(new_id, 2, b"")
                 if self.scenario == "scale":
                     # wl_output.scale is opcode 3, done is opcode 2
                     self.send(new_id, 3, struct.pack("<i", 2))
@@ -846,6 +853,7 @@ class Server:
                 fid = u32(payload, 0)
                 self.roles[fid] = "wp_fractional_scale_v1"
                 self.fractional = fid
+                self.send(u32(payload, 4), 0, struct.pack("<I", self.outputs[61]))
                 self.expect_frac = 180  # prefer 1.5 to start
                 self.send(fid, 0, struct.pack("<I", 180))
                 self.log("-> preferred scale 180 (1.5)")
@@ -1068,7 +1076,7 @@ class Server:
             want_w, want_h = int(100 * sc), int(80 * sc)
             self.log(f"fractional frame: buffer {w}x{h} "
                      f"(want {want_w}x{want_h})")
-            self.frac_ok = (w == want_w and h == want_h)
+            self.frac_ok = getattr(self, "frac_ok", True) and (w == want_w and h == want_h)
 
             def fpx(x, y):
                 o = off + y * stride + x * 4
@@ -1077,16 +1085,19 @@ class Server:
             # red at content (15,15) -> buffer (15sc, 15sc); grey one
             # content pixel LEFT of it (13sc)
             bx, by = int(15 * sc), int(15 * sc)
-            gx, gy = int(13 * sc), int(13 * sc)
+            gx, gy = int(10 * sc) - 1, by
             red = fpx(bx, by)
             grey = fpx(gx, gy)
-            self.frac_ok &= (red & 0xFF) > 150 and (red >> 16 & 0xFF) > 180
-            self.frac_ok &= (grey >> 16 & 0xFF) > 200
+            self.frac_ok &= (red & 0xFFFFFF) == 0xdc1e1e
+            self.frac_ok &= (grey & 0xFFFFFF) == 0xf0f0f0
             self.log(f"red at {bx},{by}: {red:#x} grey at {gx},{gy}: "
                      f"{grey:#x}")
             self.buf_frames += 1
             if self.buf_frames == 1:
-                # the live change, right after the first frame: an
+                self.send(self.surface, 0, struct.pack("<I", self.outputs[62]))
+            elif self.buf_frames == 2:
+                self.send(self.surface, 1, struct.pack("<I", self.outputs[61]))
+                # The live change follows a separate enter at the old scale. An
                 # already-open window must re-buffer to 2.0
                 self.expect_frac = 240
                 self.send(self.fractional, 0, struct.pack("<I", 240))
@@ -2219,6 +2230,7 @@ def main():
         check("fractional: the client saw both scales",
               "scale: 1.500 canvas: 150x120" in client_out
               and "scale: 2.000 canvas: 200x160" in client_out)
+        check("fractional: A, A+B at 1.5, then B at 2", "membership: 1 3 2" in client_out)
         check("fractional: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")

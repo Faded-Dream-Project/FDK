@@ -386,7 +386,7 @@ layout refactors.
   [X11](tests/desktop_apps.sh) and [nested Weston](tests/weston.sh).
 - [x] Allocate 1600×1000 buffers for an 800×500 logical surface at 2×
   under [headless Weston](tests/weston_scale.sh).
-- [ ] Test live changes across mixed-DPI displays and fractional sharpness.
+- [x] Test live changes across mixed-DPI displays and fractional sharpness.
   - [x] a live scale change on a window that is open at the time
     (hotplug or a settings change, not a setup-time query) — the
     fractional mock scenario prefers 1.5 at startup, lets the window
@@ -398,19 +398,14 @@ layout refactors.
     content pixel left at BOTH scales, i.e. the detail is genuinely
     rendered at the new scale, not stretched
   - [x] the window's output-set membership updates through the change
-    — as far as the protocol lets a client observe it: the preferred
-    scale event IS the compositor's word that the window's output
-    situation changed, and the client follows it live (the same
-    mechanism covers a move between outputs of different scales —
-    the mock cannot simulate a real hotplug, which is the honestly
-    unprovable part)
+    — the fractional test observes A → A+B at 1.5×, then B at 2×
+    via wl_surface enter/leave events and fdk_window_on_output.
   - [x] fractional sharpness holds through the change (no blurry
     re-render at the new scale) — the pixel checks at the scaled
     positions pass at 1.5 AND at 2.0 (see the scenario's checks:
-    'red at 22,22' at 1.5, 'red at 30,30' at 2.0, the grey
-    neighbour one content pixel over)
-  - the physical hotplug of an output stays open: needs real
-    hardware the sandbox does not have
+    exact red at the scaled interior and grey one buffer pixel
+    outside the left edge, on every frame)
+  - Physical monitor hotplug has not been tested.
 - [ ] Exercise touch, gestures and pen input on physical devices. The
   [contact regression](tests/contact_regression.c) calls listeners directly.
   - [ ] touch on real hardware

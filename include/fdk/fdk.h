@@ -1012,6 +1012,8 @@ typedef struct {
     int x, y, width, height;
     int scale;  /* the compositor's scale factor (1 = none) */
 } fdk_output;
+/* Wayland surface membership by current output index, -1 if unavailable. */
+FDK_API int fdk_window_on_output(const fdk_window *win, int index);
 FDK_API int fdk_window_output_count(const fdk_window *win);
 FDK_API int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out);
 

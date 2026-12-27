@@ -508,6 +508,20 @@ int fdk_window_unembed(fdk_window *parent, uintptr_t native_id)
     return -1;
 }
 
+int fdk_window_on_output(const fdk_window *win, int index)
+{
+#ifdef FDK_HAVE_WAYLAND
+    extern int fdk__wl_on_output(const fdk_window *, int);
+    if (win && win->backend_name && !strcmp(win->backend_name, "wayland"))
+        return fdk__wl_on_output(win, index);
+#else
+    (void)win;
+    (void)index;
+#endif
+    fdk__set_error("surface output membership requires Wayland");
+    return -1;
+}
+
 int fdk_window_output_count(const fdk_window *win)
 {
 #ifdef FDK_HAVE_WAYLAND

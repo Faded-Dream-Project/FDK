@@ -24,15 +24,21 @@ int main(void)
     fflush(stdout);
 
     int failures = 0, printed = 0;
-    int last_w = 0;
+    int last_w = 0, step = 0;
+    int seen[3] = {0};
     for (int i = 0; i < 600; i++) {
         fdk_event ev;
-        if (!fdk_wait_event(&ev, 25)) {
+        bool got = fdk_wait_event(&ev, 25);
+        int mask = fdk_window_on_output(win,0) + 2*fdk_window_on_output(win,1);
+        if (step < 3 && mask > 0 && (!step || seen[step-1] != mask))
+            seen[step++] = mask;
+        if (!got) {
             if (printed >= 2)
                 break;
             /* keep frames flowing: the mock counts commits before it
              * changes the preferred scale, and the wl backend only
              * re-exposes on the resize the change triggers */
+            fdk_canvas_fill_rect(fdk_window_canvas(win),0,0,1,1,FDK_RGB(240,240,240));
             fdk_window_present(win);
             continue;
         }
@@ -50,7 +56,8 @@ int main(void)
         fdk_canvas_clear(cv, FDK_RGB(240, 240, 240));
         /* the pattern: red at CONTENT (10..30) x (10..30) — the
          * buffer position it lands at is the scale's own doing */
-        fdk_canvas_fill_rect(cv, 10, 10, 20, 20, FDK_RGB(220, 30, 30));
+        int pos = w / 10;
+        fdk_canvas_fill_rect(cv, pos, pos, 2*pos, 2*pos, FDK_RGB(220, 30, 30));
         fdk_window_present(win);
         if (changed) {
             printf("scale: %.3f canvas: %dx%d\n",
@@ -58,6 +65,7 @@ int main(void)
             fflush(stdout);
         }
     }
+    printf("membership: %d %d %d\n", seen[0], seen[1], seen[2]);
     if (printed < 2) {
         printf("scale changes MISSING (%d)\n", printed);
         failures++;
