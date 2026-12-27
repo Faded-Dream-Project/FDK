@@ -3242,6 +3242,13 @@ def suite_wayland():
     ok &= report("wayland clipboard (set + paste through the mock "
                  "selection)", rc.returncode == 0, rc.stdout + rc.stderr)
     rc = run_scenario([sys.executable, mock, "--scenario",
+                       "fractional"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland fractional scale (exact 1.5 buffers, the "
+                 "rendered detail at the scaled position, a live "
+                 "change to 2.0 re-buffers an open window)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = run_scenario([sys.executable, mock, "--scenario",
                        "inputrate"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland high-rate input + gesture cancellation "

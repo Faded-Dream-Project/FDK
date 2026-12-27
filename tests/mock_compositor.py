@@ -316,6 +316,15 @@ class Server:
                     # B11: the pointer-constraints protocol
                     self.event_global(self.registry, 13,
                                       "zwp_pointer_constraints_v1", 1)
+                if self.scenario == "fractional":
+                    # B12: the fractional-scale path: the client must
+                    # build the viewport + fractional objects and
+                    # follow the preferred scale
+                    self.event_global(self.registry, 15,
+                                      "wp_fractional_scale_manager_v1",
+                                      1)
+                    self.event_global(self.registry, 16,
+                                      "wp_viewporter", 1)
                 if self.scenario == "seats":
                     # B11: a second seat exists; the client must bind
                     # it too and tag its events
@@ -831,6 +840,26 @@ class Server:
             self.cursor_requests.append((serial, sid, hx, hy))
             self.log(f"set_cursor serial {serial} surface {sid} "
                      f"hotspot {hx},{hy}")
+        elif role == "wp_fractional_scale_manager_v1":
+            # get_fractional_scale(1): new fractional object + surface
+            if opcode == 1:
+                fid = u32(payload, 0)
+                self.roles[fid] = "wp_fractional_scale_v1"
+                self.fractional = fid
+                self.expect_frac = 180  # prefer 1.5 to start
+                self.send(fid, 0, struct.pack("<I", 180))
+                self.log("-> preferred scale 180 (1.5)")
+        elif role == "wp_viewporter":
+            # get_viewport(1): new viewport object + surface
+            if opcode == 1:
+                vid = u32(payload, 0)
+                self.roles[vid] = "wp_viewport"
+                self.viewport = vid
+        elif role == "wp_viewport":
+            # set(2): width, height — the logical mapping
+            if opcode == 2:
+                vw, vh = struct.unpack_from("<ii", payload, 0)
+                self.log(f"viewport set {vw}x{vh}")
         elif role == "zwp_relative_pointer_manager_v1":
             # requests: destroy(0), get_relative_pointer(1)
             if opcode == 1:
@@ -1029,6 +1058,47 @@ class Server:
             raise ProtocolError("commit without attach")
         if self.scenario in ("hello", "scale"):
             self.verify_frame(self.current_buffer)
+        if self.scenario == "fractional":
+            # the buffer must be exactly logical x scale120/120, and
+            # the red pattern must sit where the scale puts it
+            pool_id, off, w, h, stride = self.buffers[
+                self.current_buffer]
+            mem, f, _ = self.pools[pool_id]
+            sc = self.expect_frac / 120.0
+            want_w, want_h = int(100 * sc), int(80 * sc)
+            self.log(f"fractional frame: buffer {w}x{h} "
+                     f"(want {want_w}x{want_h})")
+            self.frac_ok = (w == want_w and h == want_h)
+
+            def fpx(x, y):
+                o = off + y * stride + x * 4
+                return u32(mem[o:o + 4], 0)
+
+            # red at content (15,15) -> buffer (15sc, 15sc); grey one
+            # content pixel LEFT of it (13sc)
+            bx, by = int(15 * sc), int(15 * sc)
+            gx, gy = int(13 * sc), int(13 * sc)
+            red = fpx(bx, by)
+            grey = fpx(gx, gy)
+            self.frac_ok &= (red & 0xFF) > 150 and (red >> 16 & 0xFF) > 180
+            self.frac_ok &= (grey >> 16 & 0xFF) > 200
+            self.log(f"red at {bx},{by}: {red:#x} grey at {gx},{gy}: "
+                     f"{grey:#x}")
+            self.buf_frames += 1
+            if self.buf_frames == 1:
+                # the live change, right after the first frame: an
+                # already-open window must re-buffer to 2.0
+                self.expect_frac = 240
+                self.send(self.fractional, 0, struct.pack("<I", 240))
+                self.log("-> preferred scale 240 (2.0), live")
+            elif self.buf_frames >= 3:
+                self.event_toplevel_close(self.toplevel)
+                self.log("-> close (both scales verified)")
+            self.event_release(self.current_buffer)
+            # the frame callback too, or the client waits forever
+            while self.frame_cbs:
+                self.event_done(self.frame_cbs.pop(0))
+            return
         if self.scenario == "scale" and self.buf_frames == 1:
             # one scaled frame is enough: close
             self.event_toplevel_close(self.toplevel)
@@ -1818,6 +1888,10 @@ def main():
     elif scenario == "capwl":
         # B10: the capability audit probe on the wayland backend
         example = os.path.join(root, "build", "clients", "cap_probe")
+    elif scenario == "fractional":
+        # B12: fractional sharpness and a live scale change
+        example = os.path.join(root, "build", "clients",
+                               "fractional_demo")
     elif scenario == "inputrate":
         # B11: high-rate input and gesture cancellation
         example = os.path.join(root, "build", "clients",
@@ -1915,7 +1989,7 @@ def main():
                                           "clipfmt", "primary", "dnd", "occlusion", "ime2", "capwl",
                                           "inputts", "seats", "axes",
                                           "constraint", "relative",
-                                          "inputrate",
+                                          "inputrate", "fractional",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -2125,6 +2199,25 @@ def main():
               "grab: -1 honest" in client_out)
         check("capwl: no button map is claimed on wayland",
               "buttonmap: get 0 set -1" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "fractional":
+        wire = "\n".join(log_lines)
+        check("fractional: the buffer is exactly logical x 1.5 "
+              "(150x120) and re-buffers to 2.0 (200x160)",
+              "buffer 150x120 (want 150x120)" in wire
+              and "buffer 200x160 (want 200x160)" in wire)
+        check("fractional: the rendered detail sits at the scaled "
+              "position at both scales",
+              getattr(server, "frac_ok", False) if server else False)
+        check("fractional: the viewport maps back to the logical "
+              "size", "viewport set 100x80" in wire)
+        check("fractional: the client saw both scales",
+              "scale: 1.500 canvas: 150x120" in client_out
+              and "scale: 2.000 canvas: 200x160" in client_out)
+        check("fractional: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
