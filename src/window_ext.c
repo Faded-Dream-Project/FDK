@@ -457,7 +457,7 @@ fdk_window *fdk_window_wrap_native(uintptr_t native_id)
             fdk__set_error("wrap_native: out of memory");
             return NULL;
         }
-        fdk__win32_wrap(win, (HWND)native_id); /* fills backend */
+        fdk__win32_wrap(win, (void *)native_id); /* fills backend */
         if (win->backend && fdk__canvas_alloc(&win->canvas, 1, 1) == 0) {
             win->backend_name = "win32";
             fdk_event ev = { .type = FDK_EVENT_WINDOW_EXPOSE,

@@ -2816,7 +2816,7 @@ static void disconnect_display(void)
     for (int i = 0; i < wl.n_outputs; i++)
         fdk__wl_proxy_destroy((struct wl_proxy *)wl.outputs[i].proxy);
     void *proxies[] = {
-        wl.scale_manager, wl.viewporter,
+        wl.scale_manager, wl.viewporter, wl.activation,
         wl.touch, wl.tablet_seat, wl.tablet_manager,
         wl.text_input, wl.ti_manager, wl.pending_offer, wl.drag_offer, wl.paste_offer, wl.clip_source, wl.drag_source,
         wl.data_device, wl.ddm, wl.primary_source, wl.primary_device,
