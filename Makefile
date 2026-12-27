@@ -136,6 +136,9 @@ fuzz-seeds:
 	@python3 tests/gen_test_images.py $(BUILD)/fuzz-seeds >/dev/null
 	@python3 tests/gen_test_font.py $(BUILD)/fuzz-seeds/fixture.ttf >/dev/null
 	@python3 tests/gen_design_seeds.py $(BUILD)/fuzz-seeds
+	@python3 tests/gen_cursor_theme.py $(BUILD)/fuzz-cursor-icons >/dev/null
+	@cp $(BUILD)/fuzz-cursor-icons/FDKCursor/cursors/left_ptr $(BUILD)/fuzz-seeds/left_ptr.xcur
+	@cp $(BUILD)/fuzz-cursor-icons/FDKCursor/cursors/text $(BUILD)/fuzz-seeds/text.xcur
 
 fuzz: $(BUILD)/fdk_fuzz fuzz-seeds
 	@seeds="$(BUILD)/fuzz-seeds/*"; 	ttf=$$(ls /usr/share/fonts/truetype/*/*.ttf 2>/dev/null | head -1); 	[ -n "$$ttf" ] && seeds="$$seeds $$ttf"; 	ASAN_OPTIONS=halt_on_error=1:detect_leaks=0 \
@@ -177,7 +180,7 @@ install: $(LIB_A) $(LIB_SO)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
 	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
 
-REGRESSIONS := keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression
+REGRESSIONS := keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression
 .PHONY: regressions
 regressions: $(REGRESSIONS:%=$(BUILD)/%)
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done

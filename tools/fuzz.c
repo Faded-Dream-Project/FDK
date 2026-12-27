@@ -132,6 +132,16 @@ int main(int argc, char **argv)
                 unsigned pending = 7;
                 fdk__portal_parse(&p, &pending, buf, n);
                 loads++;
+            } else if (strstr(base, ".xcur")) {
+                /* the Xcursor container parse: accepted or rejected,
+                 * never a crash (fdk__cursor_parse_mem) */
+                fdk_cursor_image *cur = fdk__cursor_parse_mem(buf, n, 24);
+                if (cur) {
+                    accepted++;
+                    free(cur->argb);
+                    free(cur);
+                }
+                loads++;
             }
             /* image decode: accepted or rejected, never a crash */
             fdk_image img;

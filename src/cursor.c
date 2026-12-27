@@ -120,6 +120,14 @@ static fdk_cursor_image *xcursor_parse(const uint8_t *data, size_t n,
     return img;
 }
 
+/* in-memory entry for the fuzzer and the OOM regression: the same
+ * parse and the same checks, no file behind it */
+fdk_cursor_image *fdk__cursor_parse_mem(const uint8_t *data, size_t n,
+                                       int size)
+{
+    return xcursor_parse(data, n, size);
+}
+
 /* -------------------------------------------------------------- theme --- */
 
 static char *read_file(const char *path, size_t *len)

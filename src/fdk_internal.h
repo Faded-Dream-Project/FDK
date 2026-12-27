@@ -442,6 +442,10 @@ typedef struct {
 } fdk_preferences;
 void fdk__desktop_read(fdk_preferences *prefs);
 bool fdk__xsettings(fdk_preferences *out, const unsigned char *data, size_t n);
+/* in-memory Xcursor parse (fuzzer + OOM regression; frees as
+ * free(img->argb); free(img)) */
+fdk_cursor_image *fdk__cursor_parse_mem(const uint8_t *data, size_t n,
+                                       int size);
 #ifndef _WIN32
 void fdk__portal_parse(fdk_preferences *prefs, unsigned *requests,
                        const unsigned char *data, size_t size);
