@@ -272,6 +272,8 @@ class Server:
                                   "zwp_text_input_manager_v3", 1)
                 self.event_global(self.registry, 8,
                                   "zxdg_decoration_manager_v1", 1)
+                self.event_global(self.registry, 10, "xdg_activation_v1",
+                                  1)
                 if self.scenario == "icon":
                     # the toplevel-icon protocol: the manager must be
                     # bound and used to attach an icon to the toplevel
@@ -333,6 +335,8 @@ class Server:
             elif iface == "wl_seat":
                 self.seat = new_id
                 self.event_seat_caps(new_id, 3)  # pointer + keyboard
+            elif iface == "xdg_activation_v1":
+                self.activation = new_id
         elif role == "xdg_toplevel_icon_manager_v1":
             # create_icon(1) -> new xdg_toplevel_icon_v1;
             # set_icon(2, toplevel, icon?) attaches it
@@ -432,6 +436,33 @@ class Server:
                 pass  # destroy, change cause, cursor rect
             else:
                 raise ProtocolError(f"text_input opcode {opcode}")
+        elif role == "xdg_activation_v1":
+            # get_activation_token(0) -> token; activate(1, token, surface)
+            if opcode == 0:
+                tid = u32(payload, 0)
+                self.roles[tid] = "xdg_activation_token_v1"
+                self.log(f"activation get_activation_token -> {tid}")
+            elif opcode == 1:
+                slen = u32(payload, 0)
+                token = payload[4:4 + slen - 1].decode()
+                surface = u32(payload, 4 + ((slen + 3) & ~3))
+                self.log(f"activation activate token={token!r} "
+                         f"surface={surface}")
+        elif role == "xdg_activation_token_v1":
+            # set_title(0) / set_app_id(1) / commit(2) / destroy(3)
+            if opcode in (0, 1):
+                slen = u32(payload, 0)
+                value = payload[4:4 + slen - 1].decode()
+                self.log(f"activation token "
+                         f"{'set_title' if opcode == 0 else 'set_app_id'} "
+                         f"{value!r}")
+            elif opcode == 2:
+                # done(serial, token-string): opcode 0
+                self.send(obj, 0, struct.pack("<I", 1)
+                          + self.send_string_arg("mock-activation-token"))
+                self.log("activation token done -> "
+                         "'mock-activation-token'")
+            # destroy(3): the object goes away; the log already named it
         elif role == "wl_compositor":
             if opcode == 1:  # create_region -> wl_region
                 rid = u32(payload, 0)
@@ -726,9 +757,23 @@ class Server:
         self.buf_frames += 1
         # release the buffer and satisfy the frame callback
         self.event_release(self.current_buffer)
-        if self.frame_cbs:
-            cb = self.frame_cbs.pop(0)
-            self.event_done(cb)
+        if (self.scenario == "occlusion" and self.buf_frames == 1):
+            # the compositor stopped presenting this surface: the
+            # frame callback is held (never answered) — the client
+            # must infer occlusion. A real compositor releases it on
+            # its own when the window shows again; so does the mock,
+            # 1.5 s later
+            import time as _time
+            self.occluded_since = _time.monotonic()
+            self.conn.settimeout(0.25)
+            self.log("occlusion: holding the frame callback")
+        elif self.frame_cbs:
+            drained = len(self.frame_cbs) > 1
+            while self.frame_cbs:
+                cb = self.frame_cbs.pop(0)
+                self.event_done(cb)
+            if drained and self.scenario == "occlusion":
+                self.log("occlusion over: frame callbacks answered")
         if self.scenario == "hello":
             if self.buf_frames == 1:
                 # resize the window and ping on the way
@@ -1333,6 +1378,17 @@ xkb_keymap {
             try:
                 obj, opcode, payload = self.read_message()
             except socket.timeout:
+                if (self.scenario == "occlusion"
+                        and getattr(self, "occluded_since", 0)):
+                    import time as _time
+                    if _time.monotonic() - self.occluded_since >= 1.5:
+                        self.occluded_since = 0
+                        self.conn.settimeout(30.0)
+                        while self.frame_cbs:
+                            cb = self.frame_cbs.pop(0)
+                            self.event_done(cb)
+                        self.log("occlusion over: frame callbacks answered")
+                    continue
                 if self.settle_armed:
                     self.settle_end()
                     return
@@ -1424,6 +1480,10 @@ def main():
         example = os.path.join(root, "build", "clients", "wl_icon_demo")
     elif scenario == "wm":
         example = os.path.join(root, "build", "clients", "wm_probe")
+    elif scenario == "occlusion":
+        # frame callbacks held then answered: the client must report
+        # both occlusion transitions and exit cleanly
+        example = os.path.join(root, "build", "clients", "occlusion_probe")
 
     log_lines = []
 
@@ -1450,7 +1510,7 @@ def main():
     out = subprocess.PIPE if scenario in ("keys", "clipboard", "widgets",
                                           "calc", "theme", "ime", "async",
                                           "text_lcd", "csd", "wm",
-                                          "clipfmt", "dnd",
+                                          "clipfmt", "dnd", "occlusion",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -1839,6 +1899,23 @@ def main():
               else "WAYLAND MOCK COMPOSITOR: FAILED")
         return 0 if ok else 1
 
+    if scenario == "occlusion":
+        ok = ("occlusion=1" in client_out and "occlusion=0" in client_out
+              and "RESULT: PASS" in client_out)
+        for want in ("occlusion=1", "occlusion=0", "RESULT: PASS"):
+            if want not in client_out:
+                print(f"occlusion missing client line: {want}")
+        for wire in ("holding the frame callback",
+                     "occlusion over: frame callbacks answered"):
+            if wire not in "".join(log_lines):
+                print(f"occlusion missing wire log: {wire}")
+                ok = False
+        check("occlusion: frame-callback silence is reported as "
+              "occlusion and its end as recovery", ok)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED" if ok
+              else "WAYLAND MOCK COMPOSITOR: FAILED")
+        return 0 if ok else 1
+
     if scenario == "wm":
         # D2: the client issues fullscreen/min/max/parent at startup;
         # assert the wire requests and the honest-failure prints
@@ -1854,6 +1931,10 @@ def main():
             "surface set_input_region none (full)",
             "toplevel move (seat",
             "toplevel resize (seat",
+            "activation get_activation_token",
+            "activation token set_title 'fdk window activation'",
+            "activation token done",
+            "activation activate token='mock-activation-token'",
         ]
         wire = "".join(log_lines)
         missing = [s for s in expected if s not in wire]
@@ -1862,9 +1943,9 @@ def main():
         for m in missing:
             print(f"wm missing request: {m}")
         for honest in ("lower rc=-1", "restack rc=-1", "set_group rc=-1",
-                       "activate rc=-1", "system_move rc=0",
-                       "system_resize rc=0", "fullscreen_on rc=0",
-                       "reset_input_region rc=0"):
+                       "system_move rc=0", "system_resize rc=0",
+                       "fullscreen_on rc=0", "reset_input_region rc=0",
+                       "activate rc=0"):
             if honest not in client_out:
                 print(f"wm missing client line: {honest}")
                 ok = False

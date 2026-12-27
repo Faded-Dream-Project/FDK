@@ -956,6 +956,138 @@ def suite_x11():
                           "outputs/honest failures", not bad,
                           "; ".join(bad))
 
+        with scenario('occlusion (X11)'):
+            # --- B8: unmap is the X11 occlusion signal; the helper drives
+            # it from outside, the probe must report both transitions
+            import threading
+            if not os.path.exists(os.path.join(BUILD, "x11_helper")):
+                blocked("B8 occlusion (X11)",
+                        "x11_helper not built (run make check-examples)")
+                return
+            op = os.path.join(BUILD, "clients", "occlusion_probe")
+            lines = []
+
+            def drain():
+                for line in pr.stdout:
+                    lines.append(line.rstrip("\n"))
+            pr = subprocess.Popen([op, "--backend", "x11"], env=env,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True)
+            threading.Thread(target=drain, daemon=True).start()
+            helper = os.path.join(BUILD, "x11_helper")
+            subprocess.run([helper, "--unmap", "occlusion probe"],
+                           env=env, capture_output=True, timeout=10)
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                if any(l == "occlusion=1" for l in lines):
+                    break
+                time.sleep(0.1)
+            subprocess.run([helper, "--remap", "occlusion probe"],
+                           env=env, capture_output=True, timeout=10)
+            rc = pr.wait(timeout=15)
+            ok = (rc == 0 and "occlusion=1" in lines
+                  and "occlusion=0" in lines and "RESULT: PASS" in lines)
+            report("B8 occlusion (X11): unmap/remap reported as "
+                   "occlusion and recovery", ok,
+                   "; ".join(lines[-4:]))
+
+        with scenario('display reconnect (X11)'):
+            # --- B8: kill the X server under the probe; a new
+            # generation on the same display must bring the window
+            # back through LOST -> REGAINED -> EXPOSE
+            display = 91
+            xvfb1 = subprocess.Popen(
+                ["Xvfb", f":{display}", "-screen", "0", "800x600x24"])
+            time.sleep(1.0)
+            env2 = dict(env)
+            env2["DISPLAY"] = f":{display}"
+            rp = os.path.join(BUILD, "clients", "reconnect_probe")
+            rlines = []
+            rproc = subprocess.Popen([rp, "--backend", "x11"], env=env2,
+                                     stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True)
+            import threading as _th
+
+            def _rdrain():
+                for line in rproc.stdout:
+                    rlines.append(line.rstrip("\n"))
+            _th.Thread(target=_rdrain, daemon=True).start()
+            time.sleep(0.8)
+            xvfb1.kill()                      # the server dies under it
+            xvfb1.wait(timeout=10)
+            time.sleep(0.5)
+            xvfb2 = subprocess.Popen(
+                ["Xvfb", f":{display}", "-screen", "0", "800x600x24"])
+            try:
+                deadline = time.time() + 20
+                while time.time() < deadline:
+                    if "RESULT: PASS" in rlines:
+                        break
+                    time.sleep(0.2)
+                rc = rproc.wait(timeout=10)
+                ok = (rc == 0 and "display-lost" in rlines
+                      and "display-regained" in rlines)
+                report("B8 display reconnect (X11): server death is "
+                       "reported and a new generation revives the "
+                       "windows", ok, "; ".join(rlines[-4:]))
+            finally:
+                rproc.kill()
+                xvfb2.kill()
+                xvfb2.wait(timeout=10)
+
+        with scenario('foreign handles (X11)'):
+            # --- B8: the helper owns a foreign window; the probe wraps
+            # it (renders into the adopted window), embeds it, and the
+            # helper reports the parent = the probe's native id
+            import threading as _fth
+            helper = os.path.join(BUILD, "x11_helper")
+            if not os.path.exists(helper):
+                blocked("B8 foreign handles (X11)",
+                        "x11_helper not built (run make check-examples)")
+                return
+            spawn = subprocess.Popen(
+                [helper, "--spawn-foreign", "foreign host", "80", "60"],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True)
+            xid_line = spawn.stdout.readline().strip()
+            fxid = xid_line.split()[1] if xid_line.startswith("XID") else ""
+            flines = []
+
+            def _fdrain():
+                for line in fproc.stdout:
+                    flines.append(line.rstrip("\n"))
+            fproc = subprocess.Popen(
+                [os.path.join(BUILD, "clients", "foreign_probe"),
+                 "--foreign", fxid],
+                env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True)
+            _fth.Thread(target=_fdrain, daemon=True).start()
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                if any(l.startswith("native_id=") for l in flines):
+                    break
+                time.sleep(0.1)
+            own_id = ""
+            for l in flines:
+                if l.startswith("native_id="):
+                    own_id = l.split("=")[1]
+            pr = subprocess.run([helper, "--parent-of", "foreign host"],
+                                env=env, capture_output=True, text=True,
+                                timeout=10)
+            parent = ""
+            for l in pr.stdout.splitlines():
+                if l.startswith("parent "):
+                    parent = l.split()[1]
+            frc = fproc.wait(timeout=15)
+            spawn.kill()
+            ok = (fxid and frc == 0 and parent == own_id and own_id
+                  and "wrap rc=0" in flines and "present ok" in flines
+                  and "embed rc=0" in flines and "unembed rc=0" in flines
+                  and "RESULT: PASS" in flines)
+            report("B8 foreign handles (X11): wrap, render into an "
+                   "adopted window, embed under a verified parent",
+                   ok, f"xid={fxid} parent={parent} own={own_id}")
+
         with scenario('split pane and labels'):
             # --- C rest: split pane + label upgrades
             sp = os.path.join(BUILD, "clients", "split_probe")
@@ -3184,7 +3316,8 @@ def main():
 
 def run_all(private):
     global BUILD
-    for target in ("libfdk.a", "libfdk.so", "examples", "clients"):
+    for target in ("libfdk.a", "libfdk.so", "examples", "clients",
+                   "x11_helper", "x11_cursor_helper"):
         os.symlink(os.path.join(BUILD, target), os.path.join(private, target))
     BUILD = tempfile.tempdir = private
     fonts = os.path.join(private, "ui")

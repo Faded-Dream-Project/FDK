@@ -383,6 +383,34 @@ static const struct wl_message region_requests[] = {
     { "add", "iiii", NULL }, { "subtract", "iiii", NULL },
     { "destroy", "", NULL },
 };
+/* xdg-activation v1: the compositor hands out tokens that a client
+ * may spend to focus one of its windows (wayland's answer to
+ * _NET_ACTIVE_WINDOW) */
+static const struct wl_message activation_token_requests[] = {
+    { "set_title", "s", NULL }, { "set_app_id", "s", NULL },
+    { "commit", "", NULL }, { "destroy", "", NULL },
+};
+static const struct wl_message activation_token_events[] = {
+    { "done", "us", NULL },
+};
+static const struct wl_interface xdg_activation_token_v1_interface = {
+    "xdg_activation_token_v1", 1, 4, activation_token_requests, 1,
+    activation_token_events,
+};
+static const struct wl_interface *t_activation_token[] = {
+    &xdg_activation_token_v1_interface
+};
+static const struct wl_interface *t_activate[] = {
+    NULL, &wl_surface_interface
+};
+static const struct wl_message activation_requests[] = {
+    { "get_activation_token", "n", t_activation_token },
+    { "activate", "s?o", t_activate },
+};
+static const struct wl_interface xdg_activation_v1_interface = {
+    "xdg_activation_v1", 1, 2, activation_requests, 0, NULL,
+};
+
 static const struct wl_interface wl_region_interface = {
     "wl_region", 1, 3, region_requests, 0, NULL,
 };
@@ -823,6 +851,8 @@ typedef struct wl_window {
     struct zxdg_toplevel_decoration_v1 *decoration; /* CSD mode request */
     bool deco_forced_server; /* the compositor ignored CLIENT mode */
     struct wl_callback *frame_cb; /* pending frame callback or NULL */
+    int64_t frame_cb_us;  /* when it was requested; 0 = none pending */
+    bool occluded;        /* inferred: frames stopped arriving */
     bool frame_queued;   /* a present waiting for the pending frame */
     fdk_rect queued_rects[64]; /* the queued present's damage */
     int queued_n;
@@ -866,7 +896,7 @@ static struct {
         uint32_t name;
     } outputs[8];
     int n_outputs;
-    struct wl_proxy *scale_manager, *viewporter;
+    struct wl_proxy *scale_manager, *viewporter, *activation;
     int output_subpixel;       /* wl_output.geometry subpixel (0 unknown) */
     struct wl_data_device_manager *ddm;
     struct zwp_text_input_manager_v3 *ti_manager; /* input methods */
@@ -1271,6 +1301,36 @@ static const struct wl_callback_listener {
     void (*done)(void *data, struct wl_callback *proxy, uint32_t time);
 } callback_listener_impl = { frame_done };
 
+/* B8: the occlusion inference. A frame callback that stays unanswered
+ * for 750 ms means the compositor stopped presenting the surface (it
+ * is hidden, minimized or fully covered). Checked from wl_pump so it
+ * runs on every wait iteration; the 750 ms window keeps slow
+ * compositors from tripping it. */
+#define WL_OCCLUSION_US 750000
+static int64_t wl_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+static void wl_check_occlusion(void)
+{
+    int64_t now = wl_us();
+    for (fdk_window *w = fdk__window_list; w; w = w->next) {
+        if (!w->backend)
+            continue;
+        wl_window *st = w->backend;
+        if (st->frame_cb && st->frame_cb_us && !st->occluded
+            && now - st->frame_cb_us > WL_OCCLUSION_US) {
+            st->occluded = true;
+            fdk_event ev = { .type = FDK_EVENT_WINDOW_OCCLUSION,
+                             .window = w };
+            ev.as.occlusion.occluded = true;
+            fdk__push_event(&ev);
+        }
+    }
+}
+
 static void frame_done(void *data, struct wl_callback *proxy, uint32_t time)
 {
     (void)time;
@@ -1278,6 +1338,15 @@ static void frame_done(void *data, struct wl_callback *proxy, uint32_t time)
     wl_window *st = wl_state(win);
     if (st->frame_cb == proxy) {
         st->frame_cb = NULL;
+        st->frame_cb_us = 0;
+        /* frames arriving again ends an occlusion */
+        if (st->occluded) {
+            st->occluded = false;
+            fdk_event ev = { .type = FDK_EVENT_WINDOW_OCCLUSION,
+                             .window = win };
+            ev.as.occlusion.occluded = false;
+            fdk__push_event(&ev);
+        }
         fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
     }
     /* a present made while this frame was still on its way runs now:
@@ -1981,6 +2050,12 @@ static void registry_global(void *data, struct wl_registry *proxy,
                 (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
                 &zwp_text_input_manager_v3_interface, name,
                 "zwp_text_input_manager_v3", 1u, NULL);
+    } else if (strcmp(interface, "xdg_activation_v1") == 0
+               && !wl.activation) {
+        wl.activation = fdk__wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+            &xdg_activation_v1_interface, name, "xdg_activation_v1",
+            1u, NULL);
     } else if (strcmp(interface,
                       "zwp_primary_selection_device_manager_v1") == 0 &&
                !wl.primary_mgr) {
@@ -3566,10 +3641,12 @@ static void commit_staged(fdk_window *win, int idx, const fdk_rect *rects,
         st->frame_cb = (struct wl_callback *)fdk__wl_proxy_marshal_constructor(
             (struct wl_proxy *)st->surface, WL_SURFACE_FRAME,
             &wl_callback_interface, NULL);
-        if (st->frame_cb)
+        if (st->frame_cb) {
             fdk__wl_proxy_add_listener((struct wl_proxy *)st->frame_cb,
                                   (void (**)(void))&callback_listener_impl,
                                   win);
+            st->frame_cb_us = wl_us();
+        }
     }
     fdk__wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_COMMIT);
     st->bufs[idx]->busy = true;
@@ -3587,6 +3664,7 @@ static void keyboard_repeat(uint64_t now)
 
 static void wl_pump(int timeout_ms)
 {
+    wl_check_occlusion();
     if (wl.fatal)
         return;
 
@@ -3812,6 +3890,77 @@ int fdk__wl_window_system_drag(fdk_window *win, int edge)
         return -1;
     }
     return 0;
+}
+
+/* the pending activation: one token at a time. fdk_window_activate
+ * commits a token; when the compositor answers done, the token is
+ * spent on the requesting window's surface in the done handler. */
+static struct {
+    struct wl_proxy *token;
+    fdk_window *win;
+} wl_pending_activation;
+
+static void activation_token_done(void *data, struct wl_proxy *proxy,
+                                 uint32_t serial, const char *token)
+{
+    (void)data;
+    (void)serial;
+    if (proxy != wl_pending_activation.token || !wl_pending_activation.win
+        || !token || !token[0])
+        return;
+    wl_window *st = wl_pending_activation.win->backend;
+    if (st && st->surface)
+        fdk__wl_proxy_marshal(wl.activation, 1 /* activate */, token,
+                             st->surface);
+    fdk__wl_proxy_destroy(wl_pending_activation.token);
+    wl_pending_activation.token = NULL;
+    wl_pending_activation.win = NULL;
+}
+
+static const struct {
+    void (*done)(void *data, struct wl_proxy *proxy, uint32_t serial,
+                 const char *token);
+} activation_token_listener_impl = {
+    activation_token_done
+};
+
+int fdk__wl_window_activate(fdk_window *win)
+{
+    if (!win || !win->backend) {
+        fdk__set_error("activate: no window");
+        return -1;
+    }
+    if (!wl.activation) {
+        fdk__set_error("activate: this compositor offers no "
+                       "xdg-activation protocol");
+        return -1;
+    }
+    if (wl_pending_activation.token) {
+        fdk__set_error("activate: an activation token is already "
+                       "pending");
+        return -1;
+    }
+    wl_window *st = win->backend;
+    if (!st->surface) {
+        fdk__set_error("activate: the surface is not up yet");
+        return -1;
+    }
+    struct wl_proxy *token = fdk__wl_proxy_marshal_constructor(
+        wl.activation, 0 /* get_activation_token */,
+        &xdg_activation_token_v1_interface, NULL, NULL);
+    if (!token) {
+        fdk__set_error("activate: out of memory");
+        return -1;
+    }
+    wl_pending_activation.token = token;
+    wl_pending_activation.win = win;
+    fdk__wl_proxy_add_listener(token,
+                               (void (**)(void))&activation_token_listener_impl,
+                               NULL);
+    fdk__wl_proxy_marshal(token, 0 /* set_title */,
+                          "fdk window activation");
+    fdk__wl_proxy_marshal(token, 2 /* commit */);
+    return 0; /* activate goes out when the done event arrives */
 }
 
 int fdk__wl_window_fullscreen_on(fdk_window *win, fdk_output *out)

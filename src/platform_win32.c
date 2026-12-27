@@ -47,6 +47,7 @@ typedef struct {
     HICON icon_sm;
     MINMAXINFO mmi;      /* answered to WM_GETMINMAXINFO (size hints) */
     bool mmi_valid;
+    bool foreign;      /* adopted HWND: destroy skips it */
 } win32_window;
 
 static const wchar_t win32_class[] = L"FDKWindowClass";
@@ -662,7 +663,8 @@ static void win32_window_destroy(fdk_window *win)
     /* destroy the window first: WM_PAINT during teardown must not see
      * half-freed GDI state */
     if (st->hwnd && !st->dead)
-        DestroyWindow(st->hwnd);
+        if (!st->foreign)
+            DestroyWindow(st->hwnd); /* adopted HWNDs are not ours */
     if (st->mem_dc)
         DeleteDC(st->mem_dc);
     if (st->mem_bm)
@@ -941,6 +943,46 @@ int fdk__win32_fullscreen_on(fdk_window *win, const fdk_output *out)
         return -1;
     }
     return 0;
+}
+
+void fdk__win32_wrap(fdk_window *win, void *hwnd)
+{
+    win32_window *st = calloc(1, sizeof *st);
+    if (!st) {
+        fdk__set_error("wrap_native: out of memory");
+        return;
+    }
+    st->hwnd = (HWND)hwnd;
+    st->foreign = true;
+    win->backend = st;
+}
+
+int fdk__win32_embed(fdk_window *parent, uintptr_t native_id,
+                     bool out)
+{
+    win32_window *st = parent && parent->backend ? parent->backend : NULL;
+    if (!st || !native_id) {
+        fdk__set_error("embed: bad argument");
+        return -1;
+    }
+    if (out) {
+        if (!SetParent((HWND)native_id, NULL)) {
+            fdk__set_error("unembed: SetParent failed");
+            return -1;
+        }
+        return 0;
+    }
+    if (!SetParent((HWND)native_id, st->hwnd)) {
+        fdk__set_error("embed: SetParent failed");
+        return -1;
+    }
+    return 0;
+}
+
+uintptr_t fdk__win32_native_id(fdk_window *win)
+{
+    win32_window *st = win && win->backend ? win->backend : NULL;
+    return st ? (uintptr_t)st->hwnd : 0;
 }
 
 int fdk__win32_fullscreen(fdk_window *win, bool fullscreen)

@@ -113,8 +113,15 @@ int main(void)
     printf("set_group rc=%d err=[%s]\n", rc8, fdk_last_error());
     fails += rc8 != -1;
     rc8 = fdk_window_activate(win);
-    printf("activate rc=%d err=[%s]\n", rc8, fdk_last_error());
-    fails += rc8 != -1;
+    printf("activate rc=%d\n", rc8);
+    fails += rc8 != 0;
+    /* the token's done event must arrive before the activate request
+     * can go out: pump the queue until the handshake drains */
+    fdk_event ev8;
+    for (int i = 0; i < 50 && fdk_wait_event(&ev8, 50); i++) {
+        if (ev8.type == FDK_EVENT_NONE)
+            break;
+    }
 
     printf("RESULT: %s\n", fails ? "FAIL" : "PASS");
     fdk_window_destroy(child);

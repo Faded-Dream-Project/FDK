@@ -21,6 +21,9 @@ extern int fdk__wl_window_transient(fdk_window *win, fdk_window *parent);
 extern int fdk__wl_window_input_region(fdk_window *win, const int *rects,
                                         unsigned n, bool reset);
 extern int fdk__wl_window_system_drag(fdk_window *win, int edge); /* -1 move */
+extern int fdk__wl_window_activate(fdk_window *win);
+extern int x11_wrap_native(fdk_window *win, uintptr_t native_id,
+                           int *w, int *h);
 extern int fdk__wl_window_fullscreen_on(fdk_window *win, fdk_output *out);
 extern int fdk__wl_output_count(void);
 extern int fdk__wl_output_at(int index, fdk_output *out);
@@ -53,6 +56,10 @@ extern int fdk__win32_work_area(const fdk_output *out, int *x, int *y,
                                  int *w, int *h);
 extern int fdk__win32_fullscreen_on(fdk_window *win, const fdk_output *out);
 extern int fdk__win32_activate(fdk_window *win);
+extern int fdk__win32_embed(fdk_window *parent, uintptr_t native_id,
+                            bool out);
+extern uintptr_t fdk__win32_native_id(fdk_window *win);
+extern void fdk__win32_wrap(fdk_window *win, void *hwnd);
 #endif
 
 /* --------------------------- X11 implementation (EWMH/ICCCM) --------- */
@@ -383,6 +390,10 @@ int fdk_window_set_group(fdk_window *win, fdk_window *leader)
 
 int fdk_window_activate(fdk_window *win)
 {
+#ifdef FDK_HAVE_WAYLAND
+    if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
+        return fdk__wl_window_activate(win);
+#endif
 #if defined(FDK_HAVE_XCB)
     if (x11_ready())
         return x11_activate(win);
@@ -393,6 +404,107 @@ int fdk_window_activate(fdk_window *win)
 #endif
     fdk__set_error("activate: this compositor offers no activation "
                    "protocol (xdg-activation is not advertised)");
+    return -1;
+}
+
+uintptr_t fdk_window_native_id(fdk_window *win)
+{
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_native_id(win);
+#endif
+#ifdef _WIN32
+    if (win && win->backend_name && strcmp(win->backend_name, "win32") == 0)
+        return fdk__win32_native_id(win);
+#endif
+    return 0; /* wl_surface has no integer id; a NULL query is not an error */
+}
+
+fdk_window *fdk_window_wrap_native(uintptr_t native_id)
+{
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready() && native_id) {
+        fdk_window *win = calloc(1, sizeof *win);
+        if (!win) {
+            fdk__set_error("wrap_native: out of memory");
+            return NULL;
+        }
+        int w, h;
+        if (x11_wrap_native(win, native_id, &w, &h) != 0) {
+            free(win);
+            return NULL; /* fdk__set_error already set */
+        }
+        if (fdk__canvas_alloc(&win->canvas, w, h) != 0) {
+            free(win->backend);
+            free(win);
+            return NULL;
+        }
+        win->backend_name = "x11";
+        win->prev = NULL;
+        win->next = fdk__window_list;
+        if (fdk__window_list)
+            fdk__window_list->prev = win;
+        fdk__window_list = win;
+        fdk_event ev = { .type = FDK_EVENT_WINDOW_EXPOSE, .window = win };
+        fdk__push_event(&ev);
+        return win;
+    }
+#endif
+#ifdef _WIN32
+    if (native_id) {
+        fdk_window *win = calloc(1, sizeof *win);
+        if (!win) {
+            fdk__set_error("wrap_native: out of memory");
+            return NULL;
+        }
+        fdk__win32_wrap(win, (HWND)native_id); /* fills backend */
+        if (win->backend && fdk__canvas_alloc(&win->canvas, 1, 1) == 0) {
+            win->backend_name = "win32";
+            fdk_event ev = { .type = FDK_EVENT_WINDOW_EXPOSE,
+                             .window = win };
+            fdk__push_event(&ev);
+            return win;
+        }
+        free(win->backend);
+        free(win);
+        fdk__set_error("wrap_native: adopting the HWND failed");
+        return NULL;
+    }
+#endif
+    (void)native_id;
+    fdk__set_error("wrap_native: this backend does not adopt foreign "
+                   "windows (no foreign-window protocol is advertised)");
+    return NULL;
+}
+
+int fdk_window_embed(fdk_window *parent, uintptr_t native_id)
+{
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_embed(parent, native_id, false);
+#endif
+#ifdef _WIN32
+    if (parent && parent->backend_name
+        && strcmp(parent->backend_name, "win32") == 0)
+        return fdk__win32_embed(parent, native_id, false);
+#endif
+    fdk__set_error("embed: this backend does not host foreign windows "
+                   "(no foreign-window protocol is advertised)");
+    return -1;
+}
+
+int fdk_window_unembed(fdk_window *parent, uintptr_t native_id)
+{
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_embed(parent, native_id, true);
+#endif
+#ifdef _WIN32
+    if (parent && parent->backend_name
+        && strcmp(parent->backend_name, "win32") == 0)
+        return fdk__win32_embed(parent, native_id, true);
+#endif
+    fdk__set_error("unembed: this backend does not host foreign windows");
     return -1;
 }
 

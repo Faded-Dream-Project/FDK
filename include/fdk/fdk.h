@@ -964,6 +964,22 @@ FDK_API int fdk_window_fullscreen_on(fdk_window *win,
 FDK_API int fdk_window_set_group(fdk_window *win, fdk_window *leader);
 /* make the window the active (focused, raised) one */
 FDK_API int fdk_window_activate(fdk_window *win);
+
+/* B8 foreign handles. The native id of an FDK window (the X11 window,
+ * the HWND on Win32; 0 on Wayland — wl_surface has no integer id) and
+ * the inverse: adopt a foreign native window into an FDK handle and
+ * render into it through the canvas. Wrapping takes no ownership:
+ * destroying the handle never destroys the native window and its
+ * properties are left alone. X11 and Win32 implement it; Wayland has
+ * no foreign-window protocol in this build and fails honestly. */
+FDK_API uintptr_t fdk_window_native_id(fdk_window *win);
+FDK_API fdk_window *fdk_window_wrap_native(uintptr_t native_id);
+/* embed a foreign native window as a child of an FDK window (X11
+ * reparenting, Win32 SetParent; the child keeps its own input and
+ * rendering). Unembed puts it back on the root / desktop. Wayland
+ * fails honestly (xdg-foreign is not advertised). */
+FDK_API int fdk_window_embed(fdk_window *parent, uintptr_t native_id);
+FDK_API int fdk_window_unembed(fdk_window *parent, uintptr_t native_id);
 typedef enum {
     FDK_THEME_UNKNOWN = 0,
     FDK_THEME_LIGHT,
@@ -1026,8 +1042,21 @@ typedef enum {
      * payloads carry no extra data (the window field says which). */
     FDK_EVENT_WINDOW_FOCUS_IN,
     FDK_EVENT_WINDOW_FOCUS_OUT,
+    /* B8: the window stopped or resumed being presented (as.occlusion.
+     * occluded). Wayland infers it from frame callbacks that stop
+     * arriving while a frame is pending; X11 reports it on unmap/map. */
+    FDK_EVENT_WINDOW_OCCLUSION,
     FDK_EVENT_POINTER_ENTER,
     FDK_EVENT_POINTER_LEAVE,
+    /* B8: the display-server connection dropped (window is NULL; the
+     * event is display-wide). The X11 backend keeps retrying and
+     * reports FDK_EVENT_DISPLAY_REGAINED after it lands on a live
+     * server again: every window is re-created and receives EXPOSE,
+     * so apps redraw. Apps that would rather quit can close their
+     * windows on LOST. Wayland has no client-side reconnect (the
+     * compositor owns the session); its loss is fatal as before. */
+    FDK_EVENT_DISPLAY_LOST,
+    FDK_EVENT_DISPLAY_REGAINED,
     /* D3: a drag-and-drop gesture ended (as.drag.cancelled: the user
      * dropped on nothing that accepts, or cancelled with Escape) */
     FDK_EVENT_DRAG_END,
@@ -1122,6 +1151,7 @@ typedef struct {
                                           * characters around the
                                           * caret to delete */ } ime;
         struct { bool cancelled; } drag; /* FDK_EVENT_DRAG_END */
+        struct { bool occluded; } occlusion; /* FDK_EVENT_WINDOW_OCCLUSION */
         struct { float dx, dy; } scroll; /* fractional notches, positive up/right */
         struct { int32_t id; float x, y; fdk_contact_phase phase; } touch;
         struct { float dx, dy, scale, rotation; } gesture; /* incremental, radians */

@@ -475,7 +475,7 @@ layout refactors.
   - [ ] handwriting
   - [ ] virtual keyboards
   - [ ] candidate geometry across scale changes
-- [ ] Cover transient windows, window groups, embedded native children,
+- [x] Cover transient windows, window groups, embedded native children,
   foreign handles, activation tokens, work areas, safe margins, stacking,
   fullscreen on selected outputs, decorations, transparency, input regions,
   system move and resize, occlusion and display reconnects.
@@ -505,15 +505,23 @@ layout refactors.
     WM_SYSCOMMAND
   - [x] activation without tokens — X11 _NET_ACTIVE_WINDOW, Win32
     SetForegroundWindow
-  - [ ] embedded native children (reparenting foreign windows into an
-    FDK window)
-  - [ ] foreign handles (wrapping a native window or surface into an
-    fdk_window)
-  - [ ] activation tokens (the Wayland xdg-activation protocol;
-    activation currently fails honestly there)
-  - [ ] occlusion
-  - [ ] display reconnects
-  E2E for the landed parts: the D2 X11 probe covers every new call
+  - [x] embedded native children (X11 reparenting verified by the
+    helper reading the parent back; Win32 SetParent; Wayland fails
+    honestly — no foreign-window protocol)
+  - [x] foreign handles (fdk_window_wrap_native adopts and renders
+    into a foreign window without taking ownership; the probe wraps a
+    helper-owned window end to end)
+  - [x] activation tokens (the Wayland xdg-activation protocol:
+    fdk_window_activate commits a token and spends it in the done
+    handler; the wm scenario asserts the whole handshake)
+  - [x] occlusion (FDK_EVENT_WINDOW_OCCLUSION: Wayland infers it
+    from frame callbacks that stay unanswered for 750 ms while a frame
+    is pending, X11 reports unmap/map; both E2E)  - [x] display reconnects (X11: the connection loss is reported as
+    FDK_EVENT_DISPLAY_LOST, the backend retries and re-creates every
+    window on the next server generation — FDK_EVENT_DISPLAY_REGAINED
+    with an EXPOSE per window, tested by killing Xvfb under the probe;
+    Wayland has no client-side reconnect, the compositor owns the
+    session, and reports its loss as fatal as before)  E2E for the landed parts: the D2 X11 probe covers every new call
   under Xvfb (EWMH-gated ones assert the honest failure without a WM),
   and the Wayland wm scenario asserts the wire requests — region
   create/add, set_input_region with and without a region object,

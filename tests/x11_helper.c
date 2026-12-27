@@ -14,7 +14,11 @@
  *   x11_helper --csd-click <window-title> <x> <y>
  *     one press+release inside the client window at window coordinates
  *     (drives the client-side decorations: title bar, buttons, edges)
- *   x11_helper --csd-drag <window-title> <x0> <y0> <x1> <y1>
+ *   x11_helper --unmap <window-title>
+     unmap the window (the client must report occlusion)
+  x11_helper --remap <window-title>
+     map the window again (occlusion ends)
+  x11_helper --csd-drag <window-title> <x0> <y0> <x1> <y1>
  *     press at (x0,y0), one motion to (x1,y1), release — the CSD
  *     interactive move/resize gesture
  *   x11_helper --resource "<resource line>" | "" [hold-seconds]
@@ -94,7 +98,12 @@ int main(int argc, char **argv)
     bool dragback_mode =
         argc == 6 && strcmp(argv[1], "--csd-drag-back") == 0;
     bool capture_mode = argc == 4 && strcmp(argv[1], "--capture") == 0;
+    bool unmap_mode = argc == 3 && strcmp(argv[1], "--unmap") == 0;
+    bool remap_mode = argc == 3 && strcmp(argv[1], "--remap") == 0;
+    bool parent_mode = argc == 3 && strcmp(argv[1], "--parent-of") == 0;
+    bool spawn_mode = argc == 5 && strcmp(argv[1], "--spawn-foreign") == 0;
     if (!keys_mode && !motif_mode && !fake_wm_mode && !geom_mode &&
+        !unmap_mode && !remap_mode && !parent_mode && !spawn_mode &&
         !click_mode && !dclick_mode && !drag_mode && !dragback_mode &&
         !capture_mode && argc != 4 && argc != 5) {
         fprintf(stderr,
@@ -118,9 +127,26 @@ int main(int argc, char **argv)
         fprintf(stderr, "x11_helper: cannot open display\n");
         return 1;
     }
+    if (spawn_mode) {
+        /* a foreign window this helper owns and holds alive: the
+         * suite passes its XID to the client (wrap + embed target) */
+        Window foreign = XCreateSimpleWindow(
+            dpy, DefaultRootWindow(dpy), 0, 0,
+            (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]), 0, 0, 0);
+        XStoreName(dpy, foreign, argv[2]);
+        XMapWindow(dpy, foreign);
+        XSync(dpy, False); /* the id is client-side; the window is not */
+        printf("XID %lu\n", (unsigned long)foreign);
+        fflush(stdout);
+        for (;;)
+            pause(); /* the window dies with this connection */
+    }
+
     /* the classic mode is "<title> <new-width> <new-height>" (the title
      * first); every --flag mode takes the title as argv[2] */
-    bool classic = argc == 4 && !keys_mode && !geom_mode && !click_mode &&
+    bool classic = argc == 4 && !keys_mode && !geom_mode && !unmap_mode
+                   && !remap_mode && !parent_mode && !spawn_mode
+                   && !click_mode &&
                    !dclick_mode && !drag_mode && !dragback_mode &&
                    !capture_mode;
     const char *title = classic ? argv[1] : argv[2];
@@ -251,6 +277,25 @@ int main(int argc, char **argv)
             usleep(20 * 1000);
         }
         XCloseDisplay(wd);
+        return 0;
+    }
+    if (unmap_mode) {
+        XUnmapWindow(dpy, win);
+        XCloseDisplay(dpy);
+        return 0;
+    }
+    if (remap_mode) {
+        XMapWindow(dpy, win);
+        XCloseDisplay(dpy);
+        return 0;
+    }
+    if (parent_mode) {
+        Window root, parent2, *children = NULL;
+        unsigned int n = 0;
+        if (XQueryTree(dpy, win, &root, &parent2, &children, &n) && children)
+            XFree(children);
+        printf("parent %lu\n", (unsigned long)parent2);
+        XCloseDisplay(dpy);
         return 0;
     }
     if (geom_mode) {

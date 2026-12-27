@@ -5,6 +5,7 @@
 #include "fdk/fdk_compose.h"
 #include "fdk/fdk_unicode.h"
 #include <xcb/xcb.h>
+#include <time.h> /* clock_gettime: the reconnect backoff clock */
 #ifdef FDK_HAVE_XCB_SHAPE
 #include <xcb/shape.h>   /* input regions; the Makefile probes for it */
 #endif
@@ -25,6 +26,7 @@ typedef struct {
     bool pressed[256];
     uint32_t release, click_time;
     int key, button, clicks, x, y;
+    bool foreign;          /* adopted id: destroy skips it */
 } native;
 
 static struct {
@@ -57,7 +59,20 @@ static xcb_atom_t atom(const char *s)
 
 static native *state(const fdk_window *win) { return win->backend; }
 static xcb_window_t xid(const fdk_window *win) { return state(win)->id; }
-bool x11_ready(void) { return server.c != NULL; }
+/* B8: display reconnects. When the X server dies the connection drops;
+ * the backend reports the loss, then keeps trying (with a backoff) and
+ * re-creates every window on the next live server. */
+static bool server_lost;
+static int64_t reconnect_at_us;
+static int64_t pump_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+bool x11_ready(void) { return server.c != NULL && !server_lost; }
+
+
 
 static xcb_get_property_reply_t *property(xcb_window_t id, xcb_atom_t key)
 {
@@ -248,7 +263,8 @@ static void destroy_xcb(fdk_window *win)
     native *st=state(win);
     fdk_gl_teardown(win);
     xcb_free_gc(server.c,st->gc);
-    xcb_destroy_window(server.c,st->id);
+    if (!st->foreign) xcb_destroy_window(server.c,st->id); /* adopted
+        windows belong to their creator and stay alive */
     xcb_flush(server.c);
     free(st->upload);
     free(st);
@@ -743,6 +759,8 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
     case XCB_BUTTON_PRESS: case XCB_BUTTON_RELEASE:
     case XCB_ENTER_NOTIFY: case XCB_LEAVE_NOTIFY:
     case XCB_MOTION_NOTIFY: id=input->event; break;
+    case XCB_UNMAP_NOTIFY: id=((xcb_unmap_notify_event_t *)raw)->window; break;
+    case XCB_MAP_NOTIFY: id=((xcb_map_notify_event_t *)raw)->window; break;
     default: return;
     }
     fdk_window *win=fdk__window_list;
@@ -768,6 +786,14 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
             fdk__window_resized(win,cfg->width,cfg->height);
             e.type=FDK_EVENT_WINDOW_EXPOSE;
         }
+        break;
+    case XCB_UNMAP_NOTIFY:
+        e.type=FDK_EVENT_WINDOW_OCCLUSION;
+        e.as.occlusion.occluded=true;
+        break;
+    case XCB_MAP_NOTIFY:
+        e.type=FDK_EVENT_WINDOW_OCCLUSION;
+        e.as.occlusion.occluded=false;
         break;
     case XCB_FOCUS_IN: e.type=FDK_EVENT_WINDOW_FOCUS_IN; break;
     case XCB_FOCUS_OUT:
@@ -859,8 +885,126 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
 }
 
 static void wake_fd(int fd) { server.wake=fd; }
+
+/* re-create one window's X resources on the (re)connected server; the
+ * canvas is client-side memory, so an EXPOSE redraws it */
+static void remap_window_xcb(fdk_window *win)
+{
+    native *st = state(win);
+    if (!st)
+        return;
+    st->id = xcb_generate_id(server.c);
+    uint32_t values[] = { server.screen->black_pixel,
+                         XCB_EVENT_MASK_EXPOSURE
+                         | XCB_EVENT_MASK_STRUCTURE_NOTIFY
+                         | XCB_EVENT_MASK_KEY_PRESS
+                         | XCB_EVENT_MASK_KEY_RELEASE
+                         | XCB_EVENT_MASK_BUTTON_PRESS
+                         | XCB_EVENT_MASK_BUTTON_RELEASE
+                         | XCB_EVENT_MASK_POINTER_MOTION
+                         | XCB_EVENT_MASK_ENTER_WINDOW
+                         | XCB_EVENT_MASK_LEAVE_WINDOW
+                         | XCB_EVENT_MASK_PROPERTY_CHANGE };
+    xcb_create_window(server.c, XCB_COPY_FROM_PARENT, st->id,
+                      server.screen->root, 0, 0, win->canvas.w,
+                      win->canvas.h, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
+                      server.screen->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    st->gc = xcb_generate_id(server.c);
+    xcb_create_gc(server.c, st->gc, st->id, 0, NULL);
+    set_property(st->id, server.protocols, XCB_ATOM_ATOM, 32, 1,
+                 &server.close);
+    title_xcb(win, win->title);
+    x11_size_hints(win, win->min_w, win->min_h, 0, 0);
+    xcb_map_window(server.c, st->id);
+    xcb_flush(server.c);
+    fdk_event ev = { .type = FDK_EVENT_WINDOW_EXPOSE, .window = win };
+    fdk__push_event(&ev);
+}
+
+static void remap_all_xcb(void)
+{
+    for (fdk_window *w = fdk__window_list; w; w = w->next)
+        remap_window_xcb(w);
+}
+
+/* B8: adopt a foreign window — the FDK side owns nothing but a GC and
+ * the event mask (EXPOSE lets the host render cooperatively through
+ * our canvas); the geometry is reported back for the canvas alloc */
+int x11_wrap_native(fdk_window *win, uintptr_t native_id, int *w, int *h)
+{
+    native *st = calloc(1, sizeof *st);
+    if (!st)
+        return -1;
+    st->id = (xcb_window_t)native_id;
+    st->foreign = true;
+    uint32_t mask = XCB_EVENT_MASK_EXPOSURE
+                  | XCB_EVENT_MASK_STRUCTURE_NOTIFY
+                  | XCB_EVENT_MASK_POINTER_MOTION
+                  | XCB_EVENT_MASK_BUTTON_PRESS
+                  | XCB_EVENT_MASK_BUTTON_RELEASE
+                  | XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE;
+    xcb_change_window_attributes(server.c, st->id, XCB_CW_EVENT_MASK, &mask);
+    st->gc = xcb_generate_id(server.c);
+    xcb_create_gc(server.c, st->gc, st->id, 0, NULL);
+    xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(server.c,
+        xcb_get_geometry(server.c, st->id), NULL);
+    if (!g) {
+        xcb_free_gc(server.c, st->gc);
+        free(st);
+        fdk__set_error("wrap_native: no such window on this display");
+        return -1;
+    }
+    *w = (int)g->width;
+    *h = (int)g->height;
+    free(g);
+    win->backend = st;
+    return 0;
+}
+
+static int embed_xcb(fdk_window *parent, uintptr_t native_id, bool out)
+{
+    if (!parent || !native_id)
+        return -1;
+    xcb_window_t target = out ? server.screen->root : xid(parent);
+    if (!xcb_request_check(server.c, xcb_reparent_window_checked(server.c,
+            (xcb_window_t)native_id, target, 0, 0))) {
+        if (!out)
+            xcb_map_window(server.c, (xcb_window_t)native_id);
+        xcb_flush(server.c);
+        return 0;
+    }
+    fdk__set_error("embed: the reparent was rejected");
+    return -1;
+}
+
+int x11_embed(fdk_window *parent, uintptr_t native_id, bool out)
+{
+    if (!x11_ready())
+        return -1;
+    return embed_xcb(parent, native_id, out);
+}
+
+uintptr_t x11_native_id(fdk_window *win)
+{
+    return win && win->backend ? (uintptr_t)xid(win) : 0;
+}
+
 static void pump_xcb(int ms)
 {
+    if (server_lost) {
+        if (pump_us() < reconnect_at_us)
+            return;
+        if (init_xcb() == 0) {
+            server_lost = false;
+            remap_all_xcb();
+            fdk_event ev = { .type = FDK_EVENT_DISPLAY_REGAINED };
+            fdk__push_event(&ev);
+        } else {
+            reconnect_at_us = pump_us() + 500000; /* retry twice a second */
+        }
+        return;
+    }
     xcb_flush(server.c);
     if (xim) fdk__xim_pump(xim);
     xcb_generic_event_t *ev=xcb_poll_for_event(server.c);
@@ -879,8 +1023,14 @@ static void pump_xcb(int ms)
         ev=xcb_poll_for_event(server.c);
     }
     if (xcb_connection_has_error(server.c)) {
-        for (fdk_window *w=fdk__window_list;w;w=w->next)
-            fdk__push_event(&(fdk_event){.type=FDK_EVENT_WINDOW_CLOSE,.window=w});
+        server_lost = true;
+        disconnect_xcb(); /* also drops the compose table and XIM */
+        xim = NULL;
+        xim_win = NULL;
+        fdk_event ev = { .type = FDK_EVENT_DISPLAY_LOST };
+        fdk__push_event(&ev);
+        reconnect_at_us = pump_us() + 300000;
+        return; /* the pump's tail would touch the dead connection */
     }
 }
 
