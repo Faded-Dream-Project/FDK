@@ -432,6 +432,20 @@ layout refactors.
 - [ ] Handle surrounding text, deletion requests, preedit attributes,
   selection and cursor offsets, reconversion, handwriting, virtual keyboards,
   input hints, privacy modes and candidate geometry across scale changes.
+  Landed so far: the public hint/surrounding API (fdk_ime_set_hint with
+  the zwp purposes, fdk_ime_set_surrounding) with the privacy gate
+  (PASSWORD/PIN never leave the entry — event.c), the Wayland batch
+  (set_content_type + set_surrounding_text + commit through
+  fdk__wl_ime_update, including on enable), the FDK_IME_DELETE event
+  delivered from zwp delete_surrounding_text with the focused entry
+  applying it (widget.c), and the entry refreshing its context after
+  every IME event. The mock now logs set_content_type and
+  set_surrounding_text with their values. Still open: a dedicated
+  mock-scenario E2E for the delete/privacy flow (the first attempt
+  leaves the client's lifecycle unverified), preedit attribute spans
+  (XIM feedback arrays), selection/cursor offsets into the IM,
+  reconversion, handwriting, virtual keyboards and candidate
+  geometry across scale changes.
 - [ ] Cover transient windows, window groups, embedded native children,
   foreign handles, activation tokens, work areas, safe margins, stacking,
   fullscreen on selected outputs, decorations, transparency, input regions,

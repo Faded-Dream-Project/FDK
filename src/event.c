@@ -5,6 +5,7 @@
 #include <string.h>
 #include "fdk_internal.h"
 
+#include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
 
@@ -56,6 +57,57 @@ void fdk__ime_notify(fdk_window *win, bool enable)
         fdk__xcb_ime_notify(win, enable);
     else if (!strcmp(b, "wayland"))
         fdk__wl_ime_notify(win, enable);
+}
+
+/* the focused window's input-method state: the purpose and the text
+ * around the caret the backends send (or, for privacy purposes,
+ * pointedly do not). One window at a time — the input method follows
+ * the focus. */
+static fdk_ime_purpose ime_purpose = FDK_IME_NORMAL;
+static char ime_surrounding[256] = "";
+static unsigned ime_cursor, ime_anchor;
+
+/* the Wayland hook picks up new state while the text input is on */
+__attribute__((weak)) void fdk__wl_ime_update(fdk_ime_purpose purpose,
+                                              const char *text,
+                                              unsigned cursor,
+                                              unsigned anchor)
+{
+    (void)purpose;
+    (void)text;
+    (void)cursor;
+    (void)anchor;
+}
+
+/* privacy: a password field never leaks its text to an input method */
+static const char *ime_text_for_backend(void)
+{
+    return ime_purpose == FDK_IME_PASSWORD
+                   || ime_purpose == FDK_IME_PIN
+               ? "" : ime_surrounding;
+}
+
+void fdk_ime_set_hint(fdk_window *win, fdk_ime_purpose purpose)
+{
+    if (!win)
+        return;
+    if ((unsigned)purpose > FDK_IME_TERMINAL)
+        purpose = FDK_IME_NORMAL;
+    ime_purpose = purpose;
+    fdk__wl_ime_update(ime_purpose, ime_text_for_backend(),
+                       ime_cursor, ime_anchor);
+}
+
+void fdk_ime_set_surrounding(fdk_window *win, const char *text,
+                             unsigned cursor, unsigned anchor)
+{
+    if (!win || !text)
+        return;
+    snprintf(ime_surrounding, sizeof ime_surrounding, "%s", text);
+    ime_cursor = cursor;
+    ime_anchor = anchor;
+    fdk__wl_ime_update(ime_purpose, ime_text_for_backend(),
+                       ime_cursor, ime_anchor);
 }
 
 void fdk_ime_enable(fdk_window *win)

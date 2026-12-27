@@ -2042,13 +2042,17 @@ static void ti_ignore(void *data, struct zwp_text_input_v3 *proxy)
     (void)proxy;
 }
 
-static void ti_ignore_uu(void *data, struct zwp_text_input_v3 *proxy,
-                         uint32_t a, uint32_t b)
+static void ti_delete_surrounding(void *data,
+                                  struct zwp_text_input_v3 *proxy,
+                                  uint32_t before, uint32_t after)
 {
     (void)data;
     (void)proxy;
-    (void)a;
-    (void)b;
+    fdk_event e = { .type = FDK_EVENT_IME, .window = wl.ime_win };
+    e.as.ime.kind = FDK_IME_DELETE;
+    e.as.ime.before = before;
+    e.as.ime.after = after;
+    fdk__push_event(&e);
 }
 
 static const struct zwp_text_input_v3_listener {
@@ -2061,10 +2065,43 @@ static const struct zwp_text_input_v3_listener {
                                     uint32_t, uint32_t);
     void (*done)(void *, struct zwp_text_input_v3 *);
 } ti_listener_impl = { ti_ignore,   ti_ignore,  ti_preedit_string,
-                       ti_commit_string, ti_ignore_uu, ti_ignore };
+                       ti_commit_string, ti_delete_surrounding,
+                       ti_ignore };
 
 /* the wayland ime hook (event.c dispatches fdk__ime_notify here):
  * turns the zwp_text_input_v3 machinery on for the focused entry */
+/* the latest input-method state (mirrors event.c's, gated for
+ * privacy there) for the text-input batch */
+static struct {
+    fdk_ime_purpose purpose;
+    char text[256];
+    unsigned cursor, anchor;
+} wl_ime_state = { FDK_IME_NORMAL, "", 0, 0 };
+
+/* event.c calls this whenever the purpose or the surrounding text
+ * changes (and from the enable path): one batch — content type,
+ * surrounding text, commit — the zwp_text_input_v3 flow */
+void fdk__wl_ime_update(fdk_ime_purpose purpose, const char *text,
+                        unsigned cursor, unsigned anchor)
+{
+    wl_ime_state.purpose = purpose;
+    snprintf(wl_ime_state.text, sizeof wl_ime_state.text, "%s",
+             text ? text : "");
+    wl_ime_state.cursor = cursor;
+    wl_ime_state.anchor = anchor;
+    if (!wl.text_input || !wl.ime_enabled)
+        return;
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
+                   5 /* set_content_type */, (uint32_t)purpose, 0u);
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
+                   3 /* set_surrounding_text */, wl_ime_state.text,
+                   (int32_t)cursor, (int32_t)anchor);
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
+                   7 /* commit */);
+}
+
+/* the platform hook behind fdk_ime_enable/disable: turns the
+ * zwp_text_input_v3 machinery on for the focused entry */
 void fdk__wl_ime_notify(fdk_window *win, bool enable)
 {
     if (!wl.ti_manager || !wl.seat || !win)
@@ -2086,10 +2123,9 @@ void fdk__wl_ime_notify(fdk_window *win, bool enable)
     if (enable) {
         fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
                          1 /* enable */);
-        fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
-                         3 /* set_surrounding_text */, "", 0, 0);
-        fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input, 7 /* commit */);
         wl.ime_enabled = true;
+        fdk__wl_ime_update(wl_ime_state.purpose, wl_ime_state.text,
+                           wl_ime_state.cursor, wl_ime_state.anchor);
     } else {
         fdk__wl_proxy_marshal((struct wl_proxy *)wl.text_input,
                          2 /* disable */);

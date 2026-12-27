@@ -114,6 +114,8 @@ class Server:
         self.ti_manager = None
         self.text_input = None
         self.ime_enabled = False
+        self.ime_fired = False
+        self.ime_surrounding = None
         self.log = log
         self.scenario = scenario
         self.roles = {1: "display"}  # object id -> interface role
@@ -394,15 +396,23 @@ class Server:
         elif role == "zwp_text_input_v3":
             if opcode == 1:  # enable
                 self.ime_enabled = True
+                self.ime_fired = False
                 self.log("text_input enable")
             elif opcode == 2:  # disable
                 self.ime_enabled = False
                 self.log("text_input disable")
             elif opcode == 3:  # set_surrounding_text: string, int, int
-                self.log("text_input set_surrounding_text")
+                slen = u32(payload, 0)
+                stext = payload[4:4 + max(0, slen - 1)].decode(
+                    errors="replace")
+                self.ime_surrounding = stext
+                self.log(f"text_input set_surrounding_text "
+                         f"'{stext}'")
             elif opcode == 7:  # commit: the state batch takes effect
                 self.log("text_input commit")
-                if self.ime_enabled and self.scenario == "ime":
+                if (self.ime_enabled and self.scenario == "ime"
+                        and not self.ime_fired):
+                    self.ime_fired = True
                     # the scripted input method: enter + a preedit batch
                     ti = self.text_input
                     self.send(ti, 0, struct.pack("<I", self.surface or 0))
@@ -411,8 +421,11 @@ class Server:
                               + struct.pack("<ii", 0, 5))
                     self.send(ti, 5, struct.pack("<I", 1))
                     self.log("-> enter, preedit_string H\u00e9llo, done")
-            elif opcode in (0, 4, 5, 6):
-                pass  # destroy, change cause, content type, cursor rect
+            elif opcode == 5:  # set_content_type: purpose, hints
+                self.log("text_input set_content_type "
+                         f"{u32(payload, 0)}")
+            elif opcode in (0, 4, 6):
+                pass  # destroy, change cause, cursor rect
             else:
                 raise ProtocolError(f"text_input opcode {opcode}")
         elif role == "wl_compositor":

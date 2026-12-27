@@ -1037,9 +1037,22 @@ typedef enum {
 #define FDK_MOD_LOGO  (1u << 3)
 
 /* IME event kinds: the preedit text updates (empty string = the
- * preedit ended) and the final commit that replaces it. */
+ * preedit ended), the final commit that replaces it, and a deletion
+ * the input method requested around the caret (before/after count
+ * characters: the focused entry deletes them before the next
+ * commit). */
 #define FDK_IME_PREEDIT 1
 #define FDK_IME_COMMIT 2
+#define FDK_IME_DELETE 3
+
+/* input purposes (the zwp_text_input_v3 order, so the Wayland backend
+ * passes them through untranslated). PASSWORD and PIN are privacy
+ * modes: their surrounding text is never sent to an input method. */
+typedef enum {
+    FDK_IME_NORMAL = 0, FDK_IME_ALPHA, FDK_IME_DIGITS,
+    FDK_IME_NUMBER, FDK_IME_PHONE, FDK_IME_URL, FDK_IME_EMAIL,
+    FDK_IME_NAME, FDK_IME_PASSWORD, FDK_IME_PIN, FDK_IME_TERMINAL,
+} fdk_ime_purpose;
 
 typedef struct {
     fdk_event_type type;
@@ -1056,8 +1069,11 @@ typedef struct {
                  uint32_t mods;      /* FDK_MOD_* flags held at the key */
                  bool repeat;        /* D1: the platform's key repeat */ } key;
         struct { int dx, dy; } wheel; /* notches; dy > 0 = wheel up */
-        struct { uint8_t kind; /* FDK_IME_PREEDIT / FDK_IME_COMMIT */
-                 char utf8[64]; } ime; /* NUL-terminated */
+        struct { uint8_t kind; /* PREEDIT / COMMIT / DELETE */
+                 char utf8[64]; /* NUL-terminated */
+                 unsigned before, after; /* FDK_IME_DELETE:
+                                          * characters around the
+                                          * caret to delete */ } ime;
         struct { bool cancelled; } drag; /* FDK_EVENT_DRAG_END */
         struct { float dx, dy; } scroll; /* fractional notches, positive up/right */
         struct { int32_t id; float x, y; fdk_contact_phase phase; } touch;
@@ -1789,6 +1805,15 @@ FDK_API void fdk_widget_focus(fdk_widget *w);
  * FDK calls this itself when an entry gains focus; apps with custom
  * text surfaces call it around their focus changes. */
 FDK_API void fdk_ime_enable(fdk_window *win);
+/* the input purpose (content hints) and the text around the caret,
+ * pushed to the input method: Wayland sends set_content_type and
+ * set_surrounding_text; XIM has no surrounding-text or content-type
+ * concept, so the calls only prime the state there. Privacy modes
+ * (PASSWORD, PIN) never send surrounding text. */
+FDK_API void fdk_ime_set_hint(fdk_window *win,
+                              fdk_ime_purpose purpose);
+FDK_API void fdk_ime_set_surrounding(fdk_window *win, const char *text,
+                                     unsigned cursor, unsigned anchor);
 FDK_API void fdk_ime_disable(fdk_window *win);
 
 /* The widget tree as an accessibility outline (Phase 4): one node per

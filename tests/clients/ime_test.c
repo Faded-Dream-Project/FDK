@@ -88,15 +88,26 @@ int main(int argc, char **argv)
     while (!fdk_window_should_close(win)) {
         fdk_widget_frame(win);
         presented++;
+        if (presented == 6) {
+            /* privacy: a password field must never leak its text */
+            fdk_ime_set_hint(win, FDK_IME_PASSWORD);
+            fdk_ime_set_surrounding(win, "secret", 6, 6);
+        }
         if (frames > 0 && presented >= frames)
             break;
         if (!fdk_wait_event(&ev, frames > 0 ? 16 : -1))
             continue;
         fdk_widget_dispatch(win, &ev);
-        if (ev.type == FDK_EVENT_IME)
-            log_line(ev.as.ime.kind == FDK_IME_COMMIT ? "commit"
-                                                      : "preedit",
-                     ev.as.ime.utf8);
+        if (ev.type == FDK_EVENT_IME) {
+            if (ev.as.ime.kind == FDK_IME_COMMIT)
+                log_line("commit", ev.as.ime.utf8);
+            else if (ev.as.ime.kind == FDK_IME_DELETE)
+                printf("delete: %u,%u\n", ev.as.ime.before,
+                       ev.as.ime.after);
+            else
+                log_line("preedit", ev.as.ime.utf8);
+            fflush(stdout);
+        }
         else if (ev.type == FDK_EVENT_KEY && ev.as.key.down) {
             if (ev.as.key.sym == FDK_KEY_ESCAPE)
                 break;

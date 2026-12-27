@@ -3712,6 +3712,29 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
         const char *utf8 = ev->as.ime.utf8;
         if (ev->as.ime.kind == FDK_IME_PREEDIT) {
             snprintf(e->preedit, sizeof e->preedit, "%s", utf8);
+        } else if (ev->as.ime.kind == FDK_IME_DELETE) {
+            /* the input method reclaims text around the caret: walk
+             * whole codepoints in and out before cutting the bytes */
+            const char *t = fdk_widget_text(e);
+            int b = (int)strlen(t), start = e->caret;
+            for (unsigned g = 0; g < ev->as.ime.before && start > 0;
+                 g++)
+                while (start > 0
+                       && ((unsigned char)t[--start] & 0xC0) == 0x80)
+                    ;
+            int end = e->caret;
+            for (unsigned g = 0; g < ev->as.ime.after && t[end]; g++)
+                while (t[++end]
+                       && ((unsigned char)t[end] & 0xC0) == 0x80)
+                    ;
+            char merged[1024];
+            if (b - (end - start) < (int)sizeof merged) {
+                memcpy(merged, t, (size_t)start);
+                memcpy(merged + start, t + end,
+                       (size_t)(b - end) + 1);
+                fdk_widget_set_text(e, merged);
+                e->caret = start;
+            }
         } else if (ev->as.ime.kind == FDK_IME_COMMIT) {
             e->preedit[0] = '\0';
             if (e->type == FDK_W_TEXTEDIT) {
@@ -3722,6 +3745,9 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
         }
         mark_dirty(e);
         layout_root(win);
+        /* keep the input method's view of the context current */
+        fdk_ime_set_surrounding(win, fdk_widget_text(e),
+                                (unsigned)e->caret, (unsigned)e->caret);
         if (ev->as.ime.kind == FDK_IME_COMMIT && e->handlers.on_edit)
             e->handlers.on_edit(e, e->user);
         return false; /* apps observe FDK_EVENT_IME too */
