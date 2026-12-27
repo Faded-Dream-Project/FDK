@@ -867,6 +867,14 @@ FDK_API int fdk_pointer_grab(fdk_window *win, bool grab);
 #define FDK_CONSTRAINT_CONFINE 2
 FDK_API int fdk_pointer_constraint(fdk_window *win, int mode);
 
+/* B11: opt into relative pointer motion (raw deltas, no cursor
+ * position — camera-style input). Wayland wires
+ * zwp_relative_pointer_v1; its events arrive as
+ * FDK_EVENT_POINTER_RELATIVE with as.motion.x/y carrying the dx/dy
+ * in window-content pixels. X11 has no relative protocol here —
+ * the call fails honestly with fdk_last_error naming the backend. */
+FDK_API int fdk_pointer_relative(fdk_window *win, bool enable);
+
 /* B11: what the compositor actually activated — FDK_CONSTRAINT_NONE,
  * LOCK or CONFINE (the events update it; on X11 always NONE). */
 FDK_API int fdk_pointer_constraint_state(fdk_window *win);
@@ -1139,6 +1147,9 @@ typedef enum {
      * dropped on nothing that accepts, or cancelled with Escape) */
     FDK_EVENT_DRAG_END,
     FDK_EVENT_SCROLL, FDK_EVENT_TOUCH, FDK_EVENT_GESTURE, FDK_EVENT_TABLET,
+    /* B11: a relative pointer delta (opt-in through
+     * fdk_pointer_relative): as.motion.x/y carry dx/dy */
+    FDK_EVENT_POINTER_RELATIVE,
 } fdk_event_type;
 
 typedef enum { FDK_CONTACT_BEGIN, FDK_CONTACT_UPDATE, FDK_CONTACT_END,

@@ -303,6 +303,11 @@ class Server:
                                   "zxdg_decoration_manager_v1", 1)
                 self.event_global(self.registry, 10, "xdg_activation_v1",
                                   1)
+                if self.scenario == "relative":
+                    # B11: the relative-pointer protocol
+                    self.event_global(self.registry, 14,
+                                      "zwp_relative_pointer_manager_v1",
+                                      1)
                 if self.scenario == "constraint":
                     # B11: the pointer-constraints protocol
                     self.event_global(self.registry, 13,
@@ -791,6 +796,18 @@ class Server:
             self.cursor_requests.append((serial, sid, hx, hy))
             self.log(f"set_cursor serial {serial} surface {sid} "
                      f"hotspot {hx},{hy}")
+        elif role == "zwp_relative_pointer_manager_v1":
+            # requests: destroy(0), get_relative_pointer(1)
+            if opcode == 1:
+                rid = u32(payload, 0)
+                self.roles[rid] = "zwp_relative_pointer"
+                self.log("relative pointer created")
+                # a deterministic delta: dx=5.0, dy=7.0 in 120.8
+                # fixed (each axis = hi<<32|lo, value/256)
+                self.send(rid, 0, struct.pack("<IIIII",
+                                              1400, 0, 5 * 256,
+                                              0, 7 * 256))
+                self.log("-> relative motion 5,7")
         elif role == "zwp_pointer_constraints_v1":
             # requests: destroy(0), lock(1), confine(2)
             if opcode in (1, 2):
@@ -1766,6 +1783,10 @@ def main():
     elif scenario == "capwl":
         # B10: the capability audit probe on the wayland backend
         example = os.path.join(root, "build", "clients", "cap_probe")
+    elif scenario == "relative":
+        # B11: relative pointer deltas
+        example = os.path.join(root, "build", "clients",
+                               "relative_demo")
     elif scenario == "constraint":
         # B11: lock and confine, activated by the compositor
         example = os.path.join(root, "build", "clients",
@@ -1854,7 +1875,7 @@ def main():
                                           "text_lcd", "csd", "wm",
                                           "clipfmt", "primary", "dnd", "occlusion", "ime2", "capwl",
                                           "inputts", "seats", "axes",
-                                          "constraint",
+                                          "constraint", "relative",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -2062,6 +2083,14 @@ def main():
               "audit: wayland PASS" in client_out)
         check("capwl: the pointer grab fails honestly on wayland",
               "grab: -1 honest" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "relative":
+        check("relative: the client opted in and got the delta",
+              "rel 5 7" in client_out)
+        check("relative: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

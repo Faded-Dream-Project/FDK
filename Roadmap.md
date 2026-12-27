@@ -467,7 +467,13 @@ layout refactors.
     failure names the backend (the cap probe asserts it). E2E: the
     constraint mock scenario locks, releases, confines and releases
     — each state change is the mock's activation event
-  - [ ] relative motion
+  - [x] relative motion — fdk_pointer_relative(win, enable) opts
+    into zwp_relative_pointer_v1; its 120.8-fixed deltas arrive as
+    FDK_EVENT_POINTER_RELATIVE with the dx/dy in window-content
+    pixels (as.motion.x/y). X11 has no relative protocol here — the
+    honest failure names the backend (the cap probe asserts it).
+    E2E: the relative mock scenario sends dx=5, dy=7 and the demo
+    reports 'rel 5 7', then releases cleanly
   - [ ] button mapping
   - [ ] stylus tools and erasers
   - [ ] tablet pads

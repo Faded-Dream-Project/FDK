@@ -853,6 +853,31 @@ static const struct wl_interface zwp_confined_pointer_v1_interface = {
     confined_pointer_events,
 };
 
+/* zwp_relative_pointer_manager_v1 (B11): get_relative_pointer(1)
+ * creates zwp_relative_pointer_v1, whose relative_motion(0) carries
+ * the 120.8-fixed dx/dy split into hi/lo halves. */
+static const struct wl_interface zwp_relative_pointer_v1_interface;
+static const struct wl_interface *t_rpm_get[] = {
+    &zwp_relative_pointer_v1_interface, &wl_pointer_interface
+};
+static const struct wl_message rpm_requests[] = {
+    { "destroy", "", NULL },
+    { "get_relative_pointer", "no", t_rpm_get },
+};
+static const struct wl_interface zwp_relative_pointer_manager_v1_interface = {
+    "zwp_relative_pointer_manager_v1", 1, 1, rpm_requests, 0, NULL,
+};
+static const struct wl_message rpointer_requests[] = {
+    { "destroy", "", NULL },
+};
+static const struct wl_message rpointer_events[] = {
+    { "relative_motion", "uuuuu", NULL },
+};
+static const struct wl_interface zwp_relative_pointer_v1_interface = {
+    "zwp_relative_pointer_v1", 1, 1, rpointer_requests, 1,
+    rpointer_events,
+};
+
 static const struct wl_message pdevice_requests[] = {
     { "set_selection", "?ou", t_pdevice_selection_ev },
     { "destroy", "", NULL },
@@ -960,6 +985,9 @@ static struct {
     /* B11: the pointer constraint objects + what the compositor
      * actually activated */
     struct wl_proxy *constraint_mgr, *locked_pointer, *confined_pointer;
+    struct wl_proxy *relative_mgr, *relative_pointer;
+    fdk_window *relative_win; /* the opt-in window: deltas are
+                               * camera input, not position input */
     struct xdg_wm_base *wm_base;
     bool have_compositor, have_shm, have_wm_base, have_seat;
     bool fatal;
@@ -2238,6 +2266,13 @@ static void registry_global(void *data, struct wl_registry *proxy,
             (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
             &zwp_tablet_manager_v2_interface, name, interface, 1u, NULL);
     } else if (strcmp(interface,
+                      "zwp_relative_pointer_manager_v1") == 0
+               && !wl.relative_mgr) {
+        wl.relative_mgr = fdk__wl_proxy_marshal_constructor(
+            (struct wl_proxy *)wl.registry, WL_REGISTRY_BIND,
+            &zwp_relative_pointer_manager_v1_interface, name,
+            "zwp_relative_pointer_manager_v1", 1u, NULL);
+    } else if (strcmp(interface,
                       "zwp_pointer_constraints_v1") == 0
                && !wl.constraint_mgr) {
         wl.constraint_mgr = fdk__wl_proxy_marshal_constructor(
@@ -3290,6 +3325,7 @@ static void disconnect_display(void)
         wl.seat_keyboard[1], wl.seat_keyboard[2], wl.seat_keyboard[3],
         wl.seats[1], wl.seats[2], wl.seats[3],
         wl.constraint_mgr, wl.locked_pointer, wl.confined_pointer,
+        wl.relative_mgr, wl.relative_pointer,
         wl.data_device, wl.ddm, wl.primary_source, wl.primary_device,
         wl.primary_mgr, wl.pointer, wl.keyboard, wl.seat,
         wl.icon_mgr, wl.deco_mgr, wl.wm_base, wl.shm, wl.compositor,
@@ -3389,6 +3425,58 @@ static int wl_pointer_constraint(fdk_window *win, int mode)
                                        confined_pointer_listener,
                                        NULL);
     }
+    wl__flush_requests();
+    return 0;
+}
+
+/* the relative deltas: 120.8 fixed split across hi/lo 32-bit
+ * halves — a 56-bit integer and 8 fractional bits per axis */
+static void relative_motion(void *data, struct wl_proxy *proxy,
+                            uint32_t time, uint32_t dx_hi,
+                            uint32_t dx_lo, uint32_t dy_hi,
+                            uint32_t dy_lo)
+{
+    (void)data;
+    (void)proxy;
+    if (!wl.relative_win)
+        return;
+    fdk_event ev = { .type = FDK_EVENT_POINTER_RELATIVE,
+                     .window = wl.relative_win, .time = time };
+    double dx = (((uint64_t)dx_hi << 32) | dx_lo) / 256.0;
+    double dy = (((uint64_t)dy_hi << 32) | dy_lo) / 256.0;
+    ev.as.motion.x = (int)dx; /* the deltas, not a position */
+    ev.as.motion.y = (int)dy;
+    fdk__push_event(&ev);
+}
+
+static void (*relative_pointer_listener[])(void) = {
+    (void (*)(void))relative_motion,
+};
+
+static int wl_pointer_relative(fdk_window *win, bool enable)
+{
+    if (!wl.relative_mgr || !wl.pointer) {
+        fdk__set_error("relative: no manager or pointer");
+        return -1;
+    }
+    if (wl.relative_pointer && !enable) {
+        fdk__wl_proxy_marshal(wl.relative_pointer, 0); /* destroy */
+        fdk__wl_proxy_destroy(wl.relative_pointer);
+        wl.relative_pointer = NULL;
+        wl.relative_win = NULL;
+        wl__flush_requests();
+        return 0;
+    }
+    if (!enable)
+        return 0; /* nothing was on */
+    wl.relative_pointer = fdk__wl_proxy_marshal_constructor(
+        wl.relative_mgr, 1, &zwp_relative_pointer_v1_interface,
+        NULL, wl.pointer);
+    if (!wl.relative_pointer)
+        return -1;
+    fdk__wl_proxy_add_listener(wl.relative_pointer,
+                               relative_pointer_listener, NULL);
+    wl.relative_win = win;
     wl__flush_requests();
     return 0;
 }
@@ -4370,6 +4458,7 @@ static const fdk_backend wayland_backend = {
     .supports = wl_supports,
     .input_seat_count = wl_input_seat_count,
     .pointer_constraint = wl_pointer_constraint,
+    .pointer_relative = wl_pointer_relative,
     .primary_set = wl_primary_set,
     .primary_get = wl_primary_get,
     .drag_start = wl_drag_start,

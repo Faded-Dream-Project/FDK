@@ -382,6 +382,8 @@ typedef struct fdk_backend {
         the backend cannot grab (honest failure from the core) */
     int (*pointer_constraint)(fdk_window *win, int mode); /* B11:
         NULL = the backend has no constraints (honest failure) */
+    int (*pointer_relative)(fdk_window *win, bool enable); /* B11:
+        NULL = no relative protocol (honest failure) */
     int (*primary_set)(const char *utf8, size_t len);
     int (*primary_get)(char *buf, size_t cap, int timeout_ms);
     /* D3 drag and drop: NULL when the backend cannot do it */

@@ -118,6 +118,17 @@ int main(int argc, char **argv)
         if (crc == 0 || !strstr(cerr, fdk_backend_name()))
             failures++;
         fdk_window_destroy(cw);
+        fdk_window_desc d3 = { .width = 30, .height = 20,
+                               .title = "capr" };
+        fdk_window *rw = fdk_window_create(&d3);
+        int rrc = fdk_pointer_relative(rw, true);
+        const char *rerr = fdk_last_error();
+        printf("relative: %d %s\n", rrc,
+               rrc != 0 && strstr(rerr, fdk_backend_name())
+                          ? "honest" : "WRONG");
+        if (rrc == 0 || !strstr(rerr, fdk_backend_name()))
+            failures++;
+        fdk_window_destroy(rw);
     }
     printf("audit: %s %s\n", m->name, failures ? "FAIL" : "PASS");
     fdk_shutdown();

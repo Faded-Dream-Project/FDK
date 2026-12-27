@@ -349,6 +349,24 @@ int fdk_pointer_constraint_state(fdk_window *win)
     return g_constraint_state;
 }
 
+int fdk_pointer_relative(fdk_window *win, bool enable)
+{
+    if (!fdk__backend) {
+        fdk__set_error("relative: no backend");
+        return -1;
+    }
+    if (!win || !win->backend) {
+        fdk__set_error("relative: no window");
+        return -1;
+    }
+    if (!fdk__backend->pointer_relative) {
+        fdk__set_error("relative: the %s backend has no relative "
+                       "pointer", fdk_backend_name());
+        return -1;
+    }
+    return fdk__backend->pointer_relative(win, enable);
+}
+
 int fdk_input_seat_count(void)
 {
     if (!fdk__backend) {
