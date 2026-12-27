@@ -3242,6 +3242,13 @@ def suite_wayland():
     ok &= report("wayland clipboard (set + paste through the mock "
                  "selection)", rc.returncode == 0, rc.stdout + rc.stderr)
     rc = run_scenario([sys.executable, mock, "--scenario",
+                       "inputrate"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland high-rate input + gesture cancellation "
+                 "(the full burst lands; a cancelled pinch ends "
+                 "cleanly)", rc.returncode == 0,
+                 rc.stdout + rc.stderr)
+    rc = run_scenario([sys.executable, mock, "--scenario",
                        "relative"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland relative pointer (opt-in, the delta, "

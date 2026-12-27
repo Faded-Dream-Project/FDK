@@ -18,6 +18,21 @@ static void touch_emit(fdk_event *e, fdk_contact_phase phase)
 static void touch_cancel(void *data, struct wl_proxy *proxy)
 {
     (void)data; (void)proxy;
+    /* a cancelled pinch ends the gesture cleanly: the recognizers
+     * get a zeroed GESTURE with cancelled set instead of silence */
+    int active = 0;
+    fdk_window *gwin = NULL;
+    for (int i = 0; i < 32; i++)
+        if (wl.contacts[i].window) {
+            if (!gwin)
+                gwin = wl.contacts[i].window;
+            active++;
+        }
+    if (active >= 2 && gwin) {
+        fdk_event g = { .type = FDK_EVENT_GESTURE, .window = gwin };
+        g.as.gesture.cancelled = true;
+        fdk__push_event(&g);
+    }
     for (int i = 0; i < 32; i++)
         if (wl.contacts[i].window) touch_emit(&wl.contacts[i], FDK_CONTACT_CANCEL);
 }

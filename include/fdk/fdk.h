@@ -1275,7 +1275,9 @@ typedef struct {
          * smooth-scroll sequence (dx/dy are 0 on it) */
         struct { float dx, dy; uint8_t source, stopped; } scroll;
         struct { int32_t id; float x, y; fdk_contact_phase phase; } touch;
-        struct { float dx, dy, scale, rotation; } gesture; /* incremental, radians */
+        /* incremental, radians; the final event of a cancelled
+         * gesture carries cancelled with zeroed deltas */
+        struct { float dx, dy, scale, rotation; bool cancelled; } gesture;
         struct { float x, y, pressure, tilt_x, tilt_y; uint32_t tool, button;
                  bool down, proximity, button_down; } tablet;
     } as;

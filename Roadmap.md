@@ -486,14 +486,23 @@ layout refactors.
     then restores
   - [ ] stylus tools and erasers
   - [ ] tablet pads
-  - [ ] gesture cancellation
+  - [x] gesture cancellation — a cancelled touch sequence (the wl
+    touch cancel event) reports FDK_CONTACT_CANCEL for every contact
+    AND a final zeroed FDK_EVENT_GESTURE with cancelled set, so
+    recognizers end cleanly instead of in silence. E2E: the
+    inputrate mock scenario drives a two-finger pinch apart and
+    cancels it — 'gesture moved cancelled', both contacts cancelled
   - [x] momentum — fdk_event.as.scroll.stopped: the wl axis_stop
     that ends a smooth-scroll sequence surfaces as a zero-delta
     SCROLL with stopped set (the source rides along), so apps finish
     their fling handling; X11 wheel notches are complete on arrival
     (no stop exists there). E2E: the same axes scenario asserts
     'stopped (src 2)'
-  - [ ] high-rate input
+  - [x] high-rate input — the event queue drops nothing: a burst of
+    100 pointer motions sent in one batch all arrive ('motions:
+    101' with the enter's synthetic motion), each with its own
+    timestamp, and FDK never coalesces input behind the app's back.
+    E2E: the inputrate mock scenario
 - [x] Support multi-stroke shortcuts, alternative bindings, application,
   window and widget scope, conflicts, user remapping, keyboard navigation,
   access keys, shortcut recording and platform-specific key names. The

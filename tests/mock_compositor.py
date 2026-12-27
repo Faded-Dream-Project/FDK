@@ -255,6 +255,10 @@ class Server:
         self.send(self.pointer, 3,
                   struct.pack("<IIII", serial, time, 272, 1 if down else 0))
 
+    def event_touch(self, opcode, args):
+        # wl_touch: down(0) up(1) motion(2) frame(3) cancel(4)
+        self.send(self.touch, opcode, args)
+
     def event_axis_source(self, source):
         # wl_pointer axis_source (opcode 6)
         self.send(self.pointer, 6, struct.pack("<I", source))
@@ -385,7 +389,10 @@ class Server:
                     self.seat = new_id
                 else:
                     self.seat2 = new_id
-                self.event_seat_caps(new_id, 3)  # pointer + keyboard
+                # pointer + keyboard; the inputrate scenario's touch
+                # flow needs the touch cap too
+                self.event_seat_caps(new_id, 7 if self.scenario
+                                     == "inputrate" else 3)
             elif iface == "xdg_activation_v1":
                 self.activation = new_id
         elif role == "xdg_toplevel_icon_manager_v1":
@@ -662,6 +669,31 @@ class Server:
             elif opcode == XDG_SURFACE_ACK_CONFIGURE:
                 self.acks.append(u32(payload, 0))
                 self.log(f"ack_configure {self.acks[-1]}")
+                if (self.scenario == "inputrate" and self.acks
+                        and not getattr(self, "rate_sent", False)):
+                    self.rate_sent = True
+                    self.event_pointer_enter_s(1000, 60, 40)
+                    # the burst: 100 motions in one batch, distinct
+                    # times — none may be dropped or coalesced
+                    for i in range(100):
+                        self.event_pointer_motion_t(2000 + i, 60 + i,
+                                                    40)
+                    self.log("-> 100 motions burst")
+                    # the pinch: two contacts, one move apart, cancel
+                    self.event_touch(0, struct.pack(
+                        "<IIIiii", 1001, 2100, self.surface, 10,
+                        40 << 8, 30 << 8))
+                    self.event_touch(0, struct.pack(
+                        "<IIIiii", 1002, 2101, self.surface, 11,
+                        80 << 8, 30 << 8))
+                    self.event_touch(3, b"")  # frame
+                    self.event_touch(2, struct.pack(
+                        "<Iiii", 2102, 10, 30 << 8, 30 << 8))
+                    self.event_touch(2, struct.pack(
+                        "<Iiii", 2103, 11, 90 << 8, 30 << 8))
+                    self.event_touch(3, b"")  # frame
+                    self.event_touch(4, b"")  # cancel
+                    self.log("-> two touches apart, then cancel")
                 if (self.scenario == "axes" and self.acks
                         and not getattr(self, "axes_sent", False)):
                     self.axes_sent = True
@@ -778,6 +810,9 @@ class Server:
             elif opcode == XDG_TOPLEVEL_DESTROY:
                 self.log("toplevel destroy")
         elif role == "wl_seat":
+            if opcode == 2:  # WL_SEAT_GET_TOUCH
+                self.touch = u32(payload, 0)
+                self.roles[self.touch] = "wl_touch"
             if opcode == WL_SEAT_GET_POINTER:
                 pid = u32(payload, 0)
                 self.roles[pid] = "wl_pointer"
@@ -1783,6 +1818,10 @@ def main():
     elif scenario == "capwl":
         # B10: the capability audit probe on the wayland backend
         example = os.path.join(root, "build", "clients", "cap_probe")
+    elif scenario == "inputrate":
+        # B11: high-rate input and gesture cancellation
+        example = os.path.join(root, "build", "clients",
+                               "input_rate_demo")
     elif scenario == "relative":
         # B11: relative pointer deltas
         example = os.path.join(root, "build", "clients",
@@ -1876,6 +1915,7 @@ def main():
                                           "clipfmt", "primary", "dnd", "occlusion", "ime2", "capwl",
                                           "inputts", "seats", "axes",
                                           "constraint", "relative",
+                                          "inputrate",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -2085,6 +2125,19 @@ def main():
               "grab: -1 honest" in client_out)
         check("capwl: no button map is claimed on wayland",
               "buttonmap: get 0 set -1" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "inputrate":
+        check("inputrate: every motion of the burst arrived",
+              "motions: 101" in client_out)
+        check("inputrate: both touches began and moved apart",
+              "touches: 2 begin, 2 update" in client_out)
+        check("inputrate: the cancel ended the pinch gesture",
+              "gesture moved cancelled" in client_out
+              and "cancels: 2" in client_out)
+        check("inputrate: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
