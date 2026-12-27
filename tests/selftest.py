@@ -49,7 +49,10 @@ SAN_FLAGS = (["-fsanitize=address,undefined"]
              if "asan_" in _nm.stdout or "ubsan_" in _nm.stdout else [])
 
 # Xlib is used by independent readback and input peers.
-ARCHIVE_LIBS = ["-lxcb"]
+ARCHIVE_LIBS = _sp.run(
+    ["make", "-s", "print-archive-libs"],
+    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    capture_output=True, text=True).stdout.split()
 os.environ["X11"] = "xcb"
 
 
@@ -932,6 +935,21 @@ def suite_x11():
                 ("on-top fails honestly",
                  "always_on_top rc=-1 err=[always_on_top: no EWMH"),
                 ("theme unknown", "system_theme=0"),
+                ("B8 lower", "lower rc=0"),
+                ("B8 restack", "restack above rc=0"),
+                ("B8 restack rejects the same window",
+                 "restack same-window rc=-1"),
+                ("B8 input region", "set_input_region(2 rects) rc=0"),
+                ("B8 empty input region", "set_input_region(empty) rc=0"),
+                ("B8 input region reset", "reset_input_region rc=0"),
+                ("B8 work area fallback", "work_area rc=0 1280x1024"),
+                ("B8 safe margins", "safe_margins rc=0 0,0,0,0"),
+                ("B8 group", "set_group rc=0"),
+                ("B8 fullscreen_on honest", "fullscreen_on rc=-1 err=["),
+                ("B8 system_move honest", "system_move rc=-1 err=["),
+                ("B8 system_resize honest", "system_resize rc=-1 err=["),
+                ("B8 resize bad edge", "system_resize bad edge rc=-1"),
+                ("B8 activate honest", "activate rc=-1 err=["),
             ]
             bad = [n for n, s in checks if s not in out]
             report("D2 window API (X11): position/icon/sizes/opacity/"

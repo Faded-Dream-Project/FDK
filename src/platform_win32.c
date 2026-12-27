@@ -796,6 +796,153 @@ static BOOL CALLBACK monitor_enum_cb(HMONITOR mon, HDC dc, LPRECT r,
 
 /* ---------------------------------------------------- window_ext (D2) -- */
 
+/* B8: stacking, activation, interactive system move/resize and the
+ * monitor work area. Input regions, window groups and safe margins
+ * have no Win32 equivalent and fail honestly in window_ext.c. */
+
+int fdk__win32_lower(fdk_window *win)
+{
+    win32_window *st = win && win->backend ? win->backend : NULL;
+    if (!st) {
+        fdk__set_error("lower: no window");
+        return -1;
+    }
+    if (!SetWindowPos(st->hwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
+        fdk__set_error("lower: SetWindowPos failed");
+        return -1;
+    }
+    return 0;
+}
+
+int fdk__win32_restack(fdk_window *win, fdk_window *sibling, bool above)
+{
+    win32_window *st = win && win->backend ? win->backend : NULL;
+    win32_window *sb = sibling && sibling->backend ? sibling->backend
+                                                   : NULL;
+    if (!st || !sb || sibling == win) {
+        fdk__set_error("restack: needs two different windows");
+        return -1;
+    }
+    /* SetWindowPos places the window BELOW hWndInsertAfter in the Z
+     * order: directly above the sibling means after the window that
+     * is above the sibling; directly below means after the sibling */
+    HWND after = above ? GetWindow(sb->hwnd, GW_HWNDPREV) : sb->hwnd;
+    if (!after)
+        after = HWND_TOP;
+    if (!SetWindowPos(st->hwnd, after, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
+        fdk__set_error("restack: SetWindowPos failed");
+        return -1;
+    }
+    return 0;
+}
+
+int fdk__win32_activate(fdk_window *win)
+{
+    win32_window *st = win && win->backend ? win->backend : NULL;
+    if (!st) {
+        fdk__set_error("activate: no window");
+        return -1;
+    }
+    if (!SetForegroundWindow(st->hwnd)) {
+        fdk__set_error("activate: SetForegroundWindow failed");
+        return -1;
+    }
+    return 0;
+}
+
+int fdk__win32_system_drag(fdk_window *win, int edge)
+{
+    win32_window *st = win && win->backend ? win->backend : NULL;
+    if (!st) {
+        fdk__set_error("system move/resize: no window");
+        return -1;
+    }
+    if (edge < 0) {
+        SendMessage(st->hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
+        return 0;
+    }
+    static const int edges[8] = {
+        HTTOP, HTTOPRIGHT, HTRIGHT, HTBOTTOMRIGHT,
+        HTBOTTOM, HTBOTTOMLEFT, HTLEFT, HTTOPLEFT,
+    };
+    if (edge > 7) {
+        fdk__set_error("system_resize: bad edge");
+        return -1;
+    }
+    SendMessage(st->hwnd, WM_SYSCOMMAND, SC_SIZE | edges[edge], 0);
+    return 0;
+}
+
+struct mon_match {
+    const fdk_output *out;
+    RECT work;
+    bool found;
+};
+
+static BOOL CALLBACK find_monitor(HMONITOR mon, HDC dc, RECT *rc,
+                                  LPARAM user)
+{
+    (void)dc;
+    (void)rc;
+    struct mon_match *m = (struct mon_match *)user;
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (GetMonitorInfoW(mon, (MONITORINFO *)&mi)) {
+        int x = mi.rcMonitor.left, y = mi.rcMonitor.top;
+        int w = mi.rcMonitor.right - mi.rcMonitor.left;
+        int h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        if (m->out->x == x && m->out->y == y
+            && m->out->width == w && m->out->height == h) {
+            m->work = mi.rcWork;
+            m->found = true;
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+int fdk__win32_work_area(const fdk_output *out, int *x, int *y,
+                        int *w, int *h)
+{
+    if (!out || !x || !y || !w || !h) {
+        fdk__set_error("work_area: bad argument");
+        return -1;
+    }
+    struct mon_match m = { .out = out, .found = false };
+    EnumDisplayMonitors(NULL, NULL, find_monitor, (LPARAM)&m);
+    if (!m.found) {
+        fdk__set_error("work_area: no such monitor");
+        return -1;
+    }
+    *x = m.work.left;
+    *y = m.work.top;
+    *w = m.work.right - m.work.left;
+    *h = m.work.bottom - m.work.top;
+    return 0;
+}
+
+int fdk__win32_fullscreen(fdk_window *win, bool fullscreen);
+
+int fdk__win32_fullscreen_on(fdk_window *win, const fdk_output *out)
+{
+    win32_window *st = win && win->backend ? win->backend : NULL;
+    if (!st || !out) {
+        fdk__set_error("fullscreen_on: bad argument");
+        return -1;
+    }
+    if (fdk__win32_fullscreen(win, true) != 0)
+        return -1;
+    if (!SetWindowPos(st->hwnd, HWND_TOP, out->x, out->y, out->width,
+                      out->height, SWP_NOACTIVATE)) {
+        fdk__set_error("fullscreen_on: SetWindowPos failed");
+        return -1;
+    }
+    return 0;
+}
+
 int fdk__win32_fullscreen(fdk_window *win, bool fullscreen)
 {
     win32_window *st = win32_of(win);

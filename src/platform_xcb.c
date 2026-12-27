@@ -5,6 +5,9 @@
 #include "fdk/fdk_compose.h"
 #include "fdk/fdk_unicode.h"
 #include <xcb/xcb.h>
+#ifdef FDK_HAVE_XCB_SHAPE
+#include <xcb/shape.h>   /* input regions; the Makefile probes for it */
+#endif
 #include <xcb/xcbext.h>
 #include <sys/uio.h>
 #include <poll.h>
@@ -397,6 +400,215 @@ int x11_transient(fdk_window *win,fdk_window *parent)
     xcb_flush(server.c);
     return 0;
 }
+/* is an EWMH window manager answering? (shared by the operations
+ * that need one to cooperate) */
+static bool ewmh_ok(void)
+{
+    xcb_get_property_reply_t *r=property(server.screen->root,atom("_NET_SUPPORTED"));
+    bool supported=false;
+    if (r && r->format==32) {
+        uint32_t *atoms=xcb_get_property_value(r);
+        for (uint32_t i=0;i<r->value_len;i++) supported|=atoms[i]==server.state;
+    }
+    free(r);
+    return supported;
+}
+
+int x11_lower(fdk_window *win)
+{
+    if (!win) return -1;
+    uint32_t below=XCB_STACK_MODE_BELOW;
+    if (!xcb_request_check(server.c,xcb_configure_window_checked(server.c,xid(win),
+            XCB_CONFIG_WINDOW_STACK_MODE,&below)))
+        return 0;
+    fdk__set_error("lower: the X server rejected the restack");
+    return -1;
+}
+
+int x11_restack(fdk_window *win,fdk_window *sibling,bool above)
+{
+    if (!win || !sibling || sibling==win) {
+        fdk__set_error("restack: needs two different windows");
+        return -1;
+    }
+    uint32_t values[2]={xid(sibling),above?XCB_STACK_MODE_ABOVE:XCB_STACK_MODE_BELOW};
+    if (!xcb_request_check(server.c,xcb_configure_window_checked(server.c,xid(win),
+            XCB_CONFIG_WINDOW_SIBLING|XCB_CONFIG_WINDOW_STACK_MODE,values)))
+        return 0;
+    fdk__set_error("restack: the X server rejected the restack");
+    return -1;
+}
+
+int x11_input_region(fdk_window *win,const int *rects,unsigned n)
+{
+#ifndef FDK_HAVE_XCB_SHAPE
+    (void)win;(void)rects;(void)n;
+    fdk__set_error("set_input_region: built without libxcb-shape "
+                   "(the Wayland backend implements input regions)");
+    return -1;
+#else
+    if (!win || (n && !rects)) return -1;
+    if (n > 4096) {
+        fdk__set_error("set_input_region: too many rectangles");
+        return -1;
+    }
+    xcb_void_cookie_t ck;
+    if (rects) {
+        xcb_rectangle_t *r=calloc(n?n:1,sizeof *r);
+        if (!r) return -1;
+        for (unsigned i=0;i<n;i++)
+            r[i]=(xcb_rectangle_t){(int16_t)rects[i*4],(int16_t)rects[i*4+1],
+                (uint16_t)rects[i*4+2],(uint16_t)rects[i*4+3]};
+        ck=xcb_shape_rectangles_checked(server.c,XCB_SHAPE_SO_SET,
+            XCB_SHAPE_SK_INPUT,XCB_CLIP_ORDERING_UNSORTED,xid(win),0,0,n,r);
+        free(r);
+    } else if (n==0) {
+        /* the empty region: a zero-size rectangle contributes nothing
+         * to the input shape, so every click falls through */
+        xcb_rectangle_t none={0,0,0,0};
+        ck=xcb_shape_rectangles_checked(server.c,XCB_SHAPE_SO_SET,
+            XCB_SHAPE_SK_INPUT,XCB_CLIP_ORDERING_UNSORTED,xid(win),0,0,1,&none);
+    } else {
+        ck=xcb_shape_combine_checked(server.c,
+            XCB_SHAPE_SO_SET,XCB_SHAPE_SK_INPUT,XCB_SHAPE_SK_BOUNDING,0,0,
+            xid(win),XCB_WINDOW_NONE);
+    }
+    xcb_generic_error_t *e=xcb_request_check(server.c,ck);
+    if (e) {
+        free(e);
+        fdk__set_error("set_input_region: the SHAPE request failed");
+        return -1;
+    }
+    xcb_flush(server.c);
+    return 0;
+#endif
+}
+
+int x11_reset_input_region(fdk_window *win)
+{
+#ifndef FDK_HAVE_XCB_SHAPE
+    (void)win;
+    fdk__set_error("reset_input_region: built without libxcb-shape "
+                   "(the Wayland backend implements input regions)");
+    return -1;
+#else
+    if (!win) return -1;
+    /* an input shape with no source pixmap destroys the shape: the
+     * whole window takes input again (the GDK reset path) */
+    xcb_void_cookie_t ck=xcb_shape_mask_checked(server.c,
+        XCB_SHAPE_SO_SET,XCB_SHAPE_SK_INPUT,xid(win),0,0,XCB_PIXMAP_NONE);
+    xcb_generic_error_t *e=xcb_request_check(server.c,ck);
+    if (e) {
+        free(e);
+        fdk__set_error("reset_input_region: the SHAPE request failed");
+        return -1;
+    }
+    xcb_flush(server.c);
+    return 0;
+#endif
+}
+
+/* _NET_WM_MOVERESIZE directions, clockwise from size top-left */
+static const uint8_t moveresize_dir[8]={0,2,3,4,5,6,7,1};
+
+static int moveresize(fdk_window *win,int direction)
+{
+    if (!win) return -1;
+    if (!ewmh_ok()) {
+        fdk__set_error("system move/resize: no EWMH window manager is running");
+        return -1;
+    }
+    xcb_query_pointer_reply_t *p=xcb_query_pointer_reply(server.c,
+        xcb_query_pointer(server.c,server.screen->root),NULL);
+    if (!p) return -1;
+    int rc=send_wm(win,atom("_NET_WM_MOVERESIZE"),p->root_x,p->root_y,
+                   (uint32_t)direction);
+    free(p);
+    return rc;
+}
+
+int x11_system_move(fdk_window *win)
+{
+    return moveresize(win,8 /* _NET_WM_MOVERESIZE_MOVE */);
+}
+
+int x11_system_resize(fdk_window *win,int edge)
+{
+    if (edge<0 || edge>7) {
+        fdk__set_error("system_resize: bad edge");
+        return -1;
+    }
+    return moveresize(win,moveresize_dir[edge]);
+}
+
+int x11_work_area(const fdk_output *out,int *x,int *y,int *w,int *h)
+{
+    if (!out || !x || !y || !w || !h) return -1;
+    *x=out->x; *y=out->y; *w=out->width; *h=out->height;
+    /* _NET_WORKAREA is four cardinals per desktop; clamp it to this
+     * monitor so panels on other monitors do not shrink ours */
+    xcb_get_property_reply_t *d=property(server.screen->root,
+        atom("_NET_CURRENT_DESKTOP"));
+    unsigned desktop=0;
+    if (d && d->value_len)
+        desktop=((uint32_t *)xcb_get_property_value(d))[0];
+    free(d);
+    xcb_get_property_reply_t *r=property(server.screen->root,atom("_NET_WORKAREA"));
+    if (r && r->format==32 && r->value_len>=4u*(desktop+1u)) {
+        uint32_t *v=xcb_get_property_value(r)+4*desktop;
+        int wx=(int)v[0],wy=(int)v[1],ww=(int)v[2],wh=(int)v[3];
+        int x1=wx>out->x?wx:out->x, y1=wy>out->y?wy:out->y;
+        int x2=wx+ww<out->x+out->width?wx+ww:out->x+out->width;
+        int y2=wy+wh<out->y+out->height?wy+wh:out->y+out->height;
+        if (x2>x1 && y2>y1) { *x=x1; *y=y1; *w=x2-x1; *h=y2-y1; }
+    }
+    free(r);
+    return 0;
+}
+
+int x11_fullscreen_on(fdk_window *win,const fdk_output *out)
+{
+    if (!win || !out) return -1;
+    if (!ewmh_ok()) {
+        fdk__set_error("fullscreen_on: no EWMH window manager is running");
+        return -1;
+    }
+    /* the window manager fullscreens onto the monitor holding the
+     * window, so park it on the chosen output first */
+    if (x11_set_pos(win,out->x,out->y)!=0) return -1;
+    return change_state(win,true,"_NET_WM_STATE_FULLSCREEN");
+}
+
+int x11_set_group(fdk_window *win,fdk_window *leader)
+{
+    if (!win || !leader) return -1;
+    xcb_window_t lx=xid(leader);
+    set_property(xid(win),atom("WM_CLIENT_LEADER"),XCB_ATOM_WINDOW,32,1,&lx);
+    /* WM_HINTS: read-modify-write so the other hints survive */
+    uint32_t hints[9]={0,0,0,0,0,0,0,0,0};
+    xcb_get_property_reply_t *r=property(xid(win),XCB_ATOM_WM_HINTS);
+    if (r && r->format==32 && r->value_len>=1) {
+        uint32_t *v=xcb_get_property_value(r);
+        for (uint32_t i=0;i<r->value_len && i<9;i++) hints[i]=v[i];
+    }
+    free(r);
+    hints[0]|=1u<<6; /* WindowGroupHint */
+    hints[8]=lx;
+    set_property(xid(win),XCB_ATOM_WM_HINTS,XCB_ATOM_WM_SIZE_HINTS,32,9,hints);
+    xcb_flush(server.c);
+    return 0;
+}
+
+int x11_activate(fdk_window *win)
+{
+    if (!win) return -1;
+    if (!ewmh_ok()) {
+        fdk__set_error("activate: no EWMH window manager is running");
+        return -1;
+    }
+    return send_wm(win,atom("_NET_ACTIVE_WINDOW"),1,0,0);
+}
+
 int x11_opacity(fdk_window *win,double alpha)
 {
     if (!win || !(alpha>=0 && alpha<=1)) return -1;

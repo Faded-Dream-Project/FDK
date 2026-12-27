@@ -18,6 +18,10 @@ extern int fdk__wl_window_fullscreen(fdk_window *win, bool on);
 extern int fdk__wl_window_min_size(fdk_window *win, int w, int h);
 extern int fdk__wl_window_max_size(fdk_window *win, int w, int h);
 extern int fdk__wl_window_transient(fdk_window *win, fdk_window *parent);
+extern int fdk__wl_window_input_region(fdk_window *win, const int *rects,
+                                        unsigned n, bool reset);
+extern int fdk__wl_window_system_drag(fdk_window *win, int edge); /* -1 move */
+extern int fdk__wl_window_fullscreen_on(fdk_window *win, fdk_output *out);
 extern int fdk__wl_output_count(void);
 extern int fdk__wl_output_at(int index, fdk_output *out);
 extern const char *fdk__wl_backend_name(void);
@@ -41,6 +45,14 @@ extern int fdk__win32_set_icon(fdk_window *win, const uint32_t *argb,
 extern int fdk__win32_set_position(fdk_window *win, int x, int y);
 extern int fdk__win32_get_position(const fdk_window *win, int *x, int *y);
 extern int fdk__win32_on_top(fdk_window *win, bool on_top);
+extern int fdk__win32_lower(fdk_window *win);
+extern int fdk__win32_restack(fdk_window *win, fdk_window *sibling,
+                              bool above);
+extern int fdk__win32_system_drag(fdk_window *win, int edge); /* -1 move */
+extern int fdk__win32_work_area(const fdk_output *out, int *x, int *y,
+                                 int *w, int *h);
+extern int fdk__win32_fullscreen_on(fdk_window *win, const fdk_output *out);
+extern int fdk__win32_activate(fdk_window *win);
 #endif
 
 /* --------------------------- X11 implementation (EWMH/ICCCM) --------- */
@@ -204,6 +216,183 @@ int fdk_window_set_opacity(fdk_window *win, double opacity)
         return fdk__win32_opacity(win, opacity);
 #endif
     fdk__set_error("opacity: not supported on this backend");
+    return -1;
+}
+
+int fdk_window_lower(fdk_window *win)
+{
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_lower(win);
+#endif
+#ifdef _WIN32
+    if (win && win->backend_name && strcmp(win->backend_name, "win32") == 0)
+        return fdk__win32_lower(win);
+#endif
+    fdk__set_error("lower: the Wayland compositor owns window "
+                   "stacking — clients cannot force it");
+    return -1;
+}
+
+int fdk_window_restack(fdk_window *win, fdk_window *sibling, bool above)
+{
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_restack(win, sibling, above);
+#endif
+#ifdef _WIN32
+    if (win && win->backend_name && strcmp(win->backend_name, "win32") == 0)
+        return fdk__win32_restack(win, sibling, above);
+#endif
+    fdk__set_error("restack: the Wayland compositor owns window "
+                   "stacking — clients cannot force it");
+    return -1;
+}
+
+int fdk_window_set_input_region(fdk_window *win, const int *rects,
+                                unsigned n)
+{
+    (void)win; (void)rects; (void)n; /* a backend may honestly not
+    support them; the error path names the capability, not the args */
+#ifdef FDK_HAVE_WAYLAND
+    if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
+        return fdk__wl_window_input_region(win, rects, n, false);
+#endif
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_input_region(win, rects, n);
+#endif
+    fdk__set_error("set_input_region: not supported on this backend");
+    return -1;
+}
+
+int fdk_window_reset_input_region(fdk_window *win)
+{
+    (void)win; /* honest failure where no branch covers it */
+#ifdef FDK_HAVE_WAYLAND
+    if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
+        return fdk__wl_window_input_region(win, NULL, 0, true);
+#endif
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_reset_input_region(win);
+#endif
+    fdk__set_error("reset_input_region: not supported on this backend");
+    return -1;
+}
+
+int fdk_window_system_move(fdk_window *win)
+{
+#ifdef FDK_HAVE_WAYLAND
+    if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
+        return fdk__wl_window_system_drag(win, -1);
+#endif
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_system_move(win);
+#endif
+#ifdef _WIN32
+    if (win && win->backend_name && strcmp(win->backend_name, "win32") == 0)
+        return fdk__win32_system_drag(win, -1);
+#endif
+    fdk__set_error("system_move: not supported on this backend");
+    return -1;
+}
+
+int fdk_window_system_resize(fdk_window *win, fdk_resize_edge edge)
+{
+#ifdef FDK_HAVE_WAYLAND
+    if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
+        return fdk__wl_window_system_drag(win, (int)edge);
+#endif
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_system_resize(win, (int)edge);
+#endif
+#ifdef _WIN32
+    if (win && win->backend_name && strcmp(win->backend_name, "win32") == 0)
+        return fdk__win32_system_drag(win, (int)edge);
+#endif
+    fdk__set_error("system_resize: not supported on this backend");
+    return -1;
+}
+
+int fdk_monitor_work_area(const fdk_output *out, int *x, int *y,
+                          int *w, int *h)
+{
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_work_area(out, x, y, w, h);
+#endif
+#ifdef _WIN32
+    if (x) /* the Win32 path does not need a window: monitor math */
+        return fdk__win32_work_area(out, x, y, w, h);
+#endif
+#ifdef FDK_HAVE_WAYLAND
+    /* the core protocol has no work-area concept: the usable area is
+     * the output itself (panels are drawn over it, not subtracted) */
+    if (out && x && y && w && h) {
+        *x = out->x; *y = out->y; *w = out->width; *h = out->height;
+        return 0;
+    }
+#endif
+    fdk__set_error("work_area: not available on this backend");
+    return -1;
+}
+
+int fdk_monitor_safe_margins(const fdk_output *out, int *top, int *right,
+                             int *bottom, int *left)
+{
+    if (!out || !top || !right || !bottom || !left)
+        return -1;
+    /* no desktop platform in this build reports notch or system-bar
+     * insets today; the query stays for the platforms that do */
+    *top = *right = *bottom = *left = 0;
+    return 0;
+}
+
+int fdk_window_fullscreen_on(fdk_window *win, const fdk_output *out)
+{
+#ifdef FDK_HAVE_WAYLAND
+    if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
+        return fdk__wl_window_fullscreen_on(win, (fdk_output *)out);
+#endif
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_fullscreen_on(win, out);
+#endif
+#ifdef _WIN32
+    if (win && win->backend_name && strcmp(win->backend_name, "win32") == 0)
+        return fdk__win32_fullscreen_on(win, out);
+#endif
+    fdk__set_error("fullscreen_on: not supported on this backend");
+    return -1;
+}
+
+int fdk_window_set_group(fdk_window *win, fdk_window *leader)
+{
+    (void)win; (void)leader;
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_set_group(win, leader);
+#endif
+    fdk__set_error("set_group: this platform groups windows by its "
+                   "own rules (taskbar grouping is not client-set)");
+    return -1;
+}
+
+int fdk_window_activate(fdk_window *win)
+{
+#if defined(FDK_HAVE_XCB)
+    if (x11_ready())
+        return x11_activate(win);
+#endif
+#ifdef _WIN32
+    if (win && win->backend_name && strcmp(win->backend_name, "win32") == 0)
+        return fdk__win32_activate(win);
+#endif
+    fdk__set_error("activate: this compositor offers no activation "
+                   "protocol (xdg-activation is not advertised)");
     return -1;
 }
 

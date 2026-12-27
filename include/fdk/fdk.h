@@ -911,12 +911,59 @@ FDK_API int fdk_window_get_position(const fdk_window *win, int *x, int *y);
 FDK_API int fdk_window_set_always_on_top(fdk_window *win, bool on_top);
 FDK_API int fdk_window_set_transient_for(fdk_window *win, fdk_window *parent);
 FDK_API int fdk_window_set_opacity(fdk_window *win, double opacity);
+
 typedef struct {
     int x, y, width, height;
     int scale;  /* the compositor's scale factor (1 = none) */
 } fdk_output;
 FDK_API int fdk_window_output_count(const fdk_window *win);
 FDK_API int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out);
+
+/* B8 — window management beyond the D2 set. Everything that needs a
+ * cooperating party returns -1 with fdk_last_error when the platform
+ * cannot do it: X11 gates the EWMH interactions on a running
+ * window manager, and the Wayland compositor owns stacking and
+ * placement outright. */
+/* the interactive resize edges (clockwise from top) */
+typedef enum {
+    FDK_RESIZE_N = 0, FDK_RESIZE_NE, FDK_RESIZE_E, FDK_RESIZE_SE,
+    FDK_RESIZE_S, FDK_RESIZE_SW, FDK_RESIZE_W, FDK_RESIZE_NW,
+} fdk_resize_edge;
+/* place the window below its siblings / directly above or below a
+ * sibling in the stacking order */
+FDK_API int fdk_window_lower(fdk_window *win);
+FDK_API int fdk_window_restack(fdk_window *win, fdk_window *sibling,
+                               bool above);
+/* the input region: clicks inside the rects reach the window, clicks
+ * outside fall through to whatever is below. n == 0 and a non-NULL
+ * rects pointer is the empty region (everywhere falls through);
+ * fdk_window_reset_input_region restores the whole window. */
+FDK_API int fdk_window_set_input_region(fdk_window *win,
+                                        const int *rects, unsigned n);
+FDK_API int fdk_window_reset_input_region(fdk_window *win);
+/* hand an ongoing pointer drag to the window manager: system-driven
+ * interactive move / resize from the current pointer position */
+FDK_API int fdk_window_system_move(fdk_window *win);
+FDK_API int fdk_window_system_resize(fdk_window *win,
+                                     fdk_resize_edge edge);
+/* the usable desktop area (what remains of the monitor after panels
+ * and docks — the full monitor geometry when the platform cannot
+ * tell) and the margins to keep clear of notches and system bars
+ * (zeros on desktop platforms today) */
+FDK_API int fdk_monitor_work_area(const fdk_output *out, int *x,
+                                  int *y, int *w, int *h);
+FDK_API int fdk_monitor_safe_margins(const fdk_output *out, int *top,
+                                     int *right, int *bottom,
+                                     int *left);
+/* fullscreen the window on one chosen output (the monitor's own
+ * geometry decides where it lands) */
+FDK_API int fdk_window_fullscreen_on(fdk_window *win,
+                                     const fdk_output *out);
+/* group the window under a leader: taskbars collapse the group and
+ * dialogs follow the leader */
+FDK_API int fdk_window_set_group(fdk_window *win, fdk_window *leader);
+/* make the window the active (focused, raised) one */
+FDK_API int fdk_window_activate(fdk_window *win);
 typedef enum {
     FDK_THEME_UNKNOWN = 0,
     FDK_THEME_LIGHT,

@@ -92,6 +92,60 @@ int main(void)
     printf("system_theme=%d (0=UNKNOWN wanted)\n", (int)th);
     fails += th != FDK_THEME_UNKNOWN;
 
+    /* --- B8: stacking, regions, the work area, groups, WM asks --- */
+    rc = fdk_window_lower(child);
+    printf("lower rc=%d\n", rc);
+    fails += rc != 0;
+    rc = fdk_window_restack(child, win, true);
+    printf("restack above rc=%d\n", rc);
+    fails += rc != 0;
+    rc = fdk_window_restack(win, win, true);
+    printf("restack same-window rc=%d (-1 wanted)\n", rc);
+    fails += rc != -1;
+    int rects[8] = { 0, 0, 100, 100, 200, 200, 50, 50 };
+    rc = fdk_window_set_input_region(win, rects, 2);
+    printf("set_input_region(2 rects) rc=%d\n", rc);
+    fails += rc != 0;
+    rc = fdk_window_set_input_region(win, rects, 0);
+    printf("set_input_region(empty) rc=%d\n", rc);
+    fails += rc != 0;
+    rc = fdk_window_reset_input_region(win);
+    printf("reset_input_region rc=%d\n", rc);
+    fails += rc != 0;
+    int wx = 0, wy = 0, ww = 0, wh = 0;
+    rc = fdk_monitor_work_area(&out, &wx, &wy, &ww, &wh);
+    printf("work_area rc=%d %dx%d (the full monitor without a WM)\n",
+           rc, ww, wh);
+    fails += (rc != 0 || ww != 1280 || wh != 800);
+    int mt, mr, mb, ml;
+    rc = fdk_monitor_safe_margins(&out, &mt, &mr, &mb, &ml);
+    printf("safe_margins rc=%d %d,%d,%d,%d (zeros today)\n", rc, mt,
+           mr, mb, ml);
+    fails += (rc != 0 || mt || mr || mb || ml);
+    rc = fdk_window_set_group(child, win);
+    printf("set_group rc=%d\n", rc);
+    fails += rc != 0;
+    /* everything that needs a window manager answers honestly */
+    rc = fdk_window_fullscreen_on(win, &out);
+    const char *e3 = fdk_last_error();
+    printf("fullscreen_on rc=%d err=[%s]\n", rc, e3);
+    fails += (rc == 0 || !e3 || !e3[0]);
+    rc = fdk_window_system_move(win);
+    const char *e4 = fdk_last_error();
+    printf("system_move rc=%d err=[%s]\n", rc, e4);
+    fails += (rc == 0 || !e4 || !e4[0]);
+    rc = fdk_window_system_resize(win, FDK_RESIZE_N);
+    const char *e5 = fdk_last_error();
+    printf("system_resize rc=%d err=[%s]\n", rc, e5);
+    fails += (rc == 0 || !e5 || !e5[0]);
+    rc = fdk_window_system_resize(win, (fdk_resize_edge)9);
+    printf("system_resize bad edge rc=%d (-1 wanted)\n", rc);
+    fails += rc != -1;
+    rc = fdk_window_activate(win);
+    const char *e6 = fdk_last_error();
+    printf("activate rc=%d err=[%s]\n", rc, e6);
+    fails += (rc == 0 || !e6 || !e6[0]);
+
     printf("RESULT: %s\n", fails ? "FAIL" : "PASS");
     fdk_window_destroy(child);
     fdk_window_destroy(win);

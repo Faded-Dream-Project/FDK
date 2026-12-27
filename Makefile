@@ -34,13 +34,40 @@ $(error The X11 backend uses XCB. Remove the X11 override)
 endif
 BACKEND_FLAGS := -DFDK_HAVE_XCB=1 -DFDK_HAVE_WAYLAND=1
 BACKEND_LIBS  := -lxcb -ldl
+# libxcb-shape (the xcb family's SHAPE bindings, window input
+# regions): used when present — FDK_XCB_SHAPE_DIR overrides the
+# prefix (/usr by default). Without it input regions are a Wayland
+# feature and X11 reports an honest failure.
+FDK_XCB_SHAPE_DIR ?= /usr
+XCB_SHAPE_LIBS :=
+ifneq ($(shell test -e $(FDK_XCB_SHAPE_DIR)/include/xcb/shape.h && echo 1),)
+BACKEND_FLAGS += -DFDK_HAVE_XCB_SHAPE=1 -I$(FDK_XCB_SHAPE_DIR)/include
+BACKEND_LIBS  += -L$(FDK_XCB_SHAPE_DIR)/lib/x86_64-linux-gnu -lxcb-shape
+XCB_SHAPE_LIBS := -L$(FDK_XCB_SHAPE_DIR)/lib/x86_64-linux-gnu -lxcb-shape
+ifeq ($(MAKECMDGOALS),print-archive-libs)
+else
+$(info FDK xcb-shape: yes (input regions))
+endif
+else
+ifeq ($(MAKECMDGOALS),print-archive-libs)
+else
+$(info FDK xcb-shape: no (X11 input regions fail honestly))
+endif
+endif
+
+# what linking an archive consumer must add (the suite reads this, so
+# there is exactly one list of libfdk.a's link needs)
+print-archive-libs:
+	@echo -lxcb $(XCB_SHAPE_LIBS)
 # The async jobs (src/async.c) use C11 threads: in libc since glibc 2.34,
 # a separate library before; -pthread is harmless on either. Without
 # <threads.h> the jobs run inline on the main thread.
 HAVE_THREADS  := $(shell printf '#include <threads.h>\n' | $(CC) -E -x c - >/dev/null 2>&1 && echo 1)
 THREAD_FLAGS  := $(if $(HAVE_THREADS),-pthread -DFDK_HAVE_THREADS=1)
 
+ifneq ($(MAKECMDGOALS),print-archive-libs)
 $(info FDK backends: xcb wayland)
+endif
 
 # Every src/*.c that is not a platform backend is core; a new source
 # file needs no registration (the same rule as examples/).

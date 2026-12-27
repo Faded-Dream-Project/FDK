@@ -450,6 +450,33 @@ layout refactors.
   foreign handles, activation tokens, work areas, safe margins, stacking,
   fullscreen on selected outputs, decorations, transparency, input regions,
   system move and resize, occlusion and display reconnects.
+  Landed so far: transient windows, decorations and transparency ship
+  with the D2 window API. New in this pass: window groups (X11
+  WM_CLIENT_LEADER plus the WM_HINTS window_group), stacking
+  (fdk_window_lower / fdk_window_restack; X11 configure requests, Win32
+  SetWindowPos, honest Wayland failures), input regions
+  (fdk_window_set_input_region with an empty-region mode plus
+  fdk_window_reset_input_region; X11 through libxcb-shape — a new
+  xcb-family dependency the Makefile probes for and CI installs —
+  Wayland through wl_region, the reset sends no region object),
+  interactive system move/resize (fdk_window_system_move /
+  fdk_window_system_resize with fdk_resize_edge; X11 _NET_WM_MOVERESIZE,
+  Wayland xdg_toplevel.move/resize, Win32 WM_SYSCOMMAND), work areas
+  (fdk_monitor_work_area: X11 _NET_WORKAREA clamped to the monitor with
+  the full-geometry fallback, Win32 rcWork, Wayland's honest
+  full-output answer), safe margins (fdk_monitor_safe_margins, zeros on
+  today's desktops), fullscreen on a chosen output
+  (fdk_window_fullscreen_on), and activation (X11 _NET_ACTIVE_WINDOW,
+  Win32 SetForegroundWindow). E2E: the D2 X11 probe covers every new
+  call under Xvfb (EWMH-gated ones assert the honest failure without
+  a WM), and the Wayland wm scenario asserts the wire requests —
+  region create/add, set_input_region with and without a region
+  object, toplevel move/resize, set_fullscreen — plus the honest
+  stacking/grouping/activation failures. Still open: embedded native
+  children and foreign handles (reparenting / wrapping foreign
+  windows), activation tokens (the Wayland xdg-activation protocol —
+  activation currently fails honestly there), occlusion events, and
+  display reconnects.
 - [ ] Provide lazy MIME negotiation, stream backpressure, transfer cancellation,
   clipboard ownership changes, primary selection, clipboard managers,
   file promises, drag previews, copy/move/link negotiation and drop feedback.

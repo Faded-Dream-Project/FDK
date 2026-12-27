@@ -377,10 +377,14 @@ static const struct wl_interface wl_output_interface = {
     "wl_output", 2, 0, NULL, 4, output_events,
 };
 
-/* wl_region / wl_touch: referenced by other interfaces' type
- * arrays but never bound or parsed by FDK */
+/* wl_region: created by wl_compositor.create_region for the input
+ * region (add/subtract take effect when a surface adopts it) */
+static const struct wl_message region_requests[] = {
+    { "add", "iiii", NULL }, { "subtract", "iiii", NULL },
+    { "destroy", "", NULL },
+};
 static const struct wl_interface wl_region_interface = {
-    "wl_region", 1, 0, NULL, 0, NULL,
+    "wl_region", 1, 3, region_requests, 0, NULL,
 };
 static const struct wl_interface *touch_types[] = {
     NULL, NULL, &wl_surface_interface, NULL, NULL, NULL
@@ -3724,6 +3728,120 @@ enum {
     XDG_TOPLEVEL_SET_FULLSCREEN = 11,
     XDG_TOPLEVEL_UNSET_FULLSCREEN = 12,
 };
+
+/* B8: the public input region, system move/resize and fullscreen on
+ * one chosen output. Stacking, grouping and activation are the
+ * compositor's alone: no protocol this build binds offers them, so
+ * those stay honest failures in window_ext.c. */
+
+int fdk__wl_window_input_region(fdk_window *win, const int *rects,
+                                unsigned n, bool reset)
+{
+    if (!win || !win->backend) {
+        fdk__set_error("set_input_region: no window");
+        return -1;
+    }
+    if (!rects && n) {
+        fdk__set_error("set_input_region: bad argument");
+        return -1;
+    }
+    wl_window *st = win->backend;
+    if (!st->surface || !wl.compositor) {
+        fdk__set_error("set_input_region: the surface is not up yet");
+        return -1;
+    }
+    if (n > 4096) {
+        fdk__set_error("set_input_region: too many rectangles");
+        return -1;
+    }
+    if (reset) {
+        /* no region object at all: the whole surface takes input */
+        fdk__wl_proxy_marshal((struct wl_proxy *)st->surface,
+                              5 /* wl_surface.set_input_region */,
+                              NULL);
+        return 0;
+    }
+    /* n == 0 is the empty region: an empty wl_region is still an
+     * object, so every click falls through */
+    struct wl_proxy *region = fdk__wl_proxy_marshal_constructor(
+        (struct wl_proxy *)wl.compositor, 1 /* wl_compositor.create_region */,
+        &wl_region_interface, NULL, NULL);
+    if (!region) {
+        fdk__set_error("set_input_region: out of memory");
+        return -1;
+    }
+    for (unsigned i = 0; i < n; i++)
+        fdk__wl_proxy_marshal(region, 0 /* wl_region.add */,
+                              (int32_t)rects[i * 4],
+                              (int32_t)rects[i * 4 + 1],
+                              (int32_t)rects[i * 4 + 2],
+                              (int32_t)rects[i * 4 + 3]);
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->surface,
+                          5 /* wl_surface.set_input_region */, region);
+    fdk__wl_proxy_marshal(region, 2 /* wl_region.destroy */);
+    return 0;
+}
+
+/* the public system move/resize reuses the chrome's drag path (the
+ * same xdg_toplevel.move/resize requests the CSD edges send) */
+int fdk__wl_window_system_drag(fdk_window *win, int edge)
+{
+    static const fdk__deco_action acts[8] = {
+        FDK__DECO_ACT_RESIZE_N, FDK__DECO_ACT_RESIZE_NE,
+        FDK__DECO_ACT_RESIZE_E, FDK__DECO_ACT_RESIZE_SE,
+        FDK__DECO_ACT_RESIZE_S, FDK__DECO_ACT_RESIZE_SW,
+        FDK__DECO_ACT_RESIZE_W, FDK__DECO_ACT_RESIZE_NW,
+    };
+    if (!win || !win->backend) {
+        fdk__set_error("system move/resize: no window");
+        return -1;
+    }
+    wl_window *st = win->backend;
+    if (!st->toplevel || !wl.seat) {
+        fdk__set_error("system move/resize: no toplevel or seat yet");
+        return -1;
+    }
+    if (edge < 0)
+        wl_deco_start(win, FDK__DECO_ACT_MOVE);
+    else if (edge <= 7)
+        wl_deco_start(win, acts[edge]);
+    else {
+        fdk__set_error("system_resize: bad edge");
+        return -1;
+    }
+    return 0;
+}
+
+int fdk__wl_window_fullscreen_on(fdk_window *win, fdk_output *out)
+{
+    if (!win || !win->backend || !out) {
+        fdk__set_error("fullscreen_on: bad argument");
+        return -1;
+    }
+    wl_window *st = win->backend;
+    if (!st->toplevel) {
+        fdk__set_error("fullscreen_on: no toplevel yet");
+        return -1;
+    }
+    /* match the output description back to the bound proxy: the
+     * request carries the wl_output object itself */
+    struct wl_output *proxy = NULL;
+    for (int i = 0; i < wl.n_outputs; i++)
+        if (wl.outputs[i].x == out->x && wl.outputs[i].y == out->y
+            && wl.outputs[i].w == out->width
+            && wl.outputs[i].h == out->height
+            && wl.outputs[i].scale == out->scale) {
+            proxy = wl.outputs[i].proxy;
+            break;
+        }
+    if (!proxy) {
+        fdk__set_error("fullscreen_on: no such wl_output is bound");
+        return -1;
+    }
+    fdk__wl_proxy_marshal((struct wl_proxy *)st->toplevel,
+                         XDG_TOPLEVEL_SET_FULLSCREEN, proxy);
+    return 0;
+}
 
 int fdk__wl_window_fullscreen(fdk_window *win, bool on);
 int fdk__wl_window_fullscreen(fdk_window *win, bool on)

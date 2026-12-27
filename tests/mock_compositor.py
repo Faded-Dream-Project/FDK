@@ -135,6 +135,7 @@ class Server:
         self.pointer = None
         self.pointer_serial = 0
         self.surface = None       # the window surface (first created)
+        self.region_rects = {}      # wl_region id -> [(±, (x,y,w,h))]
         self.surfaces = {}          # id -> role name ("wl_surface")
         self.surface_buffers = {}   # surface id -> attached buffer id
         self.cursor_requests = []  # (serial, surface id, hx, hy)
@@ -247,6 +248,9 @@ class Server:
     # ---- request decoding ----------------------------------------------
 
     def decode(self, obj, opcode, payload):
+        if os.environ.get("FDK_MOCK_TRACE"):
+            self.log(f"TRACE obj={obj} role={self.roles.get(obj)!r} "
+                     f"op={opcode} len={len(payload)}")
         if os.environ.get("FDK_MOCK_RAW"):
             print(f"[raw] obj={obj} role={self.roles.get(obj)} "
                   f"opcode={opcode} len={len(payload)}")
@@ -429,13 +433,19 @@ class Server:
             else:
                 raise ProtocolError(f"text_input opcode {opcode}")
         elif role == "wl_compositor":
-            if opcode != WL_COMPOSITOR_CREATE_SURFACE:
+            if opcode == 1:  # create_region -> wl_region
+                rid = u32(payload, 0)
+                self.roles[rid] = "wl_region"
+                self.region_rects[rid] = []
+                self.log(f"region create {rid}")
+            elif opcode != WL_COMPOSITOR_CREATE_SURFACE:
                 raise ProtocolError("compositor opcode")
-            sid = u32(payload, 0)
-            if self.surface is None:
-                self.surface = sid  # the window; later ones are cursors
-            self.surfaces[sid] = True
-            self.roles[sid] = "wl_surface"
+            else:
+                sid = u32(payload, 0)
+                if self.surface is None:
+                    self.surface = sid  # the window; later ones cursors
+                self.surfaces[sid] = True
+                self.roles[sid] = "wl_surface"
         elif role == "wl_shm":
             if opcode != WL_SHM_CREATE_POOL:
                 raise ProtocolError("shm opcode")
@@ -470,6 +480,17 @@ class Server:
                 self.log(f"buffer {obj} destroy")
             else:
                 raise ProtocolError("buffer opcode")
+        elif role == "wl_region":
+            # add(0) / subtract(1): the rects that become the input
+            # region when the surface adopts them
+            if opcode in (0, 1):
+                x, y, w, h = struct.unpack_from("<iiii", payload, 0)
+                self.region_rects[obj].append(
+                    ("+" if opcode == 0 else "-", (x, y, w, h)))
+                self.log(f"region {'add' if opcode == 0 else 'subtract'}"
+                         f" {(x, y, w, h)}")
+            # destroy(2): the object goes away; adopted regions keep
+            # their effect
         elif role == "wl_surface":
             if opcode == WL_SURFACE_ATTACH:
                 bid, x, y = struct.unpack_from("<Iii", payload, 0)
@@ -505,6 +526,13 @@ class Server:
                 cb = u32(payload, 0)
                 self.roles[cb] = "callback"
                 self.frame_cbs.append(cb)
+            elif opcode == 5:  # set_input_region(region or none)
+                rid = u32(payload, 0)
+                if rid == 0:
+                    self.log("surface set_input_region none (full)")
+                else:
+                    rects = self.region_rects.get(rid, [])
+                    self.log(f"surface set_input_region {rects}")
             elif opcode == WL_SURFACE_COMMIT:
                 self.commits += 1
                 self.on_commit(obj)
@@ -1819,6 +1847,13 @@ def main():
             "toplevel set_min_size",
             "toplevel set_max_size",
             "toplevel set_parent",
+            "region create",
+            "region add (0, 0, 60, 40)",
+            "surface set_input_region [('+', (0, 0, 60, 40))]",
+            "surface set_input_region []",
+            "surface set_input_region none (full)",
+            "toplevel move (seat",
+            "toplevel resize (seat",
         ]
         wire = "".join(log_lines)
         missing = [s for s in expected if s not in wire]
@@ -1826,6 +1861,13 @@ def main():
         ok = not missing and client_ok
         for m in missing:
             print(f"wm missing request: {m}")
+        for honest in ("lower rc=-1", "restack rc=-1", "set_group rc=-1",
+                       "activate rc=-1", "system_move rc=0",
+                       "system_resize rc=0", "fullscreen_on rc=0",
+                       "reset_input_region rc=0"):
+            if honest not in client_out:
+                print(f"wm missing client line: {honest}")
+                ok = False
         if "set_position rc=-1" not in client_out:
             print("wm: set_position should fail honestly on Wayland")
             ok = False

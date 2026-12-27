@@ -70,6 +70,52 @@ int main(void)
     }
     if (fdk_window_set_transient_for(child, win) != 0)
         fails++;
+    /* --- B8: the input region, system move/resize, fullscreen on
+     * the output; the compositor-owned parts fail honestly --- */
+    int rects[4] = { 0, 0, 60, 40 };
+    int rc8 = fdk_window_set_input_region(win, rects, 1);
+    printf("set_input_region(1 rect) rc=%d\n", rc8);
+    fails += rc8 != 0;
+    rc8 = fdk_window_set_input_region(win, rects, 0);
+    printf("set_input_region(empty) rc=%d\n", rc8);
+    fails += rc8 != 0;
+    rc8 = fdk_window_reset_input_region(win);
+    printf("reset_input_region rc=%d\n", rc8);
+    fails += rc8 != 0;
+    rc8 = fdk_window_system_move(win);
+    printf("system_move rc=%d\n", rc8);
+    fails += rc8 != 0;
+    rc8 = fdk_window_system_resize(win, FDK_RESIZE_E);
+    printf("system_resize rc=%d\n", rc8);
+    fails += rc8 != 0;
+    fdk_output out8;
+    if (fdk_window_output_at(win, 0, &out8) == 0) {
+        rc8 = fdk_window_fullscreen_on(win, &out8);
+        printf("fullscreen_on rc=%d\n", rc8);
+        fails += rc8 != 0;
+        int wx = 0, wy = 0, ww = 0, wh = 0;
+        rc8 = fdk_monitor_work_area(&out8, &wx, &wy, &ww, &wh);
+        printf("work_area rc=%d %dx%d\n", rc8, ww, wh);
+        fails += (rc8 != 0 || ww != out8.width || wh != out8.height);
+        int mt, mr, mb, ml;
+        rc8 = fdk_monitor_safe_margins(&out8, &mt, &mr, &mb, &ml);
+        printf("safe_margins rc=%d %d,%d,%d,%d\n", rc8, mt, mr, mb, ml);
+        fails += (rc8 != 0 || mt || mr || mb || ml);
+    } else
+        fails++;
+    rc8 = fdk_window_lower(win);
+    printf("lower rc=%d err=[%s]\n", rc8, fdk_last_error());
+    fails += rc8 != -1;
+    rc8 = fdk_window_restack(win, win, true);
+    printf("restack rc=%d err=[%s]\n", rc8, fdk_last_error());
+    fails += rc8 != -1;
+    rc8 = fdk_window_set_group(win, win);
+    printf("set_group rc=%d err=[%s]\n", rc8, fdk_last_error());
+    fails += rc8 != -1;
+    rc8 = fdk_window_activate(win);
+    printf("activate rc=%d err=[%s]\n", rc8, fdk_last_error());
+    fails += rc8 != -1;
+
     printf("RESULT: %s\n", fails ? "FAIL" : "PASS");
     fdk_window_destroy(child);
     fdk_window_destroy(win);
