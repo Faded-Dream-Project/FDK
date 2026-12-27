@@ -467,8 +467,12 @@ layout refactors.
   - [x] privacy modes — the gate that keeps PASSWORD/PIN from ever
     leaving the entry (event.c)
   - [ ] a dedicated mock-scenario E2E for the delete/privacy flow —
-    the first attempt leaves the client's lifecycle unverified (the
-    client must exit cleanly after the scenario)
+    the first attempt leaves the client's lifecycle unverified, and
+    two more (this session) sent the zwp delete_surrounding_text
+    correctly on the wire (the mock logs it, the client exits
+    cleanly) but the FDK_IME_DELETE event never surfaced in the
+    client's queue — the text-input event path needs a debugging
+    pass before the scenario can assert it
   - [ ] preedit attributes (XIM feedback arrays)
   - [ ] selection and cursor offsets into the IM
   - [ ] reconversion
