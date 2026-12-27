@@ -3779,6 +3779,8 @@ int fdk__wl_window_input_region(fdk_window *win, const int *rects,
     fdk__wl_proxy_marshal((struct wl_proxy *)st->surface,
                           5 /* wl_surface.set_input_region */, region);
     fdk__wl_proxy_marshal(region, 2 /* wl_region.destroy */);
+    fdk__wl_proxy_destroy(region); /* the request went out; free the
+                                     * client-side proxy too */
     return 0;
 }
 
