@@ -431,7 +431,12 @@ layout refactors.
     are tracked at a time (the last seat to act owns them — the
     single-widget interaction model, documented in the header)
   - [ ] physical devices
-  - [ ] axes
+  - [x] axes — fdk_event.as.scroll.source: what produced the
+    scroll (FDK_SCROLL_WHEEL/FINGER/CONTINUOUS/TILT, from the wl
+    axis_source event; X11 wheel notches are FDK_SCROLL_WHEEL — it
+    has no smooth-scroll protocol). E2E: the axes mock scenario sends
+    a finger drag and a fling and the demo reports 'dy=-0.20 src=1',
+    'dy=-0.50 src=2'
   - [x] timestamps — fdk_event.time: the platform's input clock in
     ms (the compositor's on Wayland, the X server's on X11 — motion,
     buttons, keys, wheels, scroll, touch, gestures). E2E: the inputts
@@ -451,7 +456,12 @@ layout refactors.
   - [ ] stylus tools and erasers
   - [ ] tablet pads
   - [ ] gesture cancellation
-  - [ ] momentum
+  - [x] momentum — fdk_event.as.scroll.stopped: the wl axis_stop
+    that ends a smooth-scroll sequence surfaces as a zero-delta
+    SCROLL with stopped set (the source rides along), so apps finish
+    their fling handling; X11 wheel notches are complete on arrival
+    (no stop exists there). E2E: the same axes scenario asserts
+    'stopped (src 2)'
   - [ ] high-rate input
 - [x] Support multi-stroke shortcuts, alternative bindings, application,
   window and widget scope, conflicts, user remapping, keyboard navigation,

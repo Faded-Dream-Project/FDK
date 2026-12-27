@@ -255,6 +255,18 @@ class Server:
         self.send(self.pointer, 3,
                   struct.pack("<IIII", serial, time, 272, 1 if down else 0))
 
+    def event_axis_source(self, source):
+        # wl_pointer axis_source (opcode 6)
+        self.send(self.pointer, 6, struct.pack("<I", source))
+
+    def event_axis(self, axis, value, time=1000):
+        # wl_pointer axis (opcode 4)
+        self.send(self.pointer, 4, struct.pack("<IIi", time, axis, value))
+
+    def event_axis_stop(self, axis, time=1000):
+        # wl_pointer axis_stop (opcode 7)
+        self.send(self.pointer, 7, struct.pack("<II", time, axis))
+
     def event_pointer_axis(self, dy):
         # wl_pointer.axis (opcode 4), vertical axis 0; 10 units = 1
         # wheel notch (the client is bound at seat v1: no frame event,
@@ -641,6 +653,17 @@ class Server:
             elif opcode == XDG_SURFACE_ACK_CONFIGURE:
                 self.acks.append(u32(payload, 0))
                 self.log(f"ack_configure {self.acks[-1]}")
+                if (self.scenario == "axes" and self.acks
+                        and not getattr(self, "axes_sent", False)):
+                    self.axes_sent = True
+                    self.event_pointer_enter_s(900, 70, 40)
+                    # a finger drag, then a fling, then the stop
+                    self.event_axis_source(1)
+                    self.event_axis(0, 512, 1300)
+                    self.event_axis_source(2)
+                    self.event_axis(0, 1280, 1301)
+                    self.event_axis_stop(0, 1302)
+                    self.log("-> finger + fling axes with a stop")
                 if (self.scenario == "seats"
                         and getattr(self, "pointer2", 0)
                         and not getattr(self, "seats_sent", False)
@@ -1726,6 +1749,9 @@ def main():
     elif scenario == "capwl":
         # B10: the capability audit probe on the wayland backend
         example = os.path.join(root, "build", "clients", "cap_probe")
+    elif scenario == "axes":
+        # B11: the scroll source and the momentum stop
+        example = os.path.join(root, "build", "clients", "axes_demo")
     elif scenario == "seats":
         # B11: two seats, events tagged with the seat they came from
         example = os.path.join(root, "build", "clients", "seat_demo")
@@ -1806,7 +1832,7 @@ def main():
                                           "calc", "theme", "ime", "async",
                                           "text_lcd", "csd", "wm",
                                           "clipfmt", "primary", "dnd", "occlusion", "ime2", "capwl",
-                                          "inputts", "seats",
+                                          "inputts", "seats", "axes",
                                           "icon", "icon-none") else None
     extra = []
     if scenario in ("text", "text_lcd"):
@@ -2012,6 +2038,17 @@ def main():
     if scenario == "capwl":
         check("capwl: the audited matrix reports PASS",
               "audit: wayland PASS" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "axes":
+        check("axes: the finger drag is sourced finger",
+              "dy=-0.20 src=1" in client_out)
+        check("axes: the fling is sourced continuous",
+              "dy=-0.50 src=2" in client_out)
+        check("axes: the stop surfaces", "stopped" in client_out)
+        check("axes: RESULT PASS", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

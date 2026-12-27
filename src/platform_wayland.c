@@ -915,6 +915,7 @@ static struct {
     struct wl_proxy *touch, *tablet_manager, *tablet_seat;
     fdk_event contacts[32];
     double axis_remainder[2];
+    uint8_t scroll_source; /* B11: the current frame's axis_source */
     struct xdg_wm_base *wm_base;
     bool have_compositor, have_shm, have_wm_base, have_seat;
     bool fatal;
@@ -1446,6 +1447,7 @@ static void pointer_axis(void *data, struct wl_pointer *proxy,
     fdk_event smooth = { .type = FDK_EVENT_SCROLL,
                          .window = wl.ptr_focus, .time = time,
                          .seat = (uint8_t)(uintptr_t)data };
+    smooth.as.scroll.source = wl.scroll_source;
     if (axis) smooth.as.scroll.dx = (float)delta;
     else smooth.as.scroll.dy = (float)delta;
     fdk__push_event(&smooth);
@@ -1462,6 +1464,11 @@ static void pointer_axis(void *data, struct wl_pointer *proxy,
         ev.as.wheel.dx = notches;
     fdk__push_event(&ev);
 }
+
+static void pointer_axis_source(void *data, struct wl_pointer *proxy,
+                                uint32_t source);
+static void pointer_axis_stop(void *data, struct wl_pointer *proxy,
+                              uint32_t time, uint32_t axis);
 
 static const struct wl_pointer_listener {
     void (*enter)(void *data, struct wl_pointer *proxy, uint32_t serial,
@@ -1483,8 +1490,37 @@ static const struct wl_pointer_listener {
                           uint32_t axis, int32_t discrete);
 } pointer_listener_impl = {
     pointer_enter, pointer_leave, pointer_motion, pointer_button,
-    pointer_axis, NULL, NULL, NULL, NULL,
+    pointer_axis, NULL, pointer_axis_source, pointer_axis_stop, NULL,
 };
+
+/* B11: the axis_source names what produced the axis events of this
+ * frame — the wheel, a touchpad finger, a fling, a tilt switch */
+static void pointer_axis_source(void *data, struct wl_pointer *proxy,
+                                uint32_t source)
+{
+    (void)data;
+    (void)proxy;
+    if (source > 3)
+        return;
+    wl.scroll_source = (uint8_t)source;
+}
+
+/* the axis_stop ends a smooth-scroll sequence: surface it so apps
+ * can finish their momentum handling (X11 has no equivalent — a
+ * wheel notch is complete the moment it arrives) */
+static void pointer_axis_stop(void *data, struct wl_pointer *proxy,
+                              uint32_t time, uint32_t axis)
+{
+    (void)proxy;
+    if (axis > 1 || !wl.ptr_focus)
+        return;
+    fdk_event ev = { .type = FDK_EVENT_SCROLL, .window = wl.ptr_focus,
+                     .time = time,
+                     .seat = (uint8_t)(uintptr_t)data };
+    ev.as.scroll.stopped = 1;
+    ev.as.scroll.source = wl.scroll_source;
+    fdk__push_event(&ev);
+}
 
 static void pointer_enter(void *data, struct wl_pointer *proxy,
                           uint32_t serial, struct wl_surface *surface,

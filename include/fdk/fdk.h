@@ -1120,6 +1120,13 @@ typedef enum {
 typedef enum { FDK_CONTACT_BEGIN, FDK_CONTACT_UPDATE, FDK_CONTACT_END,
                FDK_CONTACT_CANCEL } fdk_contact_phase;
 
+/* the smooth-scroll sources (fdk_event.as.scroll.source) */
+#define FDK_SCROLL_WHEEL 0     /* a physical wheel notch (X11 wheels,
+                               * Wayland axis_source wheel) */
+#define FDK_SCROLL_FINGER 1    /* a touchpad finger drag */
+#define FDK_SCROLL_CONTINUOUS 2 /* a touchpad fling / free momentum */
+#define FDK_SCROLL_TILT 3      /* a tilt switch */
+
 /* Normalized pointer buttons (X11 buttons and Wayland evdev codes map here). */
 enum {
     FDK_BUTTON_LEFT = 1,
@@ -1215,7 +1222,11 @@ typedef struct {
                                           * caret to delete */ } ime;
         struct { bool cancelled; } drag; /* FDK_EVENT_DRAG_END */
         struct { bool occluded; } occlusion; /* FDK_EVENT_WINDOW_OCCLUSION */
-        struct { float dx, dy; } scroll; /* fractional notches, positive up/right */
+        /* fractional notches, positive up/right. source: what
+         * produced it (wheel, touchpad finger, continuous fling —
+         * FDK_SCROLL_*); stopped marks the axis_stop that ends a
+         * smooth-scroll sequence (dx/dy are 0 on it) */
+        struct { float dx, dy; uint8_t source, stopped; } scroll;
         struct { int32_t id; float x, y; fdk_contact_phase phase; } touch;
         struct { float dx, dy, scale, rotation; } gesture; /* incremental, radians */
         struct { float x, y, pressure, tilt_x, tilt_y; uint32_t tool, button;
