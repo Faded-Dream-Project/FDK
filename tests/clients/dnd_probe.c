@@ -215,6 +215,14 @@ int main(int argc, char **argv)
         printf("set_formats failed: %s\n", fdk_last_error());
         return 1;
     }
+    /* B9: allow copy+move and PREFER move — the XDND positions must
+     * carry move, the target's status must echo it, and the finished
+     * report must come back as move (never a silent substitution) */
+    if (fdk_drag_set_actions(FDK_DND_COPY | FDK_DND_MOVE,
+                             FDK_DND_MOVE) != 0) {
+        printf("set_actions failed: %s\n", fdk_last_error());
+        return 1;
+    }
     if (fdk_drag_start(src, NULL, mimes, 1, provider, NULL, NULL) != 0) {
         printf("drag_start failed: %s\n", fdk_last_error());
         return 1;
@@ -253,8 +261,13 @@ int main(int argc, char **argv)
         if (!fdk_wait_event(&ev, 50))
             continue;
     }
+    unsigned act = fdk_drag_last_action();
     printf("%s: %s\n", got ? "delivered" : "NOT delivered", got_payload);
-    printf("RESULT: %s\n", got ? "PASS" : "FAIL");
+    printf("action: %s\n", act == FDK_DND_MOVE ? "move"
+                           : act == FDK_DND_COPY ? "copy"
+                           : act == FDK_DND_LINK ? "link" : "none");
+    printf("RESULT: %s\n",
+           got && act == FDK_DND_MOVE ? "PASS" : "FAIL");
     XCloseDisplay(d);
     fdk_window_destroy(src);
     fdk_window_destroy(dst);

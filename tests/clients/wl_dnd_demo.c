@@ -29,8 +29,11 @@ int main(void)
     printf("wl dnd demo up\n");
     fflush(stdout);
 
-    /* the mock drives: drag offer over the window, then the release;
-     * the delivery sets the entry's text */
+    /* the mock drives three phases (B9): a negotiated MOVE drop over
+     * the entry, a rejected drop over empty space, and a cancelled
+     * drag — each must leave exactly the right thing behind */
+    bool ok = true;
+    /* phase 1: the drop delivers with the negotiated action */
     for (int i = 0; i < 200; i++) {
         fdk_event ev;
         fdk_wait_event(&ev, 30);
@@ -39,10 +42,38 @@ int main(void)
             break;
     }
     const char *got = fdk_widget_text(entry);
+    unsigned action = fdk_drag_last_action();
     printf("entry text: '%s'\n", got);
-    bool ok = strcmp(got, "from the mock compositor") == 0;
-    printf("RESULT: %s\n",
-           ok ? "PASS" : "FAIL");
+    printf("action: %s\n", action == FDK_DND_MOVE ? "move"
+                              : action == FDK_DND_COPY ? "copy"
+                              : action == FDK_DND_LINK ? "link"
+                                                       : "none");
+    ok &= strcmp(got, "from the mock compositor") == 0;
+    ok &= action == FDK_DND_MOVE;
+
+    /* phase 2: a drop where nothing accepts — no delivery at all */
+    for (int i = 0; i < 30; i++) {
+        fdk_event ev;
+        fdk_wait_event(&ev, 30);
+    }
+    ok &= strcmp(fdk_widget_text(entry), "from the mock compositor")
+          == 0;
+    printf("reject: %s\n",
+           strcmp(fdk_widget_text(entry), "from the mock compositor")
+                       == 0 ? "no drop" : "WRONG: delivered anyway");
+
+    /* phase 3: the drag is cancelled mid-air — still no delivery */
+    for (int i = 0; i < 30; i++) {
+        fdk_event ev;
+        fdk_wait_event(&ev, 30);
+    }
+    ok &= strcmp(fdk_widget_text(entry), "from the mock compositor")
+          == 0;
+    printf("cancel: %s\n",
+           strcmp(fdk_widget_text(entry), "from the mock compositor")
+                       == 0 ? "no drop" : "WRONG: delivered anyway");
+
+    printf("RESULT: %s\n", ok ? "PASS" : "FAIL");
     fdk_window_destroy(win);
     fdk_shutdown();
     return ok ? 0 : 1;

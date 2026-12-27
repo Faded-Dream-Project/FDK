@@ -115,6 +115,9 @@ class Server:
         self.text_input = None
         self.ime_enabled = False
         self.ime_fired = False
+        self.dnd_phase = 0
+        self.dnd_next_at = 0
+        self.dnd_cancel_at = 0
         self.ime_password_seen = False
         self.ime_closed = False
         self.ime_surrounding = None
@@ -777,7 +780,28 @@ class Server:
                 self.send(sid, 2, b"")  # wl_data_source.cancelled
                 self.clipboard_takeover()
         elif role == "wl_data_offer":
-            if opcode == DATA_OFFER_RECEIVE:
+            if opcode == 0:  # accept(serial, mime?): the target's answer
+                mime = None
+                if len(payload) >= 8:
+                    slen = u32(payload, 4)
+                    if slen:
+                        mime = payload[8:8 + slen - 1].decode(
+                            errors="replace")
+                self.log(f"offer accept: {mime!r}")
+            elif opcode == 4:  # set_actions(actions, preferred)
+                acts, pref = struct.unpack_from("<II", payload, 0)
+                self.log(f"offer set_actions {acts} preferred {pref}")
+                if (self.scenario == "dnd"
+                        and getattr(self, "dnd_phase", 0) == 1):
+                    # the negotiation landed: choose MOVE and drop
+                    self.dnd_phase = 1.5
+                    self.send(self.dnd_offer, 1, struct.pack("<I", 2))
+                    self.log("-> offer action MOVE (2)")
+                    self.send(self.data_device, 4, b"")
+                    self.log("-> drop (negotiated)")
+                    self.dnd_next_at = __import__("time").monotonic() + 0.35
+                    self.conn.settimeout(0.25)
+            elif opcode == DATA_OFFER_RECEIVE:
                 slen = u32(payload, 0)
                 mime = payload[4:4 + slen - 1].decode()
                 fd = self.take_fd()
@@ -943,19 +967,37 @@ class Server:
             self.settle_scenario = "scroll"
             self.conn.settimeout(0.8)
 
-    def drag_takeover(self):
-        """Deliver the v1 data_offer, enter, motion and drop events."""
+    def drag_takeover(self, phase=1, x=150, y=15):
+        """Deliver a v1 data_offer + enter + motion. Phase 1 waits
+        for the client's action negotiation before dropping (the
+        drop leaves from the set_actions handler); phases 2 and 3
+        drop (or leave) right here — the B9 action scenario."""
+        import time as _time
         if not self.data_device:
             raise ProtocolError("no data device")
+        self.dnd_phase = phase
+        self.dnd_offer = self.server_next
         offer_id = self.server_next
         self.server_next += 1
         self.send(self.data_device, 0, struct.pack("<I", offer_id))
         self.roles[offer_id] = "wl_data_offer"
         self.send(offer_id, 0, self.send_string_arg("text/plain;charset=utf-8"))
-        self.send(self.data_device, 1, struct.pack("<IIiiI", 42, self.surface, 150<<8, 15<<8, offer_id))
-        self.send(self.data_device, 3, struct.pack("<Iii", 100, 150<<8, 15<<8))
-        self.send(self.data_device, 4, b"")
-        self.log("drag offer announced")
+        self.send(self.data_device, 1, struct.pack("<IIiiI", 42, self.surface, x<<8, y<<8, offer_id))
+        self.send(self.data_device, 3, struct.pack("<Iii", 100, x<<8, y<<8))
+        if phase == 1:
+            # the drop follows the client's set_actions negotiation
+            self.log("drag offer announced (negotiated phase)")
+        elif phase == 2:
+            # over empty space: the target must refuse (accept NULL)
+            self.send(self.data_device, 4, b"")
+            self.log("-> drop over empty space (must be rejected)")
+            self.dnd_next_at = _time.monotonic() + 0.35
+            self.conn.settimeout(0.12)
+        elif phase == 3:
+            # over the entry, then cancelled before the drop
+            self.dnd_cancel_at = _time.monotonic() + 0.3
+            self.conn.settimeout(0.25)
+            self.log("drag offer announced (to be cancelled)")
 
     def clipboard_takeover(self):
         """The client set a selection; the mock announces its own so the
@@ -1484,6 +1526,33 @@ xkb_keymap {
             try:
                 obj, opcode, payload = self.read_message()
             except socket.timeout:
+                import time as _time
+                if (self.scenario == "dnd" and self.dnd_phase == 3
+                        and getattr(self, "dnd_cancel_at", 0)
+                        and _time.monotonic() >= self.dnd_cancel_at):
+                    # cancel mid-drag: leave without a drop
+                    self.dnd_cancel_at = 0
+                    self.send(self.data_device, 2, b"")
+                    self.log("-> drag cancelled (leave)")
+                    self.dnd_next_at = _time.monotonic() + 0.35
+                if (self.scenario == "dnd"
+                        and getattr(self, "dnd_next_at", 0)
+                        and _time.monotonic() >= self.dnd_next_at):
+                    self.dnd_next_at = 0
+                    nxt = {1.5: 2, 2: 3, 3: 4}.get(self.dnd_phase)
+                    if nxt == 2:
+                        self.drag_takeover(2, 150, 80)
+                    elif nxt == 3:
+                        self.drag_takeover(3, 150, 15)
+                    elif nxt == 4:
+                        self.conn.settimeout(30.0)
+                        self.dnd_phase = 4
+                        self.event_toplevel_close(self.toplevel)
+                        self.log("-> close (dnd phases complete)")
+                if self.scenario == "dnd" and self.dnd_phase:
+                    # the phase timers consumed this timeout: the drive
+                    # is time-based between the client's answers
+                    continue
                 if (self.scenario == "occlusion"
                         and getattr(self, "occluded_since", 0)):
                     import time as _time
@@ -1802,13 +1871,25 @@ def main():
         return 0
 
     if scenario == "dnd":
+        wire = "\n".join(log_lines)
         check("wl dnd: the entry received the drop",
               "RESULT: PASS" in client_out)
         check("wl dnd: the receive request reached the compositor",
-              "receive -> mock wrote its text" in "\n".join(log_lines))
+              "receive -> mock wrote its text" in wire)
+        check("wl dnd: the target declared its actions "
+              "(copy|move|link, prefers copy)",
+              "offer set_actions 7 preferred 1" in wire)
+        check("wl dnd: the negotiated action reached the drop",
+              "action: move" in client_out)
+        check("wl dnd: the drop over empty space was refused",
+              "offer accept: None" in wire
+              and "reject: no drop" in client_out)
+        check("wl dnd: the cancelled drag delivered nothing",
+              "drag cancelled (leave)" in wire
+              and "cancel: no drop" in client_out)
         check("wl dnd: the client did not die on the connection",
               "connection error" not in client_out
-              and "connection error" not in "\n".join(log_lines))
+              and "connection error" not in wire)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

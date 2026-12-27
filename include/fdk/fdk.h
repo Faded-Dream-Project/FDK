@@ -2940,6 +2940,29 @@ FDK_API int fdk_drag_start(fdk_window *win, fdk_widget *source,
                    fdk_clipboard_provider provider, void *user,
                    fdk_drag_end_cb on_end);
 
+/* the drag actions, as bit flags for what a drag SOURCE may do */
+#define FDK_DND_COPY 1u
+#define FDK_DND_MOVE 2u
+#define FDK_DND_LINK 4u
+
+/* Declare the actions the NEXT drag (fdk_drag_start, or a widget
+ * drag source gesture) may perform; preferred is what the target
+ * should pick when it accepts several (0 means COPY). Without a
+ * call the backend allows COPY only. Wayland negotiates through
+ * wl_data_source/offer set_actions + the action events; X11 through
+ * the XDND action atoms (the position carries the preferred action,
+ * the target's choice is echoed, and an action outside the declared
+ * set aborts the drag — never a silent substitution). Windows has no
+ * drag support: this call itself succeeds, but fdk_drag_start fails
+ * there with fdk_last_error() naming the backend. */
+FDK_API int fdk_drag_set_actions(unsigned allowed, unsigned preferred);
+
+/* The action negotiated for the last finished drag: 0 when it was
+ * cancelled or rejected, FDK_DND_COPY/MOVE/LINK otherwise. Valid for
+ * both sides (the source's dnd end callback and the target's drop
+ * handler); call it from there or right after. */
+FDK_API unsigned fdk_drag_last_action(void);
+
 /* ------------------------------------------------- primary selection ---
  * The X11 PRIMARY selection / Wayland zwp_primary_selection_v1: the
  * selection users make by SELECTING text and paste with the MIDDLE

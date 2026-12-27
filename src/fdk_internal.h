@@ -402,6 +402,14 @@ void fdk__dnd_deliver(fdk_widget *w, const char *mime,
 bool fdk__dnd_accepts(fdk_widget *w, const char *mime);
 fdk_widget *fdk__widget_at(fdk_window *win, int x, int y);
 bool fdk__dnd_maybe_start(fdk_window *win, fdk_widget *w, int x, int y);
+/* B9: the drag-action glue (src/dnd.c): the declaration for the
+ * next drag + the negotiated result of the last finished one */
+extern unsigned fdk__dnd_allowed, fdk__dnd_preferred;
+extern unsigned fdk__dnd_last_action;
+static inline void fdk__dnd_set_last_action(unsigned action)
+{
+    fdk__dnd_last_action = action;
+}
 bool fdk__dnd_press(fdk_window *win, fdk_widget *w, int x, int y);
 
 /* Empty a non-blocking wake fd (the self-pipe core hands to the

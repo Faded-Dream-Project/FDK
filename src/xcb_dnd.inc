@@ -1,9 +1,11 @@
 /* XDND v5 copy operations. Coordinates in XdndPosition are packed root
    coordinates. Drag data travels on XdndSelection independently of CLIPBOARD. */
 static struct {
-    xcb_atom_t aware, enter, leave, position, status, drop, finished, copy, types;
+    xcb_atom_t aware, enter, leave, position, status, drop, finished;
+    xcb_atom_t copy, move, link, actionlist, types;
     xcb_window_t source, destination, peer;
     xcb_atom_t offered[16], incoming[16], chosen;
+    unsigned action; /* B9: the negotiated DnD action */
     int count, x, y;
     bool active;
     fdk_drag_end_cb end;
@@ -20,8 +22,30 @@ static void xd_init(void)
     xd.drop=atom("XdndDrop");
     xd.finished=atom("XdndFinished");
     xd.copy=atom("XdndActionCopy");
+    xd.move=atom("XdndActionMove");
+    xd.link=atom("XdndActionLink");
+    xd.actionlist=atom("XdndActionList");
     xd.types=atom("XdndTypeList");
     selection.drag=atom("XdndSelection");
+}
+
+/* B9: the declared actions <-> XDND atoms. The source positions
+ * carry its preferred action; the target answers with what IT chose
+ * from the source's list — a different action is never substituted
+ * silently, and one outside the allowed set aborts the drag. */
+static xcb_atom_t xd_action_atom(unsigned bits)
+{
+    if (bits & FDK_DND_MOVE) return xd.move;
+    if (bits & FDK_DND_LINK) return xd.link;
+    return xd.copy;
+}
+
+static unsigned xd_action_bits(xcb_atom_t a)
+{
+    if (a==xd.move) return FDK_DND_MOVE;
+    if (a==xd.link) return FDK_DND_LINK;
+    if (a==xd.copy) return FDK_DND_COPY;
+    return 0;
 }
 
 static void xd_send(xcb_window_t dest,xcb_atom_t type,uint32_t a,uint32_t b,
@@ -74,7 +98,8 @@ static void xd_move(int x,int y,uint32_t time)
         xd_send(target,xd.enter,xd.source,(5u<<24)|(xd.offered[3]!=0),
                 xd.offered[0],xd.offered[1],xd.offered[2]);
     }
-    xd_send(target,xd.position,xd.source,0,((uint32_t)x<<16)|(uint16_t)y,time,xd.copy);
+    xd_send(target,xd.position,xd.source,0,((uint32_t)x<<16)|(uint16_t)y,
+             time,xd_action_atom(fdk__dnd_preferred));
 }
 
 static char *xd_name(xcb_atom_t id)
@@ -95,6 +120,12 @@ static void xd_receive(fdk_window *win,xcb_client_message_event_t *ev)
         xd.end=NULL;
         xd.destination=0;
         selection.provider=NULL;
+        /* B9: the action the target performed (v5 carries it in the
+         * third word); 0 when it refused. A target action outside the
+         * declared set is reported as 0, not substituted */
+        unsigned done=xd_action_bits(v[2]);
+        fdk__dnd_set_last_action((v[1]&1) && (done & fdk__dnd_allowed)
+                                     ? done : 0);
         if (end) end(win,!(v[1]&1));
     } else if (ev->type==xd.enter) {
         xd.peer=v[0];
@@ -116,6 +147,11 @@ static void xd_receive(fdk_window *win,xcb_client_message_event_t *ev)
             x11_get_pos(win,&x,&y);
             xd.x=(int16_t)(v[2]>>16)-x;
             xd.y=(int16_t)v[2]-y;
+            /* B9: the action the source offers with this position;
+             * the answer echoes it when accepting — no substitution */
+            xd.action=xd_action_bits(v[4]);
+            if (xd.action && !(xd.action & fdk__dnd_allowed))
+                xd.action=0; /* not on our list: refuse, don't swap */
             fdk_widget *hit=fdk__widget_at(win,xd.x,xd.y);
             xd.chosen=0;
             for (int i=0;hit && i<xd.count && !xd.chosen;i++) {
@@ -124,7 +160,9 @@ static void xd_receive(fdk_window *win,xcb_client_message_event_t *ev)
                 if (name && fdk__dnd_accepts(hit,name)) xd.chosen=xd.incoming[i];
                 free(name);
             }
-            xd_send(xd.peer,xd.status,xid(win),xd.chosen ? 3 : 2,0,0,xd.chosen ? xd.copy : 0);
+            xd_send(xd.peer,xd.status,xid(win),
+                     xd.chosen && xd.action ? 3 : 2,0,0,
+                     xd.chosen && xd.action ? xd_action_atom(xd.action) : 0);
         }
         if (ev->type==xd.drop) {
             xcb_window_t peer=xd.peer;
@@ -134,8 +172,12 @@ static void xd_receive(fdk_window *win,xcb_client_message_event_t *ev)
             unsigned char *data=name ? read_xcb(selection.drag,xd.chosen,&n,2000) : NULL;
             fdk_widget *hit=fdk__widget_at(win,xd.x,xd.y);
             bool ok=hit && data && n && fdk__dnd_accepts(hit,name);
-            xd_send(peer,xd.finished,xid(win),ok,ok ? xd.copy : 0,0,0);
-            if (ok) fdk__dnd_deliver(hit,name,data,n,xd.x,xd.y);
+            xd_send(peer,xd.finished,xid(win),ok,
+                     ok ? xd_action_atom(xd.action) : 0,0,0);
+            if (ok) {
+                fdk__dnd_set_last_action(xd.action);
+                fdk__dnd_deliver(hit,name,data,n,xd.x,xd.y);
+            }
             free(data);
             free(name);
         }

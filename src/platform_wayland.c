@@ -136,6 +136,7 @@ enum {
 enum {
     DATA_SOURCE_OFFER = 0,
     DATA_SOURCE_DESTROY = 1,
+    DATA_SOURCE_SET_ACTIONS = 2,
     DATA_SOURCE_EVENT_TARGET = 0,
     DATA_SOURCE_EVENT_SEND = 1,
     DATA_SOURCE_EVENT_CANCELLED = 2,
@@ -149,6 +150,7 @@ enum {
 enum {
     DATA_OFFER_RECEIVE = 1,
     DATA_OFFER_DESTROY = 2,
+    DATA_OFFER_SET_ACTIONS = 4,
     DATA_OFFER_EVENT_OFFER = 0,
 };
 
@@ -844,9 +846,10 @@ static const struct wl_message data_offer_requests[] = {
 };
 static const struct wl_message data_offer_events[] = {
     { "offer", "s", NULL },
+    { "action", "u", NULL }, /* the negotiated action (v3) */
 };
 static const struct wl_interface wl_data_offer_interface = {
-    "wl_data_offer", 1, 3, data_offer_requests, 1, data_offer_events,
+    "wl_data_offer", 1, 3, data_offer_requests, 2, data_offer_events,
 };
 
 /* ------------------------------------------------------------ state ------ */
@@ -937,6 +940,7 @@ static struct {
     int drag_x,drag_y,drag_offer_n_mimes,pending_count;
     char pending_mimes[8][40],drag_offer_mimes[8][40];
     struct wl_data_offer *paste_offer; /* current selection, or NULL */
+    uint32_t drag_action, drag_offer_action; /* B9: the negotiated one */
     bool paste_offer_is_text;          /* the offer has a text/plain mime */
     char paste_offer_mimes[8][40];     /* the selection's mimes (truncated) */
     int paste_offer_n_mimes;           /* how many it offered (<= 8) */
@@ -1603,6 +1607,7 @@ static bool wl_dnd_maybe_drop(void)
         }
         close(fds[0]);
         if (len) {
+            fdk__dnd_set_last_action(wl.drag_offer_action);
             fdk__dnd_deliver(hit, wl.drag_offer_mimes[i], buf, len,
                              wl.drag_x, wl.drag_y);
             free(buf);
@@ -2358,6 +2363,15 @@ static void data_source_dnd_drop_performed(void *data,
 static void data_source_dnd_finished(void *data,
                                      struct wl_data_source *proxy);
 
+static void data_source_action(void *data,
+                               struct wl_data_source *proxy,
+                               uint32_t action)
+{
+    (void)data;
+    if (proxy == wl.drag_source)
+        wl.drag_action = action; /* the negotiated one */
+}
+
 static const struct wl_data_source_listener {
     void (*target)(void *data, struct wl_data_source *proxy, const char *mime);
     void (*send)(void *data, struct wl_data_source *proxy, const char *mime,
@@ -2368,12 +2382,15 @@ static const struct wl_data_source_listener {
     void (*action)(void *data, struct wl_data_source *proxy, uint32_t action);
 } data_source_listener_impl = {
     data_source_target, data_source_send, data_source_cancelled,
-    data_source_dnd_drop_performed, data_source_dnd_finished, NULL,
+    data_source_dnd_drop_performed, data_source_dnd_finished,
+    data_source_action,
 };
 
 static void data_source_cancelled(void *data, struct wl_data_source *proxy)
 {
     (void)data;
+    if (wl.drag_source == proxy)
+        fdk__dnd_set_last_action(0); /* rejected or aborted */
     if (wl.drag_source == proxy) {
         fdk__wl_proxy_marshal((struct wl_proxy *)proxy, DATA_SOURCE_DESTROY);
         fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
@@ -2436,7 +2453,9 @@ static void data_source_dnd_finished(void *data,
                                      struct wl_data_source *proxy)
 {
     (void)data;
-    data_source_cancelled(data,proxy);
+    uint32_t negotiated = wl.drag_action;
+    data_source_cancelled(data,proxy); /* tears down, reports 0 */
+    fdk__dnd_set_last_action(negotiated); /* the negotiated result */
 }
 
 static void retire_offer(struct wl_data_offer **offer)
@@ -2455,9 +2474,18 @@ static void data_offer_offer(void *data,struct wl_data_offer *offer,const char *
         strcpy(wl.pending_mimes[wl.pending_count++],mime);
 }
 
+static void data_offer_action(void *data,struct wl_data_offer *offer,
+                              uint32_t action)
+{
+    (void)data;
+    if (offer==wl.drag_offer)
+        wl.drag_offer_action=action; /* B9: what the compositor chose */
+}
+
 static const struct {
     void (*offer)(void *,struct wl_data_offer *,const char *);
-} data_offer_listener_impl={data_offer_offer};
+    void (*action)(void *,struct wl_data_offer *,uint32_t);
+} data_offer_listener_impl={data_offer_offer,data_offer_action};
 
 static void device_offer(void *data,struct wl_data_device *device,struct wl_data_offer *offer)
 {
@@ -2520,6 +2548,13 @@ static void device_enter(void *data,struct wl_data_device *device,uint32_t seria
     wl.drag_offer_n_mimes=wl.pending_count;
     memcpy(wl.drag_offer_mimes,wl.pending_mimes,sizeof wl.pending_mimes);
     wl.drag_focus=fdk__wl_proxy_get_user_data((struct wl_proxy *)surface);
+    /* B9: the target model delivers the bytes the same way for every
+     * action (the semantic difference is the source's to honour
+     * after dnd_finished), so it accepts all three and prefers COPY */
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.drag_offer,
+                     DATA_OFFER_SET_ACTIONS,
+                     FDK_DND_COPY|FDK_DND_MOVE|FDK_DND_LINK, FDK_DND_COPY);
+    wl.drag_offer_action=0;
     device_motion(data,device,0,x,y);
 }
 
@@ -2955,7 +2990,14 @@ static int wl_drag_start(fdk_window *win, const char *const *mimes,
     if (!wl.drag_source)
         return -1;
     fdk__wl_proxy_add_listener((struct wl_proxy *)wl.drag_source,
-                          (void (**)(void))&data_source_listener_impl, NULL);
+                          (void (**)(void))&data_source_listener_impl,
+                          NULL);
+    /* B9: declare the actions the compositor may negotiate with the
+     * target (the preferred one when several are allowed) */
+    fdk__wl_proxy_marshal((struct wl_proxy *)wl.drag_source,
+                          DATA_SOURCE_SET_ACTIONS, fdk__dnd_allowed,
+                          fdk__dnd_preferred ? fdk__dnd_preferred
+                                             : FDK_DND_COPY);
     for (int i = 0; i < n_mimes && mimes && mimes[i]; i++)
         fdk__wl_proxy_marshal((struct wl_proxy *)wl.drag_source,
                          DATA_SOURCE_OFFER, mimes[i]);

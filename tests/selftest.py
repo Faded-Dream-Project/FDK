@@ -1187,9 +1187,11 @@ def suite_x11():
             dnd = os.path.join(BUILD, "clients", "dnd_probe")
             dr = subprocess.run([dnd], env=env, capture_output=True,
                                 text=True, timeout=60)
-            ok = (dr.returncode == 0 and "RESULT: PASS" in dr.stdout)
+            ok = (dr.returncode == 0 and "RESULT: PASS" in dr.stdout
+                  and "action: move" in dr.stdout)
             report("DnD XDND v5 (two windows, one process: enter/"
-                          "position/status/drop/deliver)", ok,
+                          "position/status/drop/deliver + the move "
+                          "action negotiated, no substitution)", ok,
                           dr.stdout + dr.stderr)
             # the widget hooks: built-in drops onto every widget type
             dndw = os.path.join(BUILD, "clients", "dnd_widgets_probe")

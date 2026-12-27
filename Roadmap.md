@@ -583,8 +583,27 @@ layout refactors.
   - [ ] clipboard managers
   - [ ] file promises
   - [ ] drag previews
-  - [ ] copy/move/link negotiation
-  - [ ] drop feedback
+  - [x] copy/move/link negotiation — fdk_drag_set_actions(allowed,
+    preferred) + fdk_drag_last_action(): the wl source declares its
+    actions and receives the negotiated one (the action event,
+    reported from dnd_finished, zeroed on cancel); the wl target
+    declares copy|move|link with COPY preferred and the offer's
+    action event feeds the drop; X11 carries the preferred action on
+    every XdndPosition, the target echoes the source's action in
+    XdndStatus (an action outside the declared set aborts — never a
+    silently substituted one), and XdndFinished reports what the
+    target performed. E2E both: the mock dnd scenario drops with a
+    negotiated MOVE (the demo reports 'action: move'), and the X11
+    dnd_probe negotiates move end to end under Xvfb
+  - [x] drop feedback — the target answers the compositor during the
+    drag: on wl the data offer's accept carries the accepted mime or
+    NULL (the refused drop in the dnd scenario proves the NULL
+    reaches the wire and nothing is delivered); on X11 the
+    XdndStatus accept bit plus the echoed action tell the source the
+    drop will land before the release. The rejected and cancelled
+    drags are E2E in the mock's dnd scenario ('reject: no drop',
+    'cancel: no drop'), and the wl drag offers still announce over
+    the wire before any drop
 - [ ] Audit X11, Wayland, Win32 and macOS native access separately. Report
   unavailable compositor operations through capability queries and tested
   failure results. Track Wayland compositor and shell APIs in phase 9.

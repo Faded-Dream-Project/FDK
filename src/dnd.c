@@ -172,6 +172,32 @@ bool fdk__dnd_accepts(fdk_widget *w, const char *mime)
     }
 }
 
+/* B9: the actions the next drag may perform + the negotiated result
+ * of the last finished one; shared by every backend */
+unsigned fdk__dnd_allowed = FDK_DND_COPY;
+unsigned fdk__dnd_preferred = 0;
+unsigned fdk__dnd_last_action;
+static bool fdk__dnd_actions_set;
+
+int fdk_drag_set_actions(unsigned allowed, unsigned preferred)
+{
+    if (!allowed || (allowed & ~7u) || (preferred & ~7u)
+        || !(preferred & allowed)) {
+        fdk__set_error("dnd: unknown action bits (allowed=%u "
+                       "preferred=%u)", allowed, preferred);
+        return -1;
+    }
+    fdk__dnd_allowed = allowed;
+    fdk__dnd_preferred = preferred;
+    fdk__dnd_actions_set = true;
+    return 0;
+}
+
+unsigned fdk_drag_last_action(void)
+{
+    return fdk__dnd_last_action;
+}
+
 int fdk_drag_start(fdk_window *win, fdk_widget *source,
                    const char *const *mimes, int n_mimes,
                    fdk_clipboard_provider provider, void *user,
@@ -188,6 +214,12 @@ int fdk_drag_start(fdk_window *win, fdk_widget *source,
     if (!mimes || n_mimes <= 0 || !provider) {
         fdk__set_error("dnd: no mimes or provider given");
         return -1;
+    }
+    /* every drag starts from the current declaration (or COPY) */
+    fdk__dnd_last_action = 0;
+    if (!fdk__dnd_actions_set) {
+        fdk__dnd_allowed = FDK_DND_COPY;
+        fdk__dnd_preferred = 0;
     }
 #ifdef FDK_HAVE_XCB
     if (fdk__backend && !strcmp(fdk_backend_name(),"x11"))
