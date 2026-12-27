@@ -796,6 +796,7 @@ static inline uint8_t fdk_color_b(fdk_color c) { return (uint8_t)c; }
 /* ----------------------------------------------------------------- window */
 
 typedef struct fdk_window fdk_window;
+typedef struct fdk_widget fdk_widget; /* defined in the widgets section */
 typedef struct fdk_canvas fdk_canvas;
 
 typedef struct {
@@ -1181,6 +1182,101 @@ FDK_API int fdk_app_add_accelerator(fdk_app *app, const char *action,
 FDK_API bool fdk_app_accelerator_handle(fdk_app *app,
                                         uint32_t codepoint,
                                         fdk_key sym, unsigned mods);
+
+/* ------------------------------------------------------- shortcut maps ---
+ * The Phase 2 shortcut engine: multi-stroke chains ("Ctrl+X Ctrl+S"),
+ * alternative bindings (add an action more than once), application,
+ * window and widget scopes (widget wins over window over application;
+ * later registrations shadow earlier ones inside a scope), conflict
+ * reporting, removal/rebinding for user remapping, a key recorder,
+ * and platform-specific display names (Ctrl is "Cmd" on Apple, Logo
+ * is "Super" on X11 and "Win" on Windows).
+ *
+ * Dispatch is a state machine fed one key press at a time: consumed
+ * with out_action set means the action fired; consumed with a NULL
+ * out_action means a chain is in progress (see
+ * fdk_shortcut_map_pending); false means the key is not ours. A
+ * chain dies on the timeout (default 1s), when the next stroke
+ * matches no live candidate (that key then falls through to the
+ * single-stroke bindings) or on fdk_shortcut_map_reset (focus loss).
+ * Maps work standalone (out_action names the action to run); bound
+ * to an app, dispatch activates the action on its action group.
+ */
+#define FDK_SHORTCUT_MAX_STROKES 4
+
+typedef enum {
+    FDK_SCOPE_APPLICATION = 0, /* every window, any focus */
+    FDK_SCOPE_WINDOW,          /* the window given at add() */
+    FDK_SCOPE_WIDGET,          /* the widget given at add() */
+} fdk_shortcut_scope;
+
+typedef struct fdk_shortcut_map fdk_shortcut_map;
+typedef struct fdk_shortcut_recorder fdk_shortcut_recorder;
+
+FDK_API fdk_shortcut_map *fdk_shortcut_map_new(fdk_app *app);
+FDK_API void fdk_shortcut_map_free(fdk_shortcut_map *map);
+/* how long an open chain waits for its next stroke (default 1s) */
+FDK_API void fdk_shortcut_map_set_timeout(fdk_shortcut_map *map,
+                                           unsigned ms);
+/* 0 on success; -1 with fdk_last_error for a bad spec or a window/
+ * widget scope without its target */
+FDK_API int fdk_shortcut_map_add(fdk_shortcut_map *map,
+                                 const char *action, const char *spec,
+                                 fdk_shortcut_scope scope,
+                                 fdk_window *window,
+                                 fdk_widget *widget);
+/* removes every binding of an action: how many, or -1 */
+FDK_API int fdk_shortcut_map_remove(fdk_shortcut_map *map,
+                                    const char *action);
+/* user remapping: drop the action's bindings, add the new spec */
+FDK_API int fdk_shortcut_map_rebind(fdk_shortcut_map *map,
+                                    const char *action,
+                                    const char *new_spec,
+                                    fdk_shortcut_scope scope,
+                                    fdk_window *window,
+                                    fdk_widget *widget);
+/* exact-duplicate shadowing between actions whose scopes overlap:
+ * 1 when a conflict exists (count is the total; the first is
+ * reported by spec/owner/shadowed), 0 when clean, -1 on error */
+FDK_API int fdk_shortcut_map_conflicts(const fdk_shortcut_map *map,
+                                       size_t *count, char *out_spec,
+                                       size_t cap,
+                                       const char **out_owner,
+                                       const char **out_shadowed);
+FDK_API bool fdk_shortcut_map_dispatch(fdk_shortcut_map *map,
+                                       uint32_t codepoint, fdk_key sym,
+                                       unsigned mods, fdk_window *win,
+                                       fdk_widget *widget,
+                                       const char **out_action);
+FDK_API void fdk_shortcut_map_reset(fdk_shortcut_map *map);
+/* the matched prefix of the open chain ("Ctrl+X "), and how many
+ * strokes matched; 0 when no chain is open */
+FDK_API int fdk_shortcut_map_pending(const fdk_shortcut_map *map,
+                                     char *out, size_t cap);
+/* the action's bindings as spec strings, up to cap; caller frees */
+FDK_API size_t fdk_shortcut_map_bindings(const fdk_shortcut_map *map,
+                                         const char *action,
+                                         char **specs,
+                                         size_t cap);
+/* record live presses into a spec: feed returns 1 with the complete
+ * spec, 0 while a multi-stroke chain is open (finish it with poll
+ * after the timeout), -1 cancelled (bare Escape) or full, -2 when
+ * the press is only modifiers (ignored) */
+FDK_API fdk_shortcut_recorder *fdk_shortcut_recorder_new(
+    bool multi_stroke);
+FDK_API void fdk_shortcut_recorder_free(fdk_shortcut_recorder *rec);
+FDK_API void fdk_shortcut_recorder_set_timeout(
+    fdk_shortcut_recorder *rec, unsigned ms);
+FDK_API int fdk_shortcut_recorder_feed(fdk_shortcut_recorder *rec,
+                                       uint32_t codepoint, fdk_key sym,
+                                       unsigned mods, char *out,
+                                       size_t cap);
+FDK_API int fdk_shortcut_recorder_poll(fdk_shortcut_recorder *rec,
+                                       char *out, size_t cap);
+/* platform display names: "Ctrl+X Ctrl+S" rendered for the running
+ * platform; 0 and an empty string when the spec is unparsable */
+FDK_API size_t fdk_shortcut_platform(const char *spec, char *out,
+                                     size_t cap);
 
 /* ------------------------------------------------------------- undo stack ---
  * Undoable commands and the stack that merges them. A command owns

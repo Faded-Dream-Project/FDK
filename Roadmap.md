@@ -413,9 +413,22 @@ layout refactors.
 - [ ] Expose seats, physical devices, axes, timestamps, serials, grabs,
   pointer constraints, relative motion, button mapping, stylus tools,
   erasers, tablet pads, gesture cancellation, momentum and high-rate input.
-- [ ] Support multi-stroke shortcuts, alternative bindings, application,
+- [x] Support multi-stroke shortcuts, alternative bindings, application,
   window and widget scope, conflicts, user remapping, keyboard navigation,
-  access keys, shortcut recording and platform-specific key names.
+  access keys, shortcut recording and platform-specific key names. The
+  Phase 2 engine is `fdk_shortcut_map` (src/shortcut.c, public API in
+  fdk.h): chains up to four strokes dispatched by a pure state machine
+  (timeout, missed-stroke fall-through, reset on focus loss),
+  alternative bindings per action, application/window/widget scopes
+  with widget > window > application precedence and newest-wins
+  shadowing, exact-duplicate conflict reporting across overlapping
+  scopes, remove/rebind for user remapping, a single- and
+  multi-stroke key recorder, and platform display names (Cmd/Option
+  on Apple, Win on Windows, Super on X11). Keyboard navigation (Tab
+  traversal) and access keys (menu '&' mnemonics) already ship with
+  the widget layer. tests/shortcut_regression.c drives 51 checks
+  without a display; examples/shortcuts.c demonstrates every half of
+  the item as it runs.
 - [ ] Handle surrounding text, deletion requests, preedit attributes,
   selection and cursor offsets, reconversion, handwriting, virtual keyboards,
   input hints, privacy modes and candidate geometry across scale changes.
