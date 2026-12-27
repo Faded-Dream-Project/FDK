@@ -270,6 +270,23 @@ bool fdk__events_pending(void);
 /* the platform hook behind fdk_ime_enable/disable (window.c provides
  * the no-op default; platform_wayland overrides it) */
 void fdk__ime_notify(fdk_window *win, bool enable);
+/* src/xim.c — the native XIM client the XCB backend speaks through
+ * (raw C17, no Xlib, no xcb-imdkit). The root and focus handles are
+ * the backend's X ids; the client keeps its own XCB connection so
+ * its synchronous setup and per-key round trips never drain the
+ * application's event queue. */
+typedef struct fdk_xim fdk_xim;
+fdk_xim *fdk__xim_open(fdk_window *win, uint32_t focus_xid,
+                       uint32_t root_xid, int spot_x, int spot_y);
+void fdk__xim_close(fdk_xim *);
+void fdk__xim_focus(fdk_xim *, bool in);
+void fdk__xim_set_spot(fdk_xim *, int x, int y);
+bool fdk__xim_filter_key(fdk_xim *, const uint8_t raw_event[32]);
+void fdk__xim_pump(fdk_xim *);
+int fdk__xim_fd(const fdk_xim *);
+bool fdk__xim_active(const fdk_xim *);
+/* the XCB backend's ime hook, dispatched by event.c's weak default */
+void fdk__xcb_ime_notify(fdk_window *win, bool enable);
 
 /* ------------------------------------------------------------------ keymap */
 

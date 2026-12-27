@@ -2,6 +2,7 @@
  * FDK — unified event queue. Backends call fdk__push_event(); applications
  * pull with fdk_next_event / fdk_wait_event.
  */
+#include <string.h>
 #include "fdk_internal.h"
 
 #include <time.h>
@@ -30,13 +31,31 @@ void fdk__events_forget(fdk_window *win)
     count=kept;
 }
 
-/* the platform input-method hook: no-op default (X11 keeps XIM on per
- * window; the built-in compose engine also needs no enabling);
- * platform_wayland overrides this weak definition */
-__attribute__((weak)) void fdk__ime_notify(fdk_window *win, bool enable)
+/* the platform input-method hook behind fdk_ime_enable/disable: the
+ * X11 backend speaks native XIM, Wayland uses zwp_text_input_v3,
+ * Windows is a documented no-op */
+/* the backend hooks; the weak defaults cover builds without the
+ * backend in question (the Windows cross-build compiles neither
+ * platform_xcb.c nor platform_wayland.c) */
+__attribute__((weak)) void fdk__xcb_ime_notify(fdk_window *win, bool enable)
 {
     (void)win;
     (void)enable;
+}
+
+__attribute__((weak)) void fdk__wl_ime_notify(fdk_window *win, bool enable)
+{
+    (void)win;
+    (void)enable;
+}
+
+void fdk__ime_notify(fdk_window *win, bool enable)
+{
+    const char *b = win && win->backend_name ? win->backend_name : "";
+    if (!strcmp(b, "x11"))
+        fdk__xcb_ime_notify(win, enable);
+    else if (!strcmp(b, "wayland"))
+        fdk__wl_ime_notify(win, enable);
 }
 
 void fdk_ime_enable(fdk_window *win)

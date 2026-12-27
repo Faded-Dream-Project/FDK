@@ -2063,9 +2063,9 @@ static const struct zwp_text_input_v3_listener {
 } ti_listener_impl = { ti_ignore,   ti_ignore,  ti_preedit_string,
                        ti_commit_string, ti_ignore_uu, ti_ignore };
 
-/* the platform hook behind fdk_ime_enable/disable: turns the
- * zwp_text_input_v3 machinery on for the window's focused entry */
-void fdk__ime_notify(fdk_window *win, bool enable)
+/* the wayland ime hook (event.c dispatches fdk__ime_notify here):
+ * turns the zwp_text_input_v3 machinery on for the focused entry */
+void fdk__wl_ime_notify(fdk_window *win, bool enable)
 {
     if (!wl.ti_manager || !wl.seat || !win)
         return;

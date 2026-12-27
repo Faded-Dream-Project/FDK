@@ -1379,6 +1379,52 @@ def suite_x11():
                      for i, b in enumerate(balls)]
             check_pixels("x11 anim_bounce physics", dump, checks)
 
+        with scenario('x11 XIM (live server)'):
+            # --- native XIM over XCB against a live IM server: the
+            # fake server speaks the real protocol (XIM_SERVERS,
+            # TRANSPORT, the _XIM_XCONNECT handshake, XIM packets);
+            # xim_test focuses an entry (auto-enabling the input
+            # method), types the scripted keys and reports every IME
+            # event, the pass-through key and the final entry text
+            server = os.path.join(BUILD, "clients", "xim_fake_server")
+            probe = os.path.join(BUILD, "clients", "xim_test")
+            srv = subprocess.Popen([server, "45"], env=env,
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True)
+            try:
+                import time as _t
+                _t.sleep(0.7)
+                r = subprocess.run([probe], env=env, capture_output=True,
+                                   text=True, timeout=60)
+                out = r.stdout
+                for line in ("ime: preedit 'ni'", "ime: preedit 'nihao'",
+                             "ime: preedit ''", "ime: commit 'nihao'",
+                             "key: z", "entry: 'nihaoz'", "RESULT: PASS"):
+                    if line not in out:
+                        report("x11 XIM live: " + line, False, out)
+                        break
+                else:
+                    report("x11 XIM live: preedit inline, cancellation, "
+                           "commit, pass-through, entry text", True)
+                # candidate positioning: the server's spot must sit
+                # inside the entry rect xim_test reported
+                import re as _re
+                rect = _re.search(r"entry-rect: (\d+),(\d+) (\d+)x(\d+)",
+                                  out)
+            finally:
+                srv.kill()
+                srv_out = srv.stdout.read()
+            spot = _re.search(r"server: spot (-?\d+),(-?\d+)", srv_out)
+            if rect and spot:
+                sx, sy = int(spot.group(1)), int(spot.group(2))
+                x, y, w, h = (int(rect.group(i)) for i in (1, 2, 3, 4))
+                report("x11 XIM live: candidate spot inside the entry",
+                       x <= sx <= x + w and y <= sy <= y + h,
+                       f"spot {sx},{sy} entry {x},{y} {w}x{h}")
+            else:
+                report("x11 XIM live: candidate spot inside the entry",
+                       False, srv_out[:400])
+
         with scenario('cursor_demo'):
             # --- cursor_demo: zone grid renders; set_cursor smoke
             cursor = os.path.join(BUILD, "clients", "cursor_demo")

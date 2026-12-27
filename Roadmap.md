@@ -39,7 +39,7 @@ earlier milestones and session notes under their original numbering.
 - Use raw C17 throughout the toolkit. Keep X11 as the baseline.
 - Limit new library dependencies to xcb, libwayland-client and Mesa or
   NVIDIA driver libraries. External test tools are allowed. XCB is the
-  only X11 backend. Native XIM remains open.
+  only X11 backend. Native XIM shipped (src/xim.c, raw C17).
   The existing optional HarfBuzz bridge still needs an internal replacement.
 - Discover system fonts. Do not bundle fonts, icon themes or theme engines.
   Keep CPU rendering available and Vulkan optional.
@@ -136,8 +136,11 @@ runs each passed 169 self-tests. Those totals exclude the extra checks.
 
 The first six input and shortcut findings have regression tests in
 [the desktop report](docs/desktop-report.md#1-input-and-shortcuts).
-The XIM fix applies to the Xlib build. Native XCB input methods remain
-in phase 2.
+The XIM references predate the Xlib removal: the X11 backend is XCB
+now, and the input-method work landed as a native XIM client in raw
+C17 (src/xim.c, no Xlib and no xcb-imdkit), driven end to end against
+a live XIM server in the suite (tests/clients/xim_fake_server.c +
+xim_test.c).
 
 - [x] Correct Wayland Alt and Logo modifier masks, including latched modifiers.
 - [x] Bind a repeat-capable Wayland seat and implement repeat timing and cancellation.
@@ -146,7 +149,7 @@ in phase 2.
 - [x] Dispatch menu accelerators from shortcut labels.
 - [x] Preserve multi-character Xlib XIM commits and preedit updates in
   [callback tests](tests/input_regression.c).
-- [ ] Verify inline preedit drawing, cancellation and candidate positioning with a live XIM server. The callback tests simulate lookup and check events.
+- [x] Verify inline preedit drawing, cancellation and candidate positioning with a live XIM server. Implemented as the native XIM client for the XCB backend (src/xim.c, raw C17 speaking the XIM wire protocol: discovery through XIM_SERVERS and the selection owner, TRANSPORT negotiation, the _XIM_XCONNECT handshake, inline-chunk and property packet framing, all on a dedicated XCB connection). Verified against a live server — tests/clients/xim_fake_server.c, a real XIM server over XCB scripted by keysym: the suite scenario runs it with xim_test.c under Xvfb and asserts the inline preedit, the cancellation, the commit landing in the focused entry, the pass-through key and the candidate spotLocation inside the entry's rect. fdk_ime_enable/disable drive the context (focus, reset, destroy, close, disconnect) through the shared fdk__ime_notify hook.
 - [x] Check the full chunk header length in `xcursor_parse` before reading its fields.
 - [x] Add allocation-failure coverage for `fdk_widget_table_add_column`.
   The code now stores the first successful reallocation before attempting

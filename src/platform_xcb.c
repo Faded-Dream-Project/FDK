@@ -1,4 +1,5 @@
 /* Native xcb backend, selected with X11=xcb. No Xlib connection. */
+#include "widget_internal.h"
 #include "xcb_ext.h"
 #include "gl_backend.h"
 #include "fdk/fdk_compose.h"
@@ -36,6 +37,10 @@ static struct {
     xcb_window_t clipboard;
     xcb_cursor_t cursors[FDK_CURSOR_COUNT];
 } server;
+
+int fdk__entry_caret_x(fdk_widget *, fdk_font *);
+static fdk_xim *xim;          /* native XIM (src/xim.c) */
+static fdk_window *xim_win;   /* the window that enabled it */
 
 static xcb_atom_t atom(const char *s)
 {
@@ -233,6 +238,10 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
 
 static void destroy_xcb(fdk_window *win)
 {
+    if (xim && xim_win==win) {
+        fdk__xim_close(xim);   /* reset, destroy the IC, disconnect */
+        xim=NULL; xim_win=NULL;
+    }
     native *st=state(win);
     fdk_gl_teardown(win);
     xcb_free_gc(server.c,st->gc);
@@ -500,6 +509,8 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         else if (((uint8_t *)raw)[1]==2) server.group=((uint8_t *)raw)[13]&3;
         return;
     }
+    /* the input method answers on its own connection first */
+    if (xim) fdk__xim_pump(xim);
     xcb_window_t id;
     xcb_key_press_event_t *input=(void *)raw;
     xcb_client_message_event_t *client=(void *)raw;
@@ -557,6 +568,11 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         e.as.motion.x=input->event_x; e.as.motion.y=input->event_y;
         break;
     case XCB_KEY_PRESS: case XCB_KEY_RELEASE:
+        /* a press goes through the input method first; consumed
+         * presses come back as preedit/commit events, not as keys */
+        if (kind==XCB_KEY_PRESS && xim && fdk__xim_active(xim)
+            && fdk__xim_filter_key(xim,(const uint8_t *)raw))
+            return;
         key_xcb(&e,input,kind==XCB_KEY_PRESS);
         break;
     case XCB_MOTION_NOTIFY:
@@ -634,12 +650,15 @@ static void wake_fd(int fd) { server.wake=fd; }
 static void pump_xcb(int ms)
 {
     xcb_flush(server.c);
+    if (xim) fdk__xim_pump(xim);
     xcb_generic_event_t *ev=xcb_poll_for_event(server.c);
     if (!ev) {
         struct pollfd fds[]={{xcb_get_file_descriptor(server.c),POLLIN,0},
-                             {server.wake,POLLIN,0}};
-        if (poll(fds,2,ms)<=0) return;
+                             {server.wake,POLLIN,0},
+                             {xim ? fdk__xim_fd(xim) : -1,POLLIN,0}};
+        if (poll(fds,3,ms)<=0) return;
         if (fds[1].revents&POLLIN) fdk__wake_drain(server.wake);
+        if (xim) fdk__xim_pump(xim);
         ev=xcb_poll_for_event(server.c);
     }
     while (ev) {
@@ -650,6 +669,34 @@ static void pump_xcb(int ms)
     if (xcb_connection_has_error(server.c)) {
         for (fdk_window *w=fdk__window_list;w;w=w->next)
             fdk__push_event(&(fdk_event){.type=FDK_EVENT_WINDOW_CLOSE,.window=w});
+    }
+}
+
+/* the fdk_ime_enable/disable hook for the X11 backend: native XIM.
+ * The spot starts at the focused entry's caret — the position a
+ * server hangs its candidate window on. */
+void fdk__xcb_ime_notify(fdk_window *win, bool enable)
+{
+    if (enable) {
+        if (!xim && (xim=fdk__xim_open(win,xid(win),server.screen->root,
+                                       0,0))) {
+            xim_win=win;
+            int sx=0,sy=0;
+            widget_win *ws=fdk__w_wstate(win);
+            fdk_widget *f=ws ? ws->focus : NULL;
+            if (f && (f->type==FDK_W_ENTRY||f->type==FDK_W_TEXTEDIT)) {
+                fdk_theme t=fdk__w_theme_of(ws);
+                fdk_font *font=fdk__w_default_font(t.font_size);
+                if (font) {
+                    sx=f->x+fdk__entry_caret_x(f,font)+2;
+                    sy=f->y+f->h/2;
+                }
+            }
+            fdk__xim_set_spot(xim,sx,sy);
+            fdk__xim_focus(xim,true);
+        }
+    } else if (xim) {
+        fdk__xim_focus(xim,false);
     }
 }
 
