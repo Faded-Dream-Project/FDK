@@ -488,6 +488,9 @@ false and both calls return -1 naming the backend. See
 - [`bool fdk_svg_animation_draw(const fdk_svg_animation *a, fdk_canvas *, int x, int y, int size, fdk_color current_color, double seconds);`](../include/fdk/fdk.h#L2155)
 - [`bool fdk_svg_animation_draw_symbolic(const fdk_svg_animation *a, fdk_canvas *, int x, int y, int size, fdk_color fg, fdk_color success, fdk_color warning, fdk_color error, double seconds);`](../include/fdk/fdk.h#L2156)
 - [`fdk_anim_image *fdk_svg_animation_frames(const fdk_svg_animation *a, int size, fdk_color current_color, int fps);`](../include/fdk/fdk.h#L2159)
+- [`int fdk_svg_hit_test(const fdk_svg_animation *a, int x, int y, int size, int px, int py, double seconds);`](../include/fdk/fdk.h#L2169)
+- [`int fdk_svg_shape_count(const fdk_svg_animation *a);`](../include/fdk/fdk.h#L2171)
+- [`char *fdk_svg_shape_id(const fdk_svg_animation *a, int index);`](../include/fdk/fdk.h#L2172)
 
 ### T
 

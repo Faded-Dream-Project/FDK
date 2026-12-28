@@ -954,6 +954,23 @@ def suite_x11():
             ink = sum(1 for y in range(40, sh) for x in range(sw) if pix(spx, sw, x, y) != bg)
             report("SVG animation pixels (spinner, progress and pulse drawn)",
                   ink > 400, f"{ink} pixels differ from the background")
+            # SVG click targets: a synthesized click on the play triangle
+            # of the example selects "play" through fdk_svg_hit_test
+            x11_helper = os.path.join(BUILD, "x11_helper")
+            click = os.path.join(BUILD, "examples", "svg_click")
+            proc = subprocess.Popen([click, "--backend", "x11", "--frames", "600"],
+                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(0.8)
+            subprocess.run([x11_helper, "--csd-click", "FDK SVG click targets", "56", "138"],
+                           env=env, capture_output=True)
+            try:
+                out, err = proc.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out, err = proc.communicate()
+            report("SVG click targets: a click on the play triangle selects it",
+                  proc.returncode == 0 and "clicked play" in out and "shape 0: play" in out,
+                  out + err)
             report("icon theme: FDK_ICON_THEME selects the theme",
                   ir.returncode == 0 and ("folder 16 %s 400x300" % os.path.join(
                       icons, "TestTheme", "48x48", "apps", "folder.png")) in ir.stdout.splitlines(),

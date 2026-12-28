@@ -202,6 +202,15 @@ typedef struct {
     bool loops;         /* some animation repeats indefinitely */
 } svg_timeline;
 
+/* a hit test in progress: the point (canvas pixels), the shapes seen so
+ * far, the topmost one containing the point and, when a shape is looked
+ * up by index, its id */
+typedef struct {
+    double x, y;
+    int index, best, wanted;
+    char id[128];
+} svg_hit;
+
 typedef struct {
     double v[5];        /* the shape's numbers in device pixels */
     fdk_color fill, stroke;
@@ -502,8 +511,66 @@ static bool render_anims(const char **pp, const element *e, bool line, bool rect
     }
 }
 
+static double segment_distance(double px, double py, double x1, double y1, double x2, double y2)
+{
+    double dx = x2 - x1, dy = y2 - y1, len2 = dx * dx + dy * dy;
+    double t = len2 > 0 ? ((px - x1) * dx + (py - y1) * dy) / len2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+/* is the point inside the flattened path, by the nonzero or even-odd rule */
+static bool point_in_path(const svg_path *path, double px, double py, bool even)
+{
+    int winding = 0, crossings = 0;
+    for (size_t i = 0; i < path->n; i++) {
+        svg_point a = path->edges[i].a, b = path->edges[i].b;
+        if ((a.y > py) == (b.y > py)) continue;
+        double x = a.x + (py - a.y) * (b.x - a.x) / (b.y - a.y);
+        if (x > px) {
+            winding += b.y > a.y ? 1 : -1;
+            crossings++;
+        }
+    }
+    return even ? crossings % 2 != 0 : winding != 0;
+}
+
+/* does the shape, in its state at this time, contain the hit point? */
+static bool shape_hit(const svg_hit *hit, bool line, bool rect, bool path, const svg_shape *shape,
+                      const svg_path *edges, bool even, double ox, double oy, double scale)
+{
+    if (path) /* the edges are in user units */
+        return point_in_path(edges, (hit->x - ox) / scale, (hit->y - oy) / scale, even);
+    /* into the shape's own device space, without its transform */
+    fdk_matrix inverse;
+    double px = hit->x, py = hit->y;
+    if (!fdk_matrix_invert(device_matrix(shape->m, scale, ox, oy), &inverse)) return false;
+    fdk_matrix_transform_point(inverse, &px, &py);
+    if (line)
+        return segment_distance(px, py, ox + shape->v[0], oy + shape->v[1], ox + shape->v[2], oy + shape->v[3])
+               <= fmax(shape->v[4], 1) / 2;
+    if (rect)
+        return px >= ox + shape->v[0] && px < ox + shape->v[0] + shape->v[2]
+            && py >= oy + shape->v[1] && py < oy + shape->v[1] + shape->v[3];
+    return hypot(px - (ox + shape->v[0]), py - (oy + shape->v[1])) <= shape->v[2];
+}
+
+/* one shape seen by a hit test: its index, its id when looked up, and
+ * whether it contains the point */
+static void hit_step(svg_hit *hit, const element *e, bool line, bool rect, bool path,
+                     const svg_shape *shape, const svg_path *edges, bool even, double ox, double oy,
+                     double scale)
+{
+    int index = hit->index++;
+    if (index == hit->wanted) { /* the shape looked up by index */
+        const char *id = get(e,"id");
+        snprintf(hit->id,sizeof hit->id,"%s",id ? id : "");
+    }
+    if (shape_hit(hit,line,rect,path,shape,edges,even,ox,oy,scale)) hit->best = index;
+}
+
 static bool render(fdk_canvas *cv, int x, int y, int size, const char *p, fdk_color ink,
-                   const svg_symbolic *sym, double t, svg_timeline *time)
+                   const svg_symbolic *sym, double t, svg_timeline *time, svg_hit *hit)
 {
     element e;
     bool empty;
@@ -587,9 +654,11 @@ static bool render(fdk_canvas *cv, int x, int y, int size, const char *p, fdk_co
                 fdk_matrix_transform_point(shape.m,&edges.edges[i].b.x,&edges.edges[i].b.y);
             }
             if (cv) path_fill(cv,&edges,ox,oy,scale,shape.fill,rule && !strcmp(rule,"evenodd"));
+            if (hit) hit_step(hit,&e,false,false,true,&shape,&edges,rule && !strcmp(rule,"evenodd"),ox,oy,scale);
             continue;
         }
         if ((!line && (shape.v[2]<0 || shape.v[3]<0)) || shape.v[n_keys-1]<0) return false;
+        if (hit) hit_step(hit,&e,line,rect,false,&shape,&edges,false,ox,oy,scale);
         if (!cv) continue;
         /* the shape helpers draw under the transform in device pixels */
         bool transformed=!fdk_matrix_is_identity(shape.m);
@@ -611,17 +680,18 @@ static bool draw(fdk_canvas *cv, int x, int y, int size, const char *svg, fdk_co
     svg_timeline time = {0, 0, false};
     if (!cv || !svg || size <= 0 || size > 4096 || !isfinite(t) || t < 0 ||
         x < -4096 || y < -4096 || x > fdk_canvas_width(cv) || y > fdk_canvas_height(cv) ||
-        !render(NULL,x,y,size,svg,current_color,sym,t,&time)) return false;
+        !render(NULL,x,y,size,svg,current_color,sym,t,&time,NULL)) return false;
     int l,t_,w,h;
     fdk_canvas_get_clip(cv,&l,&t_,&w,&h);
     int x0 = x>l ? x : l, y0 = y>t_ ? y : t_;
     int x1 = x+size<l+w ? x+size : l+w, y1 = y+size<t_+h ? y+size : t_+h;
     if (x0>=x1 || y0>=y1) return true;
     fdk_canvas_set_clip(cv,x0,y0,x1-x0,y1-y0);
-    bool ok = render(cv,x,y,size,svg,current_color,sym,t,&time);
+    bool ok = render(cv,x,y,size,svg,current_color,sym,t,&time,NULL);
     fdk_canvas_set_clip(cv,l,t_,w,h);
     return ok;
 }
+
 
 bool fdk_canvas_draw_svg(fdk_canvas *cv, int x, int y, int size,
                          const char *svg, fdk_color current_color)
@@ -648,7 +718,7 @@ fdk_svg_animation *fdk_svg_animation_load(const char *svg)
         return NULL;
     }
     svg_timeline time = {0, 0, false};
-    if (!render(NULL,0,0,16,svg,0xff000000,NULL,0,&time)) {
+    if (!render(NULL,0,0,16,svg,0xff000000,NULL,0,&time,NULL)) {
         fdk__set_error("svg: not a document of the supported subset");
         return NULL;
     }
@@ -742,4 +812,45 @@ fdk_anim_image *fdk_svg_animation_frames(const fdk_svg_animation *a, int size, f
     fdk_canvas_destroy(cv);
     fdk__anim_set_loop(out, a->time.loops ? 0 : 1);
     return out;
+}
+
+/* the shapes of a document in order: their number, the one under a
+ * point (its filled area, a line's stroke; rounded corners count as
+ * square) and the id of one by index */
+static void svg_shapes(const fdk_svg_animation *a, int x, int y, int size, double px, double py,
+                       double seconds, int wanted, svg_hit *hit)
+{
+    hit->x = px;
+    hit->y = py;
+    hit->index = 0;
+    hit->best = -1;
+    hit->wanted = wanted;
+    hit->id[0] = 0;
+    svg_timeline time = a->time;
+    render(NULL, x, y, size, a->text, 0xff000000, NULL, seconds, &time, hit);
+}
+
+int fdk_svg_hit_test(const fdk_svg_animation *a, int x, int y, int size, int px, int py, double seconds)
+{
+    if (!a || size <= 0 || size > 4096 || !isfinite(seconds) || seconds < 0) return -1;
+    svg_hit hit;
+    svg_shapes(a, x, y, size, px, py, seconds, -1, &hit);
+    return hit.best;
+}
+
+int fdk_svg_shape_count(const fdk_svg_animation *a)
+{
+    if (!a) return 0;
+    svg_hit hit;
+    svg_shapes(a, 0, 0, 16, -1e9, -1e9, 0, -1, &hit);
+    return hit.index;
+}
+
+char *fdk_svg_shape_id(const fdk_svg_animation *a, int index)
+{
+    if (!a || index < 0) return NULL;
+    svg_hit hit;
+    svg_shapes(a, 0, 0, 16, -1e9, -1e9, 0, index, &hit);
+    if (index >= hit.index) return NULL;
+    return strdup(hit.id);
 }

@@ -172,8 +172,12 @@ int main(int argc, char **argv)
                 if (anim) {
                     accepted++;
                     fdk_canvas *cv = fdk_canvas_create(32, 32);
-                    for (int k = 0; k < 4; k++)
+                    for (int k = 0; k < 4; k++) {
                         fdk_svg_animation_draw(anim, cv, 0, 0, 32, 0xff102030, k * 0.37);
+                        fdk_svg_hit_test(anim, 0, 0, 32, k * 9, k * 7, k * 0.37);
+                    }
+                    fdk_svg_shape_count(anim);
+                    free(fdk_svg_shape_id(anim, 1));
                     fdk_anim_image *frames = fdk_svg_animation_frames(anim, 16, 0xff102030, 8);
                     if (frames) {
                         for (int f = 0; f < fdk_anim_image_frame_count(frames); f++)

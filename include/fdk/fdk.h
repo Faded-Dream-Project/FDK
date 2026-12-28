@@ -2158,6 +2158,18 @@ FDK_API bool fdk_svg_animation_draw_symbolic(const fdk_svg_animation *a, fdk_can
                                              fdk_color warning, fdk_color error, double seconds);
 FDK_API fdk_anim_image *fdk_svg_animation_frames(const fdk_svg_animation *a, int size,
                                                  fdk_color current_color, int fps);
+/* Click targets: the shapes of a document in order. fdk_svg_hit_test
+ * gives the index of the topmost shape whose filled area (a line's
+ * stroke; rounded corners count as square) contains the canvas pixel
+ * (px, py) of the icon drawn at (x, y, size) in its state at `seconds`,
+ * or -1 when the point is on no shape. fdk_svg_shape_count gives the
+ * number of shapes and fdk_svg_shape_id the id attribute of one (a
+ * malloc'd string, empty when it has none; free it), so an application
+ * can react to clicks on named parts of an icon. */
+FDK_API int fdk_svg_hit_test(const fdk_svg_animation *a, int x, int y, int size, int px, int py,
+                             double seconds);
+FDK_API int fdk_svg_shape_count(const fdk_svg_animation *a);
+FDK_API char *fdk_svg_shape_id(const fdk_svg_animation *a, int index);
 
 /*
  * Antialiasing gamma correction. A 50% covered pixel of black text on

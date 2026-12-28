@@ -281,6 +281,53 @@ int main(void)
     assert(fdk_svg_animation_duration(NULL) == 0 && !fdk_svg_animation_loops(NULL));
     fdk_svg_animation_free(NULL);
 
+    /* click targets: the topmost shape under a point by filled area,
+     * stroke and fill rule, under a transform, at a time and at a drawn
+     * position; the shape count and the ids */
+    a = load("<svg viewBox='0 0 24 24'>"
+             "<rect id='back' x='2' y='2' width='10' height='10'/>"
+             "<circle id='dot' cx='16' cy='16' r='4'/>"
+             "<path id='ring' d='M2 14 h8 v8 h-8 z M4 16 h4 v4 h-4 z' fill-rule='evenodd'/>"
+             "<line id='bar' x1='14' y1='2' x2='22' y2='2' stroke='#000000' stroke-width='2'/>"
+             "<rect x='0' y='0' width='4' height='2' transform='rotate(90 2 1)'/></svg>");
+    assert(fdk_svg_shape_count(a) == 5);
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 8, 8, 0) == 0);      /* the rect */
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 4, 4, 0) == 4);      /* its corner is under the rotated rect */
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 32, 32, 0) == 1);    /* the disc */
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 6, 30, 0) == 2);     /* the ring */
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 12, 36, 0) == -1);   /* its even-odd hole */
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 40, 4, 0) == 3);     /* the stroke */
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 40, 10, 0) == -1);   /* beside the stroke */
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 5, 5, 0) == 4);      /* the rotated rect */
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 7, 1, 0) == -1);     /* outside its rotation */
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 1, 1, 0) == -1);
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 44, 44, 0) == -1);
+    assert(fdk_svg_hit_test(a, 10, 20, 48, 18, 28, 0) == 0);  /* drawn at (10,20) */
+    assert(fdk_svg_hit_test(a, 10, 20, 48, 4, 4, 0) == -1);
+    char *id = fdk_svg_shape_id(a, 0);
+    assert(id && !strcmp(id, "back"));
+    free(id);
+    id = fdk_svg_shape_id(a, 3);
+    assert(id && !strcmp(id, "bar"));
+    free(id);
+    id = fdk_svg_shape_id(a, 4);
+    assert(id && !*id); /* no id attribute: an empty string */
+    free(id);
+    assert(fdk_svg_shape_id(a, 5) == NULL && fdk_svg_shape_id(a, -1) == NULL);
+    fdk_svg_animation_free(a);
+    /* the topmost of overlapping shapes is the later one */
+    a = load("<svg viewBox='0 0 24 24'><rect id='a' x='0' y='0' width='10' height='10'/>"
+             "<rect id='b' x='5' y='5' width='10' height='10'/></svg>");
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 14, 14, 0) == 1 && fdk_svg_hit_test(a, 0, 0, 48, 2, 2, 0) == 0);
+    fdk_svg_animation_free(a);
+    /* an animated shape is hit where it is at the time */
+    a = load(move);
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 40, 4, 1) == 0 && fdk_svg_hit_test(a, 0, 0, 48, 4, 4, 1) == -1);
+    assert(fdk_svg_hit_test(a, 0, 0, 48, 4, 4, 0) == 0 && fdk_svg_hit_test(a, 0, 0, 48, 40, 4, 0) == -1);
+    fdk_svg_animation_free(a);
+    assert(fdk_svg_hit_test(NULL, 0, 0, 48, 4, 4, 0) == -1 && fdk_svg_shape_count(NULL) == 0);
+    assert(fdk_svg_shape_id(NULL, 0) == NULL);
+
     fdk_canvas_destroy(cv);
     printf("svg_anim_regression: OK\n");
     return 0;

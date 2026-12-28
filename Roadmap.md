@@ -877,7 +877,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     bitfield masks, now honoured in BMP files too) or PNG entries;
     pixels verified against Pillow in [ico regression](tests/ico_regression.c)
 - [x] Recolour static SVG shapes and paths with `currentColor` in the art regression.
-- [ ] Extend the static SVG subset to full paths, transforms, animation and events
+- [x] Extend the static SVG subset to full paths, transforms, animation and events
   - [x] extended SVG paths (arcs, full command set) — every SVG 1.1 command
     including S, T and elliptical arcs (src/svg_path.inc), checked in the
     [art regression](tests/art_regression.c)
@@ -889,7 +889,11 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     from/to or values; numbers, colours, opacity and transforms;
     src/svg.c), drawn at a time or played as frames by the image widget;
     checked in [svg_anim_regression](tests/svg_anim_regression.c)
-  - [ ] SVG events (click targets)
+  - [x] SVG events (click targets) — fdk_svg_hit_test (the topmost shape
+    under a point: filled areas by the fill rule, strokes, under the
+    transform and at a time), fdk_svg_shape_count and fdk_svg_shape_id
+    (src/svg.c), checked in the svg animation regression and driven by a
+    click in [svg_click](examples/svg_click.c)
 - [x] Add icon theme lookup and extend currentColor symbolic recolouring
   - [x] icon theme lookup (index.theme, inherits, fallbacks) —
     fdk_icon_theme_lookup / fdk_icon_theme_load (src/icon_theme.c): the

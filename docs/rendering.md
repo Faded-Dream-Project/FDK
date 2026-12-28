@@ -542,6 +542,15 @@ its period (the longest repeat, or the end of the finite animations
 when that is later — those then restart with every loop), up to 3600
 frames and 128 MiB of pixels.
 
+Click targets: `fdk_svg_hit_test` gives the index of the topmost shape
+containing a canvas pixel of the icon as drawn at a position and size
+(its filled area by the fill rule, a line's stroke; rounded corners
+count as square), in the state at a time, so animated and transformed
+shapes are hit where they are; `fdk_svg_shape_count` and
+`fdk_svg_shape_id` map indices to the shapes' `id` attributes. An
+application reacts to clicks on named parts of an icon that way
+(`examples/svg_click.c`).
+
 Symbolic icons are recoloured: `fdk_canvas_draw_svg_symbolic` fills
 every shape (strokes included) with the foreground colour whatever its
 own `fill` or `currentColor`, and a shape whose `class` lists `error`,
@@ -561,7 +570,10 @@ recolouring against the plain drawing of the same document;
 `tests/svg_anim_regression.c` checks the value of every animatable
 attribute at times, the timing rules, the refused documents and the
 frames, and `examples/svg_animation.c` plays a spinner, a progress bar
-and a clock-driven pulse;
+and a clock-driven pulse; the hit test is checked there too (filled
+areas, strokes, the fill rule's holes, transforms, a drawn position,
+an animated state, overlapping shapes, the ids) and
+`examples/svg_click.c` selects a shape by a click;
 `examples/icon_browser.c` shows a theme's icons at several sizes and
 lists them with `--list`. The mutation fuzzer runs an `index.theme`
 seed through the parser in a private tree.

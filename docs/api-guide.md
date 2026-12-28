@@ -282,6 +282,18 @@ if (spin) {
 `fdk_svg_animation_duration` and `fdk_svg_animation_loops` tell the
 document's length; see docs/rendering.md for the supported subset.
 
+Shapes can be click targets by their `id`:
+
+```c
+/* on a pointer event at (x, y), for the icon drawn at (ix, iy, size) */
+int shape = fdk_svg_hit_test(doc, ix, iy, size, x, y, seconds);
+if (shape >= 0) {
+    char *id = fdk_svg_shape_id(doc, shape);   /* the shape's id attribute */
+    handle_click(id);
+    free(id);
+}
+```
+
 ```c
 fdk_anim_image *a = fdk_anim_image_load("spinner.gif");
 if (a) {

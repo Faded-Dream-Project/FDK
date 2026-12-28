@@ -34,6 +34,7 @@ TITLES = {
     "image_viewer": "FDK image viewer",
     "settings": "Application preferences",
     "svg_animation": "FDK SVG animation",
+    "svg_click": "FDK SVG click targets",
     "text_editor": "FDK Editor",
     "text_hello": "FDK text",
     "theme_preview": "FDK theme preview",
