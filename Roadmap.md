@@ -855,7 +855,11 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     libjpeg's triangle chroma upsampling; pixel-exact flat-block
     regression plus libjpeg-encoded files in
     [jpeg regression](tests/jpeg_regression.c)
-  - [ ] animated GIF (frame timing + disposal)
+  - [x] animated GIF (frame timing + disposal) — in-tree GIF87a/89a decoder
+    (src/gif.c) into an `fdk_anim_image` of frames with durations and
+    disposal methods composited onto a canvas (src/anim_image.c); the
+    image widget plays it on a timer with loop counts and reduced motion;
+    pixel-exact [gif regression](tests/gif_regression.c)
   - [ ] WebP
   - [ ] TIFF
   - [ ] ICO

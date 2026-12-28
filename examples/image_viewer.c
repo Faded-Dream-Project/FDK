@@ -1,5 +1,5 @@
 /*
- * image_viewer — load an image with FDK's own decoders (PNG/JPEG/BMP/TGA/
+ * image_viewer — load an image with FDK's own decoders (PNG/JPEG/GIF/BMP/TGA/
  * PPM/PGM), show it in an FDK_W_IMAGE widget, scale to fit the window,
  * and offer +/- zoom and fit.
  * The status bar (a label) shows the file, its size and the zoom.
@@ -75,8 +75,9 @@ static void on_key(fdk_event *ev, const char *path)
 
 static bool is_image_arg(const char *a)
 {
-    static const char *ext[] = { ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".ppm", ".pgm",
-                                 ".PNG", ".JPG", ".JPEG", ".BMP", ".TGA", ".PPM", ".PGM" };
+    static const char *ext[] = { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tga", ".ppm",
+                                 ".pgm", ".PNG", ".JPG", ".JPEG", ".GIF", ".BMP", ".TGA",
+                                 ".PPM", ".PGM" };
     size_t n = strlen(a);
     for (size_t i = 0; i < sizeof ext / sizeof *ext; i++) {
         size_t e = strlen(ext[i]);
@@ -101,7 +102,7 @@ int main(int argc, char **argv)
         }
     }
     if (!file) {
-        fprintf(stderr, "usage: image_viewer <image.(png|jpg|bmp|tga|ppm|pgm)> "
+        fprintf(stderr, "usage: image_viewer <image.(png|jpg|gif|bmp|tga|ppm|pgm)> "
                         "[--frames N] [--dump FILE.ppm]\n");
         return 1;
     }
@@ -136,6 +137,18 @@ int main(int argc, char **argv)
     img_w = fdk_widget_add(viewport, FDK_W_IMAGE);
     fdk_widget_set_image(img_w, &loaded);
     fdk_widget_set_image_scaled(img_w, true);
+    /* an animated GIF plays in the widget; `loaded` keeps its first frame
+     * for the zoom arithmetic */
+    fdk_anim_image *anim = NULL;
+    size_t flen = strlen(file);
+    if (flen > 4 && strcmp(file + flen - 4, ".gif") == 0) {
+        anim = fdk_anim_image_load(file);
+        if (anim) {
+            printf("animation: %d frames, loop %d\n", fdk_anim_image_frame_count(anim),
+                   fdk_anim_image_loop_count(anim));
+            fdk_widget_set_anim_image(img_w, anim);
+        }
+    }
     status = fdk_widget_add(root, FDK_W_LABEL);
     fdk_widget_set_label_ellipsize(status, true);
     set_status(file);
@@ -163,6 +176,7 @@ int main(int argc, char **argv)
 
     if (dump)
         fdk_canvas_write_ppm(fdk_window_canvas(win), dump);
+    fdk_anim_image_free(anim);
     fdk_image_free(&loaded);
     fdk_window_destroy(win);
     fdk_shutdown();

@@ -1058,6 +1058,38 @@ static unsigned char *read_file(const char *path, size_t *n_out)
     return buf;
 }
 
+/* a deep copy of a decoded image */
+static bool copy_image(const fdk_image *src, fdk_image *dst)
+{
+    dst->w = src->w;
+    dst->h = src->h;
+    dst->pixels = NULL;
+    if (src->w <= 0 || src->h <= 0 || !src->pixels)
+        return src->w >= 0 && src->h >= 0;
+    dst->pixels = fdk__mem_alloc((size_t)src->w * src->h, sizeof *dst->pixels);
+    if (!dst->pixels)
+        return false;
+    memcpy(dst->pixels, src->pixels, (size_t)src->w * src->h * sizeof *dst->pixels);
+    return true;
+}
+
+fdk_anim_image *fdk_anim_image_load(const char *path)
+{
+    if (!path) {
+        fdk__set_error("gif: no path");
+        return NULL;
+    }
+    size_t n = 0;
+    unsigned char *buf = read_file(path, &n);
+    if (!buf) {
+        fdk__set_error("image: cannot read %s", path);
+        return NULL;
+    }
+    fdk_anim_image *a = fdk__gif_decode(buf, n);
+    free(buf);
+    return a;
+}
+
 int fdk_image_load(const char *path, fdk_image *out)
 {
     if (!path || !out)
@@ -1069,12 +1101,23 @@ int fdk_image_load(const char *path, fdk_image *out)
         fdk__set_error("image: cannot read %s", path);
         return -1;
     }
-    bool ok = false, jpeg = false;
+    bool ok = false;
+    /* a format whose decoder names the damage in its error */
+    bool named = false;
     if (n >= 8 && memcmp(buf, PNG_SIG, 8) == 0)
         ok = fdk__png_decode(buf, n, out);
     else if (n >= 3 && buf[0] == 0xff && buf[1] == 0xd8 && buf[2] == 0xff) {
-        jpeg = true;
+        named = true;
         ok = fdk__jpeg_decode(buf, n, out);
+    } else if (n >= 6 && memcmp(buf, "GIF8", 4) == 0) {
+        /* the first frame of the animation */
+        named = true;
+        fdk_anim_image *a = fdk__gif_decode(buf, n);
+        if (a) {
+            const fdk_image *first = fdk_anim_image_render(a, 0);
+            ok = first && copy_image(first, out);
+            fdk_anim_image_free(a);
+        }
     } else if (n >= 2 && buf[0] == 'B' && buf[1] == 'M')
         ok = bmp_decode(buf, n, out);
     else if (n >= 2 && (buf[0] == 'P' && (buf[1] == '5' || buf[1] == '6')))
@@ -1083,14 +1126,14 @@ int fdk_image_load(const char *path, fdk_image *out)
         ok = tga_decode(buf, n, out); /* TGA has no magic; try it last */
     free(buf);
     if (!ok || !out->pixels) {
-        if (jpeg) {
+        if (named) {
             /* the decoder says what is wrong with the file; keep that */
             char reason[256];
             snprintf(reason, sizeof reason, "%s", fdk_last_error());
             fdk__set_error("image: %s: %s", path, reason);
         } else {
             fdk__set_error("image: %s is not a supported/valid image "
-                           "(PNG, JPEG, BMP, TGA, PPM, PGM)", path);
+                           "(PNG, JPEG, GIF, BMP, TGA, PPM, PGM)", path);
         }
         fdk_image_free(out);
         return -1;

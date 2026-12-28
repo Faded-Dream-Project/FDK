@@ -5,7 +5,8 @@ PNGs of every colour type and bit depth (gray 1/2/4/8/16, rgb 8/16,
 palette 1/2/4/8 with and without tRNS, gray+alpha, rgba 8/16, one
 Adam7-interlaced rgba, one with a dynamic-Huffman zlib stream), plus
 tiny BMP/PPM/TGA files, hand-written flat-block JPEGs (baseline,
-progressive, 4:2:0, restart markers, plus two broken ones) and a
+progressive, 4:2:0, restart markers, plus two broken ones), hand-written
+GIFs (still, two frames with transparency, plus two broken ones) and a
 400x300 rgb PNG for the viewer test.
 
 Usage: gen_test_images.py <output-dir>
@@ -163,6 +164,64 @@ def jpeg_flat(path, w, h, blocks, chroma=None, chroma_step=None,
     out += b"\xff\xd9"
     with open(path, "wb") as f:
         f.write(out)
+
+
+# --- a hand-written GIF encoder for small known pictures --------------------
+# The palette is red, green, blue, white; the LZW stream is a clear code
+# before every literal, which keeps the code size fixed at three bits.
+
+GIF_PALETTE = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]
+
+
+def gif_header(w, h, loop=None):
+    out = bytearray(b"GIF89a") + struct.pack("<HHBBB", w, h, 0x80 | 0x01, 0, 0)
+    out += bytes(GIF_PALETTE + [0] * 4)  # four entries, padded to eight
+    if loop is not None:
+        out += b"\x21\xff\x0bNETSCAPE2.0\x03\x01" + struct.pack("<H", loop) + b"\x00"
+    return out
+
+
+def gif_control(disposal, delay, transparent):
+    out = bytearray(b"\x21\xf9\x04")
+    out.append((disposal & 7) << 2 | (1 if transparent >= 0 else 0))
+    out += struct.pack("<H", delay)
+    out.append(max(transparent, 0))
+    return out + b"\x00"
+
+
+def gif_image(idx, w, h, x=0, y=0, interlace=False):
+    out = bytearray(b"\x2c") + struct.pack("<HHHHB", x, y, w, h, 0x40 if interlace else 0)
+    codes = [8]
+    for i in idx:
+        codes += [i, 8]
+    codes.append(9)
+    acc = nbits = 0
+    data = bytearray()
+    for c in codes:
+        acc |= c << nbits
+        nbits += 4
+        while nbits >= 8:
+            data.append(acc & 0xFF)
+            acc >>= 8
+            nbits -= 8
+    if nbits:
+        data.append(acc & 0xFF)
+    out.append(3)  # minimum code size
+    for i in range(0, len(data), 255):
+        block = data[i:i + 255]
+        out.append(len(block))
+        out += block
+    return out + b"\x00"
+
+
+def gif(path, w, h, frames, loop=None):
+    """frames: (indices, disposal, delay, transparent) tuples"""
+    out = gif_header(w, h, loop)
+    for idx, disposal, delay, transparent in frames:
+        out += gif_control(disposal, delay, transparent)
+        out += gif_image(idx, w, h)
+    with open(path, "wb") as f:
+        f.write(out + b"\x3b")
 
 
 def main():
@@ -328,6 +387,23 @@ def main():
         f.write(whole[:whole.index(b"\xff\xda") + 14])
     with open(d + "/j_noframe.jpg", "wb") as f:
         f.write(b"\xff\xd8" + whole[whole.index(b"\xff\xda"):])
+
+    # GIFs: a still picture, a two-frame animation whose second frame
+    # is a transparent patch over the first (so the first frame is what
+    # fdk_image_load shows), and broken ones (no image; cut inside the
+    # second frame's data)
+    still = [0, 1, 2, 3, 3, 2, 1, 0]
+    # transparent everywhere (index 4, the padding entry) but one green
+    # pixel at (2, 0)
+    patch = [4, 4, 1, 4, 4, 4, 4, 4]
+    gif(d + "/g_still.gif", 4, 2, [(still, 0, 0, -1)])
+    gif(d + "/g_two.gif", 4, 2, [(still, 1, 20, 4), (patch, 1, 10, 4)], loop=0)
+    with open(d + "/g_two.gif", "rb") as f:
+        two = f.read()
+    with open(d + "/g_trunc.gif", "wb") as f:
+        f.write(two[:two.index(b"\x2c", two.index(b"\x2c") + 1) + 16])
+    with open(d + "/g_noimage.gif", "wb") as f:
+        f.write(gif_header(4, 2) + b"\x3b")
 
     # the viewer test image: 400x300, left half red, right half green
     w, h = 400, 300

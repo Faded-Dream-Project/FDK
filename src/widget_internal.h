@@ -186,6 +186,8 @@ struct fdk_widget {
     uint64_t next_hook_id;
     struct fdk_gesture_impl *gestures; /* recognizers owned by this
                                         * widget (freed with it) */
+    struct fdk_anim_playback *anim;  /* FDK_W_IMAGE: an animated picture
+                                       * being played (widget_image.c) */
 };
 
 /* ------------------------------------------------------------- helpers ---

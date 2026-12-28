@@ -3285,9 +3285,42 @@ struct fdk_image {
 /* 0 on success; -1 with fdk_last_error() on an unsupported or broken file.
  * A JPEG cut inside its coded data still loads: the blocks decoded before
  * the cut are kept and the rest of the picture is grey. Lossless and
- * arithmetic-coded JPEG, and 12-bit samples, are refused. */
+ * arithmetic-coded JPEG, and 12-bit samples, are refused. A GIF loads as
+ * its first frame; use fdk_anim_image_load for the animation. */
 FDK_API int fdk_image_load(const char *path, fdk_image *out);
 FDK_API void fdk_image_free(fdk_image *img);
+
+/* Animated pictures (GIF87a/GIF89a today): every image of the file as a
+ * frame with its rectangle, its duration and its disposal method, and
+ * the number of times the file asks for the animation to play (0: for
+ * ever).
+ * Frames composite onto a canvas the size of the logical screen: drawing
+ * a frame paints its opaque pixels, disposing of it then leaves its
+ * rectangle (GIF disposal "none" and "do not dispose"), clears it
+ * ("restore to background", which means transparent here) or restores
+ * what it held before the frame was drawn ("restore to previous").
+ * Rendering frames in order costs one frame; any other frame is reached
+ * by replaying from the first. The returned image borrows the canvas and
+ * stays valid until the next render or the free. A file cut inside an
+ * image keeps the pixels decoded so far; a file without any image fails.
+ * Delays of a hundredth of a second or less play as 100 ms, as browsers
+ * do. The logical screen and each frame are limited to 64 MiB pixels and
+ * a picture to 4096 frames. */
+typedef struct fdk_anim_image fdk_anim_image;
+/* NULL with fdk_last_error() on an unsupported or broken file. */
+FDK_API fdk_anim_image *fdk_anim_image_load(const char *path);
+FDK_API void fdk_anim_image_free(fdk_anim_image *a);
+FDK_API int fdk_anim_image_width(const fdk_anim_image *a);
+FDK_API int fdk_anim_image_height(const fdk_anim_image *a);
+FDK_API int fdk_anim_image_frame_count(const fdk_anim_image *a);
+FDK_API int fdk_anim_image_loop_count(const fdk_anim_image *a);
+/* The duration of a frame in milliseconds (0 for a bad index). */
+FDK_API int fdk_anim_image_frame_delay_ms(const fdk_anim_image *a,
+                                          int frame);
+/* Composite `frame` (0 .. frame_count - 1) onto the canvas; NULL for a
+ * bad index. */
+FDK_API const fdk_image *fdk_anim_image_render(fdk_anim_image *a,
+                                                int frame);
 /* The image widget's current image (a borrowed pointer into the
  * widget; NULL when none was set). */
 FDK_API const fdk_image *fdk_widget_get_image(const fdk_widget *w);
@@ -3632,6 +3665,11 @@ FDK_API void fdk_tray_icon_destroy(fdk_tray_icon *tray);
  * stretches it to the widget's assigned rect; by default the natural
  * size is used. Returns 0, or -1 on a copy failure. */
 FDK_API int fdk_widget_set_image(fdk_widget *w, const fdk_image *img);
+/* An animated picture: the widget copies it and plays its frames with
+ * their durations until the loop count is used up (then it rests on the
+ * last frame). Reduced motion shows the first frame only. Passing NULL
+ * or fdk_widget_set_image stops the playback. */
+FDK_API int fdk_widget_set_anim_image(fdk_widget *w, const fdk_anim_image *a);
 FDK_API void fdk_widget_set_image_scaled(fdk_widget *w, bool scaled);
 FDK_API const fdk_image *fdk_widget_image(const fdk_widget *w);
 

@@ -349,6 +349,28 @@ void fdk__fill_span(fdk_color *dst, fdk_color c, int n);
 
 bool fdk__png_decode(const unsigned char *, size_t, fdk_image *);
 bool fdk__jpeg_decode(const uint8_t *p, size_t n, fdk_image *out);
+
+/* Animated pictures (src/anim_image.c): frames of straight ARGB pixels
+ * composited onto a canvas. The GIF decoder (src/gif.c) fills one. */
+#define FDK_ANIM_MAX_PIXELS (64u << 20) /* per logical screen or frame */
+#define FDK_ANIM_MAX_FRAMES 4096
+struct fdk_anim_frame;
+typedef struct fdk_anim_image {
+    int w, h;
+    int loop;           /* plays the file asks for, 0 for ever */
+    struct fdk_anim_frame *frames;
+    int n, cap;
+    uint32_t *canvas;   /* the composited picture of frame `rendered` */
+    uint32_t *saved;    /* the canvas as it was before a restore-previous frame */
+    int rendered;       /* the frame on the canvas, -1 when it is empty */
+    fdk_image view;     /* the canvas as an fdk_image */
+} fdk_anim_image;
+fdk_anim_image *fdk__anim_new(int w, int h);
+fdk_anim_image *fdk__anim_copy(const fdk_anim_image *src);
+void fdk__anim_set_loop(fdk_anim_image *a, int loop);
+bool fdk__anim_add_frame(fdk_anim_image *a, int x, int y, int w, int h,
+                         int disposal, int delay_ms, uint32_t *pixels);
+fdk_anim_image *fdk__gif_decode(const uint8_t *p, size_t n);
 void fdk__atspi_close(fdk_window *);
 void fdk__atspi_pump(void);
 void fdk__push_event(const fdk_event *ev);

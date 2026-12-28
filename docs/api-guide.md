@@ -215,12 +215,35 @@ fdk_canvas_write_ppm(cv, "dump.ppm");          /* screenshots */
 
 The decoders are in-tree (own inflate; PNG all colour types/depths +
 Adam7; own JPEG decoder for baseline and progressive Huffman coding with
-grayscale, 4:4:4/4:2:2/4:2:0 sampling, restart markers and CMYK).
-Subsampled chroma is upsampled with the triangle filter libjpeg uses, so
-the pixels match other JPEG software within IDCT rounding. Malformed
-input is rejected, never trusted (see tests/gen_test_images.py for the
-fixture set); a JPEG cut inside its coded data loads with the decoded
-blocks kept and the rest grey.
+grayscale, 4:4:4/4:2:2/4:2:0 sampling, restart markers and CMYK; own GIF
+decoder). Subsampled chroma is upsampled with the triangle filter libjpeg
+uses, so the pixels match other JPEG software within IDCT rounding.
+Malformed input is rejected, never trusted (see tests/gen_test_images.py
+for the fixture set); a JPEG cut inside its coded data loads with the
+decoded blocks kept and the rest grey.
+
+An animated GIF is an `fdk_anim_image`: every image of the file is a frame
+with its duration and disposal method, composited onto a canvas the size
+of the logical screen. `fdk_image_load` on a GIF gives the first frame.
+
+```c
+fdk_anim_image *a = fdk_anim_image_load("spinner.gif");
+if (a) {
+    for (int i = 0; i < fdk_anim_image_frame_count(a); i++) {
+        const fdk_image *frame = fdk_anim_image_render(a, i);
+        /* frame->pixels: the composited picture, valid until the next render */
+        int ms = fdk_anim_image_frame_delay_ms(a, i);
+    }
+    /* or let the image widget play it (copies the picture; the loop
+     * count decides how often it repeats, 0 for ever; reduced motion
+     * shows the first frame only) */
+    fdk_widget_set_anim_image(img_w, a);
+    fdk_anim_image_free(a);
+}
+```
+
+Rendering frames in order composites one frame; rendering a frame out of
+order replays the picture from the first frame.
 
 ## 8. Clipboard
 

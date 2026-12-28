@@ -721,6 +721,25 @@ def suite_x11():
             report("image: JPEG without a frame rejected, truncated scan "
                           "decodes the complete blocks", ok, pr.stdout + pr.stderr)
 
+            # GIF: fdk_image_load shows the first frame (whole-image hash);
+            # the two-frame animation and its copy cut inside the second
+            # frame's data start from the same picture, and a GIF without
+            # an image is rejected with the decoder's reason
+            for name in ("g_still.gif", "g_two.gif", "g_trunc.gif"):
+                pr = subprocess.run([probe, os.path.join(imgdir, name)],
+                                    env=env, capture_output=True, text=True)
+                line = pr.stdout.split(":", 1)[1].strip() if ":" in pr.stdout \
+                    else pr.stdout.strip()
+                report(f"image: GIF first frame pixel-exact ({name})",
+                              line == "ok 4x2 p00=ffff0000 p01=ff00ff00 plast=ffff0000 "
+                                      "hash=346391d6819c69d3",
+                              f"got {line!r}")
+            pr = subprocess.run([probe, os.path.join(imgdir, "g_noimage.gif")],
+                                env=env, capture_output=True, text=True)
+            report("image: GIF without an image rejected cleanly",
+                          "g_noimage.gif: FAIL image: " in pr.stdout and
+                          "gif: no image" in pr.stdout, pr.stdout + pr.stderr)
+
             # hostile headers must be REJECTED cleanly: a shift into the
             # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
             # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA

@@ -217,6 +217,45 @@ and channel sums within one percent against libjpeg's output, then checks
 every rejection path. `tests/gen_test_images.py` writes the same
 flat-block fixtures for the self-test hashes and the fuzzer seeds.
 
+### GIF decoding and animated pictures
+
+`fdk_image_load` shows the first frame of a GIF; `fdk_anim_image_load`
+decodes the whole animation into an `fdk_anim_image`. The decoder
+(src/gif.c) reads GIF87a and GIF89a: the global and local colour tables,
+interlaced images, the graphic control extension (delay, transparent
+index, disposal method), the Netscape loop count, and the LZW data with
+its variable code sizes, clear and end codes. Pixels with the transparent
+index — and indices outside the colour table — carry no alpha. A frame's
+rectangle may hang over the logical screen; only the on-screen part is
+drawn.
+
+Frames composite onto a canvas the size of the logical screen
+(src/anim_image.c). Drawing a frame paints its opaque pixels. When the
+frame's time is over its disposal method applies to its rectangle:
+"none" and "do not dispose" leave it, "restore to background" clears it
+to transparent (the GIF background colour is informational), and
+"restore to previous" puts back what the rectangle held before the frame
+was drawn. Rendering frames in order costs one frame; any other frame is
+reached by replaying from the first. Delays of a hundredth of a second or
+less play as 100 ms, as browsers do. The logical screen and each frame are
+limited to 64 MiB pixels and a picture to 4096 frames.
+
+The image widget plays an animated picture with a timer, each frame for
+its duration, until the loop count is used up (then it rests on the last
+frame); reduced motion shows the first frame only. `fdk_widget_set_image`
+or a NULL picture stops the playback.
+
+`tests/gif_regression.c` writes its own GIFs (a clear code before every
+literal keeps the LZW stream trivial) and asserts the composited pixels
+of every disposal method, interlacing, a frame over the screen edge,
+transparency, loop counts, the delay rule, random access, the rejections
+and a truncated file, then drives the widget's playback on real timers.
+The composited frames were compared pixel by pixel against Pillow's
+decoding for every disposal method, interlacing, local colour tables and
+short delays while the decoder was written; `tests/gen_test_images.py`
+writes small GIFs (still, two frames with transparency, two broken ones)
+for the self-test hashes and the fuzzer seeds.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,
