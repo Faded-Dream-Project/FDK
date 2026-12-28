@@ -18,6 +18,14 @@ typedef struct {
     char path[4096];
 } element;
 
+/* A symbolic icon (the freedesktop.org convention): every shape takes
+ * the foreground colour whatever its own fill, and a shape of the class
+ * success, warning or error takes that colour instead (0 keeps the
+ * shape's own fill). NULL draws the document's colours. */
+typedef struct {
+    fdk_color fg, success, warning, error;
+} svg_symbolic;
+
 static const char *space(const char *p)
 {
     return p + strspn(p," \r\n\t");
@@ -137,7 +145,23 @@ static fdk_matrix device_matrix(fdk_matrix m,double scale,double ox,double oy)
     return fdk_matrix_multiply(base,fdk_matrix_multiply(m,inverse));
 }
 
-static bool render(fdk_canvas *cv, int x, int y, int size, const char *p, fdk_color ink)
+/* is `name` one of the blank separated words of a class attribute? */
+static bool has_class(const char *classes, const char *name)
+{
+    if (!classes)
+        return false;
+    size_t n = strlen(name);
+    while (*classes) {
+        const char *end = classes + strcspn(classes, " \t\r\n");
+        if ((size_t)(end - classes) == n && !strncmp(classes, name, n))
+            return true;
+        classes = end + strspn(end, " \t\r\n");
+    }
+    return false;
+}
+
+static bool render(fdk_canvas *cv, int x, int y, int size, const char *p, fdk_color ink,
+                   const svg_symbolic *sym)
 {
     element e;
     p = parse(space(p),&e,true);
@@ -165,6 +189,17 @@ static bool render(fdk_canvas *cv, int x, int y, int size, const char *p, fdk_co
                  strspn(color+1,"0123456789abcdefABCDEF")==6)
             fg |= (unsigned)strtoul(color+1,NULL,16);
         else if (color || line) return false;
+        if (sym) {
+            /* error before warning before success when a shape lists
+             * several; a class whose colour is 0 keeps the file's fill */
+            const char *classes = get(&e,"class");
+            fdk_color c = sym->fg;
+            bool keep = false;
+            if (has_class(classes,"error")) keep = !sym->error, c = sym->error;
+            else if (has_class(classes,"warning")) keep = !sym->warning, c = sym->warning;
+            else if (has_class(classes,"success")) keep = !sym->success, c = sym->success;
+            if (!keep) fg = c;
+        }
         fdk_matrix m;
         if (!transform_parse(get(&e,"transform"),&m)) return false;
         if (path) {
@@ -208,19 +243,32 @@ static bool render(fdk_canvas *cv, int x, int y, int size, const char *p, fdk_co
     }
 }
 
-bool fdk_canvas_draw_svg(fdk_canvas *cv, int x, int y, int size,
-                         const char *svg, fdk_color current_color)
+static bool draw(fdk_canvas *cv, int x, int y, int size, const char *svg, fdk_color current_color,
+                  const svg_symbolic *sym)
 {
     if (!cv || !svg || size <= 0 || size > 4096 ||
         x < -4096 || y < -4096 || x > fdk_canvas_width(cv) || y > fdk_canvas_height(cv) ||
-        !render(NULL,x,y,size,svg,current_color)) return false;
+        !render(NULL,x,y,size,svg,current_color,sym)) return false;
     int l,t,w,h;
     fdk_canvas_get_clip(cv,&l,&t,&w,&h);
     int x0 = x>l ? x : l, y0 = y>t ? y : t;
     int x1 = x+size<l+w ? x+size : l+w, y1 = y+size<t+h ? y+size : t+h;
     if (x0>=x1 || y0>=y1) return true;
     fdk_canvas_set_clip(cv,x0,y0,x1-x0,y1-y0);
-    bool ok = render(cv,x,y,size,svg,current_color);
+    bool ok = render(cv,x,y,size,svg,current_color,sym);
     fdk_canvas_set_clip(cv,l,t,w,h);
     return ok;
+}
+
+bool fdk_canvas_draw_svg(fdk_canvas *cv, int x, int y, int size,
+                         const char *svg, fdk_color current_color)
+{
+    return draw(cv,x,y,size,svg,current_color,NULL);
+}
+
+bool fdk_canvas_draw_svg_symbolic(fdk_canvas *cv, int x, int y, int size, const char *svg,
+                                  fdk_color fg, fdk_color success, fdk_color warning, fdk_color error)
+{
+    svg_symbolic sym = { fg, success, warning, error };
+    return draw(cv,x,y,size,svg,fg,&sym);
 }

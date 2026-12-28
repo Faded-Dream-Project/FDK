@@ -3,8 +3,10 @@
  * grid of named icons at several sizes from a theme, each found with
  * fdk_icon_theme_lookup and decoded with fdk_icon_theme_load (a bitmap
  * from the directory nearest the size, an SVG rendered at the size with
- * the text colour for currentColor). The theme is the one named by
- * FDK_ICON_THEME, or the first argument.
+ * the text colour for currentColor), plus the symbolic form of every
+ * name (fdk_icon_theme_load_symbolic: the name or name-symbolic,
+ * recoloured with the theme's text colour, a bitmap kept as it is).
+ * The theme is the one named by FDK_ICON_THEME, or the first argument.
  *
  * "icon_browser --list [theme]" needs no display: it prints the file of
  * every name and size and whether it loads.
@@ -41,6 +43,16 @@ static int list(const char *theme, fdk_color color)
                 loaded++;
             } else {
                 printf(" -");
+            }
+            if (s == 1) { /* the symbolic form once per name */
+                printf("   symbolic");
+                if (fdk_icon_theme_load_symbolic(theme, names[i], sizes[s], color, color, color,
+                                                 color, &img) == 0) {
+                    printf(" %dx%d", img.w, img.h);
+                    fdk_image_free(&img);
+                } else {
+                    printf(" -");
+                }
             }
             printf("\n");
             if (path)
@@ -113,7 +125,8 @@ int main(int argc, char **argv)
     fdk_widget *root = fdk_widget_create(win);
     fdk_widget_set_layout(root, FDK_DIR_V, FDK_ALIGN_FILL, 0, 0);
     char heading[128];
-    snprintf(heading, sizeof heading, "Theme %s: %zu names at %zu sizes (missing icons stay blank)",
+    snprintf(heading, sizeof heading,
+             "Theme %s: %zu names at %zu sizes, the last column symbolic in the error colour",
              theme, N_NAMES, N_SIZES);
     fdk_widget *title = fdk_widget_add(root, FDK_W_LABEL);
     fdk_widget_set_text(title, heading);
@@ -141,7 +154,14 @@ int main(int argc, char **argv)
             fdk_widget *cell = fdk_widget_add(row, FDK_W_CONTAINER);
             fdk_widget_set_layout(cell, FDK_DIR_H, FDK_ALIGN_CENTER, 0, 0);
             fdk_widget_set_size(cell, (int)((sizes[s] + 8) * scale), (int)(72 * scale));
-            if (fdk_icon_theme_load(theme, names[i], sizes[s], design.theme.text, &img) == 0) {
+            bool ok = s == N_SIZES - 1
+                          /* the last cell: the symbolic form, in the error
+                           * colour to tell it from the plain icon */
+                          ? fdk_icon_theme_load_symbolic(theme, names[i], sizes[s], design.error,
+                                                         design.success, design.warning, design.error,
+                                                         &img) == 0
+                          : fdk_icon_theme_load(theme, names[i], sizes[s], design.theme.text, &img) == 0;
+            if (ok) {
                 fdk_widget *icon = fdk_widget_add(cell, FDK_W_IMAGE);
                 fdk_widget_set_image(icon, &img);
                 /* shown inside the cell, keeping the aspect ratio */

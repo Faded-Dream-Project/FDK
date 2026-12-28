@@ -247,6 +247,21 @@ from the size, then the inherited themes, then hicolor and the unthemed
 directories); see docs/rendering.md. Lookups read the theme files every
 time, so cache what you need often.
 
+A symbolic icon takes the theme's colours instead of its own:
+
+```c
+/* "edit-copy" or "edit-copy-symbolic", recoloured; shapes of the class
+   error, warning or success take the theme's colours of that meaning */
+if (fdk_icon_load_symbolic("edit-copy", 16, design.theme.text, design.success,
+                           design.warning, design.error, &icon) == 0) {
+    fdk_canvas_draw_image(cv, &icon, x, y);
+    fdk_image_free(&icon);
+}
+```
+
+The same recolouring of an SVG string is
+`fdk_canvas_draw_svg_symbolic`.
+
 ```c
 fdk_anim_image *a = fdk_anim_image_load("spinner.gif");
 if (a) {

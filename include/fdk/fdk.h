@@ -2120,6 +2120,14 @@ FDK_API int fdk_canvas_draw_spans(fdk_canvas *, int x, int baseline,
  * skewY). Rejects unsupported elements. */
 FDK_API bool fdk_canvas_draw_svg(fdk_canvas *, int x, int y, int size,
                                 const char *svg, fdk_color current_color);
+/* A symbolic icon: every shape is filled with fg whatever its own fill
+ * or currentColor, and a shape whose class lists success, warning or
+ * error takes that colour instead (a colour of 0 keeps the shape's own
+ * fill). A foreground with less alpha gives the disabled look. The same
+ * grammar and the same refusals as fdk_canvas_draw_svg. */
+FDK_API bool fdk_canvas_draw_svg_symbolic(fdk_canvas *, int x, int y, int size,
+                                          const char *svg, fdk_color fg, fdk_color success,
+                                          fdk_color warning, fdk_color error);
 
 /*
  * Antialiasing gamma correction. A 50% covered pixel of black text on
@@ -3379,9 +3387,19 @@ FDK_API void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, 
 FDK_API char *fdk_icon_theme_lookup(const char *theme, const char *icon, int size);
 FDK_API int fdk_icon_theme_load(const char *theme, const char *icon, int size,
                                 fdk_color current_color, fdk_image *out);
+/* A symbolic icon: the name is tried, then name-symbolic. An SVG is
+ * drawn with fdk_canvas_draw_svg_symbolic (fg, and the success, warning
+ * and error colours for the shapes of those classes); a bitmap is
+ * returned as it is, since it carries no symbolic information. Returns
+ * 0 with *out filled, -1 with fdk_last_error() set. */
+FDK_API int fdk_icon_theme_load_symbolic(const char *theme, const char *icon, int size,
+                                         fdk_color fg, fdk_color success, fdk_color warning,
+                                         fdk_color error, fdk_image *out);
 FDK_API char *fdk_icon_lookup(const char *icon, int size);
 FDK_API int fdk_icon_load(const char *icon, int size, fdk_color current_color,
                           fdk_image *out);
+FDK_API int fdk_icon_load_symbolic(const char *icon, int size, fdk_color fg, fdk_color success,
+                                   fdk_color warning, fdk_color error, fdk_image *out);
 
 /* -------------------------------------------------- clipboard formats ---
  * Beyond UTF-8 text: offer several MIME types at once with a provider

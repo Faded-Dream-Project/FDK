@@ -50,7 +50,9 @@ typedef struct {
 
 typedef struct {
     fdk_image *out;
-    fdk_color color;
+    fdk_color color;   /* currentColor, or the foreground of a symbolic icon */
+    fdk_color success, warning, error; /* the symbolic classes' colours */
+    bool symbolic;
     int size;
 } fdk_icon_loader;
 
@@ -448,7 +450,10 @@ static bool load_one(const char *path, void *user)
         if (!text)
             return false;
         fdk_canvas *cv = fdk_canvas_create(load->size, load->size);
-        bool ok = cv && fdk_canvas_draw_svg(cv, 0, 0, load->size, text, load->color);
+        bool ok = cv && (load->symbolic
+                             ? fdk_canvas_draw_svg_symbolic(cv, 0, 0, load->size, text, load->color,
+                                                            load->success, load->warning, load->error)
+                             : fdk_canvas_draw_svg(cv, 0, 0, load->size, text, load->color));
         free(text);
         if (ok) {
             size_t bytes = (size_t)load->size * (size_t)load->size * sizeof(uint32_t);
@@ -468,27 +473,51 @@ static bool load_one(const char *path, void *user)
     return true;
 }
 
-int fdk_icon_theme_load(const char *theme, const char *icon, int size, fdk_color current_color,
-                        fdk_image *out)
+/* load `icon` (and, for a symbolic icon, its -symbolic variant) */
+static int load_icon(const char *theme, const char *icon, const fdk_icon_loader *load)
 {
-    if (!out) {
+    if (!load->out) {
         fdk__set_error("icon theme: no image to load into");
         return -1;
     }
-    if (bad_request(theme, icon, size))
+    if (bad_request(theme, icon, load->size))
         return -1;
     if (!theme || !*theme)
         theme = "hicolor";
     str_list roots;
     roots.n = 0;
     icon_roots(&roots);
-    fdk_icon_loader load = { out, current_color, size };
-    if (!visit_theme(&roots, theme, icon, size, 0, load_one, &load)
-        && !visit_unthemed(&roots, icon, load_one, &load)) {
-        fdk__set_error("icon theme: no icon named %s for %d pixels can be loaded", icon, size);
+    fdk_icon_loader ask = *load;
+    bool found = visit_theme(&roots, theme, icon, ask.size, 0, load_one, &ask)
+                 || visit_unthemed(&roots, icon, load_one, &ask);
+    if (!found && ask.symbolic) {
+        /* the name with the -symbolic suffix, as the symbolic icons are
+         * installed */
+        char alt[ICON_NAME_MAX + 9];
+        snprintf(alt, sizeof alt, "%s-symbolic", icon);
+        found = visit_theme(&roots, theme, alt, ask.size, 0, load_one, &ask)
+                || visit_unthemed(&roots, alt, load_one, &ask);
+    }
+    if (!found) {
+        fdk__set_error("icon theme: no icon named %s for %d pixels can be loaded", icon, ask.size);
         return -1;
     }
     return 0;
+}
+
+int fdk_icon_theme_load(const char *theme, const char *icon, int size, fdk_color current_color,
+                        fdk_image *out)
+{
+    fdk_icon_loader load = { out, current_color, 0, 0, 0, false, size };
+    return load_icon(theme, icon, &load);
+}
+
+int fdk_icon_theme_load_symbolic(const char *theme, const char *icon, int size, fdk_color fg,
+                                 fdk_color success, fdk_color warning, fdk_color error,
+                                 fdk_image *out)
+{
+    fdk_icon_loader load = { out, fg, success, warning, error, true, size };
+    return load_icon(theme, icon, &load);
 }
 
 char *fdk_icon_lookup(const char *icon, int size)
@@ -501,4 +530,12 @@ int fdk_icon_load(const char *icon, int size, fdk_color current_color, fdk_image
 {
     const char *theme = getenv("FDK_ICON_THEME");
     return fdk_icon_theme_load(theme && *theme ? theme : "hicolor", icon, size, current_color, out);
+}
+
+int fdk_icon_load_symbolic(const char *icon, int size, fdk_color fg, fdk_color success,
+                           fdk_color warning, fdk_color error, fdk_image *out)
+{
+    const char *theme = getenv("FDK_ICON_THEME");
+    return fdk_icon_theme_load_symbolic(theme && *theme ? theme : "hicolor", icon, size, fg,
+                                        success, warning, error, out);
 }

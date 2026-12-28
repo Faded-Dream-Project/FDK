@@ -77,7 +77,9 @@ the library and Windows-capable examples.
 - **Icons from the installed themes**: the freedesktop.org icon theme
   lookup (`index.theme` directories by distance, Inherits chains, hicolor
   and the unthemed fallbacks) with a loader that renders SVG icons at
-  the requested size and skips files it cannot decode (`.xpm`)
+  the requested size and skips files it cannot decode (`.xpm`), and
+  symbolic icons recoloured with the theme's colours (`name` or
+  `name-symbolic`; `error`, `warning` and `success` classes)
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
   subpixel (LCD) rendering, gamma/contrast, optional HarfBuzz shaping (dlopen,
   never required), the full UAX #9 bidi reordering, Arabic/Indic shaping
@@ -245,7 +247,7 @@ the next example in the same terminal.
 | `./build/examples/i18n_sample` | Switch between Russian and English with `r` and `e`. Use `+` and `-` to change plural counts. |
 | `./build/examples/typography` | Write `typography.ppm` in the current directory. Optionally pass a color emoji font path. |
 | `./build/examples/image_viewer typography.ppm` | Run typography first, or supply your own image. Zoom with `+` and `-`, press `f` to fit and `q` to quit. |
-| `./build/examples/icon_browser [theme]` | Shows the theme's icons at four sizes (`--theme NAME` or `FDK_ICON_THEME`); `--list` prints the lookups without a window. |
+| `./build/examples/icon_browser [theme]` | Shows the theme's icons at four sizes and their symbolic form (`--theme NAME` or `FDK_ICON_THEME`); `--list` prints the lookups without a window. |
 | `./build/examples/gl_surface` | Look for `GL pixel 0 255 255` in the terminal. The GL window closes after readback. |
 
 Examples using [the shared option parser](examples/args.h) accept

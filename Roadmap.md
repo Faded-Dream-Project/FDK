@@ -886,13 +886,17 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     checked in the art regression
   - [ ] SVG animation (SMIL or CSS subset)
   - [ ] SVG events (click targets)
-- [ ] Add icon theme lookup and extend currentColor symbolic recolouring
+- [x] Add icon theme lookup and extend currentColor symbolic recolouring
   - [x] icon theme lookup (index.theme, inherits, fallbacks) —
     fdk_icon_theme_lookup / fdk_icon_theme_load (src/icon_theme.c): the
     directories by distance (Fixed, Scalable, Threshold), the Inherits
     chain, hicolor, the unthemed directories; checked in the icon theme
     regression, shown by examples/icon_browser.c
-  - [ ] symbolic recolouring beyond currentColor
+  - [x] symbolic recolouring beyond currentColor —
+    fdk_canvas_draw_svg_symbolic and fdk_icon_theme_load_symbolic
+    (src/svg.c, src/icon_theme.c): every shape in the foreground colour,
+    the error/warning/success classes, the `name-symbolic` fallback;
+    checked in the art and icon theme regressions
 - [ ] Asynchronous loading, embedded resources
   - [ ] asynchronous image loading (background decode, progressive)
   - [ ] embedded resources (compiled-in images and fonts)

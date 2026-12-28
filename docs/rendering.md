@@ -510,10 +510,22 @@ unsupported elements — is skipped for the next candidate, so a theme
 whose scalable icons use gradients still yields its bitmaps. Lookups
 read the theme files every time; cache results that are needed often.
 
+Symbolic icons are recoloured: `fdk_canvas_draw_svg_symbolic` fills
+every shape (strokes included) with the foreground colour whatever its
+own `fill` or `currentColor`, and a shape whose `class` lists `error`,
+`warning` or `success` takes that colour instead (in that order when
+several are listed; a colour of 0 keeps the shape's own fill, so a
+theme without a colour leaves the file's). `fdk_icon_theme_load_symbolic`
+loads an icon that way with the name and then `name-symbolic`, as the
+symbolic icons of the themes are installed; a bitmap carries no symbolic
+information and is returned as it is.
+
 `tests/icon_theme_regression.c` builds a theme tree with Fixed,
 Scalable and Threshold directories in two roots, an inheritance chain,
 a hicolor fallback, unthemed icons, loops in the inheritance chain and
-names that try to escape, and checks every rule above plus the loads;
+names that try to escape, and checks every rule above plus the loads and
+the symbolic loads; `tests/art_regression.c` checks the symbolic
+recolouring against the plain drawing of the same document;
 `examples/icon_browser.c` shows a theme's icons at several sizes and
 lists them with `--list`. The mutation fuzzer runs an `index.theme`
 seed through the parser in a private tree.

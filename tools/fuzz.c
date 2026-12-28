@@ -176,6 +176,11 @@ int main(int argc, char **argv)
                     accepted++;
                     fdk_image_free(&icon);
                 }
+                if (fdk_icon_theme_load_symbolic("FDKFuzz", "fuzz", 48, 0xff000000, 0xff00ff00,
+                                                 0xffff8800, 0xffff0000, &icon) == 0) {
+                    accepted++;
+                    fdk_image_free(&icon);
+                }
                 loads++;
             } else if (strstr(base, ".xcur")) {
                 /* the Xcursor container parse: accepted or rejected,

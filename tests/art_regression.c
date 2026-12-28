@@ -152,6 +152,38 @@ int main(void)
     fdk_canvas_clear(cv,0xffffffff);
     assert(!fdk_canvas_draw_svg(cv,0,0,48,
         "<svg viewBox='0 0 1 1'><path d='M0 0 L1 1' transform='skewX(nan)'/></svg>",0));
+    /* a symbolic icon: every shape takes the foreground whatever its
+     * own fill, the classes success, warning and error pick their
+     * colours, a colour of 0 keeps the file's fill, an unknown class
+     * changes nothing and a stroke is recoloured like a fill */
+    const char *symbolic="<svg viewBox='0 0 24 24'>"
+        "<rect x='1' y='1' width='6' height='6' fill='#00ff00'/>"
+        "<rect x='9' y='1' width='6' height='6' fill='#00ff00' class='warning'/>"
+        "<rect x='17' y='1' width='6' height='6' class='error symbolic'/>"
+        "<rect x='1' y='9' width='6' height='6' fill='currentColor'/>"
+        "<circle cx='18' cy='12' r='3' class='success'/>"
+        "<path d='M1 17 h6 v6 h-6 z' fill='#0000ff'/>"
+        "<line x1='9' y1='17' x2='15' y2='23' stroke='#00ff00' stroke-width='2'/></svg>";
+    fdk_canvas_clear(cv,0xffffffff);
+    assert(fdk_canvas_draw_svg(cv,0,0,48,symbolic,0xff123456));
+    assert(fdk_canvas_pixels(cv)[4*128+4]==0xff00ff00);
+    fdk_canvas_clear(cv,0xffffffff);
+    assert(fdk_canvas_draw_svg_symbolic(cv,0,0,48,symbolic,0xff123456,0xff00aa00,0xffaa8800,0xffcc0000));
+    assert(fdk_canvas_pixels(cv)[4*128+4]==0xff123456);
+    assert(fdk_canvas_pixels(cv)[4*128+24]==0xffaa8800);
+    assert(fdk_canvas_pixels(cv)[4*128+40]==0xffcc0000);
+    assert(fdk_canvas_pixels(cv)[24*128+4]==0xff123456);
+    assert(fdk_canvas_pixels(cv)[24*128+36]==0xff00aa00);
+    assert(fdk_canvas_pixels(cv)[40*128+4]==0xff123456);
+    assert(fdk_canvas_pixels(cv)[40*128+24]==0xff123456);
+    assert(fdk_canvas_pixels(cv)[40*128+40]==0xffffffff);
+    fdk_canvas_clear(cv,0xffffffff);
+    assert(fdk_canvas_draw_svg_symbolic(cv,0,0,48,symbolic,0xff123456,0,0,0));
+    assert(fdk_canvas_pixels(cv)[4*128+24]==0xff00ff00); /* 0 keeps the file's fill */
+    assert(fdk_canvas_pixels(cv)[4*128+40]==0xff000000);
+    assert(fdk_canvas_pixels(cv)[24*128+36]==0xff000000); /* the default black fill, kept */
+    fdk_canvas_clear(cv,0xffffffff);
+    assert(!fdk_canvas_draw_svg_symbolic(cv,0,0,48,"<svg viewBox='0 0 1 1'><style/></svg>",0xff123456,0,0,0));
     assert(fdk_canvas_save_depth(cv)==0);
     fdk_font *f = fdk_font_load_default(16);
     assert(f);

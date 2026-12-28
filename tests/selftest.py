@@ -900,6 +900,10 @@ def suite_x11():
             with open(os.path.join(icons, "TestTheme", "48x48", "mimetypes", "text-x-generic.svg"),
                       "w") as f:
                 f.write("<svg viewBox='0 0 8 8'><rect width='8' height='8' fill='currentColor'/></svg>")
+            # only installed with the -symbolic suffix, with a fill of its own
+            with open(os.path.join(icons, "TestTheme", "48x48", "mimetypes", "mail-message-new-symbolic.svg"),
+                      "w") as f:
+                f.write("<svg viewBox='0 0 8 8'><rect width='8' height='8' fill='#00ff00'/></svg>")
             shutil.copy(os.path.join(imgdir, "big.png"),
                         os.path.join(icons, "hicolor", "48x48", "apps", "document.png"))
             ienv = dict(env)
@@ -914,10 +918,14 @@ def suite_x11():
             want = [
                 "folder 16 %s 400x300" % os.path.join(icons, "TestTheme", "48x48", "apps", "folder.png"),
                 "folder 64 %s 400x300" % os.path.join(icons, "TestTheme", "48x48", "apps", "folder.png"),
-                "text-x-generic 32 %s 32x32" % os.path.join(icons, "TestTheme", "48x48", "mimetypes", "text-x-generic.svg"),
+                # the 32-pixel line also carries the symbolic load of the name
+                "text-x-generic 32 %s 32x32   symbolic 32x32" % os.path.join(
+                    icons, "TestTheme", "48x48", "mimetypes", "text-x-generic.svg"),
                 "text-x-generic 64 %s 64x64" % os.path.join(icons, "TestTheme", "48x48", "mimetypes", "text-x-generic.svg"),
                 "document 48 %s 400x300" % os.path.join(icons, "hicolor", "48x48", "apps", "document.png"),
                 "help-about 48 - -",
+                # the -symbolic name is tried for a symbolic load
+                "mail-message-new 32 - -   symbolic 32x32",
             ]
             report("icon theme: nearest directory, SVG at the size, hicolor fallback, missing name",
                   ir.returncode == 0 and all(w in lines for w in want) and

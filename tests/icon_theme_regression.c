@@ -365,6 +365,30 @@ int main(void)
     assert(fdk_icon_load("vector", 24, 0xffabcdef, &img) == 0);
     assert(img.w == 24 && img.h == 24 && img.pixels[12 * 24 + 12] == 0xffabcdef);
     fdk_image_free(&img);
+    /* a symbolic load recolours an SVG whatever its fill, tries the
+     * -symbolic name when the plain one is missing, and keeps a bitmap */
+    put("a/icons/TestTheme/48x48/apps/sym.svg",
+        "<svg viewBox='0 0 8 8'><rect width='8' height='8' fill='#00ff00'/></svg>");
+    put("a/icons/TestTheme/48x48/apps/only-symbolic.svg",
+        "<svg viewBox='0 0 8 8'><rect width='8' height='8' class='error'/></svg>");
+    assert(fdk_icon_theme_load_symbolic("TestTheme", "sym", 16, 0xff123456, 0, 0, 0, &img) == 0);
+    assert(img.w == 16 && img.h == 16 && img.pixels[0] == 0xff123456);
+    fdk_image_free(&img);
+    assert(fdk_icon_theme_load_symbolic("TestTheme", "only", 16, 0xff123456, 0xff00aa00, 0xffaa8800,
+                                        0xffcc0000, &img) == 0);
+    assert(img.w == 16 && img.h == 16 && img.pixels[0] == 0xffcc0000);
+    fdk_image_free(&img);
+    assert(fdk_icon_theme_load("TestTheme", "only", 16, 0, &img) == -1);
+    assert(fdk_icon_theme_load_symbolic("TestTheme", "bitmap", 48, 0xff123456, 0, 0, 0, &img) == 0);
+    assert(img.w == 4 && img.h == 4 && img.pixels[5] == 0xff00ff00 && img.pixels[0] == 0xff112233);
+    fdk_image_free(&img);
+    assert(fdk_icon_theme_load_symbolic("TestTheme", "nothing", 16, 0, 0, 0, 0, &img) == -1);
+    assert(fdk_icon_theme_load_symbolic("TestTheme", "sym", 0, 0, 0, 0, 0, &img) == -1);
+    assert(fdk_icon_theme_load_symbolic("TestTheme", "sym", 16, 0, 0, 0, 0, NULL) == -1);
+    setenv("FDK_ICON_THEME", "TestTheme", 1);
+    assert(fdk_icon_load_symbolic("sym", 8, 0xffabcdef, 0, 0, 0, &img) == 0);
+    assert(img.w == 8 && img.h == 8 && img.pixels[0] == 0xffabcdef);
+    fdk_image_free(&img);
     setenv("FDK_ICON_THEME", "", 1);
     fdk_image_free(&bitmap);
 
