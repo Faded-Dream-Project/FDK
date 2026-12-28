@@ -28,6 +28,7 @@ TITLES = {
     "font_browser": "FDK font browser",
     "hello_window": "Hello, FDK",
     "i18n_sample": "FDK i18n sample",
+    "path_gallery": "FDK path gallery",
     "image_viewer": "FDK image viewer",
     "settings": "Application preferences",
     "text_editor": "FDK Editor",

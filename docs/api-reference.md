@@ -119,6 +119,18 @@ and compacts remaining indices. Refresh cached indices after a removal.
   `fdk_window_gl_proc`. Use the correct C function type for each call and
   finish with `fdk_window_gl_swap`. Wait for the first Wayland configure
   before swapping. See [gl_surface.c](../examples/gl_surface.c).
+- Build vector geometry on an `fdk_path` (move/line/quadratic/cubic/
+  close; every builder validates and reports through `fdk_last_error`)
+  and draw it with `fdk_canvas_fill_path` under either fill rule or
+  `fdk_canvas_stroke_path` with joins (miter/round/bevel, miter limit),
+  caps (butt/round/square) and dash arrays and offsets. `fdk_path_stroke`
+  appends a stroke's outline to another path for reuse (fill it with a
+  gradient, measure it, transform it). The stroke output's contours all
+  wind one way, so nonzero is the rule to fill them with. Zero-length
+  open subpaths draw round-cap dots; all-zero dash arrays stroke solid;
+  odd dash counts repeat, like SVG. See
+  [path gallery](../examples/path_gallery.c) and
+  [path regression](../tests/path_regression.c).
 - `fdk_canvas_draw_spans` draws a single baseline of independently shaped
   runs. A span supplies a font, UTF-8 string, foreground, background and
   decoration flags. Load a CBDT/CBLC font explicitly for bitmap emoji.
@@ -212,7 +224,8 @@ false and both calls return -1 naming the backend. See
 - [`int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y, const char *utf8, int len, fdk_color color);`](../include/fdk/fdk.h#L1035)
 - [`int fdk_canvas_draw_text_266(fdk_canvas *cv, const fdk_font *font, int x266, int y, const char *utf8, int len, fdk_color color);`](../include/fdk/fdk.h#L1041)
 - [`void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r, fdk_color color);`](../include/fdk/fdk.h#L885)
-- [`void fdk_canvas_fill_disc(fdk_canvas *cv, double cx, double cy, double r, fdk_color color);`](../include/fdk/fdk.h#L921)
+- [`void fdk_canvas_fill_disc(fdk_canvas *cv, double cx, double cy, double r, fdk_color color);`](../include/fdk/fdk.h#L921)- [`void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *path, fdk_fill_rule rule, fdk_color color);`](../include/fdk/fdk.h#L1720)
+
 - [`void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h, fdk_color color);`](../include/fdk/fdk.h#L877)
 - [`void fdk_canvas_fill_round_rect(fdk_canvas *cv, double x, double y, double w, double h, double radius, fdk_color color);`](../include/fdk/fdk.h#L925)
 - [`void fdk_canvas_get_clip(fdk_canvas *cv, int *x, int *y, int *w, int *h);`](../include/fdk/fdk.h#L938)
@@ -227,6 +240,7 @@ false and both calls return -1 naming the backend. See
 - [`bool fdk_canvas_shadow(fdk_canvas *cv, fdk_round_box box, int dx, int dy, int blur, bool inner, fdk_color color);`](../include/fdk/fdk.h#L916)
 - [`size_t fdk_canvas_stride(const fdk_canvas *cv);`](../include/fdk/fdk.h#L869)
 - [`void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0, double x1, double y1, double width, fdk_color color);`](../include/fdk/fdk.h#L931)
+- [`void fdk_canvas_stroke_path(fdk_canvas *cv, const fdk_path *path, const fdk_stroke_style *style, fdk_color color);`](../include/fdk/fdk.h#L1770)
 - [`int fdk_canvas_width(const fdk_canvas *cv);`](../include/fdk/fdk.h#L866)
 - [`int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path);`](../include/fdk/fdk.h#L942)
 - [`void fdk_catalog_destroy(fdk_catalog *c);`](../include/fdk/fdk_i18n.h#L35)
@@ -357,6 +371,17 @@ false and both calls return -1 naming the backend. See
 
 ### P
 
+- [`int fdk_path_command_count(const fdk_path *path);`](../include/fdk/fdk.h#L1711)
+- [`void fdk_path_bounds(const fdk_path *path, double *x, double *y, double *w, double *h);`](../include/fdk/fdk.h#L1708)
+- [`bool fdk_path_close(fdk_path *path);`](../include/fdk/fdk.h#L1705)
+- [`bool fdk_path_cubic_to(fdk_path *path, double c1x, double c1y, double c2x, double c2y, double x, double y);`](../include/fdk/fdk.h#L1703)
+- [`fdk_path *fdk_path_create(void);`](../include/fdk/fdk.h#L1695)
+- [`void fdk_path_destroy(fdk_path *path);`](../include/fdk/fdk.h#L1696)
+- [`bool fdk_path_line_to(fdk_path *path, double x, double y);`](../include/fdk/fdk.h#L1700)
+- [`bool fdk_path_move_to(fdk_path *path, double x, double y);`](../include/fdk/fdk.h#L1699)
+- [`bool fdk_path_quadratic_to(fdk_path *path, double cx, double cy, double x, double y);`](../include/fdk/fdk.h#L1701)
+- [`void fdk_path_reset(fdk_path *path);`](../include/fdk/fdk.h#L1698)
+- [`bool fdk_path_stroke(const fdk_path *path, const fdk_stroke_style *style, fdk_path *out);`](../include/fdk/fdk.h#L1764)
 - [`int fdk_plural_index(const char *lang, int n);`](../include/fdk/fdk_i18n.h#L55)
 - [`size_t fdk_png_encode(const fdk_image *img, unsigned char **out);`](../include/fdk/fdk.h#L1943)
 - [`bool fdk_post(void (*fn)(void *), void *user);`](../include/fdk/fdk.h#L1849)

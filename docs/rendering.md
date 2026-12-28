@@ -48,6 +48,35 @@ need no snapshot. A resize discards the stack. Use fill rectangles inside
 a clip group. As with the original rectangular clip, canvas clear ignores
 clipping.
 
+## General paths
+
+`fdk_path` holds move/line/quadratic/cubic/close commands in canvas pixel
+coordinates (y down). Fills flatten curves adaptively (the SVG rasterizer's
+step bound, capped at 128 segments per curve) and sweep the scanline engine:
+four vertical samples per pixel row, crossings sorted per sample, exact
+horizontal coverage integrated per span. Nonzero keeps spans with a nonzero
+winding sum, even-odd keeps odd-winding spans. Integer-aligned geometry is
+therefore pixel-exact. The fill clips to the current clip rectangle, blends
+with source-over alpha and damages the covered band once.
+
+Strokes decompose into positively wound closed contours: one quad per
+flattened segment, an inner wedge per vertex (closing the gap a turn
+leaves on the inside), an outer join wedge per corner (miter within the
+limit — the ratio of the join tip distance to half the stroke width,
+default 4 — else bevel, or a sampled quarter-turn disc for round), a cap
+shape per open end (butt is the segment quad's flat end; square extends
+half the width; round is a sampled half-disc) and a dot for zero-length
+subpaths under a round cap. The nonzero union of those contours is the
+stroke's coverage, so self-intersecting and reversing paths stay correct.
+Exact folds (180°) draw a dot only with round joins. Dashes cut the
+flattened polylines into open runs first; zero-length dash entries are
+dots under a round cap; the phase wraps like a modulus and odd dash
+counts repeat, as in SVG. Limits: 2^20 commands per path, 2^22 flattened
+edges per fill, 1024 dash entries, stroke widths up to 4096, coordinates
+within ±65536 (stroke output may extend past that by construction; the
+engine accepts it). All failures are reported through `fdk_last_error()`
+and draw nothing.
+
 ## Shadows, gradients and images
 
 Outer shadows paint beneath the box. Draw them before the fill. Inner

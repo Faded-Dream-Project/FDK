@@ -1677,6 +1677,100 @@ FDK_API void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0,
                             double x1, double y1, double width,
                             fdk_color color);
 
+/* ------------------------------------------------------------ canvas paths ---
+ * Explicit, reusable vector paths: moveto/lineto, quadratic and cubic
+ * curves and closepath, filled and stroked in fractional pixel
+ * coordinates (y grows down, like every canvas API). A path owns its
+ * geometry; build it once and fill or stroke it any number of times,
+ * on any canvas. Coordinates must be finite and within +-65536; every
+ * builder returns false (fdk_last_error() explains) and leaves the
+ * path unchanged on a bad argument. A draw command before the first
+ * move is an error; after close_path the current point is the subpath
+ * start, so a following line_to continues from there as a new open
+ * subpath. Fills treat an open subpath as closed; strokes leave it
+ * open (end caps apply).
+ */
+typedef struct fdk_path fdk_path;
+
+FDK_API fdk_path *fdk_path_create(void);
+FDK_API void fdk_path_destroy(fdk_path *path);
+/* Drop every subpath (the storage is kept for reuse). */
+FDK_API void fdk_path_reset(fdk_path *path);
+FDK_API bool fdk_path_move_to(fdk_path *path, double x, double y);
+FDK_API bool fdk_path_line_to(fdk_path *path, double x, double y);
+FDK_API bool fdk_path_quadratic_to(fdk_path *path, double cx, double cy,
+                                   double x, double y);
+FDK_API bool fdk_path_cubic_to(fdk_path *path, double c1x, double c1y,
+                              double c2x, double c2y, double x, double y);
+FDK_API bool fdk_path_close(fdk_path *path);
+/* Bounding box of the stored geometry (curve control points included,
+ * so the true curve never leaves it). All zeros for an empty path. */
+FDK_API void fdk_path_bounds(const fdk_path *path, double *x, double *y,
+                            double *w, double *h);
+/* The number of stored commands (move/line/quadratic/cubic/close). */
+FDK_API int fdk_path_command_count(const fdk_path *path);
+
+typedef enum {
+    FDK_FILL_NONZERO, /* the default everywhere: winding order matters */
+    FDK_FILL_EVEN_ODD /* holes wherever an odd number of edges wraps */
+} fdk_fill_rule;
+
+/* Fill the path's geometry with a color. Anti-aliased, clipped to the
+ * clip rectangle, damage-tracked. An empty path draws nothing. */
+FDK_API void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *path,
+                                 fdk_fill_rule rule, fdk_color color);
+
+typedef enum {
+    FDK_JOIN_MITER, /* within the miter limit, else bevel */
+    FDK_JOIN_ROUND,
+    FDK_JOIN_BEVEL
+} fdk_stroke_join;
+
+typedef enum {
+    FDK_CAP_BUTT,
+    FDK_CAP_ROUND,
+    FDK_CAP_SQUARE /* extends half the stroke width */
+} fdk_stroke_cap;
+
+/* One stroke description. width > 0 (at most 4096). miter_limit is
+ * the largest allowed ratio of the join tip distance to half the
+ * stroke width (SVG default 4; 1 turns every miter into a bevel).
+ * dash is an array of dash_count on/off lengths (the first is ink, the
+ * second a gap, alternating); an odd count is used twice in a row like
+ * SVG does. An array whose entries are all zero strokes solid;
+ * a negative or non-finite entry is rejected. dash_offset shifts the
+ * phase into the pattern (negative values wrap like a modulus). */
+typedef struct {
+    double width;
+    fdk_stroke_join join;
+    fdk_stroke_cap cap;
+    double miter_limit;
+    const double *dash;
+    int dash_count;
+    double dash_offset;
+} fdk_stroke_style;
+
+/* A 2 px miter/butt solid stroke: { FDK_STROKE_STYLE_INIT } initializes
+ * a struct that then only needs the fields you care about. */
+#define FDK_STROKE_STYLE_INIT \
+    { 2.0, FDK_JOIN_MITER, FDK_CAP_BUTT, 4.0, NULL, 0, 0.0 }
+
+/* Append the stroke of `path` to `out` as closed contours (the
+ * stroke's outer shape, reusable like any other path: fill it with a
+ * gradient, transform it, measure it). The appended contours all wind
+ * the same way, so filling `out` with FDK_FILL_NONZERO is the stroke's
+ * exact coverage. Returns false (fdk_last_error()) on a bad style,
+ * leaving `out` unchanged. */
+FDK_API bool fdk_path_stroke(const fdk_path *path, const fdk_stroke_style *style,
+                             fdk_path *out);
+
+/* Stroke the path directly: equivalent to building the stroke shape
+ * and filling it nonzero, but in one call. Anti-aliased, clipped and
+ * damage-tracked like every canvas primitive. */
+FDK_API void fdk_canvas_stroke_path(fdk_canvas *cv, const fdk_path *path,
+                                   const fdk_stroke_style *style,
+                                   fdk_color color);
+
 /* Intersect the clip rect with the given rectangle (canvas bounds when
  * w/h <= 0). Every canvas starts fully clipped-in. */
 FDK_API void fdk_canvas_set_clip(fdk_canvas *cv, int x, int y, int w, int h);

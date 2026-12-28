@@ -769,13 +769,27 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 - [x] Rectangles, rounded rectangles, circles, lines, gradients, shadows, images, clipping
 - [x] Fill static SVG paths including quadratic and cubic curves and
   even-odd holes. See [art regression](tests/art_regression.c).
-- [ ] Expose general canvas paths, fill rules, stroke joins, caps and dashes
-  - [ ] general canvas paths (moveto/lineto/curveto/closepath on an
+- [x] Expose general canvas paths, fill rules, stroke joins, caps and dashes
+  - [x] general canvas paths (moveto/lineto/curveto/closepath on an
     explicit path object, filled and stroked)
-  - [ ] fill rules (nonzero and even-odd) on every fill
-  - [ ] stroke joins (miter, round, bevel)
-  - [ ] stroke caps (butt, round, square)
-  - [ ] dashes (offset, array)
+  - [x] fill rules (nonzero and even-odd) on every fill
+  - [x] stroke joins (miter, round, bevel)
+  - [x] stroke caps (butt, round, square)
+  - [x] dashes (offset, array)
+
+  `fdk_path` objects with move/line/quadratic/cubic/close,
+  `fdk_canvas_fill_path` (both rules) and `fdk_canvas_stroke_path` /
+  `fdk_path_stroke` (joins, caps, miter limit, dash arrays and
+  offsets): [path regression](tests/path_regression.c) and
+  [path gallery](examples/path_gallery.c). The scanline fill
+  integrates exact horizontal coverage over four vertical samples per
+  row (integer-aligned geometry renders pixel-exact); the stroke
+  decomposes into positively wound closed contours (segment quads,
+  inner wedges, outer join wedges, caps, dots) whose nonzero union is
+  the stroke region — robust for self-intersecting and reversing
+  paths, multiple contours, open and closed subpaths and degenerate
+  geometry (zero-length subpaths draw round-cap dots, closed ones
+  draw nothing, like SVG 2). Verified under ASan+UBSan+LSan.
 - [x] Mask grouped content with rounded clips and draw blurred shadows.
   See [rendering tests and limits](docs/rendering.md).
 - [ ] Add affine transforms, general layers, blend modes, arbitrary masks and standalone image blur

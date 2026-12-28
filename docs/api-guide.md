@@ -79,7 +79,46 @@ Use `FDK_DIR_V` or `FDK_DIR_H` to stack children. Enable scrolling
 with `fdk_widget_set_scrolled(container, true)` and change the pixel
 offset with `fdk_widget_set_scroll`.
 
-## 5. Text
+## 5. Canvas paths
+
+Explicit, reusable vector geometry: build once, fill or stroke anywhere.
+
+```c
+fdk_path *p = fdk_path_create();
+fdk_path_move_to(p, 10, 10);
+fdk_path_line_to(p, 50, 10);
+fdk_path_quadratic_to(p, 30, 40, 50, 50);   /* control, end */
+fdk_path_close(p);
+
+fdk_canvas_fill_path(cv, p, FDK_FILL_EVEN_ODD, FDK_RGB(53, 224, 211));
+
+fdk_stroke_style st = FDK_STROKE_STYLE_INIT;  /* width 2, miter/butt */
+st.width = 5;
+st.join = FDK_JOIN_ROUND;
+st.cap = FDK_CAP_ROUND;
+double dash[2] = { 6, 4 };                    /* on, off */
+st.dash = dash;
+st.dash_count = 2;
+st.dash_offset = 2;                          /* phase */
+fdk_canvas_stroke_path(cv, p, &st, FDK_RGB(224, 165, 63));
+
+/* the stroke's outline as a path of its own (a reusable shape) */
+fdk_path *ring = fdk_path_create();
+fdk_path_stroke(p, &st, ring);                /* fill ring nonzero */
+fdk_path_destroy(ring);
+fdk_path_destroy(p);
+```
+
+Coordinates are fractional canvas pixels, y down, finite and within
+±65536; a bad argument fails the call and explains itself through
+`fdk_last_error()`, leaving the path unchanged. Both fill rules are
+available on every fill. Zero-length open subpaths draw a dot with a
+round cap (nothing otherwise); odd dash counts repeat; all-zero dash
+arrays stroke solid. `fdk_path_stroke` output contours all wind one
+way — fill them with `FDK_FILL_NONZERO`. After `fdk_path_stroke` the
+output path continues fresh (call `fdk_path_move_to` to build on).
+
+## 6. Text
 
 ```c
 fdk_font *font = fdk_font_load("/path/app.ttf", 0, 16);
@@ -95,7 +134,7 @@ Arabic shaping (`fdk_shape_arabic`). Long single-line labels:
 `fdk_widget_set_label_ellipsize` (prefix + "...", whole code points);
 `fdk_widget_set_label_wrap` for wrapping.
 
-## 6. Images
+## 7. Images
 
 ```c
 fdk_image img;
@@ -113,7 +152,7 @@ The decoders are in-tree (own inflate; PNG all colour types/depths +
 Adam7). Malformed input is rejected, never trusted (see tests/
 gen_test_images.py for the fixture set).
 
-## 7. Clipboard
+## 8. Clipboard
 
 ```c
 fdk_clipboard_set_text("copied text");
@@ -129,7 +168,7 @@ while another process reads the selection. For fixed buffers
 `fdk_clipboard_get_text(buf, sizeof buf, 2000)` returns bytes copied.
 For multiple representations use `fdk_clipboard_set_formats`.
 
-## 8. Drag and drop
+## 9. Drag and drop
 
 ```c
 const char *types[] = {"text/plain;charset=utf-8"};
@@ -156,7 +195,7 @@ refusal or failure. Wayland has no XDS equivalent: `fdk_backend_supports
 fdk_last_error() naming the backend. See
 [xds_probe.c](../tests/clients/xds_probe.c) for a two-process example.
 
-## 9. Dialogs and system integration
+## 10. Dialogs and system integration
 
 ```c
 char path[1024];
@@ -170,7 +209,7 @@ fdk_tray_icon *tray = fdk_tray_icon_create(icon_canvas, "tip",
                                            on_tray_click, user);
 ```
 
-## 10. Async work off the main thread
+## 11. Async work off the main thread
 
 ```c
 fdk_job *job = fdk_job_run(my_thread_fn, my_mainthread_cb, ctx);
@@ -186,7 +225,7 @@ Join producers and drain posted work before destroying its UI context.
 See the [public API reference](api-reference.md) for signatures and
 the [project template](../templates/desktop/main.c) for a complete loop.
 
-## 11. Your own object types
+## 12. Your own object types
 
 ```c
 typedef struct { fdk_object object; int level; } counter_obj;
@@ -243,7 +282,7 @@ it is foundation, not display. Run `make build/clients/object_demo` then `build/
 the annotated tour and `tests/object_regression.c` for the contract
 in asserts.
 
-## 12. Properties and bindings
+## 13. Properties and bindings
 
 ```c
 /* once, before the first instance of the type */
