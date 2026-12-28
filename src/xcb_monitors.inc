@@ -43,6 +43,12 @@ static void monitor_start(void)
 static void monitor_fit(fdk_window *w)
 {
     if (!monitors.count || w->popup_parent || state(w)->foreign || getenv("FDK_SCALE")) return;
+    /* Moving within a single output cannot change the window scale. */
+    if (monitors.count==1) {
+        double scale=monitors.outputs[0].scale>1 ? monitors.outputs[0].scale :
+                                                    state(w)->desktop_scale;
+        if (scale==fdk_window_scale(w)) return;
+    }
     int x,y;
     if (x11_get_pos(w,&x,&y)) return;
     x+=w->canvas.w/2;

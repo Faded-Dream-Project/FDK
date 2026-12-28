@@ -502,6 +502,13 @@ def suite_x11():
     env.pop("WAYLAND_DISPLAY", None)
 
     try:
+        with scenario("X11 resize readback"):
+            for mode in ("cpu", "gpu"):
+                resize = subprocess.run([os.path.join(BUILD, "clients", "x11_resize_probe")],
+                                     env=dict(env, FDK_RENDER=mode, FDK_SCALE="1"),
+                                     timeout=20, capture_output=True, text=True)
+                report(f"x11 single-frame resize readback ({mode} requested)",
+                       resize.returncode == 0, resize.stdout + resize.stderr)
         with scenario("desktop integration"):
             dtest=subprocess.run([os.path.join(BUILD,"clients","desktop_probe")],
                                   env=dict(env,XDG_CONFIG_HOME=tmp),timeout=15,

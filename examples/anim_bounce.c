@@ -96,11 +96,14 @@ int main(int argc, char **argv)
         if (!fdk_wait_event(&ev, 16))
             continue;
 
-        if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
-            ev.as.key.sym == FDK_KEY_ESCAPE)
-            break;
-        if (ev.type == FDK_EVENT_WINDOW_RESIZE)
-            continue; /* canvas already resized; keep animating */
+        /* Drain input before drawing again, even with a high-rate mouse. */
+        do {
+            if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
+                ev.as.key.sym == FDK_KEY_ESCAPE) {
+                fdk_window_request_close(win);
+                break;
+            }
+        } while (fdk_next_event(&ev));
     }
 
     if (args.dump &&

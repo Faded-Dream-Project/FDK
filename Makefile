@@ -139,7 +139,7 @@ $(LIB_SO): $(OBJS)
 
 # Independent X11 peers in the conformance probes still use Xlib.
 $(BUILD)/clients/xim_bridge $(BUILD)/clients/cap_probe: CFLAGS += $(BACKEND_FLAGS)
-$(addprefix $(BUILD)/clients/,dialog_probe dnd_probe dnd_widgets_probe xds_probe xds_peer stdlib_dialog_probe xim_test clip_manager_probe grab_probe button_map_probe): BACKEND_LIBS += -lX11
+$(addprefix $(BUILD)/clients/,x11_resize_probe dialog_probe dnd_probe dnd_widgets_probe xds_probe xds_peer stdlib_dialog_probe xim_test clip_manager_probe grab_probe button_map_probe): BACKEND_LIBS += -lX11
 $(BUILD)/clients/%: tests/clients/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/clients
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) -Iexamples $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 

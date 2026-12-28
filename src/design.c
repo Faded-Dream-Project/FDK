@@ -125,7 +125,11 @@ void fdk_design_current(fdk_design *out)
         && strspn(accent+1, "0123456789abcdefABCDEF") == 6)
         p.accent = 0xff000000u | (unsigned)strtoul(accent+1, NULL, 16);
     fdk_style style = p.scheme == FDK_THEME_LIGHT ? FDK_STYLE_LIGHT : FDK_STYLE_DARK;
-    bool unspecified = p.scheme == FDK_THEME_UNKNOWN;
+    /* The portal's first ReadOne reply arrives asynchronously. Start
+     * with the same dark palette as an explicit prefer-dark response,
+     * so a pending preference does not recolor a mapped window. */
+    const char *bus = getenv("DBUS_SESSION_BUS_ADDRESS");
+    bool unspecified = p.scheme == FDK_THEME_UNKNOWN && (!bus || !*bus);
     if (name && !strcmp(name, "light")) {
         style = FDK_STYLE_LIGHT;
         unspecified = false;

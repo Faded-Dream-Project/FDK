@@ -20,7 +20,6 @@
 #include "fdk_internal.h"
 
 #include <stdio.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -69,6 +68,12 @@ void fdk__deco_content_rect(const fdk_window *win, int *x, int *y, int *w,
 
 /* ---------------------------------------------------------------- zones --- */
 
+/* Paint and hit-test the same integer slots, even at fractional scale. */
+static int button_width(double scale)
+{
+    return (int)(FDK_DECO_BTN_W_PX * scale);
+}
+
 int fdk__deco_zone_at(const fdk_window *win, int x, int y)
 {
     int th, ew;
@@ -79,18 +84,23 @@ int fdk__deco_zone_at(const fdk_window *win, int x, int y)
     int W = win->canvas.w, H = win->canvas.h;
     bool resizable = win->resizable;
 
+    /* X11 implicit grabs deliver releases outside the window too. */
+    if (x < 0 || y < 0 || x >= W || y >= H)
+        return FDK__DECO_NONE;
     if (y < th) {
+        /* Leave the outer corner reachable without hitting Close. */
+        if (resizable && !win->maximized && y < 4*s && x >= W-12*s)
+            return FDK__DECO_EDGE_NE;
         /* the three buttons own the right end of the bar */
-        if (x >= W - 3 * (FDK_DECO_BTN_W_PX * s)) {
-            if (x >= W - 2 * (FDK_DECO_BTN_W_PX * s))
-                return x >= W - (FDK_DECO_BTN_W_PX * s) ? FDK__DECO_BTN_CLOSE
+        if (x >= W - 3 * button_width(s)) {
+            if (x >= W - 2 * button_width(s))
+                return x >= W - button_width(s) ? FDK__DECO_BTN_CLOSE
                                                         : FDK__DECO_BTN_MAX;
             return FDK__DECO_BTN_MIN;
         }
         if (!resizable)
             return FDK__DECO_TITLE;
-        /* the bar's top 4 px resize (the left corner grabs NW; the
-         * right corner belongs to the close button) */
+        /* The top strip resizes above the title. */
         if (y < 4 * s)
             return x < 12 * s ? FDK__DECO_EDGE_NW : FDK__DECO_EDGE_N;
         return FDK__DECO_TITLE;
@@ -195,6 +205,10 @@ bool fdk__deco_pointer(fdk_window *win, int x, int y, bool down, int button,
         return false;
     int zone = fdk__deco_zone_at(win, x, y);
 
+    if (button == FDK_BUTTON_LEFT && zone != win->deco_hover) {
+        win->deco_hover = zone;
+        fdk_window_set_cursor(win, zone_cursor(zone));
+    }
     if (!down) {
         if (button != FDK_BUTTON_LEFT)
             return zone != FDK__DECO_NONE;
@@ -419,7 +433,7 @@ void fdk__deco_paint(fdk_window *win)
     /* the buttons (min, max, close, left to right): a circular hover
      * pill in each slot, glyphs stroked with the vector engine so they
      * anti-alias like everything else on screen */
-    int btn_w = FDK_DECO_BTN_W_PX * s;
+    int btn_w = button_width(s);
     double pill_r = 13.0 * s;
     for (int i = 0; i < 3; i++) {
         int zone = i == 0 ? FDK__DECO_BTN_MIN

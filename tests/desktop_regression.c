@@ -18,6 +18,21 @@ int main(void)
     dialog.modal_parent=NULL;
     fdk__window_list=&w;
 
+    /* A stale hover cannot arm a neighbour. Implicit X grabs can also
+     * send a release above or beyond the right edge of the window. */
+    fdk_window bar={.csd=true,.resizable=true,.pixel_scale=1,
+                    .canvas={.w=500,.h=300},.deco_hover=FDK__DECO_BTN_CLOSE};
+    fdk__deco_action action;
+    assert(fdk__deco_pointer(&bar,437,17,true,1,&action));
+    assert(bar.deco_pressed_btn==FDK__DECO_BTN_MAX && bar.deco_hover==FDK__DECO_BTN_MAX);
+    assert(fdk__deco_pointer(&bar,479,17,false,1,&action));
+    assert(!bar.should_close && !bar.deco_pressed_btn && !bar.deco_press);
+    for (int i=0;i<2;i++) {
+        assert(fdk__deco_pointer(&bar,479,17,true,1,&action));
+        assert(fdk__deco_pointer(&bar,i ? 500 : 479,i ? 17 : -1,false,1,&action));
+        assert(!bar.should_close && !bar.deco_hover && !bar.deco_press);
+    }
+
     fdk_widget list={.type=FDK_W_LIST,.win=&w,.content_h=800,.h=200};
     e=(fdk_event){.type=FDK_EVENT_SCROLL,.window=&w,.time=300};
     e.as.scroll.source=FDK_SCROLL_FINGER;

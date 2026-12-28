@@ -24,6 +24,9 @@ typedef struct {
     xcb_gcontext_t gc;
     uint32_t hints[18], restore[4];
     fdk__drag drag;
+    uint32_t sync_id,sync_lo,sync_hi;
+    bool sync_pending,sync_ready;
+    bool chrome_dirty;
     bool pressed[256];
     uint32_t release, click_time;
     int key, button, clicks, x, y;
@@ -35,6 +38,7 @@ static struct {
     xcb_connection_t *c;
     xcb_screen_t *screen;
     int index, wake;
+    xcb_atom_t sync,counter;
     xcb_atom_t protocols, close, utf8, state, save, hidden, max_h, max_v, full, tiled;
     xcb_get_keyboard_mapping_reply_t *map;
     fdk_compose *compose;
@@ -89,6 +93,7 @@ static void set_property(xcb_window_t id, xcb_atom_t key, xcb_atom_t type,
 }
 
 static void resize_xcb(fdk_window *,int,int);
+#include "xcb_resize.inc"
 #include "xcb_devices.inc"
 #include "xcb_monitors.inc"
 #include "xcb_desktop.inc"
@@ -314,6 +319,7 @@ static int init_xcb(void)
     server.full=atom("_NET_WM_STATE_FULLSCREEN");
     server.tiled=atom("_NET_WM_STATE_TILED");
     server.save=atom("WM_SAVE_YOURSELF");
+    sync_init();
     monitor_start();
     xi_start();
     init_selection();
@@ -346,10 +352,33 @@ int x11_size_hints(fdk_window *win,int minw,int minh,int maxw,int maxh)
     return 0;
 }
 
+static void initial_size_hints(fdk_window *win)
+{
+    if (!win->resizable) {
+        x11_size_hints(win,win->canvas.w,win->canvas.h,win->canvas.w,win->canvas.h);
+        return;
+    }
+    int th,edge;
+    fdk__deco_metrics(win,&th,&edge);
+    int w=win->min_w+2*edge, h=win->min_h+th+edge;
+    if (win->csd) {
+        /* Leave a draggable title beside the buttons and reachable edges. */
+        int bar=(int)((3*FDK_DECO_BTN_W_PX+32)*fdk_window_scale(win));
+        if (w<bar) w=bar;
+        if (h<th+3*edge) h=th+3*edge;
+        if (w>win->canvas.w) w=win->canvas.w;
+        if (h>win->canvas.h) h=win->canvas.h;
+    }
+    x11_size_hints(win,w,h,0,0);
+}
+
 static void set_window_protocols(fdk_window *win)
 {
     native *st=state(win);
-    set_property(st->id,server.protocols,XCB_ATOM_ATOM,32,2,(uint32_t[]){server.close,server.save});
+    uint32_t protocols[]={server.close,server.save,server.sync};
+    bool paced=server.sync && server.counter && win->resizable && !win->popup_parent;
+    if (paced) sync_create(st);
+    set_property(st->id,server.protocols,XCB_ATOM_ATOM,32,paced ? 3 : 2,protocols);
     if (win->csd) {
         uint32_t motif[]={3,1,0,0,0};
         xcb_atom_t hints=atom("_MOTIF_WM_HINTS");
@@ -363,7 +392,9 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
     if (!st) return -1;
     st->id=xcb_generate_id(server.c);
     st->gc=xcb_generate_id(server.c);
-    uint32_t values[]={server.screen->black_pixel,XCB_EVENT_MASK_EXPOSURE|
+    /* Keep the previous frame at the top left while the app redraws.
+     * ForgetGravity plus a black background clears every resize. */
+    uint32_t values[]={XCB_GRAVITY_NORTH_WEST,XCB_EVENT_MASK_EXPOSURE|
         XCB_EVENT_MASK_STRUCTURE_NOTIFY|XCB_EVENT_MASK_POINTER_MOTION|
         XCB_EVENT_MASK_KEY_PRESS|XCB_EVENT_MASK_KEY_RELEASE|XCB_EVENT_MASK_BUTTON_PRESS|
         XCB_EVENT_MASK_BUTTON_RELEASE|XCB_EVENT_MASK_FOCUS_CHANGE|XCB_EVENT_MASK_ENTER_WINDOW|
@@ -371,7 +402,7 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
     xcb_generic_error_t *err=xcb_request_check(server.c,xcb_create_window_checked(
         server.c,XCB_COPY_FROM_PARENT,st->id,server.screen->root,0,0,
         win->canvas.w,win->canvas.h,0,XCB_WINDOW_CLASS_INPUT_OUTPUT,
-        server.screen->root_visual,XCB_CW_BACK_PIXEL|XCB_CW_EVENT_MASK,values));
+        server.screen->root_visual,XCB_CW_BIT_GRAVITY|XCB_CW_EVENT_MASK,values));
     if (err) {
         fdk__set_error("xcb: create window error %u",err->error_code);
         free(err); free(st); return -1;
@@ -388,9 +419,7 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
     if (n>0 && n<(int)sizeof cls)
         set_property(st->id,XCB_ATOM_WM_CLASS,XCB_ATOM_STRING,8,n+1,cls);
     title_xcb(win,win->title);
-    if (!win->resizable)
-        x11_size_hints(win,win->canvas.w,win->canvas.h,win->canvas.w,win->canvas.h);
-    else x11_size_hints(win,win->min_w,win->min_h,0,0);
+    initial_size_hints(win);
     xcb_map_window(server.c,st->id);
     if (fdk__gpu_requested()) {
         /* EGL may use a separate connection. Complete creation first. */
@@ -411,6 +440,7 @@ static void destroy_xcb(fdk_window *win)
     }
     native *st=state(win);
     fdk_gl_teardown(win);
+    sync_destroy(st);
     xcb_free_gc(server.c,st->gc);
     if (!st->foreign) xcb_destroy_window(server.c,st->id); /* adopted
         windows belong to their creator and stay alive */
@@ -420,9 +450,18 @@ static void destroy_xcb(fdk_window *win)
     win->backend=NULL;
 }
 
+void fdk__xcb_frame_swapped(fdk_window *win)
+{
+    sync_presented(state(win));
+}
+
 static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
 {
-    if (win->gpu) { fdk_gl_present(win,rects,n); return; }
+    if (win->gpu) {
+        fdk_gl_present(win,rects,n);
+        sync_presented(state(win));
+        return;
+    }
     fdk_canvas *cv=&win->canvas;
     native *st=state(win);
     size_t max=xcb_get_maximum_request_length(server.c)-16;
@@ -464,6 +503,7 @@ static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
         }
         win->last_present_pixels+=(unsigned long)r.w*r.h;
     }
+    sync_presented(st);
     xcb_flush(server.c);
 }
 
@@ -881,14 +921,76 @@ static void key_xcb(fdk_event *e,xcb_key_press_event_t *key,bool down)
     }
 }
 
+static bool wm_drag(fdk_window *win, fdk__deco_action action)
+{
+    xcb_atom_t mover=atom("_NET_WM_MOVERESIZE");
+    xcb_get_property_reply_t *r=property(server.screen->root,atom("_NET_SUPPORTED"));
+    bool supported=false;
+    if (r && r->format==32 && r->type==XCB_ATOM_ATOM) {
+        xcb_atom_t *list=xcb_get_property_value(r);
+        for (unsigned i=0;i<r->value_len;i++) if (list[i]==mover) supported=true;
+    }
+    free(r);
+    if (!supported) return false;
+
+    /* Only transfer a live button grab. A queued release must not leave
+     * the WM waiting for a button that is already up. */
+    xcb_query_pointer_reply_t *ptr=xcb_query_pointer_reply(server.c,
+        xcb_query_pointer(server.c,server.screen->root),NULL);
+    bool held=ptr && (ptr->mask & XCB_BUTTON_MASK_1);
+    free(ptr);
+    if (!held) return false;
+    unsigned direction=action==FDK__DECO_ACT_MOVE ? 8 :
+                       (unsigned)(action-FDK__DECO_ACT_RESIZE_NW);
+    xcb_ungrab_pointer(server.c,XCB_CURRENT_TIME);
+    send_wm(win,mover,win->deco_press_root_x,win->deco_press_root_y,direction);
+    return true;
+}
+
 static void start_drag(fdk_window *win,fdk__deco_action action)
 {
     if (action==FDK__DECO_ACT_NONE) return;
     native *st=state(win);
+    win->deco_last_click=0;
+    if ((action==FDK__DECO_ACT_MOVE || st->sync_id) && wm_drag(win,action)) {
+        /* The manager receives the release, so finish local tracking now. */
+        fdk__deco_drag_done(win);
+        return;
+    }
     fdk__drag_begin(&st->drag,win,action);
-    st->drag.press_root_x=win->deco_press_root_x;
-    st->drag.press_root_y=win->deco_press_root_y;
+    if ((int)st->hints[5]>st->drag.min_w) st->drag.min_w=st->hints[5];
+    if ((int)st->hints[6]>st->drag.min_h) st->drag.min_h=st->hints[6];
     x11_get_pos(win,&st->drag.base_x,&st->drag.base_y);
+}
+
+static void configure_xcb(const xcb_configure_notify_event_t *cfg,bool exposed)
+{
+    fdk_window *win=fdk__window_list;
+    while (win && (!win->backend || xid(win)!=cfg->window)) win=win->next;
+    if (!win) return;
+    native *st=state(win);
+    if (st->sync_pending) {
+        st->sync_pending=false;
+        st->sync_ready=true;
+    }
+    bool resized=win->canvas.w!=cfg->width || win->canvas.h!=cfg->height;
+    if (resized && fdk__window_resized(win,cfg->width,cfg->height)) {
+        sync_presented(st);
+        return;
+    }
+    if (resized && win->csd) {
+        /* The old button locations no longer describe the visible frame. */
+        fdk__deco_leave(win);
+        win->deco_pressed_btn=0;
+    }
+    monitor_fit(win);
+    if (resized || exposed) {
+        if (!resized) fdk_canvas_invalidate(&win->canvas,0,0,0,0);
+        fdk__push_event(&(fdk_event){.type=FDK_EVENT_WINDOW_EXPOSE,.window=win});
+    } else if (!win->canvas.dmg_all) {
+        /* No new frame is required for a position-only change. */
+        sync_presented(st);
+    }
 }
 
 static void dispatch_xcb(xcb_generic_event_t *raw)
@@ -906,7 +1008,6 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
     xcb_window_t id;
     xcb_key_press_event_t *input=(void *)raw;
     xcb_client_message_event_t *client=(void *)raw;
-    xcb_configure_notify_event_t *cfg=(void *)raw;
     switch (kind) {
     case XCB_SELECTION_REQUEST: serve_xcb((void *)raw); return;
     case XCB_SELECTION_CLEAR: {
@@ -947,7 +1048,6 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
     }
     case XCB_MAPPING_NOTIFY: keyboard_map(); return;
     case XCB_EXPOSE: id=((xcb_expose_event_t *)raw)->window; break;
-    case XCB_CONFIGURE_NOTIFY: id=cfg->window; break;
     case XCB_CLIENT_MESSAGE: id=client->window; break;
     case XCB_FOCUS_IN: case XCB_FOCUS_OUT: id=((xcb_focus_in_event_t *)raw)->event; break;
     case XCB_KEY_PRESS: case XCB_KEY_RELEASE:
@@ -967,6 +1067,14 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
     switch (kind) {
     case XCB_PROPERTY_NOTIFY: x11_window_state(win); return;
     case XCB_CLIENT_MESSAGE:
+        if (st->sync_id && client->type==server.protocols && client->format==32 &&
+            client->data.data32[0]==server.sync) {
+            st->sync_lo=client->data.data32[2];
+            st->sync_hi=client->data.data32[3];
+            st->sync_pending=true;
+            st->sync_ready=false;
+            return;
+        }
         if (client->type==server.protocols && client->data.data32[0]==server.save)
             e.type=FDK_EVENT_SESSION_SAVE;
         else if (client->type==server.protocols && client->data.data32[0]==server.close)
@@ -979,13 +1087,6 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         if (!area->count) e.type=FDK_EVENT_WINDOW_EXPOSE;
         break;
     }
-    case XCB_CONFIGURE_NOTIFY:
-        monitor_fit(win);
-        if (win->canvas.w!=cfg->width || win->canvas.h!=cfg->height) {
-            fdk__window_resized(win,cfg->width,cfg->height);
-            e.type=FDK_EVENT_WINDOW_EXPOSE;
-        }
-        break;
     case XCB_UNMAP_NOTIFY:
         e.type=FDK_EVENT_WINDOW_OCCLUSION;
         e.as.occlusion.occluded=true;
@@ -1002,6 +1103,9 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         break;
     case XCB_ENTER_NOTIFY: case XCB_LEAVE_NOTIFY:
         if (kind==XCB_LEAVE_NOTIFY) fdk__deco_leave(win);
+        else if (!win->deco_press)
+            fdk__deco_motion(win,input->event_x,input->event_y,NULL);
+        st->chrome_dirty=win->csd;
         e.type=kind==XCB_ENTER_NOTIFY ? FDK_EVENT_POINTER_ENTER : FDK_EVENT_POINTER_LEAVE;
         e.as.motion.x=input->event_x; e.as.motion.y=input->event_y;
         e.time=input->time; /* B11: the server's clock */
@@ -1016,17 +1120,21 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         key_xcb(&e,input,kind==XCB_KEY_PRESS);
         break;
     case XCB_MOTION_NOTIFY:
+        st->chrome_dirty=win->csd;
+        if (!(input->state & XCB_BUTTON_MASK_1) && (win->deco_press || st->drag.act)) {
+            st->drag.act=FDK__DECO_ACT_NONE;
+            fdk__deco_drag_done(win);
+        }
         if (xd.active) xd_move(input->root_x,input->root_y,input->time);
         if (!st->drag.act && fdk__deco_motion(win,input->event_x,input->event_y,&act)) {
             start_drag(win,act);
-            fdk_window_present(win);
             if (!st->drag.act) return;
         }
         if (st->drag.act) {
             int x,y,w,h;
             fdk__drag_rect(&st->drag,input->root_x,input->root_y,&x,&y,&w,&h);
             uint32_t values[]={x,y,w,h};
-            xcb_configure_window(server.c,id,15,values);
+            xcb_configure_window(server.c,id,st->drag.act==FDK__DECO_ACT_MOVE ? 3 : 15,values);
             xcb_flush(server.c);
             return;
         }
@@ -1069,7 +1177,7 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         }
         if (fdk__deco_pointer(win,input->event_x,input->event_y,down,button,&act)) {
             start_drag(win,act);
-            fdk_window_present(win);
+            st->chrome_dirty=true;
             return;
         }
         if (down) {
@@ -1100,7 +1208,7 @@ static void remap_window_xcb(fdk_window *win)
     if (!st)
         return;
     st->id = xcb_generate_id(server.c);
-    uint32_t values[] = { server.screen->black_pixel,
+    uint32_t values[] = { XCB_GRAVITY_NORTH_WEST,
                          XCB_EVENT_MASK_EXPOSURE
                          | XCB_EVENT_MASK_STRUCTURE_NOTIFY
                          | XCB_EVENT_MASK_KEY_PRESS
@@ -1115,13 +1223,13 @@ static void remap_window_xcb(fdk_window *win)
                       server.screen->root, 0, 0, win->canvas.w,
                       win->canvas.h, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
                       server.screen->root_visual,
-                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+                      XCB_CW_BIT_GRAVITY | XCB_CW_EVENT_MASK, values);
     xi_select(st->id);
     st->gc = xcb_generate_id(server.c);
     xcb_create_gc(server.c, st->gc, st->id, 0, NULL);
     set_window_protocols(win);
     title_xcb(win, win->title);
-    x11_size_hints(win, win->min_w, win->min_h, 0, 0);
+    initial_size_hints(win);
     xcb_map_window(server.c, st->id);
     xcb_flush(server.c);
     fdk_event ev = { .type = FDK_EVENT_WINDOW_EXPOSE, .window = win };
@@ -1223,10 +1331,40 @@ static void pump_xcb(int ms)
         if (xim) fdk__xim_pump(xim);
         ev=xcb_poll_for_event(server.c);
     }
-    while (ev) {
-        dispatch_xcb(ev);
+    /* A WM sends ConfigureNotify interleaved with Expose while dragging.
+     * Allocate and lay out only the last size in each queued burst. Keep
+     * input ordered and never discard damage when returning to an old size. */
+    xcb_configure_notify_event_t pending={0};
+    bool exposed=false;
+    while (ev || pending.window) {
+        unsigned kind=ev ? ev->response_type&127 : 0;
+        xcb_configure_notify_event_t *cfg=(void *)ev;
+        xcb_expose_event_t *area=(void *)ev;
+        if (pending.window && kind==XCB_EXPOSE && area->window==pending.window) {
+            exposed=true;
+        } else if (kind==XCB_CONFIGURE_NOTIFY &&
+                   (!pending.window || cfg->window==pending.window)) {
+            pending=*cfg;
+        } else {
+            if (pending.window) {
+                configure_xcb(&pending,exposed);
+                pending.window=0;
+                exposed=false;
+                continue;
+            }
+            dispatch_xcb(ev);
+        }
         free(ev);
         ev=xcb_poll_for_event(server.c);
+    }
+    /* Process every motion and button in order, but swap at most once
+     * per batch. A vsync wait per crossed button backs up real mice.
+     * Leave a newly allocated canvas to the application's resize frame. */
+    for (fdk_window *w=fdk__window_list;w;w=w->next) {
+        if (!w->backend || !state(w)->chrome_dirty) continue;
+        state(w)->chrome_dirty=false;
+        if (!w->canvas.dmg_all && fdk__deco_signature(w)!=w->deco_sig)
+            fdk_window_present(w);
     }
     if (xcb_connection_has_error(server.c)) {
         server_lost = true;

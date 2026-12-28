@@ -57,7 +57,7 @@ typedef void (APIENTRYP FDKPFN_TexCoord2f)(GLfloat, GLfloat);
 typedef void (APIENTRYP FDKPFN_ReadPixels)(GLint, GLint, GLsizei,
                                            GLsizei, GLenum, GLenum,
                                            void *);
-typedef void (APIENTRYP FDKPFN_Finish)(void);
+typedef void (APIENTRYP FDKPFN_Flush)(void);
 
 static struct {
     void *lib; /* dlopen handle of libGL / libEGL */
@@ -83,7 +83,7 @@ static struct {
     FDKPFN_Vertex2f Vertex2f;
     FDKPFN_TexCoord2f TexCoord2f;
     FDKPFN_ReadPixels ReadPixels;
-    FDKPFN_Finish Finish;
+    FDKPFN_Flush Flush;
 } gl;
 
 
@@ -114,7 +114,7 @@ static bool load_gl_functions(void *(*getproc)(const char *))
         { "glVertex2f", (void **)&gl.Vertex2f },
         { "glTexCoord2f", (void **)&gl.TexCoord2f },
         { "glReadPixels", (void **)&gl.ReadPixels },
-        { "glFinish", (void **)&gl.Finish },
+        { "glFlush", (void **)&gl.Flush },
     };
     for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
         if (!(*tab[i].slot = getproc(tab[i].name)))
@@ -334,14 +334,25 @@ bool fdk_gl_init_xcb(fdk_window *win,void *connection,uint32_t *id)
 static bool ensure_texture(fdk_window *win, fdk_gl *g)
 {
     fdk_canvas *cv = &win->canvas;
-    if (g->tex && g->tex_w == cv->w && g->tex_h == cv->h)
+    /* Keep a little spare storage during live X11 resizes. Changing the
+     * viewport alone must not allocate a texture and scratch image for
+     * every one-pixel step. Release excess storage after a large shrink. */
+    int width=cv->w, height=cv->h;
+    if (!strcmp(win->backend_name,"x11")) {
+        width=(width+127)&~127;
+        height=(height+127)&~127;
+    }
+    if (g->tex && g->tex_w>=width && g->tex_h>=height &&
+        g->tex_w-width<256 && g->tex_h-height<256) {
+        gl.BindTexture(GL_TEXTURE_2D,g->tex);
         return true;
-    if (g->tex && gl.DeleteTextures && fdk_window_gl_make_current(win))
-        gl.DeleteTextures(1, &g->tex);
+    }
     if (!gl.GenTextures || !gl.TexImage2D)
         return false;
-    gl.GenTextures(1, &g->tex);
-    gl.BindTexture(GL_TEXTURE_2D, g->tex);
+    unsigned char *scratch=fdk__mem_alloc((size_t)width*height,4u);
+    if (!scratch) return false;
+    if (!g->tex) gl.GenTextures(1,&g->tex);
+    gl.BindTexture(GL_TEXTURE_2D,g->tex);
     gl.TexParameteri(0x0DE1, GL_TEXTURE_MIN_FILTER,
                      GL_NEAREST);
     gl.TexParameteri(0x0DE1, GL_TEXTURE_MAG_FILTER,
@@ -349,20 +360,12 @@ static bool ensure_texture(fdk_window *win, fdk_gl *g)
     gl.TexParameteri(0x0DE1, GL_TEXTURE_WRAP_S,
                      GL_CLAMP_TO_EDGE);
     gl.TexParameteri(0x0DE1, GL_TEXTURE_WRAP_T, 0x812F);
-    /* the canvas uint32s are A<<24|R<<16|G<<8|B — little-endian memory
-     * order B,G,R,A — which GL_BGRA + UNSIGNED_INT_8_8_8_8_REV reads
-     * directly, no swizzle pass */
-    /* GL_BGRA uploads (the no-swizzle path) read canvas uint32s
-     * directly but every Mesa 25 build we tested answers
-     * GL_INVALID_OPERATION for them — RGBA + UNSIGNED_BYTE is the
-     * combination that works everywhere, so the upload swizzles
-     * A<<24|R<<16|G<<8|B into the RGBA scratch below */
-    gl.TexImage2D(0x0DE1, 0, GL_RGBA, cv->w, cv->h, 0,
-                  GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA,width,height,0,
+                  GL_RGBA,GL_UNSIGNED_BYTE,NULL);
     free(g->swz);
-    g->swz = fdk__mem_alloc((size_t)cv->w * (size_t)cv->h, 4u);
-    g->tex_w = cv->w;
-    g->tex_h = cv->h;
+    g->swz=scratch;
+    g->tex_w=width;
+    g->tex_h=height;
     g->stale = true;
     return true;
 }
@@ -393,6 +396,40 @@ static void upload_rect(fdk_canvas *cv, const fdk_rect *r, fdk_gl *g)
     gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
+static void draw_texture(const fdk_canvas *cv,const fdk_gl *g)
+{
+    gl.Viewport(0, 0, cv->w, cv->h);
+    gl.MatrixMode(FDK_GL_MATRIXMODE_PROJECTION);
+    gl.LoadIdentity();
+    gl.Ortho(0.0, cv->w, cv->h, 0.0, -1.0, 1.0);
+    gl.MatrixMode(FDK_GL_MATRIXMODE_MODELVIEW);
+    gl.LoadIdentity();
+    gl.Enable(0x0DE1);
+    GLfloat u=(GLfloat)cv->w/g->tex_w;
+    GLfloat v=(GLfloat)cv->h/g->tex_h;
+    gl.Begin(GL_QUADS);
+    gl.TexCoord2f(0.0f, 0.0f);
+    gl.Vertex2f(0.0f, 0.0f);
+    gl.TexCoord2f(u, 0.0f);
+    gl.Vertex2f((GLfloat)cv->w, 0.0f);
+    gl.TexCoord2f(u, v);
+    gl.Vertex2f((GLfloat)cv->w, (GLfloat)cv->h);
+    gl.TexCoord2f(0.0f, v);
+    gl.Vertex2f(0.0f, (GLfloat)cv->h);
+    gl.End();
+}
+
+#ifdef FDK_HAVE_WAYLAND
+static bool swap_surface(fdk_gl *g)
+{
+    /* On NVIDIA X11 the last draw can remain one frame behind until
+     * another swap. Submit before swapping, including on idle windows.
+     * glFlush does not wait for GPU completion. */
+    if (!g->wl_egl_window) gl.Flush();
+    return egl.eglSwapBuffers(g->egl_dpy,g->egl_surf);
+}
+#endif
+
 void fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n)
 {
     fdk_gl *g = win->gl_ctx;
@@ -411,26 +448,9 @@ void fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n)
         for (int i = 0; i < n; i++)
             upload_rect(cv, &rects[i], g);
     }
-    gl.Viewport(0, 0, cv->w, cv->h);
-    gl.MatrixMode(FDK_GL_MATRIXMODE_PROJECTION);
-    gl.LoadIdentity();
-    gl.Ortho(0.0, cv->w, cv->h, 0.0, -1.0, 1.0);
-    gl.MatrixMode(FDK_GL_MATRIXMODE_MODELVIEW);
-    gl.LoadIdentity();
-    gl.Enable(0x0DE1);
-    gl.Begin(GL_QUADS);
-    gl.TexCoord2f(0.0f, 0.0f);
-    gl.Vertex2f(0.0f, 0.0f);
-    gl.TexCoord2f(1.0f, 0.0f);
-    gl.Vertex2f((GLfloat)cv->w, 0.0f);
-    gl.TexCoord2f(1.0f, 1.0f);
-    gl.Vertex2f((GLfloat)cv->w, (GLfloat)cv->h);
-    gl.TexCoord2f(0.0f, 1.0f);
-    gl.Vertex2f(0.0f, (GLfloat)cv->h);
-    gl.End();
+    draw_texture(cv,g);
 #ifdef FDK_HAVE_WAYLAND
-    if (g->egl_dpy)
-        egl.eglSwapBuffers(g->egl_dpy, g->egl_surf);
+    if (g->egl_dpy) swap_surface(g);
 #endif
     GLenum err = gl.GetError();
     if (err != GL_NO_ERROR) {
@@ -517,7 +537,13 @@ bool fdk_window_gl_swap(fdk_window *win)
     fdk_gl *g = win->gl_ctx;
     (void)g;
 #ifdef FDK_HAVE_WAYLAND
-    if (g->egl_dpy) return egl.eglSwapBuffers(g->egl_dpy, g->egl_surf);
+    if (g->egl_dpy) {
+        bool ok=swap_surface(g);
+#ifdef FDK_HAVE_XCB
+        if (ok && !strcmp(win->backend_name,"x11")) fdk__xcb_frame_swapped(win);
+#endif
+        return ok;
+    }
 #endif
     return false;
 }

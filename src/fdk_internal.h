@@ -52,6 +52,7 @@ void fdk__canvas_damage(fdk_canvas *cv, int x, int y, int w, int h);
 bool fdk__gpu_requested(void);
 #ifdef FDK_HAVE_XCB
 bool fdk__xcb_direct_rendering(void);
+void fdk__xcb_frame_swapped(fdk_window *win);
 #endif
 
 /* Take the queued damage for present: out gets the rectangles (a single
