@@ -187,6 +187,7 @@ fuzz-seeds:
 	@mkdir -p /tmp/fdk-fuzz-icons/icons/FDKFuzz/48x48/apps /tmp/fdk-fuzz-icons/icons/FDKFuzz/scalable/apps
 	@cp $(BUILD)/fuzz-seeds/big.png /tmp/fdk-fuzz-icons/icons/FDKFuzz/48x48/apps/fuzz.png
 	@printf "<svg viewBox='0 0 8 8'><rect width='8' height='8' fill='currentColor'/></svg>" > /tmp/fdk-fuzz-icons/icons/FDKFuzz/scalable/apps/fuzz.svg
+	@printf "<svg viewBox='0 0 24 24'><rect x='0' y='0' width='6' height='6' fill='currentColor'><animate attributeName='x' from='0' to='18' dur='1' repeatCount='2' fill='freeze'/><animateTransform attributeName='transform' type='rotate' from='0 3 3' to='90 3 3' dur='1' additive='sum'/><set attributeName='opacity' to='0.5' begin='0.5' dur='0.5'/></rect><circle cx='12' cy='12' r='2'><animate attributeName='r' values='2;8;2' dur='1' calcMode='discrete' repeatCount='indefinite'/></circle></svg>" > $(BUILD)/fuzz-seeds/anim.svg
 
 fuzz: $(BUILD)/fdk_fuzz fuzz-seeds
 	@seeds="$(BUILD)/fuzz-seeds/*"; 	ttf=$$(ls /usr/share/fonts/truetype/*/*.ttf 2>/dev/null | head -1); 	[ -n "$$ttf" ] && seeds="$$seeds $$ttf"; 	ASAN_OPTIONS=halt_on_error=1:detect_leaks=0 \
@@ -228,7 +229,7 @@ install: $(LIB_A) $(LIB_SO)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
 	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
 
-REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression
+REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression
 .PHONY: regressions
 regressions: $(REGRESSIONS:%=$(BUILD)/%)
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done

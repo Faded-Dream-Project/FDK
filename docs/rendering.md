@@ -510,6 +510,38 @@ unsupported elements — is skipped for the next candidate, so a theme
 whose scalable icons use gradients still yields its bitmaps. Lookups
 read the theme files every time; cache results that are needed often.
 
+Animation is a subset of SMIL: `animate`, `animateTransform` and `set`
+elements inside a shape (`<rect ...><animate .../></rect>`). Timing is
+`begin` (seconds, default 0), `dur` (seconds, required; not
+"indefinite"), `repeatCount` (a number, or "indefinite") and
+`fill="freeze"` (the last value stays) or `"remove"` (the shape's own
+value returns, the default). Values come from `from`/`to`, or a `values`
+list whose entries are evenly spaced over the duration, interpolated
+linearly (`calcMode="linear"`, the default) or stepped
+(`calcMode="discrete"`: `from` for the first half and `to` for the
+second, each list entry for its share). Animatable attributes are the
+numbers of the shape (`x y width height rx`, `cx cy r`, `x1 y1 x2 y2
+stroke-width`), `fill` and `stroke` (`#RRGGBB` or `currentColor`,
+interpolated per channel), `opacity` (also a static attribute, scaling
+the shape's alpha) and `transform` through `animateTransform`
+(`translate`, `scale`, `rotate` with an optional centre, `skewX`,
+`skewY`; `additive="sum"` multiplies the shape's own transform, the
+default replaces it). Of several animations of one attribute the last
+acting one wins. Key times, splines, paced motion, paths and motion
+along a path are refused with the whole document, as the static grammar
+refuses unsupported elements.
+
+`fdk_svg_animation_load` validates a document once; the draw functions
+render it at a time in seconds (the static drawing functions render at
+time 0). The duration is the end of the last finite animation; a
+document with an indefinite repeat loops. `fdk_svg_animation_frames`
+renders the frames for the image widget (`fdk_widget_set_anim_image`,
+which plays them on its timer and honours reduced motion): a finite
+document ends on its frozen state and plays once, a looping one covers
+its period (the longest repeat, or the end of the finite animations
+when that is later — those then restart with every loop), up to 3600
+frames and 128 MiB of pixels.
+
 Symbolic icons are recoloured: `fdk_canvas_draw_svg_symbolic` fills
 every shape (strokes included) with the foreground colour whatever its
 own `fill` or `currentColor`, and a shape whose `class` lists `error`,
@@ -526,6 +558,10 @@ a hicolor fallback, unthemed icons, loops in the inheritance chain and
 names that try to escape, and checks every rule above plus the loads and
 the symbolic loads; `tests/art_regression.c` checks the symbolic
 recolouring against the plain drawing of the same document;
+`tests/svg_anim_regression.c` checks the value of every animatable
+attribute at times, the timing rules, the refused documents and the
+frames, and `examples/svg_animation.c` plays a spinner, a progress bar
+and a clock-driven pulse;
 `examples/icon_browser.c` shows a theme's icons at several sizes and
 lists them with `--list`. The mutation fuzzer runs an `index.theme`
 seed through the parser in a private tree.

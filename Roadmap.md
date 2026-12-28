@@ -884,7 +884,11 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   - [x] SVG transforms — the transform attribute on every shape (matrix,
     translate, scale, rotate about a point, skewX, skewY; src/svg.c),
     checked in the art regression
-  - [ ] SVG animation (SMIL or CSS subset)
+  - [x] SVG animation (SMIL subset) — animate, animateTransform and set
+    inside a shape (begin, dur, repeatCount, freeze, linear or discrete,
+    from/to or values; numbers, colours, opacity and transforms;
+    src/svg.c), drawn at a time or played as frames by the image widget;
+    checked in [svg_anim_regression](tests/svg_anim_regression.c)
   - [ ] SVG events (click targets)
 - [x] Add icon theme lookup and extend currentColor symbolic recolouring
   - [x] icon theme lookup (index.theme, inherits, fallbacks) —

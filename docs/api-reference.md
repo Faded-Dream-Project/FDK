@@ -481,6 +481,14 @@ false and both calls return -1 naming the backend. See
 - [`int fdk_str_set(fdk_str *s, const char *utf8, size_t len);`](../include/fdk/fdk.h#L1788)
 - [`fdk_system_theme fdk_system_theme_get(void);`](../include/fdk/fdk.h#L701)
 
+- [`fdk_svg_animation *fdk_svg_animation_load(const char *svg);`](../include/fdk/fdk.h#L2150)
+- [`void fdk_svg_animation_free(fdk_svg_animation *a);`](../include/fdk/fdk.h#L2151)
+- [`double fdk_svg_animation_duration(const fdk_svg_animation *a);`](../include/fdk/fdk.h#L2152)
+- [`bool fdk_svg_animation_loops(const fdk_svg_animation *a);`](../include/fdk/fdk.h#L2153)
+- [`bool fdk_svg_animation_draw(const fdk_svg_animation *a, fdk_canvas *, int x, int y, int size, fdk_color current_color, double seconds);`](../include/fdk/fdk.h#L2155)
+- [`bool fdk_svg_animation_draw_symbolic(const fdk_svg_animation *a, fdk_canvas *, int x, int y, int size, fdk_color fg, fdk_color success, fdk_color warning, fdk_color error, double seconds);`](../include/fdk/fdk.h#L2156)
+- [`fdk_anim_image *fdk_svg_animation_frames(const fdk_svg_animation *a, int size, fdk_color current_color, int fps);`](../include/fdk/fdk.h#L2159)
+
 ### T
 
 - [`double fdk_text_contrast(void);`](../include/fdk/fdk.h#L1112)

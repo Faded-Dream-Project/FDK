@@ -935,6 +935,25 @@ def suite_x11():
             ienv["FDK_ICON_THEME"] = "TestTheme"
             ir = subprocess.run([browser, "--list"],
                                 env=ienv, capture_output=True, text=True, timeout=30)
+            # SVG animation: the example's pictures have the frame counts
+            # and loop counts of their documents, and the window shows them
+            svg_anim = os.path.join(BUILD, "examples", "svg_animation")
+            sd = os.path.join(tmp, "svg_animation.ppm")
+            sr = subprocess.run([svg_anim, "--backend", "x11", "--frames", "3", "--dump", sd],
+                                env=env, capture_output=True, text=True, timeout=30)
+            lines = sr.stdout.splitlines()
+            report("SVG animation: spinner loops with 30 frames, progress runs once with 60",
+                  sr.returncode == 0 and "spinner: 30 frames, loop 0, duration 0 s" in lines
+                  and "progress: 60 frames, loop 1, duration 2 s" in lines and "pulse: loops 1" in lines,
+                  sr.stdout + sr.stderr)
+            # the three pictures differ from the window background around
+            # them (the layout depends on the scale, so count the whole
+            # client area below the title bar)
+            sw, sh, spx = load_ppm(sd)
+            bg = pix(spx, sw, sw // 2, sh - 8)  # below the pictures
+            ink = sum(1 for y in range(40, sh) for x in range(sw) if pix(spx, sw, x, y) != bg)
+            report("SVG animation pixels (spinner, progress and pulse drawn)",
+                  ink > 400, f"{ink} pixels differ from the background")
             report("icon theme: FDK_ICON_THEME selects the theme",
                   ir.returncode == 0 and ("folder 16 %s 400x300" % os.path.join(
                       icons, "TestTheme", "48x48", "apps", "folder.png")) in ir.stdout.splitlines(),

@@ -262,6 +262,26 @@ if (fdk_icon_load_symbolic("edit-copy", 16, design.theme.text, design.success,
 The same recolouring of an SVG string is
 `fdk_canvas_draw_svg_symbolic`.
 
+An animated SVG (a subset of SMIL: `animate`, `animateTransform`, `set`
+inside a shape) is drawn at a time, or handed to the image widget as
+frames:
+
+```c
+fdk_svg_animation *spin = fdk_svg_animation_load(spinner_svg);  /* NULL: refused */
+if (spin) {
+    /* either draw it yourself on every frame ... */
+    fdk_svg_animation_draw(spin, fdk_window_canvas(win), x, y, 32, fg, seconds);
+    /* ... or let the image widget play it (loops for ever here) */
+    fdk_anim_image *frames = fdk_svg_animation_frames(spin, 64, fg, 30);
+    fdk_widget_set_anim_image(icon_widget, frames);
+    fdk_anim_image_free(frames);
+    fdk_svg_animation_free(spin);
+}
+```
+
+`fdk_svg_animation_duration` and `fdk_svg_animation_loops` tell the
+document's length; see docs/rendering.md for the supported subset.
+
 ```c
 fdk_anim_image *a = fdk_anim_image_load("spinner.gif");
 if (a) {

@@ -2129,6 +2129,36 @@ FDK_API bool fdk_canvas_draw_svg_symbolic(fdk_canvas *, int x, int y, int size,
                                           const char *svg, fdk_color fg, fdk_color success,
                                           fdk_color warning, fdk_color error);
 
+/* An animated SVG: the same grammar with animate, animateTransform and
+ * set elements as children of a shape (begin, dur, repeatCount,
+ * fill="freeze"|"remove", calcMode="linear"|"discrete", from/to or a
+ * values list, additive="sum" for transforms; x y width height rx cx cy
+ * r x1 y1 x2 y2 stroke-width opacity fill stroke transform). The static
+ * drawing functions show the document at time 0. fdk_svg_animation_load
+ * validates the whole document once (NULL with fdk_last_error() set);
+ * the draw functions render it at a time in seconds. The duration is
+ * the end of the last finite animation (0 for a document without
+ * animation); a document with an animation repeating indefinitely loops,
+ * and its frames cover the longest repeat (or the end of the finite
+ * animations when that is later; the finite parts then restart with
+ * every loop). fdk_svg_animation_frames renders the frames for the image
+ * widget (fdk_widget_set_anim_image) at fps per second, up to 3600
+ * frames and 128 MiB of pixels; a finite document ends on its last
+ * state. */
+typedef struct fdk_anim_image fdk_anim_image; /* the animated picture type, defined below */
+typedef struct fdk_svg_animation fdk_svg_animation;
+FDK_API fdk_svg_animation *fdk_svg_animation_load(const char *svg);
+FDK_API void fdk_svg_animation_free(fdk_svg_animation *a);
+FDK_API double fdk_svg_animation_duration(const fdk_svg_animation *a);
+FDK_API bool fdk_svg_animation_loops(const fdk_svg_animation *a);
+FDK_API bool fdk_svg_animation_draw(const fdk_svg_animation *a, fdk_canvas *, int x, int y,
+                                    int size, fdk_color current_color, double seconds);
+FDK_API bool fdk_svg_animation_draw_symbolic(const fdk_svg_animation *a, fdk_canvas *, int x, int y,
+                                             int size, fdk_color fg, fdk_color success,
+                                             fdk_color warning, fdk_color error, double seconds);
+FDK_API fdk_anim_image *fdk_svg_animation_frames(const fdk_svg_animation *a, int size,
+                                                 fdk_color current_color, int fps);
+
 /*
  * Antialiasing gamma correction. A 50% covered pixel of black text on
  * white is 50% of the pixel voltage, but only about 22% of the light —

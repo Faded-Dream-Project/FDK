@@ -158,6 +158,32 @@ int main(int argc, char **argv)
                 unsigned pending = 7;
                 fdk__portal_parse(&p, &pending, buf, n);
                 loads++;
+            } else if (strstr(base, ".svg")) {
+                /* an animated SVG: the document is validated, then drawn
+                 * at a few times and turned into frames */
+                char *text = malloc(n + 1); /* the document as a C string */
+                fdk_svg_animation *anim = NULL;
+                if (text) {
+                    memcpy(text, buf, n);
+                    text[n] = 0;
+                    anim = fdk_svg_animation_load(text);
+                    free(text);
+                }
+                if (anim) {
+                    accepted++;
+                    fdk_canvas *cv = fdk_canvas_create(32, 32);
+                    for (int k = 0; k < 4; k++)
+                        fdk_svg_animation_draw(anim, cv, 0, 0, 32, 0xff102030, k * 0.37);
+                    fdk_anim_image *frames = fdk_svg_animation_frames(anim, 16, 0xff102030, 8);
+                    if (frames) {
+                        for (int f = 0; f < fdk_anim_image_frame_count(frames); f++)
+                            fdk_anim_image_render(frames, f);
+                        fdk_anim_image_free(frames);
+                    }
+                    fdk_canvas_destroy(cv);
+                    fdk_svg_animation_free(anim);
+                }
+                loads++;
             } else if (strstr(base, ".theme")) {
                 /* an index.theme in the private tree: the lookup and
                  * the load, accepted or rejected, never a crash */
