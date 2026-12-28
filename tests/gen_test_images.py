@@ -565,6 +565,29 @@ def main():
     with open(d + "/a_outside.webp", "wb") as f:
         f.write(outside)
 
+    # TIFF: a libtiff-encoded RGB file with LZW strips (13x7, 414 bytes)
+    # and a copy whose strip offset reaches outside the file
+    tiff = bytes.fromhex(
+            "49492a001a0100000000000700050e000a15000f1c00142300192a001e3100233800283f002d4600324d003754003c00"
+                "0d05070d0a0e0d0f150d141c0d19230d1e2a0d23310d28380d2d3f0d32460d374d0d3c540d41001a0a071a0f0e1a1415"
+                "1a191c1a1e231a232a1a28311a2d381a323f1a37461a3c4d1a41541a4600270f0727140e271915271e1c27232327282a"
+                "272d3127323827373f273c4627414d274654274b0034140734190e341e1534231c342823342d2a343231343738343c3f"
+                "34414634464d344b54345000411907411e0e41231541281c412d2341322a413731413c3841413f414646414b4d415054"
+                "4155004e1e074e230e4e28154e2d1c4e32234e372a4e3c314e41384e463f4e4b464e504d4e55544e5a000a0000010300"
+                "010000000d00000001010300010000000700000002010300030000009801000003010300010000000100000006010300"
+                "010000000200000011010400010000000800000015010300010000000300000016010300010000000700000017010400"
+                "01000000110100001c010300010000000100000000000000080008000800")
+    with open(d + "/t_lzw.tif", "wb") as f:
+        f.write(tiff)
+    bad = bytearray(tiff)
+    ifd = struct.unpack_from("<I", bad, 4)[0]
+    for i in range(struct.unpack_from("<H", bad, ifd)[0]):
+        at = ifd + 2 + 12 * i
+        if struct.unpack_from("<H", bad, at)[0] == 273:  # StripOffsets
+            struct.pack_into("<I", bad, at + 8, 10 ** 7)
+    with open(d + "/t_bad.tif", "wb") as f:
+        f.write(bad)
+
     # the viewer test image: 400x300, left half red, right half green
     w, h = 400, 300
     rows_out = []

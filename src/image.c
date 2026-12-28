@@ -1,7 +1,9 @@
 /*
  * image.c — decoded images (fdk.h since Phase 3, now implemented):
  * PNG (own inflate, all colour types and bit depths, interlace), BMP,
- * TGA and binary PPM/PGM in raw C, plus the canvas draw calls
+ * TGA and binary PPM/PGM in raw C, with the JPEG, GIF, WebP and TIFF
+ * decoders of src/jpeg.c, src/gif.c, src/webp.c and src/tiff.c reached
+ * through fdk_image_load, plus the canvas draw calls
  * (straight alpha, source-over; bilinear and area resampling)
  * and the FDK_W_IMAGE widget painting through them. No libpng, no
  * libjpeg, no third-party code anywhere in this file.
@@ -304,6 +306,11 @@ static bool zlib_inflate(const unsigned char *in, size_t n,
     if (in[1] & 0x20)
         return false; /* preset dictionary — not used by PNG */
     return inflate_raw(in + 2, n - 6, out, out_n);
+}
+
+bool fdk__inflate_zlib(const unsigned char *in, size_t n, unsigned char **out, size_t *out_n)
+{
+    return zlib_inflate(in, n, out, out_n);
 }
 
 /* ---------------------------------------------------------------- CRC32 ---
@@ -1125,6 +1132,9 @@ int fdk_image_load(const char *path, fdk_image *out)
     } else if (n >= 12 && memcmp(buf, "RIFF", 4) == 0 && memcmp(buf + 8, "WEBP", 4) == 0) {
         named = true;
         ok = fdk__webp_decode(buf, n, out);
+    } else if (n >= 4 && (memcmp(buf, "II*\0", 4) == 0 || memcmp(buf, "MM\0*", 4) == 0)) {
+        named = true;
+        ok = fdk__tiff_decode(buf, n, out);
     } else if (n >= 2 && buf[0] == 'B' && buf[1] == 'M')
         ok = bmp_decode(buf, n, out);
     else if (n >= 2 && (buf[0] == 'P' && (buf[1] == '5' || buf[1] == '6')))
@@ -1140,7 +1150,7 @@ int fdk_image_load(const char *path, fdk_image *out)
             fdk__set_error("image: %s: %s", path, reason);
         } else {
             fdk__set_error("image: %s is not a supported/valid image "
-                           "(PNG, JPEG, GIF, WebP, BMP, TGA, PPM, PGM)", path);
+                           "(PNG, JPEG, GIF, WebP, TIFF, BMP, TGA, PPM, PGM)", path);
         }
         fdk_image_free(out);
         return -1;

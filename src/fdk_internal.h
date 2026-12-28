@@ -378,6 +378,9 @@ bool fdk__anim_add_frame(fdk_anim_image *a, int x, int y, int w, int h,
 fdk_anim_image *fdk__gif_decode(const uint8_t *p, size_t n);
 fdk_anim_image *fdk__webp_decode_anim(const uint8_t *p, size_t n);
 bool fdk__webp_decode(const uint8_t *p, size_t n, fdk_image *out);
+bool fdk__tiff_decode(const uint8_t *p, size_t n, fdk_image *out);
+/* zlib streams (RFC 1950) for decoders outside src/image.c */
+bool fdk__inflate_zlib(const unsigned char *in, size_t n, unsigned char **out, size_t *out_n);
 
 /* Lossy WebP (src/vp8.c): a decoded key frame as 4:2:0 planes. The
  * planes carry a one-sample border (127 above, 129 on the left) so the

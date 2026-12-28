@@ -70,7 +70,8 @@ the library and Windows-capable examples.
   disposal method, loop counts — played by the image widget), WebP
   (lossless VP8L: transforms, palettes, LZ77, colour cache; lossy VP8
   key frames; alpha; animations with blending and disposal — played by
-  the image widget) and BMP, TGA,
+  the image widget), TIFF (strips and tiles, uncompressed, PackBits, LZW,
+  deflate or JPEG, 1 to 16 bits, both byte orders) and BMP, TGA,
   PPM/PGM, plus a PNG encoder — no libpng, no libjpeg, no libwebp
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
   subpixel (LCD) rendering, gamma/contrast, optional HarfBuzz shaping (dlopen,

@@ -817,6 +817,19 @@ def suite_x11():
                   len(lines) == 2 and lines[1].endswith("FAIL webp: frame outside the canvas"),
                   pr.stdout + pr.stderr)
 
+            # TIFF: the LZW strips of a libtiff file decode pixel-exact
+            # (whole-image hash); a strip offset outside the file is refused
+            # with the decoder's reason
+            pr = subprocess.run([probe, os.path.join(imgdir, "t_lzw.tif"),
+                                 os.path.join(imgdir, "t_bad.tif")],
+                                env=env, capture_output=True, text=True)
+            got = [line.split(":", 1)[1].strip() for line in pr.stdout.splitlines()
+                   if line.startswith("load")]
+            report("image: TIFF LZW pixel-exact and bad strip offset rejected cleanly",
+                  got == ["ok 13x7 p00=ff000000 p01=ff070005 plast=ff544e5a hash=4ca1bd02a59c2414",
+                          "FAIL image: " + os.path.join(imgdir, "t_bad.tif") + ": tiff: strip outside the file"],
+                  f"got {got!r}")
+
             # hostile headers must be REJECTED cleanly: a shift into the
             # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
             # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA

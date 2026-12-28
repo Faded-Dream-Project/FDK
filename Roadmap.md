@@ -867,7 +867,11 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     libwebp composes them, played by the image widget) decode
     bit-exactly against libwebp in
     [webp regression](tests/webp_regression.c)
-  - [ ] TIFF
+  - [x] TIFF — in-tree decoder (src/tiff.c) for the baseline strip layout and
+    the common extensions: either byte order, strips and tiles,
+    uncompressed/PackBits/LZW/deflate/JPEG, 1–16 bits, grey/palette/RGB/
+    CMYK/YCbCr, alpha; pixels verified against libtiff in
+    [tiff regression](tests/tiff_regression.c)
   - [ ] ICO
 - [x] Recolour static SVG shapes and paths with `currentColor` in the art regression.
 - [ ] Extend the static SVG subset to full paths, transforms, animation and events

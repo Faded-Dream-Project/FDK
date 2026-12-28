@@ -3288,7 +3288,11 @@ struct fdk_image {
  * the cut are kept and the rest of the picture is grey. Lossless and
  * arithmetic-coded JPEG, and 12-bit samples, are refused. An animated
  * GIF or WebP loads as its first frame; use fdk_anim_image_load for the
- * animation. */
+ * animation. A TIFF loads through its strips or tiles (uncompressed,
+ * PackBits, LZW, deflate or JPEG; 1 to 16 bits; grey, palette, RGB,
+ * CMYK, YCbCr; an extra sample as alpha); BigTIFF, fax, floating point
+ * and subsampled YCbCr outside JPEG are refused, and a strip cut short
+ * decodes the samples present. */
 FDK_API int fdk_image_load(const char *path, fdk_image *out);
 FDK_API void fdk_image_free(fdk_image *img);
 

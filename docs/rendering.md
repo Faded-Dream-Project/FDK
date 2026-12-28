@@ -383,6 +383,52 @@ writes 1×1 and 2×1 lossless, three small lossy, one alpha and one
 animated WebP (plus broken ones) for the self-test hashes and the fuzzer
 seeds.
 
+### TIFF decoding
+
+`fdk_image_load` reads TIFF 6.0 files (src/tiff.c) in either byte order:
+the header, the first image directory and its strips or tiles. Every
+strip (or tile) is uncompressed, PackBits, LZW or deflate; strips and
+tiles compressed as JPEG streams (with the tables of the `JPEGTables`
+tag shared between them) go through the JPEG decoder, which rounds
+within IDCT tolerance of libjpeg.
+
+The samples are unpacked into a buffer (one byte per sample up to 8 bits,
+two for 16; the samples of a pixel side by side, or every sample in its
+own plane for the planar configuration), the horizontal differencing
+predictor is undone strip by strip (it belongs to LZW and deflate: an
+uncompressed or PackBits strip that names it stores plain samples, as
+libtiff reads it), and a final pass turns them into ARGB by the
+photometric interpretation: grey with black or white zero (1, 2, 4, 8 or
+16 bits), a palette, RGB, CMYK (ink times the black plate) and YCbCr
+(the JFIF matrix, as the JPEG decoder). 16-bit samples keep their high
+byte. One extra sample is the alpha channel: an unassociated alpha is
+kept as it is, an associated (premultiplied) one scales the colour back
+up.
+
+Not read: BigTIFF, fax and the other legacy compressions, floating point
+and signed samples, YCbCr subsampling outside JPEG, packed samples with
+several samples per pixel (a 1-bit grey with a 1-bit alpha), the
+orientation, ICC profiles and other metadata. A strip cut short keeps
+the samples present and leaves the rest of the strip zero; a damaged
+deflate or LZW strip decodes up to the damage.
+
+`tests/tiff_regression.c` embeds libtiff-encoded files (RGB with LZW and
+PackBits, bilevel, RGBA, a palette, CMYK, JPEG with shared tables) and
+three written for the test (RGB with the predictor, big-endian 16-bit
+RGBA in planar tiles with deflate and the predictor, a big-endian 4-bit
+palette) with a hash of their decoded pixels, writes an uncompressed RGB
+file itself for exact pixels and a cut strip, and checks the rejections
+(the header, the directory, values outside the file, missing tags, bad
+values, strips outside the file). `tests/gen_test_images.py` writes an
+LZW file and a copy with a strip offset outside the file for the
+self-test hashes and the fuzzer seeds. Against libtiff (through Pillow):
+125 files it wrote (modes 1, L, P, RGB, RGBA, CMYK and 16-bit grey, every
+compression, sizes from 1×1 to 300×200) and the JPEG-compressed files
+decode to the same pixels; against an independent model of the format:
+400 generated files (both byte orders, strips and tiles, chunky and
+planar, 1 to 16 bits, palettes, grey with alpha, associated and
+unassociated alpha, CMYK, YCbCr, the predictor, cut strips).
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,
