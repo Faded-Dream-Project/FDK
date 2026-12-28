@@ -372,6 +372,21 @@ bool fdk__anim_add_frame(fdk_anim_image *a, int x, int y, int w, int h,
                          int disposal, int delay_ms, uint32_t *pixels);
 fdk_anim_image *fdk__gif_decode(const uint8_t *p, size_t n);
 bool fdk__webp_decode(const uint8_t *p, size_t n, fdk_image *out);
+
+/* Lossy WebP (src/vp8.c): a decoded key frame as 4:2:0 planes. The
+ * planes carry a one-sample border (127 above, 129 on the left) so the
+ * predictors and the loop filter never read outside them; y, u and v
+ * point at the first sample. */
+typedef struct fdk_vp8_frame {
+    int w, h;
+    int ystride, uvstride;
+    uint8_t *y, *u, *v;
+} fdk_vp8_frame;
+bool fdk__vp8_decode(const uint8_t *p, size_t n, fdk_vp8_frame *out);
+void fdk__vp8_frame_free(fdk_vp8_frame *);
+/* 4:2:0 planes to straight ARGB with libwebp's chroma upsampling and
+ * colour constants; alpha, when not NULL, is one byte per pixel */
+bool fdk__y420_to_argb(const fdk_vp8_frame *frame, const uint8_t *alpha, uint32_t *pixels);
 void fdk__atspi_close(fdk_window *);
 void fdk__atspi_pump(void);
 void fdk__push_event(const fdk_event *ev);

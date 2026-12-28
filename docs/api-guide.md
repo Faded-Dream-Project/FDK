@@ -216,7 +216,8 @@ fdk_canvas_write_ppm(cv, "dump.ppm");          /* screenshots */
 The decoders are in-tree (own inflate; PNG all colour types/depths +
 Adam7; own JPEG decoder for baseline and progressive Huffman coding with
 grayscale, 4:4:4/4:2:2/4:2:0 sampling, restart markers and CMYK; own GIF
-decoder; own decoder for lossless WebP, VP8L — lossy WebP is refused for
+decoder; own decoders for WebP, lossless VP8L and lossy VP8 (alpha and
+animation chunks are not read yet) — AVIF is refused for
 now). Subsampled chroma is upsampled with the triangle filter libjpeg
 uses, so the pixels match other JPEG software within IDCT rounding.
 Malformed input is rejected, never trusted (see tests/gen_test_images.py

@@ -3275,7 +3275,8 @@ FDK_API int fdk_settings_save(fdk_settings *s);
  * padding) loaded by FDK itself: PNG (all colour types, no interlace),
  * JPEG (baseline and progressive Huffman coding, 8-bit, grayscale,
  * 4:4:4/4:2:2/4:2:0 and other sampling factors, restart markers, YCbCr,
- * RGB, CMYK and YCCK), lossless WebP (VP8L; lossy VP8 is refused), BMP,
+ * RGB, CMYK and YCCK), WebP (lossless VP8L and lossy VP8 key frames;
+ * alpha and animation chunks are not read yet), BMP,
  * TGA and binary PPM/PGM. No libpng, no libjpeg, no libwebp. */
 struct fdk_image {
     int w, h;

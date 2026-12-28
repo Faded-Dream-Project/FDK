@@ -256,12 +256,14 @@ short delays while the decoder was written; `tests/gen_test_images.py`
 writes small GIFs (still, two frames with transparency, two broken ones)
 for the self-test hashes and the fuzzer seeds.
 
-### WebP decoding (lossless)
+### WebP decoding
 
 `fdk_image_load` reads the RIFF container (src/webp.c): a simple file's
-`VP8L` chunk, or a `VP8X` extended header followed by the image chunk,
-whose size must match the canvas. Lossy `VP8 ` chunks are refused with
-"lossy WebP (VP8) is not decoded yet" (the next step).
+`VP8L` (lossless) or `VP8 ` (lossy) chunk, or a `VP8X` extended header
+followed by the image chunk, whose size must match the canvas. The
+alpha (`ALPH`) and animation (`ANIM`/`ANMF`) chunks are not read yet.
+
+#### Lossless (VP8L)
 
 VP8L packs bits least significant first. After the signature, the
 dimensions and the version, the stream is a level-0 image: an optional
@@ -283,12 +285,52 @@ subtract-green step. Decoded pixels are bit-identical to libwebp's for
 every file tried (random RGBA, palettes, gradients, photos with several
 code groups, alpha).
 
-`tests/webp_regression.c` embeds four libwebp files with a hash of their
-decoded pixels, writes its own one-symbol VP8L streams for exact pixels,
-and checks the rejections (garbage, a non-WebP RIFF file, a cut chunk,
-a bad version, a canvas mismatch, a lossy chunk) and `fdk_image_load`.
-`tests/gen_test_images.py` writes 1×1 and 2×1 lossless WebPs for the
-self-test hashes and the fuzzer seeds.
+#### Lossy (VP8)
+
+A `VP8 ` chunk (src/vp8.c, RFC 6386) is a ten-byte frame header (key
+frame, profile, dimensions) followed by a first partition holding the
+segmentation, loop-filter and quantiser headers, the token probabilities
+and every macroblock's prediction modes, and up to eight token
+partitions with the DCT coefficients. Both are boolean-arithmetic coded:
+every bit compares the top of a 16-bit value window with a split point
+of the current range; the range narrows to one side of the split and is
+renormalised to at least 128. A decision whose eight comparison bits are
+not all inside its partition reads zero padding and marks the partition
+as ended, which fails the file ("truncated first partition", "truncated
+token partition").
+
+Key frames are intra coded: each macroblock predicts its 16x16 luma block
+(or sixteen 4x4 blocks, ten modes each) and its two 8x8 chroma blocks
+from the reconstructed pixels above and to the left (127 and 129 stand
+in for the missing borders of the first row and column), then adds the
+dequantised inverse transform of its coefficients (a Walsh-Hadamard
+transform of the DC block for 16x16 prediction). The in-loop deblocking
+filter (simple or normal, per-segment strengths, sharpness and frame
+deltas) runs over a macroblock row once the row is reconstructed; its
+inner edges are only filtered for macroblocks with a nonzero
+coefficient. Predictions only ever use unfiltered samples, so the last
+row of every macroblock row is kept aside in two alternating buffers for
+the row below. Finally the 4:2:0 planes are upsampled (libwebp's
+two-diagonal chroma filter) and converted to RGB with libwebp's BT.601
+constants, so the decoded pixels are bit-identical to libwebp's. That
+was verified on more than 800 files: Pillow- and libwebp-encoded
+pictures of sizes from 1×1 to 1024×768 (odd sizes, single rows and
+columns), every token-partition count (1–8), one to four segments, the
+simple and the normal filter, sharpness 0–7, noise, gradients, edges,
+photos and random data. A 1024×768 picture decodes in about 65 ms.
+Scaling and clamping hints are ignored (they describe the display, not
+the samples); inter frames are refused.
+
+`tests/webp_regression.c` embeds four lossless and seven lossy libwebp
+files with a hash of their decoded pixels, writes its own one-symbol
+VP8L streams for exact pixels, and checks the rejections (garbage, a
+non-WebP RIFF file, a cut chunk, a bad version, a canvas mismatch, cuts
+at eight points of a lossy frame, an inter frame, an unknown profile, an
+invisible frame, a wrong signature, a zero size, partitions reaching
+past the chunk, a partition starting with 255) and `fdk_image_load`.
+`tests/gen_test_images.py` writes 1×1 and 2×1 lossless and three small
+lossy WebPs (plus broken ones) for the self-test hashes and the fuzzer
+seeds.
 
 ## Validation
 

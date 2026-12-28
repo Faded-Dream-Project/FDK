@@ -1,5 +1,6 @@
 /*
- * FDK — WebP decoder: the RIFF container and the VP8L (lossless) codec.
+ * FDK — WebP decoder: the RIFF container and the VP8L (lossless) codec;
+ * the lossy VP8 frames are decoded by src/vp8.c.
  *
  * A WebP file is a RIFF chunk holding "WEBP": a simple file carries one
  * image chunk ("VP8L" lossless or "VP8 " lossy); an extended file starts
@@ -831,13 +832,33 @@ static bool next_chunk(const uint8_t *p, size_t n, size_t *pos, char *fourcc, ch
     return true;
 }
 
-/* one image chunk: VP8L (lossless); lossy VP8 follows in its own pass */
+/* A lossy VP8 chunk: the decoder (src/vp8.c) yields 4:2:0 planes that
+ * are upsampled into straight ARGB. */
+static bool decode_vp8(const uint8_t *data, size_t size, fdk_image *img)
+{
+    fdk_vp8_frame frame;
+    if (!fdk__vp8_decode(data, size, &frame))
+        return false;
+    uint32_t *pixels = malloc((size_t)frame.w * frame.h * sizeof *pixels);
+    if (!pixels) {
+        fdk__vp8_frame_free(&frame);
+        return fail("out of memory");
+    }
+    fdk__y420_to_argb(&frame, NULL, pixels);
+    fdk__vp8_frame_free(&frame);
+    img->w = frame.w;
+    img->h = frame.h;
+    img->pixels = pixels;
+    return true;
+}
+
+/* one image chunk: VP8L (lossless) or VP8 (lossy) */
 static bool decode_image_chunk(const char *fourcc, const uint8_t *data, size_t size,
                                fdk_image *img)
 {
     if (memcmp(fourcc, "VP8L", 4) == 0)
         return decode_vp8l(data, size, img);
-    return fail("lossy WebP (VP8) is not decoded yet");
+    return decode_vp8(data, size, img);
 }
 
 bool fdk__webp_decode(const uint8_t *p, size_t n, fdk_image *img)

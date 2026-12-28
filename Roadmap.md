@@ -861,9 +861,11 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     image widget plays it on a timer with loop counts and reduced motion;
     pixel-exact [gif regression](tests/gif_regression.c)
   - [ ] WebP — lossless (VP8L: transforms, palettes, LZ77, colour cache,
-    multiple Huffman groups) decodes bit-exactly against libwebp in
-    [webp regression](tests/webp_regression.c) (src/webp.c); lossy VP8,
-    the alpha chunk and animation remain
+    multiple Huffman groups; src/webp.c) and lossy (VP8 key frames:
+    boolean decoder, segmentation, loop filter, 4x4/16x16 prediction;
+    src/vp8.c) decode bit-exactly against libwebp in
+    [webp regression](tests/webp_regression.c); the alpha chunk and
+    animation remain
   - [ ] TIFF
   - [ ] ICO
 - [x] Recolour static SVG shapes and paths with `currentColor` in the art regression.

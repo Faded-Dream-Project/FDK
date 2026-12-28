@@ -7,8 +7,9 @@ Adam7-interlaced rgba, one with a dynamic-Huffman zlib stream), plus
 tiny BMP/PPM/TGA files, hand-written flat-block JPEGs (baseline,
 progressive, 4:2:0, restart markers, plus two broken ones), hand-written
 GIFs (still, two frames with transparency, plus two broken ones),
-hand-written lossless WebPs (1x1 and 2x1, plus two broken ones) and a
-400x300 rgb PNG for the viewer test.
+hand-written lossless WebPs (1x1 and 2x1, plus two broken ones), three
+small libwebp lossy WebPs (plus two broken ones) and a 400x300 rgb PNG
+for the viewer test.
 
 Usage: gen_test_images.py <output-dir>
 """
@@ -493,6 +494,33 @@ def main():
         f.write(whole[:-4])
     with open(d + "/w_nochunk.webp", "wb") as f:
         f.write(b"RIFF" + struct.pack("<I", 4) + b"WEBP")
+
+    # WebP (lossy): three libwebp-encoded VP8 key frames (a 16x16
+    # gradient, a 17x13 sharp-edge picture, a single pixel) and two
+    # broken ones (cut inside the token partition; a first partition
+    # that reaches past the chunk)
+    lossy = {
+        "v_gradient.webp": bytes.fromhex("52494646540000005745425056503820480000003002009d012a1000100001402625a402745e8010dfc64015b77000fefe9261f1ec3657d00de309e444c7609e52d9e6d866bd5f337afffe1e7fff9d07f7f7fff5f8ff748fff9a8000"),
+        "v_odd.webp": bytes.fromhex("524946467e000000574542505650382072000000d004009d012a11000d0000c81225a80274ca11c0de01f801fa9b3003f807e0062807f00f6ffbb0006a85704915ca0000feffa270d8ef8bfffc222bfff9744872d3fc60b3fffe509aff19b1d308fff7647cdbffdf4218cd5f359b3ee5ddb9ad39df9ffff3a9ec9227c63ffacc96114feb9000"),
+        "v_dot.webp": bytes.fromhex("52494646320000005745425056503820260000007001009d012a0100010001402625a4027401400000fee022160ffce25ffd02ffc05dcc000000"),
+    }
+    for name, data in lossy.items():
+        with open(d + "/" + name, "wb") as f:
+            f.write(data)
+    whole = lossy["v_odd.webp"]
+    # cut inside the token partition, with the RIFF and chunk sizes kept
+    # consistent so the cut reaches the VP8 decoder
+    cut = bytearray(whole[:-20])
+    cut[4:8] = struct.pack("<I", len(whole) - 20 - 8)
+    cut[16:20] = struct.pack("<I", len(whole) - 20 - 20)
+    with open(d + "/v_trunc.webp", "wb") as f:
+        f.write(cut)
+    bad = bytearray(whole)
+    bad[20] |= 0xe0
+    bad[21] = 0xff
+    bad[22] |= 0x7f
+    with open(d + "/v_badpart.webp", "wb") as f:
+        f.write(bad)
 
     # the viewer test image: 400x300, left half red, right half green
     w, h = 400, 300

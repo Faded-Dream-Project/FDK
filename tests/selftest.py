@@ -763,6 +763,33 @@ def suite_x11():
             report("image: WebP with a cut chunk or no image chunk rejected cleanly",
                           rejected == 2, pr.stdout + pr.stderr)
 
+            # WebP (lossy): the VP8 key frames decode to libwebp's pixels
+            # (first, second and last pixel and the whole-image hash were
+            # read off Pillow's decode of the same files); a cut inside the
+            # token partition and a first partition reaching past the chunk
+            # are refused with the decoder's reason
+            for name, want_line in (
+                ("v_gradient.webp", "ok 16x16 p00=ff040000 p01=ff0e0007 plast=ffffffff "
+                                    "hash=c22eea868aec0b29"),
+                ("v_odd.webp", "ok 17x13 p00=fffaff00 p01=fffaff00 plast=ff0807c5 "
+                               "hash=b50bd2bcae739a7c"),
+                ("v_dot.webp", "ok 1x1 p00=ffcf6f8b p01=00000000 plast=ffcf6f8b "
+                               "hash=8a0024a0ec3e66c3")):
+                pr = subprocess.run([probe, os.path.join(imgdir, name)],
+                                    env=env, capture_output=True, text=True)
+                line = pr.stdout.split(":", 1)[1].strip() if ":" in pr.stdout \
+                    else pr.stdout.strip()
+                report(f"image: WebP lossy pixel-exact ({name})",
+                          line == want_line, f"got {line!r}")
+            pr = subprocess.run([probe, os.path.join(imgdir, "v_trunc.webp"),
+                                 os.path.join(imgdir, "v_badpart.webp")],
+                                env=env, capture_output=True, text=True)
+            rejected = sum(1 for line in pr.stdout.splitlines()
+                           if line.startswith("load") and ": FAIL image: " in line
+                           and "webp: " in line)
+            report("image: WebP lossy with a cut token partition or a bad partition "
+                          "length rejected cleanly", rejected == 2, pr.stdout + pr.stderr)
+
             # hostile headers must be REJECTED cleanly: a shift into the
             # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
             # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA

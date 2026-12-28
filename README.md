@@ -67,8 +67,9 @@ the library and Windows-capable examples.
 - **Images decoded in-tree**: PNG (every colour type and depth), JPEG
   (baseline and progressive, grayscale, 4:4:4/4:2:2/4:2:0, restart
   markers, CMYK), animated GIF (frames, timing, transparency, every
-  disposal method, loop counts — played by the image widget), lossless
-  WebP (VP8L: transforms, palettes, LZ77, colour cache) and BMP, TGA,
+  disposal method, loop counts — played by the image widget), WebP
+  (lossless VP8L: transforms, palettes, LZ77, colour cache; lossy VP8
+  key frames) and BMP, TGA,
   PPM/PGM, plus a PNG encoder — no libpng, no libjpeg, no libwebp
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
   subpixel (LCD) rendering, gamma/contrast, optional HarfBuzz shaping (dlopen,
