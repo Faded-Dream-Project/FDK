@@ -770,13 +770,26 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 - [x] Fill static SVG paths including quadratic and cubic curves and
   even-odd holes. See [art regression](tests/art_regression.c).
 - [ ] Expose general canvas paths, fill rules, stroke joins, caps and dashes
+  - [ ] general canvas paths (moveto/lineto/curveto/closepath on an
+    explicit path object, filled and stroked)
+  - [ ] fill rules (nonzero and even-odd) on every fill
+  - [ ] stroke joins (miter, round, bevel)
+  - [ ] stroke caps (butt, round, square)
+  - [ ] dashes (offset, array)
 - [x] Mask grouped content with rounded clips and draw blurred shadows.
   See [rendering tests and limits](docs/rendering.md).
 - [ ] Add affine transforms, general layers, blend modes, arbitrary masks and standalone image blur
+  - [ ] affine transforms (translate, scale, rotate, arbitrary matrix)
+  - [ ] general layers (push/pop with independent state + compositing)
+  - [ ] blend modes beyond source-over
+  - [ ] arbitrary masks (alpha and luminance)
+  - [ ] standalone image blur (separate from shadow rendering)
 - [ ] Retained scene graph with GPU drawing (today GL mainly presents a CPU canvas)
 - [x] Render directly into a [dedicated GL window](examples/gl_surface.c)
   and read back cyan pixels on Xvfb and Weston with Mesa llvmpipe.
 - [ ] Add an embeddable GL area alongside the dedicated GL window. Keep Vulkan optional
+  - [ ] embeddable GL area (a widget child surface sharing the window)
+  - [ ] Vulkan stays optional (an additional backend, never required)
 - [ ] Colour management, wide gamut, HDR
 - [ ] High-performance canvas comparable to Qt Canvas Painter
 
@@ -789,20 +802,45 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 - [x] Draw styled spans on one baseline with background and decoration
   support. See [typography](examples/typography.c) and the art regression.
 - [ ] Extend colour emoji beyond CBLC index 1 and CBDT format 17. Add variable fonts and OpenType features
+  - [ ] colour emoji beyond CBLC index 1 and CBDT format 17
+  - [ ] variable fonts (named instances and axis interpolation)
+  - [ ] OpenType features (kern, liga, ssXX, locl...)
 - [ ] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
+  - [ ] rich paragraphs with per-run attributes
+  - [ ] Unicode line breaking (UAX #14)
+  - [ ] justification
+  - [ ] tabs (alignment stops)
+  - [ ] vertical text
 
 **Images**
 - [x] PNG load and save; BMP, TGA, PPM
 - [ ] JPEG, GIF with animation, WebP, TIFF, ICO
+  - [ ] JPEG decode
+  - [ ] animated GIF (frame timing + disposal)
+  - [ ] WebP
+  - [ ] TIFF
+  - [ ] ICO
 - [x] Recolour static SVG shapes and paths with `currentColor` in the art regression.
 - [ ] Extend the static SVG subset to full paths, transforms, animation and events
+  - [ ] extended SVG paths (arcs, full command set)
+  - [ ] SVG transforms
+  - [ ] SVG animation (SMIL or CSS subset)
+  - [ ] SVG events (click targets)
 - [ ] Add icon theme lookup and extend currentColor symbolic recolouring
+  - [ ] icon theme lookup (index.theme, inherits, fallbacks)
+  - [ ] symbolic recolouring beyond currentColor
 - [ ] Asynchronous loading, embedded resources
+  - [ ] asynchronous image loading (background decode, progressive)
+  - [ ] embedded resources (compiled-in images and fonts)
 
 **Animation**
 - [x] Sample timing curves and cancel or replace pending reduced-motion
   animations in [animation regression](tests/animation_regression.c).
 - [ ] Extend timer-driven curves and transitions with a frame clock, springs, property animation and state machines
+  - [ ] frame clock (vsync-aligned, per-window)
+  - [ ] springs (physical, interruptible)
+  - [ ] property animation (tween any property)
+  - [ ] state machines
 - [x] Respect reduced motion in the animation API
 
 ### Rendering and document primitives
