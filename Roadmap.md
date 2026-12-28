@@ -848,7 +848,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 
 **Images**
 - [x] PNG load and save; BMP, TGA, PPM
-- [ ] JPEG, GIF with animation, WebP, TIFF, ICO
+- [x] JPEG, GIF with animation, WebP, TIFF, ICO
   - [x] JPEG decode — in-tree ISO/IEC 10918-1 decoder (src/jpeg.c): baseline,
     extended sequential and progressive Huffman coding, grayscale and
     4:4:4/4:2:2/4:2:0 sampling, restart markers, YCbCr/RGB/CMYK/YCCK, with
@@ -872,7 +872,10 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     uncompressed/PackBits/LZW/deflate/JPEG, 1–16 bits, grey/palette/RGB/
     CMYK/YCbCr, alpha; pixels verified against libtiff in
     [tiff regression](tests/tiff_regression.c)
-  - [ ] ICO
+  - [x] ICO — icons and cursors (src/image.c): the largest image, BMP
+    entries of every bit depth with their AND mask as alpha (and
+    bitfield masks, now honoured in BMP files too) or PNG entries;
+    pixels verified against Pillow in [ico regression](tests/ico_regression.c)
 - [x] Recolour static SVG shapes and paths with `currentColor` in the art regression.
 - [ ] Extend the static SVG subset to full paths, transforms, animation and events
   - [ ] extended SVG paths (arcs, full command set)

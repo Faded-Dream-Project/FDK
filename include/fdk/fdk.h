@@ -3292,7 +3292,9 @@ struct fdk_image {
  * PackBits, LZW, deflate or JPEG; 1 to 16 bits; grey, palette, RGB,
  * CMYK, YCbCr; an extra sample as alpha); BigTIFF, fax, floating point
  * and subsampled YCbCr outside JPEG are refused, and a strip cut short
- * decodes the samples present. */
+ * decodes the samples present. An icon or cursor file loads its largest
+ * image (a PNG entry or a BMP entry with its AND mask as the alpha
+ * channel). */
 FDK_API int fdk_image_load(const char *path, fdk_image *out);
 FDK_API void fdk_image_free(fdk_image *img);
 

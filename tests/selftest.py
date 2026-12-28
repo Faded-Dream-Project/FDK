@@ -830,6 +830,22 @@ def suite_x11():
                           "FAIL image: " + os.path.join(imgdir, "t_bad.tif") + ": tiff: strip outside the file"],
                   f"got {got!r}")
 
+            # ICO: PNG entries of two Pillow-written icons decode
+            # pixel-exact (whole-image hash); an entry pointing outside the
+            # file is refused by the loader
+            pr = subprocess.run([probe, os.path.join(imgdir, 'i_png_a.ico'),
+                                 os.path.join(imgdir, 'i_png_b.ico'),
+                                 os.path.join(imgdir, "i_bad.ico")],
+                                env=env, capture_output=True, text=True)
+            got = [line.split(":", 1)[1].strip() for line in pr.stdout.splitlines()
+                   if line.startswith("load")]
+            report("image: ICO PNG entries pixel-exact, bad entry rejected cleanly",
+                  got == ["ok 16x16 p00=067f7f55 p01=1673737f plast=f6907a87 hash=afd5f3eb7ff122dd",
+                          "ok 16x16 p00=6b2187ea p01=dedea6c8 plast=a6e1fd19 hash=9e6dec10461984fe",
+                          "FAIL image: " + os.path.join(imgdir, "i_bad.ico") +
+                          " is not a supported/valid image (PNG, JPEG, GIF, WebP, TIFF, ICO, BMP, TGA, PPM, PGM)"],
+                  f"got {got!r}")
+
             # hostile headers must be REJECTED cleanly: a shift into the
             # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
             # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA

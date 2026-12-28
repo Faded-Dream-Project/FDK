@@ -71,8 +71,9 @@ the library and Windows-capable examples.
   (lossless VP8L: transforms, palettes, LZ77, colour cache; lossy VP8
   key frames; alpha; animations with blending and disposal — played by
   the image widget), TIFF (strips and tiles, uncompressed, PackBits, LZW,
-  deflate or JPEG, 1 to 16 bits, both byte orders) and BMP, TGA,
-  PPM/PGM, plus a PNG encoder — no libpng, no libjpeg, no libwebp
+  deflate or JPEG, 1 to 16 bits, both byte orders), ICO/CUR (the
+  largest image: BMP entries with their AND mask, PNG entries) and BMP,
+  TGA, PPM/PGM, plus a PNG encoder — no libpng, no libjpeg, no libwebp
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
   subpixel (LCD) rendering, gamma/contrast, optional HarfBuzz shaping (dlopen,
   never required), the full UAX #9 bidi reordering, Arabic/Indic shaping

@@ -1,9 +1,10 @@
 /*
  * image.c — decoded images (fdk.h since Phase 3, now implemented):
  * PNG (own inflate, all colour types and bit depths, interlace), BMP,
- * TGA and binary PPM/PGM in raw C, with the JPEG, GIF, WebP and TIFF
- * decoders of src/jpeg.c, src/gif.c, src/webp.c and src/tiff.c reached
- * through fdk_image_load, plus the canvas draw calls
+ * TGA and binary PPM/PGM in raw C, icon and cursor files over the BMP
+ * decoder, with the JPEG, GIF, WebP and TIFF decoders of src/jpeg.c,
+ * src/gif.c, src/webp.c and src/tiff.c reached through
+ * fdk_image_load, plus the canvas draw calls
  * (straight alpha, source-over; bilinear and area resampling)
  * and the FDK_W_IMAGE widget painting through them. No libpng, no
  * libjpeg, no third-party code anywhere in this file.
@@ -721,6 +722,27 @@ fail:
 }
 
 /* -------------------------------------------------------------- BMP ------ */
+/* a channel spread from its mask to eight bits (0 without a mask) */
+static uint8_t bitfield(uint32_t v, uint32_t mask)
+{
+    if (!mask)
+        return 0;
+    int shift = 0, bits = 0;
+    while (shift < 32 && !(mask & (1u << shift)))
+        shift++;
+    uint32_t m = mask >> shift;
+    while (bits < 32 && (m >> bits))
+        bits++;
+    uint32_t max = bits >= 32 ? UINT32_MAX : (1u << bits) - 1;
+    return (uint8_t)(((v & mask) >> shift) * 255u / max);
+}
+
+/* little-endian 32-bit field */
+static uint32_t le32(const unsigned char *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
 static bool bmp_decode(const unsigned char *p, size_t n, fdk_image *out)
 {
     if (n < 54 || p[0] != 'B' || p[1] != 'M')
@@ -772,6 +794,18 @@ static bool bmp_decode(const unsigned char *p, size_t n, fdk_image *out)
             pal[i * 4 + 3] = 255;
         }
     }
+    /* BI_BITFIELDS: the channel masks follow a 40-byte header or sit
+     * at offset 40 of a longer one (the alpha mask needs 56 bytes) */
+    uint32_t rmask = 0, gmask = 0, bmask = 0, amask = 0;
+    if (comp == 3 && n >= 66) {
+        rmask = le32(p + 54);
+        gmask = le32(p + 58);
+        bmask = le32(p + 62);
+        /* the alpha mask is part of a 56-byte header, or the fourth mask
+         * after a 40-byte one when the colour rows start past it */
+        if (hsz >= 56 || (hsz == 40 && off == 14 + 40 + 16))
+            amask = n >= 70 ? le32(p + 66) : 0;
+    }
     /* the row stride: bits per row rounded UP to whole bytes, then
      * padded to 4. The old (w*bpp/8 + 3) & ~3 truncated first and
      * computed 4 where 1-bpp 33px needs 5 — both rows then decoded
@@ -801,6 +835,12 @@ static bool bmp_decode(const unsigned char *p, size_t n, fdk_image *out)
             } else if (bpp == 8) {
                 *dst = FDK_RGBA(pal[row[x] * 4], pal[row[x] * 4 + 1],
                                 pal[row[x] * 4 + 2], 255);
+            } else if (comp == 3) { /* 16 or 32 bits through the masks */
+                uint32_t v = (uint32_t)row[x * (bpp / 8)] | (uint32_t)row[x * (bpp / 8) + 1] << 8;
+                if (bpp == 32)
+                    v |= (uint32_t)row[x * 4 + 2] << 16 | (uint32_t)row[x * 4 + 3] << 24;
+                *dst = FDK_RGBA(bitfield(v, rmask), bitfield(v, gmask), bitfield(v, bmask),
+                                amask ? bitfield(v, amask) : 255);
             } else if (bpp == 16) {
                 uint16_t v = row[x * 2] | row[x * 2 + 1] << 8;
                 *dst = FDK_RGBA((v >> 10 & 31) * 8, (v >> 5 & 31) * 8,
@@ -814,6 +854,154 @@ static bool bmp_decode(const unsigned char *p, size_t n, fdk_image *out)
         }
     }
     return true;
+}
+
+/* -------------------------------------------------------------- ICO ------ */
+/* One image of an icon or cursor: a BMP DIB whose height counts the
+ * colour rows and the AND mask rows, or a PNG stream. The DIB is put
+ * behind a BMP file header with the mask rows left out and decoded by
+ * the BMP decoder; the AND mask (1 bit per pixel, 1 = transparent) then
+ * supplies the alpha channel of images below 32 bits, and of 32-bit
+ * images whose alpha channel is entirely zero. */
+static bool ico_image(const unsigned char *dib, size_t size, int w, int h, fdk_image *out)
+{
+    if (size < 40 || memcmp(dib, PNG_SIG, 8) == 0) {
+        /* PNG entries carry their own size */
+        if (!fdk__png_decode(dib, size, out))
+            return false;
+        return out->w <= 256 && out->h <= 256;
+    }
+    uint32_t hsz = le32(dib);
+    if (hsz < 40 || hsz > size)
+        return false;
+    int32_t dib_w = (int32_t)le32(dib + 4), dib_h = (int32_t)le32(dib + 8);
+    unsigned bpp = dib[14] | dib[15] << 8;
+    uint32_t comp = le32(dib + 16), ncolors = le32(dib + 32);
+    if (dib_w <= 0 || dib_w > 256 || dib_h <= 0 || dib_h > 512 || dib_w != w || dib_h < h)
+        return false;
+    if (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32)
+        return false;
+    if (comp != 0 && comp != 3)
+        return false;
+    bool masked = dib_h >= 2 * h; /* the AND mask rows follow the colour rows */
+    size_t palette = bpp <= 8 ? (size_t)(ncolors && ncolors <= 256 ? ncolors : 1u << bpp) * 4 : 0;
+    size_t masks = 0;
+    if (comp == 3 && hsz == 40) {
+        /* the masks follow the header: three, or four when an alpha mask
+         * (0xff000000) is present */
+        masks = 12;
+        if (size >= 56 && le32(dib + 52) == 0xff000000u)
+            masks = 16;
+    }
+    size_t xor_stride = ((size_t)w * bpp + 31) / 32 * 4;
+    size_t colour = hsz + palette + masks + xor_stride * (size_t)h;
+    if (colour > size || (masked && colour + ((size_t)(w + 31) / 32) * 4 * (size_t)h > size))
+        return false;
+    /* a BMP file: header, the DIB with the mask rows left out of the
+     * height, the colour rows */
+    size_t file_n = 14 + colour;
+    unsigned char *file = malloc(file_n);
+    if (!file)
+        return false;
+    memset(file, 0, 14);
+    memcpy(file, "BM", 2);
+    uint32_t bits = 14 + (uint32_t)(hsz + palette + masks); /* where the colour rows are */
+    for (int i = 0; i < 4; i++)
+        file[10 + i] = (unsigned char)(bits >> (8 * i));
+    memcpy(file + 14, dib, colour);
+    for (int i = 0; i < 4; i++)
+        file[14 + 8 + i] = (unsigned char)((uint32_t)h >> (8 * i));
+    bool ok = bmp_decode(file, file_n, out);
+    free(file);
+    if (!ok)
+        return false;
+    if (!masked)
+        return true;
+    const unsigned char *and = dib + colour;
+    size_t and_stride = ((size_t)w + 31) / 32 * 4;
+    bool zero_alpha = bpp == 32;
+    if (zero_alpha)
+        for (size_t i = 0; i < (size_t)w * h && zero_alpha; i++)
+            zero_alpha = out->pixels[i] >> 24 == 0;
+    if (bpp == 32 && !zero_alpha)
+        return true; /* the alpha channel says it all */
+    for (int y = 0; y < h; y++) {
+        const unsigned char *row = and + (size_t)(h - 1 - y) * and_stride; /* bottom-up */
+        for (int x = 0; x < w; x++) {
+            bool transparent = (row[x / 8] >> (7 - x % 8)) & 1;
+            uint32_t *px = &out->pixels[(size_t)y * w + x];
+            /* the colour stays under a transparent alpha */
+            *px = transparent ? *px & 0x00ffffffu : *px | 0xff000000u;
+        }
+    }
+    return true;
+}
+
+/* An icon (.ico) or cursor (.cur): a directory of images; the largest
+ * one is loaded, preferring PNG and 32-bit entries at equal size. */
+static bool ico_decode(const unsigned char *p, size_t n, fdk_image *out)
+{
+    if (n < 6 || p[0] || p[1])
+        return false;
+    unsigned type = p[2] | p[3] << 8, count = p[4] | p[5] << 8;
+    if ((type != 1 && type != 2) || !count || n < 6 + (size_t)count * 16)
+        return false;
+    int best = -1;
+    long best_area = 0;
+    int best_rank = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const unsigned char *e = p + 6 + i * 16;
+        int w = e[0] ? e[0] : 256, h = e[1] ? e[1] : 256;
+        unsigned depth = e[6] | e[7] << 8;
+        uint32_t size = le32(e + 8), off = le32(e + 12);
+        if (!size || off > n || size > n - off)
+            continue;
+        bool png = size >= 8 && memcmp(p + off, PNG_SIG, 8) == 0;
+        /* PNG and 32-bit entries carry alpha; then deeper is better */
+        int rank = png ? 3 : depth >= 32 ? 2 : depth >= 24 ? 1 : 0;
+        long area = (long)w * h;
+        if (best < 0 || area > best_area || (area == best_area && rank > best_rank)) {
+            best = (int)i;
+            best_area = area;
+            best_rank = rank;
+        }
+    }
+    if (best < 0)
+        return false;
+    /* the chosen image, then the others in size order when it fails */
+    for (unsigned pass = 0; pass < count; pass++) {
+        const unsigned char *e = p + 6 + (size_t)best * 16;
+        int w = e[0] ? e[0] : 256, h = e[1] ? e[1] : 256;
+        uint32_t size = le32(e + 8), off = le32(e + 12);
+        if (ico_image(p + off, size, w, h, out))
+            return true;
+        fdk_image_free(out);
+        /* the next largest entry */
+        best = -1;
+        long area = (long)w * h;
+        best_area = 0;
+        best_rank = -1;
+        for (unsigned i = 0; i < count; i++) {
+            const unsigned char *c = p + 6 + i * 16;
+            int cw = c[0] ? c[0] : 256, ch = c[1] ? c[1] : 256;
+            uint32_t csize = le32(c + 8), coff = le32(c + 12);
+            long ca = (long)cw * ch;
+            if (!csize || coff > n || csize > n - coff || ca > area || (ca == area && i == (unsigned)pass))
+                continue;
+            unsigned depth = c[6] | c[7] << 8;
+            bool png = csize >= 8 && memcmp(p + coff, PNG_SIG, 8) == 0;
+            int rank = png ? 3 : depth >= 32 ? 2 : depth >= 24 ? 1 : 0;
+            if (ca > best_area || (ca == best_area && rank > best_rank)) {
+                best = (int)i;
+                best_area = ca;
+                best_rank = rank;
+            }
+        }
+        if (best < 0)
+            break;
+        area = best_area;
+    }
+    return false;
 }
 
 /* -------------------------------------------------------------- TGA ------ */
@@ -1132,7 +1320,10 @@ int fdk_image_load(const char *path, fdk_image *out)
     } else if (n >= 12 && memcmp(buf, "RIFF", 4) == 0 && memcmp(buf + 8, "WEBP", 4) == 0) {
         named = true;
         ok = fdk__webp_decode(buf, n, out);
-    } else if (n >= 4 && (memcmp(buf, "II*\0", 4) == 0 || memcmp(buf, "MM\0*", 4) == 0)) {
+    } else if (n >= 6 && !buf[0] && !buf[1] && !buf[3] && (buf[4] || buf[5]) &&
+               (buf[2] == 1 || buf[2] == 2)) /* an icon or cursor directory */
+        ok = ico_decode(buf, n, out);
+    else if (n >= 4 && (memcmp(buf, "II*\0", 4) == 0 || memcmp(buf, "MM\0*", 4) == 0)) {
         named = true;
         ok = fdk__tiff_decode(buf, n, out);
     } else if (n >= 2 && buf[0] == 'B' && buf[1] == 'M')
@@ -1150,7 +1341,7 @@ int fdk_image_load(const char *path, fdk_image *out)
             fdk__set_error("image: %s: %s", path, reason);
         } else {
             fdk__set_error("image: %s is not a supported/valid image "
-                           "(PNG, JPEG, GIF, WebP, TIFF, BMP, TGA, PPM, PGM)", path);
+                           "(PNG, JPEG, GIF, WebP, TIFF, ICO, BMP, TGA, PPM, PGM)", path);
         }
         fdk_image_free(out);
         return -1;

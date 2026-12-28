@@ -429,6 +429,32 @@ decode to the same pixels; against an independent model of the format:
 planar, 1 to 16 bits, palettes, grey with alpha, associated and
 unassociated alpha, CMYK, YCbCr, the predictor, cut strips).
 
+### ICO decoding
+
+`fdk_image_load` reads icon (.ico) and cursor (.cur) files (src/image.c,
+`ico_decode`): a directory of images, of which the largest is loaded
+(PNG and 32-bit entries win ties; a broken entry gives way to the next
+one). A PNG entry goes through the PNG decoder. A BMP entry is a DIB
+whose height counts the colour rows and the AND mask rows: it is put
+behind a BMP file header without the mask rows and decoded by the BMP
+decoder (1, 4, 8, 16, 24 or 32 bits; `BI_BITFIELDS` masks, including an
+alpha mask, are honoured, in icon entries and in BMP files alike). The
+AND mask (1 bit per pixel, 1 = transparent) supplies the alpha channel
+of entries below 32 bits and of 32-bit entries whose alpha channel is
+entirely zero; otherwise the alpha channel is kept. The colour under a
+transparent pixel stays. Not read: OS/2 core-header entries.
+
+`tests/ico_regression.c` embeds a Pillow-written icon and crafted
+entries (4 and 24 bits with a mask, a zero alpha channel, bitfield
+masks, a cursor) with a hash of their decoded pixels, builds
+multi-entry files to check the choice of the entry and the fallback,
+and checks the rejections. `tests/gen_test_images.py` writes a BMP and
+a PNG icon (and a copy whose entry points outside the file) for the
+self-test hashes and the fuzzer seeds. Pillow-written icons (several
+sizes, BMP and PNG entries) and the crafted ones agree with Pillow
+where Pillow reads them (Pillow does not apply four bitfield masks and
+treats a zero alpha channel as transparent).
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

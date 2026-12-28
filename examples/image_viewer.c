@@ -1,5 +1,5 @@
 /*
- * image_viewer — load an image with FDK's own decoders (PNG/JPEG/GIF/WebP/TIFF/BMP/TGA/
+ * image_viewer — load an image with FDK's own decoders (PNG/JPEG/GIF/WebP/TIFF/ICO/BMP/TGA/
  * PPM/PGM), show it in an FDK_W_IMAGE widget, scale to fit the window,
  * and offer +/- zoom and fit.
  * The status bar (a label) shows the file, its size and the zoom.
@@ -75,9 +75,9 @@ static void on_key(fdk_event *ev, const char *path)
 
 static bool is_image_arg(const char *a)
 {
-    static const char *ext[] = { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".tif", ".tiff", ".bmp",
-                                 ".tga", ".ppm", ".pgm", ".PNG", ".JPG", ".JPEG", ".GIF", ".WEBP",
-                                 ".TIF", ".TIFF", ".BMP", ".TGA", ".PPM", ".PGM" };
+    static const char *ext[] = { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".tif", ".tiff", ".ico",
+                                 ".cur", ".bmp", ".tga", ".ppm", ".pgm", ".PNG", ".JPG", ".JPEG", ".GIF",
+                                 ".WEBP", ".TIF", ".TIFF", ".ICO", ".CUR", ".BMP", ".TGA", ".PPM", ".PGM" };
     size_t n = strlen(a);
     for (size_t i = 0; i < sizeof ext / sizeof *ext; i++) {
         size_t e = strlen(ext[i]);
@@ -102,7 +102,7 @@ int main(int argc, char **argv)
         }
     }
     if (!file) {
-        fprintf(stderr, "usage: image_viewer <image.(png|jpg|gif|webp|tif|bmp|tga|ppm|pgm)> "
+        fprintf(stderr, "usage: image_viewer <image.(png|jpg|gif|webp|tif|ico|bmp|tga|ppm|pgm)> "
                         "[--frames N] [--dump FILE.ppm]\n");
         return 1;
     }
