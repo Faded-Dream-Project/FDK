@@ -849,7 +849,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 **Images**
 - [x] PNG load and save; BMP, TGA, PPM
 - [ ] JPEG, GIF with animation, WebP, TIFF, ICO
-  - [ ] JPEG decode
+  - [x] JPEG decode — in-tree ISO/IEC 10918-1 decoder (src/jpeg.c): baseline,
+    extended sequential and progressive Huffman coding, grayscale and
+    4:4:4/4:2:2/4:2:0 sampling, restart markers, YCbCr/RGB/CMYK/YCCK, with
+    libjpeg's triangle chroma upsampling; pixel-exact flat-block
+    regression plus libjpeg-encoded files in
+    [jpeg regression](tests/jpeg_regression.c)
   - [ ] animated GIF (frame timing + disposal)
   - [ ] WebP
   - [ ] TIFF

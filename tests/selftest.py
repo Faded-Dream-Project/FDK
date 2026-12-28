@@ -686,6 +686,41 @@ def suite_x11():
                               line == want_line,
                               f"got {line!r} want {want_line!r}")
 
+            # JPEG: the hand-written flat-block files (DC only, every
+            # pixel known) through the same probe — baseline, a progressive
+            # DC scan (same pixels, same hash), restart markers and 4:2:0
+            # with a chroma step. Whole-image hashes: every pixel exact.
+            for name, want_line in (
+                ("j_gray.jpg", "ok 16x16 p00=ff282828 p01=ff282828 "
+                              "plast=ffdcdcdc hash=0a108bb53608a983"),
+                ("j_gray_prog.jpg", "ok 16x16 p00=ff282828 p01=ff282828 "
+                                   "plast=ffdcdcdc hash=0a108bb53608a983"),
+                ("j_rst.jpg", "ok 24x8 p00=ff0a0a0a p01=ff0a0a0a "
+                              "plast=fffafafa hash=da5a2027ab87a183"),
+                ("j_420.jpg", "ok 32x16 p00=ff323232 p01=ff323232 "
+                              "plast=ff323232 hash=f567f79959305783"),
+                ("j_420_chroma.jpg", "ok 32x16 p00=ff646464 p01=ff646464 "
+                                    "plast=ff646e32 hash=cd8f096dc56de203")):
+                pr = subprocess.run([probe, os.path.join(imgdir, name)],
+                                    env=env, capture_output=True, text=True)
+                line = pr.stdout.split(":", 1)[1].strip() if ":" in pr.stdout \
+                    else pr.stdout.strip()
+                report(f"image: JPEG decode pixel-exact ({name})",
+                              line == want_line, f"got {line!r} want {want_line!r}")
+
+            # a JPEG scan before any frame is rejected with the decoder's
+            # own reason; a file cut inside the entropy-coded segment
+            # decodes the blocks that are complete (the rest stay grey)
+            pr = subprocess.run([probe, os.path.join(imgdir, "j_noframe.jpg"),
+                                 os.path.join(imgdir, "j_trunc.jpg")],
+                                env=env, capture_output=True, text=True)
+            ok = ("j_noframe.jpg: FAIL image: " in pr.stdout
+                  and "jpeg: scan before frame" in pr.stdout
+                  and "j_trunc.jpg: ok 16x16 p00=ff282828 p01=ff282828 "
+                      "plast=ff5a5a5a hash=01e55f23f8ae8683" in pr.stdout)
+            report("image: JPEG without a frame rejected, truncated scan "
+                          "decodes the complete blocks", ok, pr.stdout + pr.stderr)
+
             # hostile headers must be REJECTED cleanly: a shift into the
             # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
             # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA

@@ -203,7 +203,7 @@ Arabic shaping (`fdk_shape_arabic`). Long single-line labels:
 
 ```c
 fdk_image img;
-if (fdk_image_load("pic.png", &img) == 0) {   /* PNG/BMP/TGA/PPM/PGM */
+if (fdk_image_load("pic.jpg", &img) == 0) {   /* PNG/JPEG/BMP/TGA/PPM/PGM */
     fdk_canvas_draw_image(cv, &img, x, y);
     unsigned char *png = NULL;
     size_t n = fdk_png_encode(&img, &png);
@@ -214,8 +214,13 @@ fdk_canvas_write_ppm(cv, "dump.ppm");          /* screenshots */
 ```
 
 The decoders are in-tree (own inflate; PNG all colour types/depths +
-Adam7). Malformed input is rejected, never trusted (see tests/
-gen_test_images.py for the fixture set).
+Adam7; own JPEG decoder for baseline and progressive Huffman coding with
+grayscale, 4:4:4/4:2:2/4:2:0 sampling, restart markers and CMYK).
+Subsampled chroma is upsampled with the triangle filter libjpeg uses, so
+the pixels match other JPEG software within IDCT rounding. Malformed
+input is rejected, never trusted (see tests/gen_test_images.py for the
+fixture set); a JPEG cut inside its coded data loads with the decoded
+blocks kept and the rest grey.
 
 ## 8. Clipboard
 

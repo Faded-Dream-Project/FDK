@@ -4,7 +4,9 @@
 PNGs of every colour type and bit depth (gray 1/2/4/8/16, rgb 8/16,
 palette 1/2/4/8 with and without tRNS, gray+alpha, rgba 8/16, one
 Adam7-interlaced rgba, one with a dynamic-Huffman zlib stream), plus
-tiny BMP/PPM/TGA files and a 400x300 rgb PNG for the viewer test.
+tiny BMP/PPM/TGA files, hand-written flat-block JPEGs (baseline,
+progressive, 4:2:0, restart markers, plus two broken ones) and a
+400x300 rgb PNG for the viewer test.
 
 Usage: gen_test_images.py <output-dir>
 """
@@ -32,6 +34,133 @@ def png(path, w, h, depth, ct, rows, pal=None, trns=None, interlace=0,
         raw = b"".join(b"\x00" + r for r in rows)
     out += chunk(b"IDAT", zlib.compress(raw, 9))
     out += chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(out)
+
+
+# --- a hand-written JPEG encoder for flat blocks --------------------------
+# Standard luminance DC Huffman table (categories 0..11) and an AC table
+# holding only the EOB symbol, so a block is a DC difference followed by
+# an EOB (sequential) or a bare DC difference (progressive DC scan).
+
+DC_BITS = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+DC_VALS = list(range(12))
+
+
+def huff_codes(bits, vals):
+    codes = {}
+    code = 0
+    k = 0
+    for length, count in enumerate(bits, 1):
+        for _ in range(count):
+            codes[vals[k]] = (code, length)
+            k += 1
+            code += 1
+        code <<= 1
+    return codes
+
+
+class Bits:
+    def __init__(self):
+        self.out = bytearray()
+        self.acc = 0
+        self.n = 0
+
+    def put(self, value, length):
+        for i in range(length - 1, -1, -1):
+            self.acc = self.acc << 1 | (value >> i) & 1
+            self.n += 1
+            if self.n == 8:
+                self.out.append(self.acc)
+                if self.acc == 0xFF:
+                    self.out.append(0)  # byte stuffing
+                self.acc = 0
+                self.n = 0
+
+    def finish(self):
+        while self.n:
+            self.put(1, 1)
+        return bytes(self.out)
+
+
+def seg(marker, body):
+    return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
+
+
+def jpeg_flat(path, w, h, blocks, chroma=None, chroma_step=None,
+              progressive=False, restart=0):
+    """Write a JPEG whose blocks are flat: `blocks` holds (x, y, value)
+    for the luma (or only) component; `chroma` is the (Cb, Cr) pair of
+    the colour fixtures (4:2:0, constant unless `chroma_step` gives the
+    Cb of the second MCU column)."""
+    colour = chroma is not None
+    comps = [(1, 2, 2), (2, 1, 1), (3, 1, 1)] if colour else [(1, 1, 1)]
+    out = bytearray(b"\xff\xd8")
+    out += seg(0xDB, bytes([0]) + bytes([1] * 64))
+    sof = bytes([8]) + struct.pack(">HH", h, w) + bytes([len(comps)])
+    for cid, hs, vs in comps:
+        sof += bytes([cid, hs << 4 | vs, 0])
+    out += seg(0xC2 if progressive else 0xC0, sof)
+    dc = huff_codes(DC_BITS, DC_VALS)
+    out += seg(0xC4, bytes([0]) + bytes(DC_BITS) + bytes(DC_VALS))
+    if not progressive:
+        out += seg(0xC4, bytes([0x10]) + bytes([1] + [0] * 15) + bytes([0]))
+    if restart:
+        out += seg(0xDD, struct.pack(">H", restart))
+    sos = bytes([len(comps)])
+    for cid, _, _ in comps:
+        sos += bytes([cid, 0])
+    sos += bytes([0, 0 if progressive else 63, 0])
+    out += seg(0xDA, sos)
+    bits = Bits()
+
+    def dc_diff(value, prev):
+        diff = (value - 128) * 8 - prev
+        t = diff.bit_length() if diff else 0
+        code, length = dc[t]
+        bits.put(code, length)
+        if t:
+            bits.put(diff if diff > 0 else diff + (1 << t) - 1, t)
+        return (value - 128) * 8
+
+    def eob():
+        bits.put(0, 1)
+
+    luma = {}
+    for x, y, v in blocks:
+        luma[(x, y)] = v
+    mcu_w, mcu_h = (w + 15) // 16, (h + 15) // 16
+    if not colour:
+        mcu_w, mcu_h = (w + 7) // 8, (h + 7) // 8
+    preds = [0] * len(comps)
+    n = 0
+    for my in range(mcu_h):
+        for mx in range(mcu_w):
+            if restart and n and n % restart == 0:
+                while bits.n:
+                    bits.put(1, 1)  # pad the segment with ones
+                rst = 0xD0 + (n // restart - 1) % 8
+                bits.out += b"\xff" + bytes([rst])  # RST resets the byte alignment
+                preds = [0] * len(comps)
+            n += 1
+            for i, (cid, hs, vs) in enumerate(comps):
+                if not colour or cid == 1:
+                    for v in range(vs):
+                        for hh in range(hs):
+                            x, y = mx * 8 * hs + hh * 8, my * 8 * vs + v * 8
+                            preds[i] = dc_diff(luma.get((x, y), 128), preds[i])
+                            if not progressive:
+                                eob()
+                else:
+                    cb, cr = chroma
+                    if chroma_step and mx == 1:
+                        cb = chroma_step[0]
+                    value = cb if cid == 2 else cr
+                    preds[i] = dc_diff(value, preds[i])
+                    if not progressive:
+                        eob()
+    out += bits.finish()
+    out += b"\xff\xd9"
     with open(path, "wb") as f:
         f.write(out)
 
@@ -182,6 +311,23 @@ def main():
         ihdr_end = good.find(b"IDAT")
         f.write(good[:ihdr_end] + chunk(b"ZZZZ", b"payload")
                 + good[ihdr_end:])
+
+    # JPEGs whose every block is flat (DC only), written by hand so the
+    # decoded pixels are known exactly: the quantization table is all
+    # ones, so a block of value v stores the DC (v - 128) * 8 and the
+    # picture comes back bit for bit.
+    jpeg_flat(d + "/j_gray.jpg", 16, 16, [(0, 0, 40), (8, 0, 90), (0, 8, 150), (8, 8, 220)])
+    jpeg_flat(d + "/j_gray_prog.jpg", 16, 16, [(0, 0, 40), (8, 0, 90), (0, 8, 150), (8, 8, 220)], progressive=True)
+    jpeg_flat(d + "/j_rst.jpg", 24, 8, [(0, 0, 10), (8, 0, 128), (16, 0, 250)], restart=1)
+    jpeg_flat(d + "/j_420.jpg", 32, 16, [(x, y, v) for y, row in ((0, (50, 90, 130, 170)), (8, (170, 130, 90, 50))) for x, v in zip((0, 8, 16, 24), row)], chroma=(128, 128))
+    jpeg_flat(d + "/j_420_chroma.jpg", 32, 16, [(x, 0, 100) for x in (0, 8, 16, 24)] + [(x, 8, 100) for x in (0, 8, 16, 24)], chroma=(128, 128), chroma_step=(100, 128))
+    # broken: cut inside the entropy-coded segment, and no frame at all
+    with open(d + "/j_gray.jpg", "rb") as f:
+        whole = f.read()
+    with open(d + "/j_trunc.jpg", "wb") as f:
+        f.write(whole[:whole.index(b"\xff\xda") + 14])
+    with open(d + "/j_noframe.jpg", "wb") as f:
+        f.write(b"\xff\xd8" + whole[whole.index(b"\xff\xda"):])
 
     # the viewer test image: 400x300, left half red, right half green
     w, h = 400, 300

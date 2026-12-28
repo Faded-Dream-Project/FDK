@@ -64,6 +64,10 @@ the library and Windows-capable examples.
   reusable path objects with fill rules, joins, caps and dashes, affine
   transforms with saved state, blend modes and opacity, compositing layers
   with alpha and luminance masks, and standalone blur
+- **Images decoded in-tree**: PNG (every colour type and depth), JPEG
+  (baseline and progressive, grayscale, 4:4:4/4:2:2/4:2:0, restart
+  markers, CMYK), BMP, TGA and PPM/PGM, plus a PNG encoder — no libpng,
+  no libjpeg
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
   subpixel (LCD) rendering, gamma/contrast, optional HarfBuzz shaping (dlopen,
   never required), the full UAX #9 bidi reordering, Arabic/Indic shaping

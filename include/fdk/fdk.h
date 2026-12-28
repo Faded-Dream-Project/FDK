@@ -3272,14 +3272,20 @@ FDK_API int fdk_settings_save(fdk_settings *s);
 
 /* --------------------------------------------------------------- images ---
  * Decoded images (straight, non-premultiplied ARGB8888, row-major, no row
- * padding) loaded by FDK itself — PNG (all colour types, no interlace),
- * BMP, TGA and binary PPM/PGM; no libpng, no libjpeg. */
+ * padding) loaded by FDK itself: PNG (all colour types, no interlace),
+ * JPEG (baseline and progressive Huffman coding, 8-bit, grayscale,
+ * 4:4:4/4:2:2/4:2:0 and other sampling factors, restart markers, YCbCr,
+ * RGB, CMYK and YCCK), BMP, TGA and binary PPM/PGM. No libpng, no
+ * libjpeg. */
 struct fdk_image {
     int w, h;
     uint32_t *pixels;
 };
 
-/* 0 on success; -1 with fdk_last_error() on an unsupported or broken file. */
+/* 0 on success; -1 with fdk_last_error() on an unsupported or broken file.
+ * A JPEG cut inside its coded data still loads: the blocks decoded before
+ * the cut are kept and the rest of the picture is grey. Lossless and
+ * arithmetic-coded JPEG, and 12-bit samples, are refused. */
 FDK_API int fdk_image_load(const char *path, fdk_image *out);
 FDK_API void fdk_image_free(fdk_image *img);
 /* The image widget's current image (a borrowed pointer into the

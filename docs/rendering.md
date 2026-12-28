@@ -180,6 +180,43 @@ Reduction averages the source footprint independently along each shrinking
 axis. Enlargement uses bilinear weights. A transparent texel contributes
 no colour.
 
+### JPEG decoding
+
+`fdk_image_load` decodes JPEG in-tree (ISO/IEC 10918-1): baseline and
+extended sequential (SOF0/SOF1) and progressive (SOF2) Huffman coding,
+8-bit samples, one to four components, any sampling factors, restart
+markers, and the YCbCr, RGB (component ids R, G, B), CMYK and YCCK colour
+spaces with the Adobe transform marker. Lossless and arithmetic-coded
+processes and 12-bit samples are refused with an error.
+
+The decoder follows the structure of the reference decoder. Huffman
+decoding uses an eight-bit lookup table for short codes and a code-length
+walk for longer ones. Coefficients are kept per component at the
+component's real block count (the blocks an interleaved MCU adds past the
+picture edge are decoded but never stored). Progressive scans support DC
+and AC first scans, EOB runs and successive-approximation refinement.
+The inverse DCT is a separable float transform scaled by a quarter; chroma
+subsampled by two is upsampled with the triangle filter libjpeg applies
+(three quarters of the nearer sample, one quarter of the further one in
+each subsampled dimension, edge rows and columns repeated), so decoded
+pixels agree with libjpeg within IDCT rounding. A picture needs at most
+256 MiB of coefficient storage; larger ones are refused.
+
+A file cut inside its coded data still loads: the decoder stops at the
+damage, the blocks decoded before it are kept and the rest of the picture
+is grey (the level shift of zero coefficients). Structural damage — a
+missing frame, an undefined table, a marker length past the end of the
+file, an unsupported process — is an error.
+
+`tests/jpeg_regression.c` writes flat-block files (an all-ones
+quantization table, one DC difference per block) for sequential,
+progressive, 4:2:0 and restart-marker streams and asserts every pixel;
+it embeds two libjpeg-encoded files (progressive 4:2:0 with restart
+markers, baseline 4:2:2) and compares sampled pixels within six levels
+and channel sums within one percent against libjpeg's output, then checks
+every rejection path. `tests/gen_test_images.py` writes the same
+flat-block fixtures for the self-test hashes and the fuzzer seeds.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

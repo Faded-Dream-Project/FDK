@@ -348,6 +348,7 @@ void fdk__fill_span(fdk_color *dst, fdk_color c, int n);
 /* ------------------------------------------------------------------ events */
 
 bool fdk__png_decode(const unsigned char *, size_t, fdk_image *);
+bool fdk__jpeg_decode(const uint8_t *p, size_t n, fdk_image *out);
 void fdk__atspi_close(fdk_window *);
 void fdk__atspi_pump(void);
 void fdk__push_event(const fdk_event *ev);

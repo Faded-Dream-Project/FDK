@@ -1069,10 +1069,13 @@ int fdk_image_load(const char *path, fdk_image *out)
         fdk__set_error("image: cannot read %s", path);
         return -1;
     }
-    bool ok = false;
+    bool ok = false, jpeg = false;
     if (n >= 8 && memcmp(buf, PNG_SIG, 8) == 0)
         ok = fdk__png_decode(buf, n, out);
-    else if (n >= 2 && buf[0] == 'B' && buf[1] == 'M')
+    else if (n >= 3 && buf[0] == 0xff && buf[1] == 0xd8 && buf[2] == 0xff) {
+        jpeg = true;
+        ok = fdk__jpeg_decode(buf, n, out);
+    } else if (n >= 2 && buf[0] == 'B' && buf[1] == 'M')
         ok = bmp_decode(buf, n, out);
     else if (n >= 2 && (buf[0] == 'P' && (buf[1] == '5' || buf[1] == '6')))
         ok = ppm_decode(buf, n, out);
@@ -1080,8 +1083,15 @@ int fdk_image_load(const char *path, fdk_image *out)
         ok = tga_decode(buf, n, out); /* TGA has no magic; try it last */
     free(buf);
     if (!ok || !out->pixels) {
-        fdk__set_error("image: %s is not a supported/valid image "
-                       "(PNG, BMP, TGA, PPM, PGM)", path);
+        if (jpeg) {
+            /* the decoder says what is wrong with the file; keep that */
+            char reason[256];
+            snprintf(reason, sizeof reason, "%s", fdk_last_error());
+            fdk__set_error("image: %s: %s", path, reason);
+        } else {
+            fdk__set_error("image: %s is not a supported/valid image "
+                           "(PNG, JPEG, BMP, TGA, PPM, PGM)", path);
+        }
         fdk_image_free(out);
         return -1;
     }
