@@ -147,6 +147,14 @@ int main(void) {
 `FDK_PLATFORM_AUTO` picks Wayland when `WAYLAND_DISPLAY` is set and falls
 back to X11 (set `FDK_BACKEND=x11|wayland` to force one).
 
+On X11, automatic presentation tries EGL when the server advertises DRI3
+or NV-GLX. FDK creates and manages windows with XCB. It tries EGL's X11
+platform first so drivers without the XCB EGL extension can accelerate
+presentation. The XCB EGL platform remains a fallback. Set
+`FDK_RENDER=cpu` to disable GL or `FDK_RENDER=gpu` to request it on
+X11 or Wayland. Run `build/examples/gl_surface` to check the driver and
+pixel readback. The normal FDK canvas still rasterizes on the CPU.
+
 Timers and jobs plug into that same loop. `fdk_timer_every(16, on_frame, NULL)`
 calls `on_frame` every 16 ms on the main thread, and each time it fired the
 `fdk_wait_event()` above returns an `FDK_EVENT_TICK` instead of waiting for

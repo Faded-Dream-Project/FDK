@@ -710,8 +710,8 @@ static void icon_types_fixup(void)
 
 
 /* decoration modes (xdg-decoration) */
-#define ZXDG_DECORATION_MODE_SERVER 1u
-#define ZXDG_DECORATION_MODE_CLIENT 2u
+#define ZXDG_DECORATION_MODE_SERVER 2u
+#define ZXDG_DECORATION_MODE_CLIENT 1u
 
 /* wl_data_device_manager / wl_data_source / wl_data_device / wl_data_offer
  * (clipboard). '?' marks nullable arguments. */
@@ -953,7 +953,7 @@ typedef struct wl_window {
     struct xdg_toplevel *toplevel;
     struct wl_proxy *popup, *blur;
     struct zxdg_toplevel_decoration_v1 *decoration; /* CSD mode request */
-    bool deco_forced_server; /* the compositor ignored CLIENT mode */
+    uint32_t pending_decoration; /* applied with xdg_surface.configure */
     struct wl_callback *frame_cb; /* pending frame callback or NULL */
     int64_t frame_cb_us;  /* when it was requested; 0 = none pending */
     bool occluded;        /* inferred: frames stopped arriving */
@@ -1288,6 +1288,10 @@ static void apply_configure(fdk_window *win, uint32_t serial)
     fdk__wl_proxy_marshal((struct wl_proxy *)st->xdg_surface,
                      XDG_SURFACE_ACK_CONFIGURE, serial);
 
+    if (st->pending_decoration) {
+        win->csd = st->pending_decoration == ZXDG_DECORATION_MODE_CLIENT;
+        st->pending_decoration = 0;
+    }
     if (st->pending_w > 0)
         st->logical_w = st->pending_w;
     if (st->pending_h > 0)
@@ -1356,22 +1360,14 @@ static void toplevel_configure(void *data, struct xdg_toplevel *proxy,
     fdk__state(data,FDK_STATE_MAXIMIZED|FDK_STATE_FULLSCREEN|FDK_STATE_TILED,flags);
 }
 
-/* the decoration configure event: the compositor's answer to the
- * CLIENT-mode request. A compositor that insists on server-side
- * decorations anyway (rare; labwc honors the request) is logged once —
- * FDK paints its chrome regardless. */
+/* The decoration mode belongs to the next surface configure. */
 static void decoration_configure(void *data,
                                  struct zxdg_toplevel_decoration_v1 *proxy,
                                  uint32_t mode)
 {
     (void)proxy;
-    wl_window *st = wl_state(data);
-    if (mode == ZXDG_DECORATION_MODE_SERVER && !st->deco_forced_server) {
-        st->deco_forced_server = true;
-        fprintf(stderr,
-                "fdk wayland: the compositor insists on server-side "
-                "decorations; FDK draws its own chrome anyway\n");
-    }
+    if (mode == ZXDG_DECORATION_MODE_CLIENT || mode == ZXDG_DECORATION_MODE_SERVER)
+        wl_state(data)->pending_decoration = mode;
 }
 
 static void toplevel_close(void *data, struct xdg_toplevel *proxy)
@@ -3894,9 +3890,7 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     fdk__wl_proxy_add_listener((struct wl_proxy *)st->toplevel,
                           (void (**)(void))&xdg_toplevel_listener_impl, win);
 
-    /* CSD: request client-side decorations so the compositor leaves
-     * the chrome to FDK (the compositor's answer arrives through
-     * decoration.configure; FDK paints its chrome regardless) */
+    /* Only windows that opted into FDK chrome negotiate client mode. */
     if (win->csd && wl.deco_mgr) {
         st->decoration = (struct zxdg_toplevel_decoration_v1 *)
             fdk__wl_proxy_marshal_constructor(

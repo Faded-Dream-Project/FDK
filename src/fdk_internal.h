@@ -50,6 +50,9 @@ void fdk__canvas_damage(fdk_canvas *cv, int x, int y, int w, int h);
  * true, new windows try the OpenGL present path and fall back to the
  * CPU one silently if no context can be created */
 bool fdk__gpu_requested(void);
+#ifdef FDK_HAVE_XCB
+bool fdk__xcb_direct_rendering(void);
+#endif
 
 /* Take the queued damage for present: out gets the rectangles (a single
  * full-canvas rectangle when everything is damaged), the canvas resets to

@@ -40,7 +40,7 @@ static struct {
     fdk_compose *compose;
     fdk_keymap *groups;
     uint8_t xkb_event,group;
-    bool detectable;
+    bool detectable, direct_rendering;
     xcb_window_t clipboard;
     xcb_cursor_t cursors[FDK_CURSOR_COUNT];
 } server;
@@ -280,6 +280,11 @@ static void disconnect_xcb(void)
     memset(&server,0,sizeof server);
 }
 
+bool fdk__xcb_direct_rendering(void)
+{
+    return server.direct_rendering;
+}
+
 static int init_xcb(void)
 {
     server.wake=-1;
@@ -290,6 +295,11 @@ static int init_xcb(void)
     for (int i=0;i<server.index && screens.rem;i++) xcb_screen_next(&screens);
     if (!screens.rem) goto fail;
     server.screen=screens.data;
+    /* Avoid starting software EGL on servers without a direct render path. */
+    static xcb_extension_t dri3={"DRI3",0}, nvglx={"NV-GLX",0};
+    const xcb_query_extension_reply_t *dri=xcb_get_extension_data(server.c,&dri3);
+    const xcb_query_extension_reply_t *nv=xcb_get_extension_data(server.c,&nvglx);
+    server.direct_rendering=(dri && dri->present) || (nv && nv->present);
     xcb_format_iterator_t fmt=xcb_setup_pixmap_formats_iterator(setup);
     while (fmt.rem && fmt.data->depth!=server.screen->root_depth) xcb_format_next(&fmt);
     if (!fmt.rem || fmt.data->bits_per_pixel!=32 ||
@@ -336,6 +346,17 @@ int x11_size_hints(fdk_window *win,int minw,int minh,int maxw,int maxh)
     return 0;
 }
 
+static void set_window_protocols(fdk_window *win)
+{
+    native *st=state(win);
+    set_property(st->id,server.protocols,XCB_ATOM_ATOM,32,2,(uint32_t[]){server.close,server.save});
+    if (win->csd) {
+        uint32_t motif[]={3,1,0,0,0};
+        xcb_atom_t hints=atom("_MOTIF_WM_HINTS");
+        set_property(st->id,hints,hints,32,5,motif);
+    }
+}
+
 static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
 {
     native *st=calloc(1,sizeof *st);
@@ -361,12 +382,7 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
     if (desc->popup_parent) position_popup(win,desc);
     set_property(st->id,xd.aware,XCB_ATOM_ATOM,32,1,(uint32_t[]){5});
     xcb_create_gc(server.c,st->gc,st->id,0,NULL);
-    set_property(st->id,server.protocols,XCB_ATOM_ATOM,32,2,(uint32_t[]){server.close,server.save});
-    if (win->csd) {
-        uint32_t motif[]={3,1,0,0,0};
-        xcb_atom_t hints=atom("_MOTIF_WM_HINTS");
-        set_property(st->id,hints,hints,32,5,motif);
-    }
+    set_window_protocols(win);
     char cls[256];
     int n=snprintf(cls,sizeof cls,"%s%cFDK",desc->app_id ? desc->app_id : "fdk",0);
     if (n>0 && n<(int)sizeof cls)
@@ -376,7 +392,11 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
         x11_size_hints(win,win->canvas.w,win->canvas.h,win->canvas.w,win->canvas.h);
     else x11_size_hints(win,win->min_w,win->min_h,0,0);
     xcb_map_window(server.c,st->id);
-    if (fdk__gpu_requested()) fdk_gl_init_xcb(win,server.c,&st->id);
+    if (fdk__gpu_requested()) {
+        /* EGL may use a separate connection. Complete creation first. */
+        free(xcb_get_input_focus_reply(server.c,xcb_get_input_focus(server.c),NULL));
+        fdk_gl_init_xcb(win,server.c,&st->id);
+    }
     xcb_flush(server.c);
     return 0;
 }
@@ -1096,10 +1116,10 @@ static void remap_window_xcb(fdk_window *win)
                       win->canvas.h, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
                       server.screen->root_visual,
                       XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    xi_select(st->id);
     st->gc = xcb_generate_id(server.c);
     xcb_create_gc(server.c, st->gc, st->id, 0, NULL);
-    set_property(st->id, server.protocols, XCB_ATOM_ATOM, 32, 1,
-                 &server.close);
+    set_window_protocols(win);
     title_xcb(win, win->title);
     x11_size_hints(win, win->min_w, win->min_h, 0, 0);
     xcb_map_window(server.c, st->id);

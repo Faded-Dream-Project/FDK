@@ -1,5 +1,5 @@
-/* XInput 2.2 touch and tablet frames. Select master events only so
- * attached slave devices do not generate a second copy of each sample. */
+/* XInput 2.2 touch and tablet frames. Keep ordinary pointer events
+ * on the core path used by widgets, decorations and drag and drop. */
 #ifdef FDK_HAVE_XI2
 #include <xcb/xinput.h>
 #include <math.h>
@@ -31,6 +31,7 @@ static void xi_devices(void)
     for (xcb_input_xi_device_info_iterator_t it=xcb_input_xi_query_device_infos_iterator(r);
          it.rem && xi.count<64; xcb_input_xi_device_info_next(&it)) {
         xcb_input_xi_device_info_t *info=it.data;
+        if (info->type==XCB_INPUT_DEVICE_TYPE_MASTER_POINTER) continue;
         pen_source p={.id=info->deviceid,.axis={-1,-1,-1},.tool=FDK_TOOL_PEN};
         char *name=strndup(xcb_input_xi_device_info_name(info),info->name_len);
         if (name && strcasestr(name,"eraser")) p.tool=FDK_TOOL_ERASER;
@@ -69,14 +70,20 @@ static void xi_start(void)
 static void xi_select(xcb_window_t id)
 {
     if (!xi.opcode) return;
+    /* Selecting XI2 motion/buttons on all masters suppresses core
+     * MotionNotify/ButtonPress/ButtonRelease for the same client. */
     struct { xcb_input_event_mask_t header; uint32_t bits; } mask={
         {XCB_INPUT_DEVICE_ALL_MASTER,1},
         XCB_INPUT_XI_EVENT_MASK_TOUCH_BEGIN | XCB_INPUT_XI_EVENT_MASK_TOUCH_UPDATE |
-        XCB_INPUT_XI_EVENT_MASK_TOUCH_END | XCB_INPUT_XI_EVENT_MASK_MOTION |
-        XCB_INPUT_XI_EVENT_MASK_BUTTON_PRESS | XCB_INPUT_XI_EVENT_MASK_BUTTON_RELEASE |
-        XCB_INPUT_XI_EVENT_MASK_DEVICE_CHANGED
+        XCB_INPUT_XI_EVENT_MASK_TOUCH_END | XCB_INPUT_XI_EVENT_MASK_DEVICE_CHANGED
     };
     xcb_input_xi_select_events(server.c,id,1,&mask.header);
+    mask.bits=XCB_INPUT_XI_EVENT_MASK_MOTION | XCB_INPUT_XI_EVENT_MASK_BUTTON_PRESS |
+              XCB_INPUT_XI_EVENT_MASK_BUTTON_RELEASE;
+    for (unsigned i=0;i<xi.count;i++) {
+        mask.header.deviceid=xi.pens[i].id;
+        xcb_input_xi_select_events(server.c,id,1,&mask.header);
+    }
 }
 
 static void xi_touch(fdk_window *w,unsigned type,unsigned id,uint32_t time,float x,float y)
@@ -116,7 +123,12 @@ static void xi_event(xcb_input_motion_event_t *ev)
 {
     unsigned type=ev->event_type;
     if (!xi.opcode || ev->extension!=xi.opcode) return;
-    if (type==XCB_INPUT_DEVICE_CHANGED) { xi_devices(); return; }
+    if (type==XCB_INPUT_DEVICE_CHANGED) {
+        xi_devices();
+        for (fdk_window *w=fdk__window_list;w;w=w->next)
+            if (w->backend && !state(w)->foreign) xi_select(xid(w));
+        return;
+    }
     if (type!=XCB_INPUT_MOTION && type!=XCB_INPUT_BUTTON_PRESS &&
         type!=XCB_INPUT_BUTTON_RELEASE && (type<18 || type>20)) return;
     if (ev->length < (sizeof *ev-36)/4) return;

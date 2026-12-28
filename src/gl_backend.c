@@ -181,8 +181,12 @@ static struct {
 static bool egl_loaded;
 static unsigned egl_users;
 
-static bool init_egl(fdk_window *win, void *display, void *surface, bool xcb)
+enum { EGL_X11 = 0x31D5, EGL_WAYLAND = 0x31D8, EGL_XCB = 0x31DC };
+static unsigned active_platform;
+
+static bool init_egl(fdk_window *win, void *display, void *surface, unsigned platform)
 {
+    bool x11 = platform != EGL_WAYLAND;
     void *(*lookup)(const char *);
     if (!egl_loaded) {
 
@@ -221,7 +225,7 @@ static bool init_egl(fdk_window *win, void *display, void *surface, bool xcb)
         egl_loaded=true;
     }
     lookup=dlsym(egl.lib_egl,"eglGetProcAddress");
-    if (!xcb && !egl.wl_egl_window_create) {
+    if (!x11 && !egl.wl_egl_window_create) {
         egl.lib_wle = dlopen("libwayland-egl.so.1",
                              RTLD_LAZY | RTLD_LOCAL);
         if (!egl.lib_wle)
@@ -238,7 +242,7 @@ static bool init_egl(fdk_window *win, void *display, void *surface, bool xcb)
     /* The fixed-function canvas renderer requires desktop OpenGL. */
     EGLBoolean_ (*bind_api)(unsigned)=dlsym(egl.lib_egl,"eglBindAPI");
     if (!bind_api || !bind_api(0x30A2)) return false;
-    EGLDisplay_ ed=egl.eglGetPlatformDisplayEXT(xcb ? 0x31DC : 0x31D8,display,NULL);
+    EGLDisplay_ ed=egl.eglGetPlatformDisplayEXT(platform,display,NULL);
     if (!ed)
         return false;
     EGLint_ maj = 0, mi = 0;
@@ -246,7 +250,7 @@ static bool init_egl(fdk_window *win, void *display, void *surface, bool xcb)
         return false;
     EGLint_ cattrs[] = {
         0x3024 /* EGL_RED_SIZE */, 8, 0x3023 /* EGL_GREEN_SIZE */, 8,
-        0x3022 /* EGL_BLUE_SIZE */, 8, 0x3021 /* EGL_ALPHA_SIZE */, xcb ? 0 : 8,
+        0x3022 /* EGL_BLUE_SIZE */, 8, 0x3021 /* EGL_ALPHA_SIZE */, x11 ? 0 : 8,
         0x3040 /* EGL_RENDERABLE_TYPE */, 8 /* EGL_OPENGL_BIT */,
         0x3033 /* EGL_SURFACE_TYPE */, 0x0004 /* EGL_WINDOW_BIT */,
         0x3038 /* EGL_NONE */, 0
@@ -254,10 +258,10 @@ static bool init_egl(fdk_window *win, void *display, void *surface, bool xcb)
     void *cfg = NULL;
     EGLint_ n = 0;
     if (!egl.eglChooseConfig(ed, cattrs, &cfg, 1, &n) || n < 1)
-        return false;
+        goto failed;
     void *wlew=NULL;
     EGLSurface_ surf=NULL;
-    if (xcb) {
+    if (x11) {
         EGLSurface_ (*create)(EGLDisplay_,void *,void *,const EGLint_ *)=
             lookup("eglCreatePlatformWindowSurfaceEXT");
         if (create) surf=create(ed,cfg,surface,NULL);
@@ -267,19 +271,19 @@ static bool init_egl(fdk_window *win, void *display, void *surface, bool xcb)
     }
     if (!surf) {
         if (wlew) egl.wl_egl_window_destroy(wlew);
-        return false;
+        goto failed;
     }
     EGLContext_ ctx=egl.eglCreateContext(ed,cfg,NULL,NULL);
     if (!ctx) {
         egl.eglDestroySurface(ed, surf);
         if (wlew) egl.wl_egl_window_destroy(wlew);
-        return false;
+        goto failed;
     }
     if (!egl.eglMakeCurrent(ed, surf, surf, ctx)) {
         egl.eglDestroyContext(ed, ctx);
         egl.eglDestroySurface(ed, surf);
         if (wlew) egl.wl_egl_window_destroy(wlew);
-        return false;
+        goto failed;
     }
     egl.eglSwapInterval(ed, 1);
     fdk_gl *g = calloc(1, sizeof(*g));
@@ -288,8 +292,9 @@ static bool init_egl(fdk_window *win, void *display, void *surface, bool xcb)
         egl.eglDestroyContext(ed, ctx);
         egl.eglDestroySurface(ed, surf);
         if (wlew) egl.wl_egl_window_destroy(wlew);
-        return false;
+        goto failed;
     }
+    active_platform=platform;
     egl_users++;
     g->egl_dpy = ed;
     g->egl_surf = surf;
@@ -300,15 +305,26 @@ static bool init_egl(fdk_window *win, void *display, void *surface, bool xcb)
     win->gl_ctx = g;
     win->gpu = true;
     return true;
+failed:
+    if (!egl_users) egl.eglTerminate(ed);
+    return false;
 }
 bool fdk_gl_init_wayland(fdk_window *win,void *display,void *surface)
 {
-    return init_egl(win,display,surface,false);
+    return init_egl(win,display,surface,EGL_WAYLAND);
 }
 #ifdef FDK_HAVE_XCB
 bool fdk_gl_init_xcb(fdk_window *win,void *connection,uint32_t *id)
 {
-    return init_egl(win,connection,id,true);
+    /* EGL vendors can support X11 without supporting EGL_EXT_platform_xcb.
+     * Let EGL open the default X display. Its native Window is an unsigned
+     * long, unlike the 32-bit XCB id. Keep one platform across windows. */
+    unsigned long window=*id;
+    if (!egl_users || active_platform==EGL_X11) {
+        if (init_egl(win,NULL,&window,EGL_X11)) return true;
+        if (egl_users) return false;
+    }
+    return init_egl(win,connection,id,EGL_XCB);
 }
 #endif
 #endif /* FDK_HAVE_WAYLAND */

@@ -90,15 +90,11 @@ int main(int argc, char **argv)
                                    balls[i].color);
         fdk_window_present(win);
 
-        if (args.frames > 0 && !args.wait_close) {
-            if (--args.frames == 0)
-                break;
-            /* fixed 16 ms steps in selftest mode */
-            if (!fdk_wait_event(&ev, 16))
-                continue;
-        } else if (!fdk_wait_event(&ev, -1)) {
+        if (args.frames > 0 && !args.wait_close && --args.frames == 0)
             break;
-        }
+        /* A quiet desktop still needs animation frames. */
+        if (!fdk_wait_event(&ev, 16))
+            continue;
 
         if (ev.type == FDK_EVENT_KEY && ev.as.key.down &&
             ev.as.key.sym == FDK_KEY_ESCAPE)

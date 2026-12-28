@@ -137,6 +137,25 @@ int main(void)
     fdk__wl_proxy_marshal=capture;
     fdk__wl_proxy_add_listener=listen_source;
     fdk__wl_display_flush=flush_source;
+    /* Wire values from xdg-decoration. Server mode suppresses our bar
+     * only at the surface configure boundary, and client mode restores it. */
+    w.csd=true;
+    surface.configured=true;
+    surface.pool=(void *)&surface;
+    surface.scale120=120;
+    surface.logical_w=w.canvas.w=640;
+    surface.logical_h=w.canvas.h=480;
+    decoration_configure(&w,NULL,2);
+    assert(w.csd);
+    apply_configure(&w,1);
+    assert(!w.csd);
+    next(FDK_EVENT_WINDOW_EXPOSE);
+    decoration_configure(&w,NULL,1);
+    assert(!w.csd);
+    apply_configure(&w,2);
+    assert(w.csd);
+    next(FDK_EVENT_WINDOW_EXPOSE);
+    surface.pool=NULL;
     assert(wl_drag_start(&w,(const char *[]){"text/plain"},1)==0 && sent==1);
     /* A timer must skip a frame if both buffers still belong to the
      * compositor. No dispatch function is installed on this fake display. */
