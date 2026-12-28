@@ -256,6 +256,40 @@ short delays while the decoder was written; `tests/gen_test_images.py`
 writes small GIFs (still, two frames with transparency, two broken ones)
 for the self-test hashes and the fuzzer seeds.
 
+### WebP decoding (lossless)
+
+`fdk_image_load` reads the RIFF container (src/webp.c): a simple file's
+`VP8L` chunk, or a `VP8X` extended header followed by the image chunk,
+whose size must match the canvas. Lossy `VP8 ` chunks are refused with
+"lossy WebP (VP8) is not decoded yet" (the next step).
+
+VP8L packs bits least significant first. After the signature, the
+dimensions and the version, the stream is a level-0 image: an optional
+list of transforms, each with its own recursively coded sub-image
+(predictor modes per block, cross-colour multipliers per block, the
+subtract-green flag, or a colour-indexing palette that packs indices into
+the red byte), an optional colour cache, the Huffman code groups (an
+optional entropy image maps each block of pixels to a group; the stream
+carries codes for every group index up to the largest one named, and
+indices the image never references are read and dropped), and the pixels
+as literals, LZ77 references (plane-coded distances) and colour-cache
+lookups. Huffman codes are read either in the simple one-or-two-symbol
+form or as Huffman-coded code lengths; a code may leave prefixes unused.
+The decoder keeps an eight-bit lookup table per code and walks longer
+codes bit by bit. The inverse transforms run last first: the colour
+indexing unpacks the picture, then the predictor (14 modes plus the
+fixed black/left/top edges), the cross-colour decorrelator and the
+subtract-green step. Decoded pixels are bit-identical to libwebp's for
+every file tried (random RGBA, palettes, gradients, photos with several
+code groups, alpha).
+
+`tests/webp_regression.c` embeds four libwebp files with a hash of their
+decoded pixels, writes its own one-symbol VP8L streams for exact pixels,
+and checks the rejections (garbage, a non-WebP RIFF file, a cut chunk,
+a bad version, a canvas mismatch, a lossy chunk) and `fdk_image_load`.
+`tests/gen_test_images.py` writes 1×1 and 2×1 lossless WebPs for the
+self-test hashes and the fuzzer seeds.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

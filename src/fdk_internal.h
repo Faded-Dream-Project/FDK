@@ -371,6 +371,7 @@ void fdk__anim_set_loop(fdk_anim_image *a, int loop);
 bool fdk__anim_add_frame(fdk_anim_image *a, int x, int y, int w, int h,
                          int disposal, int delay_ms, uint32_t *pixels);
 fdk_anim_image *fdk__gif_decode(const uint8_t *p, size_t n);
+bool fdk__webp_decode(const uint8_t *p, size_t n, fdk_image *out);
 void fdk__atspi_close(fdk_window *);
 void fdk__atspi_pump(void);
 void fdk__push_event(const fdk_event *ev);

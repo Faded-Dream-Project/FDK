@@ -6,7 +6,8 @@ palette 1/2/4/8 with and without tRNS, gray+alpha, rgba 8/16, one
 Adam7-interlaced rgba, one with a dynamic-Huffman zlib stream), plus
 tiny BMP/PPM/TGA files, hand-written flat-block JPEGs (baseline,
 progressive, 4:2:0, restart markers, plus two broken ones), hand-written
-GIFs (still, two frames with transparency, plus two broken ones) and a
+GIFs (still, two frames with transparency, plus two broken ones),
+hand-written lossless WebPs (1x1 and 2x1, plus two broken ones) and a
 400x300 rgb PNG for the viewer test.
 
 Usage: gen_test_images.py <output-dir>
@@ -224,6 +225,82 @@ def gif(path, w, h, frames, loop=None):
         f.write(out + b"\x3b")
 
 
+# --- a hand-written VP8L (lossless WebP) writer for tiny pictures -----------
+# Bits go least significant first. The stream holds the signature, the
+# dimensions, no transform, no colour cache and no entropy image, then
+# five Huffman codes in their simplest form (one symbol each, or two
+# one-bit symbols for green) and the pixels as green codes alone: the
+# other four channels cost no bits.
+
+class WBits:
+    def __init__(self):
+        self.out = bytearray()
+        self.acc = 0
+        self.n = 0
+
+    def put(self, value, nbits):
+        for i in range(nbits):
+            self.acc |= ((value >> i) & 1) << self.n
+            self.n += 1
+            if self.n == 8:
+                self.out.append(self.acc)
+                self.acc = 0
+                self.n = 0
+
+    def finish(self):
+        if self.n:
+            self.out.append(self.acc)
+        return bytes(self.out)
+
+
+def vp8l(bits, w, h, greens, red, blue, alpha):
+    """greens: the green values of the pixels in raster order; the first
+    two distinct ones get one-bit codes (so at most two are allowed)"""
+    bits.put(0x2f, 8)
+    bits.put(w - 1, 14)
+    bits.put(h - 1, 14)
+    bits.put(1, 1)   # alpha hint
+    bits.put(0, 3)   # version
+    bits.put(0, 1)   # no transform
+    bits.put(0, 1)   # no colour cache
+    bits.put(0, 1)   # no entropy image
+    distinct = []
+    for g in greens:
+        if g not in distinct:
+            distinct.append(g)
+    assert len(distinct) <= 2
+    if len(distinct) == 1:
+        bits.put(1, 1)  # simple code
+        bits.put(0, 1)  # one symbol
+        bits.put(1, 1)  # eight-bit symbol
+        bits.put(distinct[0], 8)
+    else:
+        bits.put(1, 1)  # simple code
+        bits.put(1, 1)  # two symbols
+        bits.put(1, 1)  # eight-bit first symbol
+        bits.put(distinct[0], 8)
+        bits.put(distinct[1], 8)
+    for value in (red, blue, alpha, 0):
+        bits.put(1, 1)
+        bits.put(0, 1)
+        bits.put(1, 1)
+        bits.put(value, 8)
+    for g in greens:
+        if len(distinct) == 2:
+            bits.put(distinct.index(g), 1)
+
+
+def webp(path, w, h, greens, red, blue, alpha):
+    bits = WBits()
+    vp8l(bits, w, h, greens, red, blue, alpha)
+    data = bits.finish()
+    body = b"WEBP" + b"VP8L" + struct.pack("<I", len(data)) + data
+    if len(data) & 1:
+        body += b"\x00"
+    with open(path, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+
 def main():
     d = sys.argv[1] if len(sys.argv) > 1 else "."
     os.makedirs(d, exist_ok=True)
@@ -404,6 +481,18 @@ def main():
         f.write(two[:two.index(b"\x2c", two.index(b"\x2c") + 1) + 16])
     with open(d + "/g_noimage.gif", "wb") as f:
         f.write(gif_header(4, 2) + b"\x3b")
+
+    # WebP (lossless): a 1x1 picture, a 2x1 picture whose two pixels
+    # differ in green only, and broken ones (cut inside the codes; a
+    # RIFF file with no image chunk)
+    webp(d + "/w_1x1.webp", 1, 1, [0x34], 0x12, 0x56, 0x78)
+    webp(d + "/w_2x1.webp", 2, 1, [0x34, 0x99], 0x12, 0x56, 0x78)
+    with open(d + "/w_2x1.webp", "rb") as f:
+        whole = f.read()
+    with open(d + "/w_trunc.webp", "wb") as f:
+        f.write(whole[:-4])
+    with open(d + "/w_nochunk.webp", "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", 4) + b"WEBP")
 
     # the viewer test image: 400x300, left half red, right half green
     w, h = 400, 300

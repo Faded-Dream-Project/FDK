@@ -1118,6 +1118,9 @@ int fdk_image_load(const char *path, fdk_image *out)
             ok = first && copy_image(first, out);
             fdk_anim_image_free(a);
         }
+    } else if (n >= 12 && memcmp(buf, "RIFF", 4) == 0 && memcmp(buf + 8, "WEBP", 4) == 0) {
+        named = true;
+        ok = fdk__webp_decode(buf, n, out);
     } else if (n >= 2 && buf[0] == 'B' && buf[1] == 'M')
         ok = bmp_decode(buf, n, out);
     else if (n >= 2 && (buf[0] == 'P' && (buf[1] == '5' || buf[1] == '6')))
@@ -1133,7 +1136,7 @@ int fdk_image_load(const char *path, fdk_image *out)
             fdk__set_error("image: %s: %s", path, reason);
         } else {
             fdk__set_error("image: %s is not a supported/valid image "
-                           "(PNG, JPEG, GIF, BMP, TGA, PPM, PGM)", path);
+                           "(PNG, JPEG, GIF, WebP, BMP, TGA, PPM, PGM)", path);
         }
         fdk_image_free(out);
         return -1;

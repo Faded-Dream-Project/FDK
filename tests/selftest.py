@@ -740,6 +740,29 @@ def suite_x11():
                           "g_noimage.gif: FAIL image: " in pr.stdout and
                           "gif: no image" in pr.stdout, pr.stdout + pr.stderr)
 
+            # WebP (lossless): the hand-written VP8L streams decode to their
+            # exact pixels (whole-image hash); a cut chunk and a RIFF file
+            # without an image chunk are refused with the decoder's reason
+            for name, want_line in (
+                ("w_1x1.webp", "ok 1x1 p00=78123456 p01=00000000 plast=78123456 "
+                              "hash=c29f194bc1ecef23"),
+                ("w_2x1.webp", "ok 2x1 p00=78123456 p01=78129956 plast=78129956 "
+                              "hash=6e26957766c83038")):
+                pr = subprocess.run([probe, os.path.join(imgdir, name)],
+                                    env=env, capture_output=True, text=True)
+                line = pr.stdout.split(":", 1)[1].strip() if ":" in pr.stdout \
+                    else pr.stdout.strip()
+                report(f"image: WebP lossless pixel-exact ({name})",
+                              line == want_line, f"got {line!r}")
+            pr = subprocess.run([probe, os.path.join(imgdir, "w_trunc.webp"),
+                                 os.path.join(imgdir, "w_nochunk.webp")],
+                                env=env, capture_output=True, text=True)
+            rejected = sum(1 for line in pr.stdout.splitlines()
+                           if line.startswith("load") and ": FAIL image: " in line
+                           and "webp: " in line)
+            report("image: WebP with a cut chunk or no image chunk rejected cleanly",
+                          rejected == 2, pr.stdout + pr.stderr)
+
             # hostile headers must be REJECTED cleanly: a shift into the
             # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
             # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA
