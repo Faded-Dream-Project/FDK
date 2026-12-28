@@ -118,6 +118,37 @@ arrays stroke solid. `fdk_path_stroke` output contours all wind one
 way — fill them with `FDK_FILL_NONZERO`. After `fdk_path_stroke` the
 output path continues fresh (call `fdk_path_move_to` to build on).
 
+### Compositing
+
+Every primitive combines with the canvas through the current blend mode
+and opacity, and a layer composites a whole group at once.
+
+```c
+fdk_canvas_set_blend(cv, FDK_BLEND_MULTIPLY);     /* like globalCompositeOperation */
+fdk_canvas_set_opacity(cv, 0.8);                  /* like globalAlpha */
+fdk_canvas_fill_rect(cv, 20, 20, 80, 40, ink);
+fdk_canvas_set_blend(cv, FDK_BLEND_SOURCE_OVER);
+fdk_canvas_set_opacity(cv, 1);
+
+/* a group drawn offscreen and combined once, at half opacity */
+if (fdk_canvas_push_layer(cv, 20, 20, 80, 40)) {  /* user-space bounds */
+    fdk_canvas_fill_rect(cv, 0, 0, 200, 200, ink);
+    fdk_canvas_set_blend(cv, FDK_BLEND_SCREEN);  /* state inside stays inside */
+    fdk_canvas_fill_rect(cv, 30, 30, 40, 40, ink);
+    fdk_composite how = FDK_COMPOSITE_INIT;
+    how.opacity = 0.5;
+    fdk_canvas_pop_layer_ex(cv, &how);            /* the group lands here */
+}
+```
+
+`fdk_canvas_pop_layer` composites with the state current at the pop;
+`fdk_canvas_pop_layer_ex` takes an explicit `fdk_composite` with the
+blend mode, the opacity and an optional `fdk_image` mask whose alpha or
+luminance scales the group. `fdk_canvas_push_mask` masks a group with a
+path instead. `fdk_image_blur` and `fdk_canvas_blur` blur without a
+shadow. See the [composite gallery](../examples/composite_gallery.c)
+and the [composite regression](../tests/composite_regression.c).
+
 ### Transforms
 
 Every drawing call takes user coordinates. The canvas transform maps

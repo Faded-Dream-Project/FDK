@@ -127,6 +127,40 @@ groups are not part of the saved state. Allocating or resizing a canvas
 resets the transform and drops every saved state. See the
 [transform regression](../tests/transform_regression.c).
 
+## Compositing
+
+With the default source-over and full opacity every write keeps its fast
+paths. Any other blend state routes each written pixel through one
+compositor (`fdk__composite`): straight ARGB in encoded sRGB, the
+Porter-Duff factors for the non-blending modes, and the W3C Compositing
+and Blending formulas for the separable and non-separable blend modes,
+computed in double precision and rounded once. Opacity scales the
+source alpha first. Gradients and shadows keep their linear-light
+interpolation of the stop colours and then composite the resulting pixel
+with the blend state; text uses its coverage as the source alpha (the
+LCD filter still blends per channel first).
+
+A layer (`fdk_canvas_push_layer`) swaps the canvas pixel buffer for a
+transparent one covering the transformed bounds intersected with the
+device clip, shifts the transform so user coordinates stay valid, and
+resets the clip, the blend state and the damage list. The pop composites
+the buffer back over the saved pixels with the blend, opacity and mask
+given (or the state current at the pop), restores the saved state and
+marks the layer rectangle damaged. Layers and clip groups must nest
+properly; a pop that would break the nesting fails with an error.
+`fdk_canvas_pixels` returns the layer buffer while a layer is open.
+
+Masks are borrowed `fdk_image` pixels read at the layer's device
+position: the alpha channel, or the luminance (0.3 R + 0.59 G + 0.11 B,
+weighted by alpha). Mask pixels outside the layer hide it. A path mask
+(`fdk_canvas_push_mask`) is a layer whose coverage buffer comes from the
+path engine under the canvas transform.
+
+The standalone blur is the shadow kernel (three separable box passes
+over premultiplied channels) applied to an image in place or to a canvas
+rectangle; a rectangle smaller than the canvas is blurred together with
+a border of the pixels around it so its rim neither darkens nor fades.
+
 ## Shadows, gradients and images
 
 Outer shadows paint beneath the box. Draw them before the fill. Inner

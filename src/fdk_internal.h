@@ -20,7 +20,12 @@ typedef struct {
 typedef struct {
     fdk_matrix ctm;
     int clip_x, clip_y, clip_w, clip_h;
+    int blend;          /* fdk_blend_mode */
+    double opacity;
+    int layers;         /* open compositing layers at the save */
 } fdk_saved_state;
+
+struct fdk_layer;
 
 struct fdk_canvas {
     int w, h;
@@ -30,6 +35,10 @@ struct fdk_canvas {
     fdk_matrix ctm;       /* user -> device, identity by default */
     fdk_saved_state *saved; /* fdk_canvas_save stack */
     int saved_n, saved_cap;
+    int blend;            /* fdk_blend_mode, SOURCE_OVER by default */
+    double opacity;       /* 0..1, applied to every source pixel */
+    struct fdk_layer *layers; /* open compositing layers (composite.c) */
+    int layer_n, layer_cap;
     /* damage: what changed since the last present (Phase 5). The
      * primitives mark their rectangles; present() takes the list and
      * sends only those. At most 64 rectangles — more collapse into
@@ -49,6 +58,7 @@ int fdk__canvas_alloc(fdk_canvas *cv, int w, int h);
 void fdk__canvas_free(fdk_canvas *cv);
 void fdk__effects_free(fdk_canvas *cv);
 void fdk__clip_limit(fdk_canvas *cv);
+int fdk__clip_depth(const fdk_canvas *cv);
 
 /* ---- transforms (transform.c) ---- */
 void fdk__canvas_state_free(fdk_canvas *cv);
@@ -97,8 +107,21 @@ bool fdk__path_alpha(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
 
 /* effects.c kernels shared with transform.c */
 bool fdk__soften(uint8_t *alpha, int w, int h, int blur);
+/* the gradient colour at t as a straight source pixel (alpha = amount) */
+fdk_color fdk__gradient_source(fdk_canvas *cv, fdk_color from, fdk_color to,
+                               double t, double amount);
+/* the gradient pixel composited onto dst with the canvas blend state */
 fdk_color fdk__gradient_over(fdk_canvas *cv, fdk_color dst, fdk_color from,
                              fdk_color to, double t, double amount);
+
+/* ---- compositing (composite.c) ---- */
+bool fdk__compositing(const fdk_canvas *cv);
+fdk_color fdk__composite_pixel(const fdk_canvas *cv, fdk_color dst,
+                               fdk_color src);
+fdk_color fdk__composite(fdk_blend_mode mode, double opacity, fdk_color dst,
+                         fdk_color src);
+void fdk__layers_abandon(fdk_canvas *cv);
+void fdk__layers_free(fdk_canvas *cv);
 
 /* Mark a rectangle damaged (clipped to the canvas; w or h <= 0 marks
  * everything). Overlapping rectangles merge. render.c. */

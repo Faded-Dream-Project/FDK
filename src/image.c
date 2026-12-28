@@ -1167,7 +1167,7 @@ void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
             fdk_color c = direct ? img->pixels[(size_t)(py-y)*img->w+(size_t)(px-x)]
                                  : filtered(img, sample_axis(px,x,w,img->w), fy);
             if (fdk_color_a(c))
-                dst[px] = fdk__blend_pixel(dst[px], c);
+                dst[px] = fdk__composite_pixel(cv, dst[px], c);
         }
     }
     fdk__canvas_damage(cv,(int)l,(int)t,(int)(r-l),(int)(b-t));

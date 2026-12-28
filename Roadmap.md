@@ -792,7 +792,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   draw nothing, like SVG 2). Verified under ASan+UBSan+LSan.
 - [x] Mask grouped content with rounded clips and draw blurred shadows.
   See [rendering tests and limits](docs/rendering.md).
-- [ ] Add affine transforms, general layers, blend modes, arbitrary masks and standalone image blur
+- [x] Add affine transforms, general layers, blend modes, arbitrary masks and standalone image blur
   - [x] affine transforms (translate, scale, rotate, arbitrary matrix)
 
   `fdk_matrix` algebra, the canvas transform with translate/scale/rotate/
@@ -804,10 +804,20 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   space. Identity output is unchanged pixel for pixel: [transform
   regression](tests/transform_regression.c) and [transform
   gallery](examples/transform_gallery.c). Verified under ASan+UBSan+LSan.
-  - [ ] general layers (push/pop with independent state + compositing)
-  - [ ] blend modes beyond source-over
-  - [ ] arbitrary masks (alpha and luminance)
-  - [ ] standalone image blur (separate from shadow rendering)
+  - [x] general layers (push/pop with independent state + compositing)
+  - [x] blend modes beyond source-over
+  - [x] arbitrary masks (alpha and luminance)
+  - [x] standalone image blur (separate from shadow rendering)
+
+  `fdk_canvas_push_layer` / `pop_layer` / `pop_layer_ex` (16 nested
+  layers, saved drawing state, compositing with an `fdk_composite`),
+  `fdk_canvas_set_blend` / `set_opacity` (Porter-Duff, separable and
+  non-separable W3C blend modes applied by every primitive),
+  alpha and luminance image masks and path mask groups
+  (`fdk_canvas_push_mask`), and `fdk_image_blur` / `fdk_canvas_blur`:
+  [composite regression](tests/composite_regression.c) and [composite
+  gallery](examples/composite_gallery.c). Verified under
+  ASan+UBSan+LSan.
 - [ ] Retained scene graph with GPU drawing (today GL mainly presents a CPU canvas)
 - [x] Render directly into a [dedicated GL window](examples/gl_surface.c)
   and read back cyan pixels on Xvfb and Weston with Mesa llvmpipe.

@@ -69,7 +69,10 @@ int fdk__canvas_alloc(fdk_canvas *cv, int w, int h)
                    (size_t)cw * 4);
     }
     fdk__effects_free(cv);
+    fdk__layers_abandon(cv);
     fdk__canvas_state_free(cv);
+    cv->blend = FDK_BLEND_SOURCE_OVER;
+    cv->opacity = 1;
     free(old);
     cv->pixels = pixels;
     cv->w = w;
@@ -87,6 +90,7 @@ int fdk__canvas_alloc(fdk_canvas *cv, int w, int h)
 void fdk__canvas_free(fdk_canvas *cv)
 {
     fdk__effects_free(cv);
+    fdk__layers_free(cv);
     fdk__canvas_state_free(cv);
     free(cv->pixels);
     cv->pixels = NULL;
@@ -171,6 +175,7 @@ void fdk__canvas_draw_glyph(fdk_canvas *cv, int gx, int gy, const uint8_t *a8,
     uint32_t r = fdk_color_r(color), g = fdk_color_g(color),
              b = fdk_color_b(color);
     uint32_t ca = fdk_color_a(color);
+    bool compositing = fdk__compositing(cv);
     size_t row = cv->stride / 4;
     for (int64_t y = y0; y < y1; y++) {
         const uint8_t *src = a8 + (size_t)(y - gy) * (size_t)w + (size_t)(x0 - gx);
@@ -180,8 +185,9 @@ void fdk__canvas_draw_glyph(fdk_canvas *cv, int gx, int gy, const uint8_t *a8,
             if (a == 0)
                 continue;
             unsigned a2 = ca < 255 ? (a * ca + 127u) / 255u : a;
-            *d = a2 == 255u ? color
-                           : fdk__blend_pixel(*d, FDK_RGBA(r, g, b, a2));
+            *d = a2 == 255u && !compositing
+                     ? color
+                     : fdk__composite_pixel(cv, *d, FDK_RGBA(r, g, b, a2));
         }
     }
     fdk__canvas_damage(cv, (int)x0, (int)y0, (int)(x1 - x0),
@@ -235,6 +241,7 @@ void fdk__canvas_draw_glyph_lcd(fdk_canvas *cv, int gx, int gy,
     uint32_t r = fdk_color_r(color), g = fdk_color_g(color),
              b = fdk_color_b(color);
     uint32_t ca = fdk_color_a(color);
+    bool compositing = fdk__compositing(cv);
     size_t row = cv->stride / 4;
     for (int64_t y = y0; y < y1; y++) {
         const uint8_t *src = rgb +
@@ -249,8 +256,14 @@ void fdk__canvas_draw_glyph_lcd(fdk_canvas *cv, int gx, int gy,
                 ag = (ag * ca + 127u) / 255u;
                 ab = (ab * ca + 127u) / 255u;
             }
-            if ((ar & ag & ab) == 255u)
+            if ((ar & ag & ab) == 255u && !compositing)
                 *d = color;
+            else if (compositing)
+                *d = fdk__composite_pixel(cv, *d, FDK_RGBA(
+                    (r * ar + (255u - ar) * fdk_color_r(*d) + 127u) / 255u,
+                    (g * ag + (255u - ag) * fdk_color_g(*d) + 127u) / 255u,
+                    (b * ab + (255u - ab) * fdk_color_b(*d) + 127u) / 255u,
+                    (ar + ag + ab) / 3));
             else
                 *d = blend_lcd(*d, r, g, b, ar, ag, ab);
         }
@@ -266,8 +279,10 @@ static inline void plot(fdk_canvas *cv, int x, int y, fdk_color c)
         x >= cv->w || y >= cv->h)
         return;
     size_t row = cv->stride / 4;
-    cv->pixels[(size_t)y * row + (size_t)x] =
-        (c >> 24) == 255 ? c : fdk__blend_pixel(cv->pixels[(size_t)y * row + (size_t)x], c);
+    fdk_color *d = &cv->pixels[(size_t)y * row + (size_t)x];
+    *d = (c >> 24) == 255 && !fdk__compositing(cv)
+             ? c
+             : fdk__composite_pixel(cv, *d, c);
 }
 
 /* -------------------------------------------------------------- damage --- */
@@ -407,7 +422,7 @@ void fdk_canvas_clear(fdk_canvas *cv, fdk_color color)
     if (!cv || !cv->pixels)
         return;
     size_t n = cv->stride / 4 * (size_t)cv->h;
-    if (fdk_color_a(color) == 255) {
+    if (fdk_color_a(color) == 255 && !fdk__compositing(cv)) {
         fdk__fill_span(cv->pixels, color, (int)n);
     } else {
         for (size_t i = 0; i < n; i++)
@@ -437,7 +452,7 @@ void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
         return;
 
     size_t row = cv->stride / 4;
-    bool opaque = fdk_color_a(color) == 255;
+    bool opaque = fdk_color_a(color) == 255 && !fdk__compositing(cv);
     for (int yy = y0; yy < y1; yy++) {
         fdk_color *line = cv->pixels + (size_t)yy * row + (size_t)x0;
         size_t n = (size_t)(x1 - x0);
@@ -445,7 +460,7 @@ void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
             fdk__fill_span(line, color, (int)n);
         } else {
             for (size_t i = 0; i < n; i++)
-                line[i] = fdk__blend_pixel(line[i], color);
+                line[i] = fdk__composite_pixel(cv, line[i], color);
         }
     }
     fdk__canvas_damage(cv, x0, y0, x1 - x0, y1 - y0);

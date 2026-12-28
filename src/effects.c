@@ -12,6 +12,7 @@ typedef struct {
     /* coverage of a transformed clip (device pixels over bounds);
      * NULL for the analytic axis-aligned shape */
     uint8_t *mask;
+    int layers;         /* open compositing layers at the push */
 } clip_layer;
 
 /* Local coordinates include the subpixel origin. Whole-pixel moves
@@ -243,6 +244,7 @@ void fdk_canvas_paint_box(fdk_canvas *cv, fdk_round_box b, double stroke,
     for (int i = 0; i < 4; i++)
         hole.radius[i] -= stroke;
     bool ring = stroke > 0 && normalize(&hole);
+    bool fast = !fdk__compositing(cv);
     for (int y = area.y; y < area.y + area.h; y++) {
         fdk_color *row = cv->pixels + (size_t)y * (cv->stride/4);
         int start = -1;
@@ -257,7 +259,7 @@ void fdk_canvas_paint_box(fdk_canvas *cv, fdk_round_box b, double stroke,
                     a = fmax(0, a - coverage(&hole, x, y));
                 alpha = ((unsigned)(a*255+.5)*fdk_color_a(color)+127)/255;
             }
-            if (alpha == 255) {
+            if (alpha == 255 && fast) {
                 if (start < 0)
                     start = x;
                 continue;
@@ -267,7 +269,8 @@ void fdk_canvas_paint_box(fdk_canvas *cv, fdk_round_box b, double stroke,
                 start = -1;
             }
             if (alpha)
-                row[x] = fdk__blend_pixel(row[x], (color & 0xffffff) | (alpha << 24));
+                row[x] = fdk__composite_pixel(cv, row[x],
+                                              (color & 0xffffff) | (alpha << 24));
         }
         if (start >= 0)
             fdk__fill_span(row+start, color, area.x + area.w - start);
@@ -312,6 +315,11 @@ static void set_clip(fdk_canvas *cv, fdk_rect r)
     cv->clip_h = r.h;
 }
 
+int fdk__clip_depth(const fdk_canvas *cv)
+{
+    return cv->effects ? cv->effects->depth : 0;
+}
+
 void fdk__clip_limit(fdk_canvas *cv)
 {
     effects *e = cv->effects;
@@ -331,7 +339,7 @@ bool fdk_canvas_push_clip(fdk_canvas *cv, fdk_round_box box)
     bool transformed = !fdk__ctm_identity(cv);
     fdk_rect r = transformed ? fdk__xform_box_area(cv, box) : bounds(cv, box);
     clip_layer layer = {box, {cv->clip_x,cv->clip_y,cv->clip_w,cv->clip_h},
-                        r, NULL, NULL};
+                        r, NULL, NULL, cv->layer_n};
     if (r.w && (transformed || box.radius[0] || box.radius[1]
         || box.radius[2] || box.radius[3]
         || floor(box.x) != box.x || floor(box.y) != box.y
@@ -375,6 +383,11 @@ bool fdk_canvas_pop_clip(fdk_canvas *cv)
 {
     if (!cv || !cv->effects || !cv->effects->depth)
         return false;
+    if (cv->effects->stack[cv->effects->depth - 1].layers != cv->layer_n) {
+        fdk__set_error("pop_clip: a layer opened after this clip group "
+                       "is still open");
+        return false;
+    }
     clip_layer layer = cv->effects->stack[--cv->effects->depth];
     fdk_rect r = layer.bounds;
     if (layer.saved) {
@@ -438,11 +451,37 @@ static fdk_color over(effects *e, fdk_color dst, fdk_color a, fdk_color b,
     return out;
 }
 
+/* the gradient colour at t (premultiplied linear light, encoded back)
+ * as a straight source pixel whose alpha is the coverage */
+fdk_color fdk__gradient_source(fdk_canvas *cv, fdk_color from, fdk_color to,
+                               double t, double amount)
+{
+    effects *e = tables(cv);
+    if (!e)
+        return 0;
+    double wa = fdk_color_a(from) * (1 - t) * amount;
+    double wb = fdk_color_a(to) * t * amount;
+    if (wa + wb <= 0)
+        return 0;
+    fdk_color out = (unsigned)(wa + wb + .5) << 24;
+    for (int k = 0; k <= 16; k += 8) {
+        double v = (e->linear[(from >> k) & 255] * wa +
+                    e->linear[(to >> k) & 255] * wb) / (wa + wb);
+        out |= (unsigned)e->srgb[(unsigned)(4096 * v + .5)] << k;
+    }
+    return out;
+}
+
 fdk_color fdk__gradient_over(fdk_canvas *cv, fdk_color dst, fdk_color from,
                              fdk_color to, double t, double amount)
 {
     effects *e = tables(cv);
-    return e ? over(e, dst, from, to, t, amount) : dst;
+    if (!e)
+        return dst;
+    if (fdk__compositing(cv))
+        return fdk__composite_pixel(cv, dst,
+                                    fdk__gradient_source(cv, from, to, t, amount));
+    return over(e, dst, from, to, t, amount);
 }
 
 void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
@@ -469,7 +508,8 @@ void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
             double t = g.radial ? sqrt((u*u+v*v)/length2) : (u*dx+v*dy)/length2;
             double amount = m ? m->alpha[(size_t)(y-oy)*m->w+x-ox]/255.
                               : coverage(&b,x,y);
-            row[x] = over(e,row[x],g.from,g.to,fmin(1,fmax(0,t)),amount);
+            row[x] = fdk__gradient_over(cv, row[x], g.from, g.to,
+                                        fmin(1, fmax(0, t)), amount);
         }
     }
     fdk__canvas_damage(cv,r.x,r.y,r.w,r.h);
@@ -504,7 +544,7 @@ bool fdk_canvas_shadow(fdk_canvas *cv, fdk_round_box b, int dx, int dy,
             if (inner)
                 amount = (1-amount)*coverage(&b,x,y);
             if (amount > 0)
-                row[x] = over(e,row[x],color,color,0,amount);
+                row[x] = fdk__gradient_over(cv, row[x], color, color, 0, amount);
         }
     }
     fdk__canvas_damage(cv,r.x,r.y,r.w,r.h);

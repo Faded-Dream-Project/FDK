@@ -112,7 +112,8 @@ void fdk_matrix_transform_distance(fdk_matrix m, double *dx, double *dy)
 
 bool fdk__ctm_identity(const fdk_canvas *cv)
 {
-    return fdk_matrix_is_identity(cv->ctm);
+    /* text measurement runs the glyph path with no canvas */
+    return !cv || fdk_matrix_is_identity(cv->ctm);
 }
 
 bool fdk__ctm_int_translation(const fdk_canvas *cv, int *tx, int *ty)
@@ -238,6 +239,9 @@ bool fdk_canvas_save(fdk_canvas *cv)
     cv->saved[cv->saved_n].clip_y = cv->clip_y;
     cv->saved[cv->saved_n].clip_w = cv->clip_w;
     cv->saved[cv->saved_n].clip_h = cv->clip_h;
+    cv->saved[cv->saved_n].blend = cv->blend;
+    cv->saved[cv->saved_n].opacity = cv->opacity;
+    cv->saved[cv->saved_n].layers = cv->layer_n;
     cv->saved_n++;
     return true;
 }
@@ -249,12 +253,20 @@ bool fdk_canvas_restore(fdk_canvas *cv)
             fdk__set_error("canvas_restore: no saved state");
         return false;
     }
-    fdk_saved_state *s = &cv->saved[--cv->saved_n];
+    fdk_saved_state *s = &cv->saved[cv->saved_n - 1];
+    if (s->layers != cv->layer_n) {
+        fdk__set_error("canvas_restore: a layer opened after this save "
+                       "is still open");
+        return false;
+    }
+    cv->saved_n--;
     cv->ctm = s->ctm;
     cv->clip_x = s->clip_x;
     cv->clip_y = s->clip_y;
     cv->clip_w = s->clip_w;
     cv->clip_h = s->clip_h;
+    cv->blend = s->blend;
+    cv->opacity = s->opacity;
     if (cv->effects)
         fdk__clip_limit(cv);
     return true;
@@ -734,8 +746,8 @@ void fdk__xform_image(fdk_canvas *cv, const fdk_image *img, double x,
                 continue;
             if (cover < 16)
                 a = (a * cover + 8) / 16;
-            line[px] = fdk__blend_pixel(line[px],
-                                        (c & 0xffffff) | ((uint32_t)a << 24));
+            line[px] = fdk__composite_pixel(cv, line[px],
+                                            (c & 0xffffff) | ((uint32_t)a << 24));
         }
     }
     fdk__canvas_damage(cv, area.x, area.y, area.w, area.h);

@@ -20,6 +20,7 @@ TITLES = {
     "async_demo": "FDK async: timers and jobs",
     "bidi_sample": "FDK bidi sample",
     "calculator": "FDK calculator",
+    "composite_gallery": "FDK composite gallery",
     "csd_demo": "CSD Demo",
     "custom_layout": "Custom layout",
     "custom_meter": "Volume",

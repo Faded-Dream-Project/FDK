@@ -1854,6 +1854,114 @@ FDK_API int fdk_canvas_save_depth(const fdk_canvas *cv);
  * the path. */
 FDK_API bool fdk_path_transform(fdk_path *path, fdk_matrix m);
 
+/* ---------------------------------------------------------- compositing ---
+ * How new pixels combine with what is already there. The default is
+ * source-over at full opacity; any other state applies the formulas of
+ * the W3C Compositing and Blending specification to every pixel a
+ * primitive writes (fills, strokes, shapes, gradients, shadows, images,
+ * text), on encoded sRGB channels with straight alpha. Opacity scales
+ * the alpha of each source pixel first, like HTML canvas globalAlpha.
+ * Both belong to the saved state (fdk_canvas_save).
+ */
+typedef enum {
+    FDK_BLEND_SOURCE_OVER, /* the default everywhere */
+    /* Porter-Duff modes */
+    FDK_BLEND_CLEAR,
+    FDK_BLEND_SOURCE,
+    FDK_BLEND_DESTINATION,
+    FDK_BLEND_DESTINATION_OVER,
+    FDK_BLEND_SOURCE_IN,
+    FDK_BLEND_DESTINATION_IN,
+    FDK_BLEND_SOURCE_OUT,
+    FDK_BLEND_DESTINATION_OUT,
+    FDK_BLEND_SOURCE_ATOP,
+    FDK_BLEND_DESTINATION_ATOP,
+    FDK_BLEND_XOR,
+    /* separable blend modes (composed source-over) */
+    FDK_BLEND_MULTIPLY,
+    FDK_BLEND_SCREEN,
+    FDK_BLEND_OVERLAY,
+    FDK_BLEND_DARKEN,
+    FDK_BLEND_LIGHTEN,
+    FDK_BLEND_COLOR_DODGE,
+    FDK_BLEND_COLOR_BURN,
+    FDK_BLEND_HARD_LIGHT,
+    FDK_BLEND_SOFT_LIGHT,
+    FDK_BLEND_DIFFERENCE,
+    FDK_BLEND_EXCLUSION,
+    FDK_BLEND_PLUS, /* additive, clamped */
+    /* non-separable blend modes */
+    FDK_BLEND_HUE,
+    FDK_BLEND_SATURATION,
+    FDK_BLEND_COLOR,
+    FDK_BLEND_LUMINOSITY
+} fdk_blend_mode;
+
+FDK_API bool fdk_canvas_set_blend(fdk_canvas *cv, fdk_blend_mode mode);
+FDK_API fdk_blend_mode fdk_canvas_get_blend(const fdk_canvas *cv);
+/* 0..1; values outside are clamped, NaN is rejected. */
+FDK_API bool fdk_canvas_set_opacity(fdk_canvas *cv, double opacity);
+FDK_API double fdk_canvas_get_opacity(const fdk_canvas *cv);
+
+/* A layer is a transparent offscreen buffer. Drawing between
+ * fdk_canvas_push_layer and fdk_canvas_pop_layer goes to the buffer in
+ * the same user coordinates; the push saves the drawing state and the
+ * pop composites the buffer back with the state current at the pop
+ * (fdk_canvas_pop_layer) or with an explicit description
+ * (fdk_canvas_pop_layer_ex). The bounds are user coordinates and are
+ * transformed; w or h <= 0 covers the whole clip. Drawing inside the
+ * layer starts from the saved transform and clip with source-over at
+ * full opacity, and nothing set inside leaks out. Up to 16 layers nest;
+ * pair every push with a pop before presenting or reading the canvas,
+ * and close everything opened inside a layer before popping it. */
+typedef struct fdk_image fdk_image; /* decoded pixels; see images below */
+
+typedef enum {
+    FDK_MASK_ALPHA,     /* the mask's alpha channel */
+    FDK_MASK_LUMINOSITY /* its luminance, weighted by its alpha */
+} fdk_mask_kind;
+
+typedef struct {
+    fdk_blend_mode blend;  /* how the layer combines with the backdrop */
+    double opacity;        /* 0..1, applied to the layer first */
+    const fdk_image *mask; /* borrowed; NULL for no mask */
+    fdk_mask_kind mask_kind;
+    /* where the mask's pixel (0, 0) lands: a user point, mapped through
+     * the canvas transform at the pop; the mask itself is not rotated
+     * or scaled. Mask pixels outside the layer hide it. */
+    double mask_x, mask_y;
+} fdk_composite;
+
+#define FDK_COMPOSITE_INIT \
+    { FDK_BLEND_SOURCE_OVER, 1.0, NULL, FDK_MASK_ALPHA, 0.0, 0.0 }
+
+FDK_API bool fdk_canvas_push_layer(fdk_canvas *cv, double x, double y,
+                                   double w, double h);
+FDK_API bool fdk_canvas_pop_layer(fdk_canvas *cv);
+FDK_API bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how);
+FDK_API int fdk_canvas_layer_depth(const fdk_canvas *cv);
+
+/* A mask group is a layer whose visibility comes from a path: the
+ * group's pixels are scaled by the path's coverage (under the canvas
+ * transform, in the fill rule given) at pop. Pair every push with a
+ * pop_mask. */
+FDK_API bool fdk_canvas_push_mask(fdk_canvas *cv, const fdk_path *path,
+                                  fdk_fill_rule rule);
+FDK_API bool fdk_canvas_pop_mask(fdk_canvas *cv);
+
+/* Standalone blur: three separable box passes (the shadow kernel) over
+ * premultiplied channels. radius is the total support radius in
+ * pixels, 0..128. fdk_image_blur blurs an image in place with zero
+ * outside it; fdk_canvas_blur blurs a rectangle of the canvas given in
+ * canvas pixels (not transformed, like the clip rectangle; the whole
+ * canvas when w or h <= 0) in place and damages it. A
+ * part of the canvas keeps its border: the pixels around the rectangle
+ * take part in the blur, so the rim of a blurred region does not
+ * darken. */
+FDK_API bool fdk_image_blur(fdk_image *img, int radius);
+FDK_API bool fdk_canvas_blur(fdk_canvas *cv, int x, int y, int w, int h,
+                             int radius);
+
 /* Write the canvas as a binary PPM (P6). Returns 0 on success.
  * Lets any FDK app prove its own rendering with zero dependencies. */
 FDK_API int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path);
@@ -3166,10 +3274,10 @@ FDK_API int fdk_settings_save(fdk_settings *s);
  * Decoded images (straight, non-premultiplied ARGB8888, row-major, no row
  * padding) loaded by FDK itself — PNG (all colour types, no interlace),
  * BMP, TGA and binary PPM/PGM; no libpng, no libjpeg. */
-typedef struct {
+struct fdk_image {
     int w, h;
     uint32_t *pixels;
-} fdk_image;
+};
 
 /* 0 on success; -1 with fdk_last_error() on an unsupported or broken file. */
 FDK_API int fdk_image_load(const char *path, fdk_image *out);

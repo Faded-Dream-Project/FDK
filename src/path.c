@@ -580,10 +580,10 @@ static bool fill_core(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
             unsigned alpha = (unsigned)lround((double)ca * c);
             if (!alpha)
                 continue;
-            line[x] = alpha == 255
+            line[x] = alpha == 255 && !fdk__compositing(cv)
                           ? color
-                          : fdk__blend_pixel(line[x],
-                                             FDK_RGBA(cr, cg, cb, alpha));
+                          : fdk__composite_pixel(cv, line[x],
+                                                 FDK_RGBA(cr, cg, cb, alpha));
             any = true;
         }
     }

@@ -144,6 +144,22 @@ and compacts remaining indices. Refresh cached indices after a removal.
   the transform; `fdk_path_transform` maps a path in place. See
   [transform gallery](../examples/transform_gallery.c) and
   [transform regression](../tests/transform_regression.c).
+- `fdk_blend_mode` lists source-over, the Porter-Duff modes (clear,
+  source, destination, destination-over, source-in, destination-in,
+  source-out, destination-out, source-atop, destination-atop, xor), the
+  separable blend modes (multiply, screen, overlay, darken, lighten,
+  color-dodge, color-burn, hard-light, soft-light, difference, exclusion,
+  plus) and the non-separable ones (hue, saturation, color, luminosity).
+  `fdk_canvas_set_blend` / `_get_blend` and `fdk_canvas_set_opacity` /
+  `_get_opacity` are drawing state covered by save/restore and apply to
+  every pixel a primitive writes. `fdk_canvas_push_layer` /
+  `_pop_layer` / `_pop_layer_ex` (with an `fdk_composite`: blend,
+  opacity, a borrowed `fdk_image` mask of `FDK_MASK_ALPHA` or
+  `FDK_MASK_LUMINOSITY` placed at a user point) composite a group;
+  `fdk_canvas_push_mask` / `_pop_mask` mask a group with a path;
+  `fdk_image_blur` and `fdk_canvas_blur` are the standalone box blur. See
+  [composite gallery](../examples/composite_gallery.c) and
+  [composite regression](../tests/composite_regression.c).
 - `fdk_canvas_draw_spans` draws a single baseline of independently shaped
   runs. A span supplies a font, UTF-8 string, foreground, background and
   decoration flags. Load a CBDT/CBLC font explicitly for bitmap emoji.
