@@ -2078,9 +2078,14 @@ def main():
     errf = open(os.environ.get("FDK_MOCK_CLIENT_ERR", "/dev/null"), "wb")
     if os.environ.get("FDK_MOCK_PRELOAD"):
         env["LD_PRELOAD"] = os.environ["FDK_MOCK_PRELOAD"]
+    # the scale scenario needs the client to keep presenting: a real
+    # compositor paces frames, the mock only answers callbacks — so
+    # run frame-limited instead of blocking for input forever
+    scale_args = (["--frames", "4"] if scenario == "scale" else
+                  ["--wait-close"])
     proc = subprocess.Popen(
-        [example, "--backend", "wayland", "--wait-close", "--dump", dump_arg]
-        + extra,
+        [example, "--backend", "wayland"] + scale_args
+        + ["--dump", dump_arg] + extra,
         env=env, cwd=root, stdout=out, stderr=errf, text=out is not None)
 
     srv.settimeout(30.0)

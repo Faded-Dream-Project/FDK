@@ -27,6 +27,9 @@ typedef struct {
     uint32_t sync_id,sync_lo,sync_hi;
     bool sync_pending,sync_ready;
     bool chrome_dirty;
+    bool press_real; /* the CSD press came from real input (not
+                     * XSendEvent): only real-press drags can be
+                     * cancelled by a real motion with the button up */
     bool pressed[256];
     uint32_t release, click_time;
     int key, button, clicks, x, y;
@@ -1121,7 +1124,13 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
         break;
     case XCB_MOTION_NOTIFY:
         st->chrome_dirty=win->csd;
-        if (!(input->state & XCB_BUTTON_MASK_1) && (win->deco_press || st->drag.act)) {
+        /* The Openbox release-outside case: real drags end when a real
+         * motion arrives with the button already up. A synthetic press
+         * (test drivers, accessibility tools) never sets the server's
+         * button state, so its warp motions carry no button — they must
+         * not cancel what the synthetic events are driving. */
+        if (!(input->state & XCB_BUTTON_MASK_1) && st->press_real
+            && (win->deco_press || st->drag.act)) {
             st->drag.act=FDK__DECO_ACT_NONE;
             fdk__deco_drag_done(win);
         }
@@ -1175,6 +1184,8 @@ static void dispatch_xcb(xcb_generic_event_t *raw)
             fdk__deco_drag_done(win);
             return;
         }
+        st->press_real = kind != XCB_BUTTON_RELEASE
+                       && !(raw->response_type & 0x80);
         if (fdk__deco_pointer(win,input->event_x,input->event_y,down,button,&act)) {
             start_drag(win,act);
             st->chrome_dirty=true;
