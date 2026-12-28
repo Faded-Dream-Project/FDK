@@ -9,6 +9,9 @@ typedef struct {
     fdk_round_box shape;
     fdk_rect previous, bounds;
     fdk_color *saved;
+    /* coverage of a transformed clip (device pixels over bounds);
+     * NULL for the analytic axis-aligned shape */
+    uint8_t *mask;
 } clip_layer;
 
 /* Local coordinates include the subpixel origin. Whole-pixel moves
@@ -44,8 +47,10 @@ void fdk__effects_free(fdk_canvas *cv)
     if (e) {
         for (int i = 0; i < 8; i++)
             free(e->masks[i].alpha);
-        while (e->depth)
+        while (e->depth) {
             free(e->stack[--e->depth].saved);
+            free(e->stack[e->depth].mask);
+        }
         free(e);
         cv->effects = NULL;
     }
@@ -146,7 +151,7 @@ static void pass(const float *src, float *dst, int w, int h, int r)
     }
 }
 
-static bool soften(uint8_t *alpha, int w, int h, int blur)
+bool fdk__soften(uint8_t *alpha, int w, int h, int blur)
 {
     size_t n = (size_t)w*h;
     float *data = fdk__mem_alloc(n, 2*sizeof(float));
@@ -207,7 +212,7 @@ static mask *cached(fdk_canvas *cv, fdk_round_box b, double stroke, int blur)
                 a = fmax(0, a-coverage(&hole,x,y));
             alpha[(size_t)y*w+x] = (uint8_t)(255*a+.5);
         }
-    if (blur && !soften(alpha, w, h, blur)) {
+    if (blur && !fdk__soften(alpha, w, h, blur)) {
         free(alpha);
         return NULL;
     }
@@ -221,6 +226,10 @@ void fdk_canvas_paint_box(fdk_canvas *cv, fdk_round_box b, double stroke,
 {
     if (!cv || !normalize(&b) || !(stroke >= 0) || !fdk_color_a(color))
         return;
+    if (!fdk__ctm_identity(cv)) {
+        fdk__xform_paint_box(cv, b, stroke, color);
+        return;
+    }
     fdk_rect area = bounds(cv, b);
     if (!area.w)
         return;
@@ -319,15 +328,25 @@ bool fdk_canvas_push_clip(fdk_canvas *cv, fdk_round_box box)
     effects *e = state(cv);
     if (!e || e->depth == 16)
         return false;
+    bool transformed = !fdk__ctm_identity(cv);
+    fdk_rect r = transformed ? fdk__xform_box_area(cv, box) : bounds(cv, box);
     clip_layer layer = {box, {cv->clip_x,cv->clip_y,cv->clip_w,cv->clip_h},
-                        bounds(cv, box), NULL};
-    fdk_rect r = layer.bounds;
-    if (r.w && (box.radius[0] || box.radius[1] || box.radius[2] || box.radius[3]
+                        r, NULL, NULL};
+    if (r.w && (transformed || box.radius[0] || box.radius[1]
+        || box.radius[2] || box.radius[3]
         || floor(box.x) != box.x || floor(box.y) != box.y
         || floor(box.w) != box.w || floor(box.h) != box.h)) {
         layer.saved = fdk__mem_alloc((size_t)r.w*r.h, sizeof(fdk_color));
         if (!layer.saved)
             return false;
+        if (transformed) {
+            layer.mask = fdk__xform_clip_mask(cv, box, r);
+            if (!layer.mask) {
+                free(layer.saved);
+                fdk__set_error("push_clip: out of memory");
+                return false;
+            }
+        }
         for (int y = 0; y < r.h; y++)
             memcpy(layer.saved + (size_t)y*r.w,
                    cv->pixels + (size_t)(r.y+y)*(cv->stride/4)+r.x,
@@ -363,11 +382,16 @@ bool fdk_canvas_pop_clip(fdk_canvas *cv)
             fdk_color *row = cv->pixels + (size_t)(r.y+y)*(cv->stride/4)+r.x;
             for (int x = 0; x < r.w; x++) {
                 fdk_color old = layer.saved[(size_t)y*r.w+x];
-                if (row[x] != old)
-                    row[x] = mask_mix(old, row[x], coverage(&layer.shape,r.x+x,r.y+y));
+                if (row[x] == old)
+                    continue;
+                double a = layer.mask
+                    ? layer.mask[(size_t)y*r.w+x]/255.
+                    : coverage(&layer.shape,r.x+x,r.y+y);
+                row[x] = mask_mix(old, row[x], a);
             }
         }
         free(layer.saved);
+        free(layer.mask);
     }
     set_clip(cv, layer.previous);
     return true;
@@ -414,10 +438,21 @@ static fdk_color over(effects *e, fdk_color dst, fdk_color a, fdk_color b,
     return out;
 }
 
+fdk_color fdk__gradient_over(fdk_canvas *cv, fdk_color dst, fdk_color from,
+                             fdk_color to, double t, double amount)
+{
+    effects *e = tables(cv);
+    return e ? over(e, dst, from, to, t, amount) : dst;
+}
+
 void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
 {
     if (!cv || !normalize(&b))
         return;
+    if (!fdk__ctm_identity(cv)) {
+        fdk__xform_gradient(cv, b, g);
+        return;
+    }
     fdk_rect r = bounds(cv,b);
     double dx = g.x1-g.x0, dy = g.y1-g.y0, length2 = dx*dx+dy*dy;
     if (!r.w || !isfinite(length2) || length2 <= 0)
@@ -445,6 +480,8 @@ bool fdk_canvas_shadow(fdk_canvas *cv, fdk_round_box b, int dx, int dy,
 {
     if (!cv || !normalize(&b) || blur < 0 || blur > 128)
         return false;
+    if (!fdk__ctm_identity(cv))
+        return fdk__xform_shadow(cv, b, dx, dy, blur, inner, color);
     fdk_round_box shifted = b;
     shifted.x += (double)dx-blur;
     shifted.y += (double)dy-blur;

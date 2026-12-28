@@ -1772,9 +1772,87 @@ FDK_API void fdk_canvas_stroke_path(fdk_canvas *cv, const fdk_path *path,
                                    fdk_color color);
 
 /* Intersect the clip rect with the given rectangle (canvas bounds when
- * w/h <= 0). Every canvas starts fully clipped-in. */
+ * w/h <= 0). Every canvas starts fully clipped-in. The rectangle is in
+ * canvas pixels and is never transformed. */
 FDK_API void fdk_canvas_set_clip(fdk_canvas *cv, int x, int y, int w, int h);
 FDK_API void fdk_canvas_get_clip(fdk_canvas *cv, int *x, int *y, int *w, int *h);
+
+/* ------------------------------------------------------- canvas transforms ---
+ * An affine transform maps user coordinates (the numbers every drawing
+ * call takes) to canvas pixels. A canvas starts with the identity. The
+ * row-major matrix follows SVG, HTML canvas and Cairo:
+ *
+ *     x' = a*x + c*y + e
+ *     y' = b*x + d*y + f
+ *
+ * translate/scale/rotate/transform multiply the current transform from
+ * the right, so the new operation applies first, in the user space that
+ * existed before the call (translate then scale scales the translation;
+ * scale then translate moves by scaled units). Rotation angles are in
+ * radians; a positive angle turns clockwise on screen because y grows
+ * down. Every primitive honours the transform: paths, strokes (built
+ * with their width in user units, then transformed, as SVG and Cairo
+ * do), the integer and fractional shape helpers, gradients (evaluated
+ * in user space), shadows, rounded clips (push_clip boxes are user
+ * coordinates), images and text. With the identity every primitive
+ * keeps its exact pixel output; under a transform the shape helpers
+ * draw through the anti-aliased path engine, where the one-pixel
+ * integer helpers become one-unit strokes. Damage is tracked in canvas
+ * pixels. A non-finite matrix is rejected without changing the state;
+ * a singular matrix (scale 0) makes drawing collapse to nothing.
+ */
+typedef struct {
+    double a, b, c, d, e, f;
+} fdk_matrix;
+
+#define FDK_MATRIX_IDENTITY { 1.0, 0.0, 0.0, 1.0, 0.0, 0.0 }
+
+FDK_API fdk_matrix fdk_matrix_identity(void);
+FDK_API fdk_matrix fdk_matrix_translation(double tx, double ty);
+FDK_API fdk_matrix fdk_matrix_scaling(double sx, double sy);
+FDK_API fdk_matrix fdk_matrix_rotation(double radians);
+/* The product a*b: the result applies b first, then a. */
+FDK_API fdk_matrix fdk_matrix_multiply(fdk_matrix a, fdk_matrix b);
+/* False (and an error) when the matrix is singular or not finite. */
+FDK_API bool fdk_matrix_invert(fdk_matrix m, fdk_matrix *out);
+FDK_API double fdk_matrix_determinant(fdk_matrix m);
+FDK_API bool fdk_matrix_is_identity(fdk_matrix m);
+/* Map a point, or a direction (without the translation), in place. */
+FDK_API void fdk_matrix_transform_point(fdk_matrix m, double *x, double *y);
+FDK_API void fdk_matrix_transform_distance(fdk_matrix m, double *dx, double *dy);
+
+/* Replace or read the canvas transform. reset_matrix restores the identity. */
+FDK_API void fdk_canvas_set_matrix(fdk_canvas *cv, fdk_matrix m);
+FDK_API fdk_matrix fdk_canvas_get_matrix(const fdk_canvas *cv);
+FDK_API void fdk_canvas_reset_matrix(fdk_canvas *cv);
+/* Post-multiply onto the canvas transform. False (and an error, state
+ * unchanged) on a non-finite argument. */
+FDK_API bool fdk_canvas_translate(fdk_canvas *cv, double tx, double ty);
+FDK_API bool fdk_canvas_scale(fdk_canvas *cv, double sx, double sy);
+FDK_API bool fdk_canvas_rotate(fdk_canvas *cv, double radians);
+FDK_API bool fdk_canvas_transform(fdk_canvas *cv, fdk_matrix m);
+/* Map a user point to canvas pixels and back. device_to_user returns
+ * false for a singular transform. */
+FDK_API void fdk_canvas_user_to_device(fdk_canvas *cv, double x, double y,
+                                       double *out_x, double *out_y);
+FDK_API bool fdk_canvas_device_to_user(fdk_canvas *cv, double x, double y,
+                                       double *out_x, double *out_y);
+
+/* Save and restore the drawing state: the transform, the clip
+ * rectangle and the compositing state (blend mode and opacity). Up to
+ * 64 nested saves; restore without a save returns false. Clip groups
+ * pushed with fdk_canvas_push_clip are not saved: pair every push with
+ * its pop as before. Resizing a canvas resets the transform and drops
+ * every saved state. */
+FDK_API bool fdk_canvas_save(fdk_canvas *cv);
+FDK_API bool fdk_canvas_restore(fdk_canvas *cv);
+FDK_API int fdk_canvas_save_depth(const fdk_canvas *cv);
+
+/* Transform every stored point of the path in place (the current point
+ * included). Unlike the builders this accepts results beyond +-65536,
+ * like stroke output; a non-finite result is rejected without changing
+ * the path. */
+FDK_API bool fdk_path_transform(fdk_path *path, fdk_matrix m);
 
 /* Write the canvas as a binary PPM (P6). Returns 0 on success.
  * Lets any FDK app prove its own rendering with zero dependencies. */

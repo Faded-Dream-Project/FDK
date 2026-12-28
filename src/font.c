@@ -678,12 +678,63 @@ static bool color_glyph(fdk_canvas *cv, fdk_font *f, uint32_t gid, double x, dou
     return false;
 }
 
+/* a glyph under a general transform: its outline is mapped to device
+ * space glyph by glyph (no hinting, no LCD filtering, grayscale
+ * coverage) and rasterized there. Integer translations keep the cached
+ * hinted path. Returns false when the glyph has no outline. */
+static bool draw_one_transformed(fdk_canvas *cv, fdk_font *f, double gx,
+                                 double baseline, uint32_t gid, double yoff,
+                                 fdk_color color, const uint8_t *lut)
+{
+    if (gid >= f->sf.num_glyphs)
+        gid = 0;
+    fdk_outline o;
+    memset(&o, 0, sizeof(o));
+    if (!fdk__outline_load(&f->sf, (uint16_t)gid, &o))
+        return false;
+    for (int c = 0; c < o.n; c++)
+        for (int i = 0; i < o.c[c].n; i++) {
+            fdk_gpoint *p = &o.c[c].pts[i];
+            /* font units -> user space (y up) -> device (y down) */
+            double x = gx + p->x * f->scale;
+            double y = baseline - yoff - p->y * f->scale;
+            if (!isfinite(x) || !isfinite(y)) {
+                fdk__outline_free(&o);
+                return false;
+            }
+            fdk__matrix_map(&cv->ctm, &x, &y);
+            /* the rasterizer takes y-up points at scale 1 */
+            p->x = x;
+            p->y = -y;
+        }
+    fdk_glyph_bit gb;
+    fdk__glyph_render(&o, NULL, 1.0, 0.0, &gb);
+    fdk__outline_free(&o);
+    if (gb.bitmap) {
+        fdk__canvas_draw_glyph(cv, gb.xoff, -gb.yoff, gb.bitmap, gb.w, gb.h,
+                               color, lut);
+        free(gb.bitmap);
+    }
+    return true;
+}
+
 /* one glyph at pen position gx266 (26.6 px), baseline y */
 static void draw_one(fdk_canvas *cv, fdk_font *f, int gx266, int y,
                      uint32_t gid, int yoff266, fdk_color color,
                      const uint8_t *lut)
 {
     if (f->sf.cblc && color_glyph(cv,f,gid,gx266/64.,y-yoff266/64.)) return;
+    if (!fdk__ctm_identity(cv)) {
+        int tx, ty;
+        if (fdk__ctm_int_translation(cv, &tx, &ty)) {
+            gx266 += tx * 64;
+            y += ty;
+        } else {
+            draw_one_transformed(cv, f, gx266 / 64., y, gid, yoff266 / 64.,
+                                 color, lut);
+            return;
+        }
+    }
     fdk_subpixel sp = text_subpixel();
     const fdk_cached_glyph *g = font_glyph(f, gid, (gx266 >> 4) & 3, sp);
     if (!g->bitmap)

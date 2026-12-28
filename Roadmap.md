@@ -793,7 +793,17 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 - [x] Mask grouped content with rounded clips and draw blurred shadows.
   See [rendering tests and limits](docs/rendering.md).
 - [ ] Add affine transforms, general layers, blend modes, arbitrary masks and standalone image blur
-  - [ ] affine transforms (translate, scale, rotate, arbitrary matrix)
+  - [x] affine transforms (translate, scale, rotate, arbitrary matrix)
+
+  `fdk_matrix` algebra, the canvas transform with translate/scale/rotate/
+  transform and a 64-level save/restore stack (transform, device clip,
+  compositing state): every primitive honours it — paths and strokes
+  (stroked in user units, then transformed), the shape helpers through
+  the path engine, user-space gradients and shadows, transformed clip
+  masks, inverse-mapped images and glyph outlines rasterized in device
+  space. Identity output is unchanged pixel for pixel: [transform
+  regression](tests/transform_regression.c) and [transform
+  gallery](examples/transform_gallery.c). Verified under ASan+UBSan+LSan.
   - [ ] general layers (push/pop with independent state + compositing)
   - [ ] blend modes beyond source-over
   - [ ] arbitrary masks (alpha and luminance)

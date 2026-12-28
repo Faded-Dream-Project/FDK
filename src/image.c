@@ -1150,6 +1150,10 @@ void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
         || !(w > 0) || !(h > 0) || !isfinite(x) || !isfinite(y)
         || !isfinite(x+w) || !isfinite(y+h))
         return;
+    if (!fdk__ctm_identity(cv)) {
+        fdk__xform_image(cv, img, x, y, w, h);
+        return;
+    }
     double l = fmax(cv->clip_x, floor(x)), t = fmax(cv->clip_y, floor(y));
     double r = fmin(cv->clip_x+cv->clip_w, ceil(x+w));
     double b = fmin(cv->clip_y+cv->clip_h, ceil(y+h));

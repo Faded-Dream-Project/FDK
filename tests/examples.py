@@ -34,6 +34,7 @@ TITLES = {
     "text_editor": "FDK Editor",
     "text_hello": "FDK text",
     "theme_preview": "FDK theme preview",
+    "transform_gallery": "FDK transform gallery",
     "transition": "Transitions",
     "widget_gallery": "FDK widget gallery",
 }

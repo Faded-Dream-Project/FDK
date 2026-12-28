@@ -15,11 +15,21 @@ typedef struct {
 
 /* ------------------------------------------------------------------ canvas */
 
+/* one saved drawing state (fdk_canvas_save): transform, device clip
+ * rectangle and the compositing state */
+typedef struct {
+    fdk_matrix ctm;
+    int clip_x, clip_y, clip_w, clip_h;
+} fdk_saved_state;
+
 struct fdk_canvas {
     int w, h;
     size_t stride;        /* bytes; always w * 4 */
     fdk_color *pixels;    /* ARGB8888, owned */
-    int clip_x, clip_y, clip_w, clip_h;
+    int clip_x, clip_y, clip_w, clip_h; /* device pixels */
+    fdk_matrix ctm;       /* user -> device, identity by default */
+    fdk_saved_state *saved; /* fdk_canvas_save stack */
+    int saved_n, saved_cap;
     /* damage: what changed since the last present (Phase 5). The
      * primitives mark their rectangles; present() takes the list and
      * sends only those. At most 64 rectangles — more collapse into
@@ -30,9 +40,6 @@ struct fdk_canvas {
     struct fdk_effects *effects;
 };
 
-/* Allocate/resize/free the pixel buffer of a canvas. Realloc returns -1 on
- * allocation failure and keeps the old buffer valid in that case. A
- * (re)allocation damages the whole canvas. */
 /* checked product allocations (foundation.c): a wrapped byte count
  * silently under-allocates — see the Phase 7c audit */
 void *fdk__mem_alloc(size_t n, size_t elem);
@@ -42,6 +49,56 @@ int fdk__canvas_alloc(fdk_canvas *cv, int w, int h);
 void fdk__canvas_free(fdk_canvas *cv);
 void fdk__effects_free(fdk_canvas *cv);
 void fdk__clip_limit(fdk_canvas *cv);
+
+/* ---- transforms (transform.c) ---- */
+void fdk__canvas_state_free(fdk_canvas *cv);
+bool fdk__matrix_finite(const fdk_matrix *m);
+void fdk__matrix_map(const fdk_matrix *m, double *x, double *y);
+bool fdk__ctm_identity(const fdk_canvas *cv);
+/* true when the transform only moves drawing by whole pixels */
+bool fdk__ctm_int_translation(const fdk_canvas *cv, int *tx, int *ty);
+/* the shape helpers under a non-identity transform: each builds user
+ * geometry and draws it through the path engine */
+void fdk__xform_fill_rect(fdk_canvas *cv, double x, double y, double w, double h,
+                          fdk_color color);
+void fdk__xform_stroke_rect(fdk_canvas *cv, double x, double y, double w, double h,
+                            double width, fdk_color color);
+void fdk__xform_line(fdk_canvas *cv, double x0, double y0, double x1, double y1,
+                     double width, fdk_color color);
+void fdk__xform_pixel_line(fdk_canvas *cv, double x0, double y0, double x1,
+                           double y1, fdk_color color);
+void fdk__xform_disc(fdk_canvas *cv, double cx, double cy, double r,
+                     fdk_color color);
+void fdk__xform_ring(fdk_canvas *cv, double cx, double cy, double r,
+                     double stroke, fdk_color color);
+void fdk__xform_paint_box(fdk_canvas *cv, fdk_round_box b, double stroke,
+                          fdk_color color);
+void fdk__xform_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g);
+bool fdk__xform_shadow(fdk_canvas *cv, fdk_round_box b, int dx, int dy,
+                       int blur, bool inner, fdk_color color);
+/* a user-space rounded box as a closed path (radii clamped); false on
+ * allocation failure */
+bool fdk__path_round_box(fdk_path *p, fdk_round_box b);
+/* the device rectangle a transformed box touches, clipped to the
+ * canvas clip (w == 0 when nothing is visible) */
+fdk_rect fdk__xform_box_area(fdk_canvas *cv, fdk_round_box b);
+/* the coverage of a transformed box for a rounded clip group: returns
+ * a malloc'd w*h coverage buffer for `area` (device pixels) */
+uint8_t *fdk__xform_clip_mask(fdk_canvas *cv, fdk_round_box b, fdk_rect area);
+/* image drawing under a general linear transform (inverse mapping) */
+void fdk__xform_image(fdk_canvas *cv, const fdk_image *img, double x, double y,
+                      double w, double h);
+
+/* the coverage of a path under the canvas transform, 0..255 per pixel
+ * of the device rectangle `area` (x, y, w, h), clipped to the canvas
+ * clip (path.c). False on a bad argument or allocation failure. */
+bool fdk__path_alpha(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
+                     const int area[4], uint8_t *alpha);
+
+/* effects.c kernels shared with transform.c */
+bool fdk__soften(uint8_t *alpha, int w, int h, int blur);
+fdk_color fdk__gradient_over(fdk_canvas *cv, fdk_color dst, fdk_color from,
+                             fdk_color to, double t, double amount);
 
 /* Mark a rectangle damaged (clipped to the canvas; w or h <= 0 marks
  * everything). Overlapping rectangles merge. render.c. */

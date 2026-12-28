@@ -60,7 +60,9 @@ the library and Windows-capable examples.
   fdk_layout_builtin_new installs — custom and built-in managers
   compose (`tests/clients/event_phases.c`)
 - **CPU 2D renderer** into an ARGB8888 canvas: fills, rects, lines, circles,
-  blending, clipping, anti-aliased vector shapes, damage-driven presentation
+  blending, clipping, anti-aliased vector shapes, damage-driven presentation,
+  reusable path objects with fill rules, joins, caps and dashes, and affine
+  transforms with saved state
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
   subpixel (LCD) rendering, gamma/contrast, optional HarfBuzz shaping (dlopen,
   never required), the full UAX #9 bidi reordering, Arabic/Indic shaping
@@ -186,8 +188,8 @@ make check-examples
 ```
 
 On Linux, `make check-examples` uses Python 3, Xvfb, the Xlib development
-headers, a system font and Mesa software GL. It runs all 21 examples with
-temporary settings and sample files. It checks that 19 windows draw content,
+headers, a system font and Mesa software GL. It runs all 24 examples with
+temporary settings and sample files. It checks that 21 windows draw content,
 saves their screenshots in `build/screenshots/`, and exercises the gallery's
 dropdown, wheel, scrollbar and resize behavior. It also checks scrolling in
 the file manager and text editor. The two remaining examples
@@ -215,6 +217,8 @@ the next example in the same terminal.
 | `./build/examples/custom_layout` | Click the panel and inspect how its two halves share the row with A and B. |
 | `./build/examples/hello_window` | Check the outline, two squares, circle and gradient. Try `FDK_GPU=1` for GPU presentation. |
 | `./build/examples/draw_primitives` | Inspect the line fan, clipped fill, circles and transparent rectangles. |
+| `./build/examples/path_gallery` | Compare both fill rules, the three joins and caps and dashed rings. |
+| `./build/examples/transform_gallery` | See rotated, scaled and sheared shapes, gradients, pictures, text and a turned clip. |
 | `./build/examples/anim_bounce` | Resize the window and watch the balls bounce inside the content area. |
 | `./build/examples/transition` | Click to reverse the animation. Try `FDK_REDUCE_MOTION=1` to skip motion. |
 | `./build/examples/async_demo` | Click to restart the background job while the timer keeps moving. |

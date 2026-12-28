@@ -456,24 +456,31 @@ static int pcross_cmp(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
-                          fdk_color color)
+/* The scanline core of the fill. `area` (x, y, w, h in device pixels,
+ * NULL for the whole clip) narrows the band. With `alpha` set nothing
+ * is blended: the coverage of every pixel of `area` is stored there as
+ * 0..255 instead (outside the clip it stays 0). Returns true when any
+ * pixel received coverage. */
+static bool fill_core(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
+                      fdk_color color, const int area[4], uint8_t *alpha)
 {
-    if (!cv || !cv->pixels || !p || p->cmd_n == 0 ||
-        (rule != FDK_FILL_NONZERO && rule != FDK_FILL_EVEN_ODD))
-        return;
-    if (fdk_color_a(color) == 0)
-        return;
-    double bx, by, bw, bh;
-    fdk_path_bounds(p, &bx, &by, &bw, &bh);
-
     int left = cv->clip_x, top = cv->clip_y, w = cv->clip_w, h = cv->clip_h;
     if (left < 0) left = 0;
     if (top < 0) top = 0;
     if (left + w > cv->w) w = cv->w - left;
     if (top + h > cv->h) h = cv->h - top;
+    if (area) {
+        int ax1 = area[0] + area[2], ay1 = area[1] + area[3];
+        if (area[0] > left) left = area[0];
+        if (area[1] > top) top = area[1];
+        if (ax1 < left + w) w = ax1 - left;
+        if (ay1 < top + h) h = ay1 - top;
+    }
     if (w <= 0 || h <= 0)
-        return;
+        return false;
+    double bx, by, bw, bh;
+    fdk_path_bounds(p, &bx, &by, &bw, &bh);
+
     /* intersect the clip with the path bounds plus one AA fringe row */
     int col0 = (int)floor(bx) - 1, row0 = (int)floor(by) - 1;
     int col1 = (int)ceil(bx + bw) + 1, row1 = (int)ceil(by + bh) + 1;
@@ -482,7 +489,7 @@ void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
     if (col1 > left + w) col1 = left + w;
     if (row1 > top + h) row1 = top + h;
     if (col1 <= col0 || row1 <= row0)
-        return;
+        return false;
 
     edge_list el = { NULL, 0, 0, false };
     if (!flatten_edges(p, &el)) {
@@ -493,11 +500,11 @@ void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
                            PATH_MAX_EDGES);
         else
             fdk__set_error("canvas_fill_path: out of memory");
-        return;
+        return false;
     }
     if (el.n == 0) {
         free(el.e);
-        return;
+        return false;
     }
 
     pcross *cross = fdk__mem_alloc((size_t)el.n, sizeof *cross);
@@ -507,7 +514,7 @@ void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
         free(cross);
         free(cover);
         fdk__set_error("canvas_fill_path: out of memory");
-        return;
+        return false;
     }
 
     uint32_t ca = fdk_color_a(color);
@@ -552,6 +559,17 @@ void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
                 }
             }
         }
+        if (alpha) {
+            uint8_t *line = alpha + (size_t)(y - area[1]) * area[2];
+            for (int x = col0; x < col1; x++) {
+                double c = cover[x - col0];
+                if (c <= 0)
+                    continue;
+                line[x - area[0]] = c >= 1 ? 255 : (uint8_t)lround(c * 255.0);
+                any = true;
+            }
+            continue;
+        }
         fdk_color *line = cv->pixels + (size_t)y * stride;
         for (int x = col0; x < col1; x++) {
             double c = cover[x - col0];
@@ -572,8 +590,106 @@ void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
     free(el.e);
     free(cross);
     free(cover);
-    if (any)
+    if (any && !alpha)
         fdk__canvas_damage(cv, col0, row0, col1 - col0, row1 - row0);
+    return any;
+}
+
+/* a device-space copy of `p` under matrix `m` (affine maps carry
+ * lines, quadratics and cubics over exactly); false on allocation
+ * failure or a non-finite result */
+static bool path_transformed_copy(const fdk_path *p, const fdk_matrix *m,
+                                  fdk_path *out)
+{
+    if (!path_reserve(out, p->cmd_n, p->pt_n))
+        return false;
+    memcpy(out->cmd, p->cmd, (size_t)p->cmd_n);
+    for (int i = 0; i + 1 < p->pt_n; i += 2) {
+        double x = p->pt[i], y = p->pt[i + 1];
+        double nx = m->a * x + m->c * y + m->e;
+        double ny = m->b * x + m->d * y + m->f;
+        if (!isfinite(nx) || !isfinite(ny)) {
+            fdk__set_error("path transform: result is not finite");
+            return false;
+        }
+        out->pt[i] = nx;
+        out->pt[i + 1] = ny;
+    }
+    out->cmd_n = p->cmd_n;
+    out->pt_n = p->pt_n;
+    return true;
+}
+
+/* fill or measure `p` under the canvas transform: the coverage of the
+ * transformed path is blended with `color`, or stored in `alpha` for
+ * the device rectangle `area` (see fill_core) */
+static bool fill_under_ctm(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
+                           fdk_color color, const int area[4], uint8_t *alpha)
+{
+    if (fdk__ctm_identity(cv))
+        return fill_core(cv, p, rule, color, area, alpha);
+    fdk_path *copy = fdk_path_create();
+    if (!copy) {
+        fdk__set_error("canvas_fill_path: out of memory");
+        return false;
+    }
+    bool ok = path_transformed_copy(p, &cv->ctm, copy);
+    bool any = ok && fill_core(cv, copy, rule, color, area, alpha);
+    fdk_path_destroy(copy);
+    return any;
+}
+
+bool fdk__path_alpha(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
+                     const int area[4], uint8_t *alpha)
+{
+    if (!cv || !cv->pixels || !p || p->cmd_n == 0 || !area || !alpha ||
+        area[2] <= 0 || area[3] <= 0 ||
+        (rule != FDK_FILL_NONZERO && rule != FDK_FILL_EVEN_ODD))
+        return false;
+    return fill_under_ctm(cv, p, rule, 0xffffffff, area, alpha);
+}
+
+void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
+                          fdk_color color)
+{
+    if (!cv || !cv->pixels || !p || p->cmd_n == 0 ||
+        (rule != FDK_FILL_NONZERO && rule != FDK_FILL_EVEN_ODD))
+        return;
+    if (fdk_color_a(color) == 0)
+        return;
+    fill_under_ctm(cv, p, rule, color, NULL, NULL);
+}
+
+bool fdk_path_transform(fdk_path *p, fdk_matrix m)
+{
+    if (!p) {
+        fdk__set_error("path transform: path is NULL");
+        return false;
+    }
+    if (!fdk__matrix_finite(&m)) {
+        fdk__set_error("path transform: matrix is not finite");
+        return false;
+    }
+    fdk_path *tmp = p->pt_n ? fdk_path_create() : NULL;
+    if (p->pt_n && !tmp) {
+        fdk__set_error("path transform: out of memory");
+        return false;
+    }
+    bool ok = !p->pt_n || path_transformed_copy(p, &m, tmp);
+    if (ok && tmp) {
+        memcpy(p->pt, tmp->pt, (size_t)p->pt_n * sizeof *p->pt);
+        double x = p->cx, y = p->cy;
+        fdk__matrix_map(&m, &x, &y);
+        p->cx = x;
+        p->cy = y;
+        x = p->sx;
+        y = p->sy;
+        fdk__matrix_map(&m, &x, &y);
+        p->sx = x;
+        p->sy = y;
+    }
+    fdk_path_destroy(tmp);
+    return ok;
 }
 
 /* -------------------------------------------------------------- stroking */

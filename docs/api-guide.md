@@ -79,7 +79,7 @@ Use `FDK_DIR_V` or `FDK_DIR_H` to stack children. Enable scrolling
 with `fdk_widget_set_scrolled(container, true)` and change the pixel
 offset with `fdk_widget_set_scroll`.
 
-## 5. Canvas paths
+## 5. Canvas paths and transforms
 
 Explicit, reusable vector geometry: build once, fill or stroke anywhere.
 
@@ -117,6 +117,40 @@ round cap (nothing otherwise); odd dash counts repeat; all-zero dash
 arrays stroke solid. `fdk_path_stroke` output contours all wind one
 way — fill them with `FDK_FILL_NONZERO`. After `fdk_path_stroke` the
 output path continues fresh (call `fdk_path_move_to` to build on).
+
+### Transforms
+
+Every drawing call takes user coordinates. The canvas transform maps
+them to pixels; it starts as the identity and `translate`, `scale`,
+`rotate` and `transform` extend it, each applying in the user space that
+existed before the call (the SVG and HTML canvas order). Wrap a group in
+`fdk_canvas_save` / `fdk_canvas_restore` to keep the transform, the clip
+rectangle and the compositing state of the surroundings.
+
+```c
+fdk_canvas_save(cv);
+fdk_canvas_translate(cv, 100, 80);        /* the centre of the dial   */
+for (int i = 0; i < 12; i++) {
+    fdk_canvas_save(cv);
+    fdk_canvas_rotate(cv, i * M_PI / 6);  /* positive: clockwise      */
+    fdk_canvas_translate(cv, 60, 0);
+    fdk_canvas_fill_rect(cv, -3, -3, 6, 6, ink);
+    fdk_canvas_restore(cv);
+}
+fdk_canvas_restore(cv);                   /* back to plain pixels     */
+
+fdk_matrix m = fdk_canvas_get_matrix(cv); /* inspect or store it      */
+fdk_canvas_user_to_device(cv, 60, 0, &px, &py);
+```
+
+Strokes keep their width in user units and are then transformed, so a
+scaled stroke grows with its shape. Gradients, shadows and clip boxes
+are user geometry too; the clip rectangle (`fdk_canvas_set_clip`) stays
+in device pixels. Damage is tracked in device pixels. A non-finite
+matrix is rejected and a singular one (scale 0) draws nothing.
+`fdk_path_transform` bakes a matrix into a path. See
+[transform gallery](../examples/transform_gallery.c) and the
+[transform regression](../tests/transform_regression.c).
 
 ## 6. Text
 

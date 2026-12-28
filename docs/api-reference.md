@@ -131,6 +131,19 @@ and compacts remaining indices. Refresh cached indices after a removal.
   odd dash counts repeat, like SVG. See
   [path gallery](../examples/path_gallery.c) and
   [path regression](../tests/path_regression.c).
+- `fdk_matrix` is a row-major affine matrix (`x' = a*x + c*y + e`,
+  `y' = b*x + d*y + f`). `fdk_matrix_translation`, `_scaling`,
+  `_rotation` (radians, clockwise on screen), `_multiply` (the result
+  applies the second factor first), `_invert`, `_determinant`,
+  `_transform_point` and `_transform_distance` are pure algebra. On a
+  canvas `fdk_canvas_set_matrix`, `_translate`, `_scale`, `_rotate` and
+  `_transform` (all post-multiplying), `_reset_matrix`, `_get_matrix`,
+  `_user_to_device`, `_device_to_user`, and `_save`/`_restore` (up to 64
+  nested states holding the transform, the clip rectangle and the
+  compositing state) place drawing in user space. Every primitive honours
+  the transform; `fdk_path_transform` maps a path in place. See
+  [transform gallery](../examples/transform_gallery.c) and
+  [transform regression](../tests/transform_regression.c).
 - `fdk_canvas_draw_spans` draws a single baseline of independently shaped
   runs. A span supplies a font, UTF-8 string, foreground, background and
   decoration flags. Load a CBDT/CBLC font explicitly for bitmap emoji.

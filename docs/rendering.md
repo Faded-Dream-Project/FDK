@@ -82,6 +82,51 @@ within ±65536 (stroke output may extend past that by construction; the
 engine accepts it). All failures are reported through `fdk_last_error()`
 and draw nothing.
 
+## Transforms
+
+The canvas transform (`fdk_canvas_set_matrix`, `fdk_canvas_translate`,
+`_scale`, `_rotate`, `_transform`) maps user coordinates to pixels as
+`x' = a*x + c*y + e`, `y' = b*x + d*y + f`; the canvas operations
+post-multiply, so each applies in the user space that existed before it.
+With the identity every primitive keeps the exact paths described above.
+Under a transform:
+
+- Path fills transform the stored points (an affine map carries lines,
+  quadratics and cubics over exactly) and run the same scanline engine.
+- Strokes are built in user space — width, dashes, caps and joins in user
+  units — and the finished outline is transformed and filled, as SVG and
+  Cairo do; a nonuniform scale deforms the stroke with its shape.
+- The shape helpers (`fill_rect`, `draw_rect`, `draw_line`, the circles,
+  discs, rings, round rectangles, `paint_box`, `stroke_line`) draw
+  through the path engine; their circles become cubic arcs, so the
+  coverage of curved edges differs from the analytic circles by a few
+  levels. Axis-aligned integer lines and rectangles keep their pixels.
+- Gradients evaluate their stops in user space through the inverse
+  matrix, so a radial gradient turns into an ellipse under a nonuniform
+  scale. The box is filled from a coverage mask of its transformed
+  outline.
+- Shadows rasterize the transformed silhouette, blur it in device pixels
+  with the radius scaled by the square root of the determinant (rounded,
+  at most 1024) and offset it by the transformed vector (rounded to whole
+  pixels).
+- `push_clip` boxes are user geometry: a transformed box becomes a
+  coverage mask that `pop_clip` applies to the group, like a rounded
+  clip. The device clip rectangle (`set_clip`) is never transformed.
+- Images are sampled by inverse mapping with bilinear filtering; the
+  coverage of their edges comes from sixteen sub-samples per pixel.
+- Text keeps the hinted, cached glyphs for whole-pixel translations.
+  Any other transform rasterizes each glyph outline in device space
+  (grayscale coverage, no grid fitting, no LCD filtering). Colour emoji
+  bitmaps follow the transform as images.
+- Damage is the device bounds of the transformed geometry. A singular
+  matrix draws nothing; a non-finite one is rejected.
+
+`fdk_canvas_save` and `fdk_canvas_restore` (up to 64 levels) keep the
+transform, the clip rectangle and the compositing state; `push_clip`
+groups are not part of the saved state. Allocating or resizing a canvas
+resets the transform and drops every saved state. See the
+[transform regression](../tests/transform_regression.c).
+
 ## Shadows, gradients and images
 
 Outer shadows paint beneath the box. Draw them before the fill. Inner
