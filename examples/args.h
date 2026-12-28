@@ -105,6 +105,18 @@ static bool fdk_example_parse(fdk_example_args *a, int argc, char **argv)
     return true;
 }
 
+/* the flags above that take a value: an example that picks its own
+ * positional arguments out of argv skips the value after one of these */
+static inline bool fdk_example_takes_value(const char *flag)
+{
+    static const char *const with_value[] = { "--backend", "--frames", "--dump", "--font",
+                                              "--size", "--rgba", "--csd", "--threads", NULL };
+    for (int i = 0; with_value[i]; i++)
+        if (flag && strcmp(flag, with_value[i]) == 0)
+            return true;
+    return false;
+}
+
 /* the desc.csd value for the parsed flags */
 static inline fdk_csd_mode fdk_example_csd(const fdk_example_args *a)
 {

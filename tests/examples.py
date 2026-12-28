@@ -35,6 +35,7 @@ TITLES = {
     "settings": "Application preferences",
     "svg_animation": "FDK SVG animation",
     "svg_click": "FDK SVG click targets",
+    "async_image": "FDK async image",
     "text_editor": "FDK Editor",
     "text_hello": "FDK text",
     "theme_preview": "FDK theme preview",
@@ -151,7 +152,7 @@ def check(tmp):
     document = Path("notes.txt")
     document.write_text("".join(f"Example line {i}\n" for i in range(1, 81)))
     arguments = {"image_viewer": [image], "file_manager": [files],
-                 "text_editor": [document]}
+                 "text_editor": [document], "async_image": [image, image]}
     for name, title in TITLES.items():
         print(f"Checking {name}", flush=True)
         window(name, title, *arguments.get(name, []))

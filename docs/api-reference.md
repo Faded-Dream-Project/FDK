@@ -352,6 +352,8 @@ false and both calls return -1 naming the backend. See
 - [`void fdk_image_free(fdk_image *img);`](../include/fdk/fdk.h#L1933)
 - [`int fdk_image_load(const char *path, fdk_image *out);`](../include/fdk/fdk.h#L1932)
 - [`int fdk_image_save(const fdk_image *img, const char *path);`](../include/fdk/fdk.h#L1944)
+- [`fdk_image_request *fdk_image_load_async(const char *path, fdk_image_loaded_fn done, fdk_image_progress_fn progress, void *user);`](../include/fdk/fdk.h#L3371)
+- [`void fdk_image_load_cancel(fdk_image_request *request);`](../include/fdk/fdk.h#L3373)
 - [`char *fdk_icon_lookup(const char *icon, int size);`](../include/fdk/fdk.h#L3382)
 - [`int fdk_icon_load(const char *icon, int size, fdk_color current_color, fdk_image *out);`](../include/fdk/fdk.h#L3383)
 - [`int fdk_icon_load_symbolic(const char *icon, int size, fdk_color fg, fdk_color success, fdk_color warning, fdk_color error, fdk_image *out);`](../include/fdk/fdk.h#L3400)

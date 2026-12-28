@@ -954,6 +954,18 @@ def suite_x11():
             ink = sum(1 for y in range(40, sh) for x in range(sw) if pix(spx, sw, x, y) != bg)
             report("SVG animation pixels (spinner, progress and pulse drawn)",
                   ink > 400, f"{ink} pixels differ from the background")
+            # asynchronous loading: the example decodes on a worker thread
+            # and reports through the event loop; a missing file is an
+            # error, not a crash
+            async_image = os.path.join(BUILD, "examples", "async_image")
+            big = os.path.join(imgdir, "big.png")
+            ar = subprocess.run([async_image, "--backend", "x11", "--frames", "400",
+                                 big, os.path.join(imgdir, "missing.png")],
+                                env=env, capture_output=True, text=True, timeout=30)
+            report("async image: decoded on a worker thread and delivered by the event loop",
+                  ar.returncode == 0 and "loaded big.png 400x300" in ar.stdout.splitlines()
+                  and any(l.startswith("failed missing.png: image: cannot read") for l in ar.stdout.splitlines()),
+                  ar.stdout + ar.stderr)
             # SVG click targets: a synthesized click on the play triangle
             # of the example selects "play" through fdk_svg_hit_test
             x11_helper = os.path.join(BUILD, "x11_helper")

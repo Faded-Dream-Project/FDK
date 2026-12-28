@@ -3351,6 +3351,27 @@ struct fdk_image {
 FDK_API int fdk_image_load(const char *path, fdk_image *out);
 FDK_API void fdk_image_free(fdk_image *img);
 
+/* Asynchronous loading: fdk_image_load_async decodes the file on a
+ * thread of its own and reports on the main thread, from the event loop
+ * (fdk_wait_event and fdk_next_event poll; fdk_async_poll runs the
+ * reports by hand). progress (may be NULL) receives the fraction of the
+ * decode (0..1) as the decoder reports it — PNG, JPEG, TIFF, TGA and PPM
+ * do, the other formats report nothing until done; a report may be
+ * skipped when the decode is fast. done receives the decoded image,
+ * valid during the call: keep it by moving it (*mine = *image;
+ * image->pixels = NULL), or let the request free it. On failure image is
+ * NULL and error says why. The request handle (NULL when FDK was built
+ * without threads: the callbacks then run before the call returns) is
+ * released by the delivery; fdk_image_load_cancel marks it so that the
+ * callbacks never run (a decode already running ends on its own and its
+ * result is dropped). */
+typedef struct fdk_image_request fdk_image_request;
+typedef void (*fdk_image_progress_fn)(void *user, double fraction);
+typedef void (*fdk_image_loaded_fn)(void *user, fdk_image *image, const char *error);
+FDK_API fdk_image_request *fdk_image_load_async(const char *path, fdk_image_loaded_fn done,
+                                                fdk_image_progress_fn progress, void *user);
+FDK_API void fdk_image_load_cancel(fdk_image_request *request);
+
 /* Animated pictures (GIF87a/GIF89a and WebP): every image of the file
  * as a frame with its rectangle, its duration and its disposal method,
  * and the number of times the file asks for the animation to play (0:

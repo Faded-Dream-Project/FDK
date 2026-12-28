@@ -906,7 +906,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     the error/warning/success classes, the `name-symbolic` fallback;
     checked in the art and icon theme regressions
 - [ ] Asynchronous loading, embedded resources
-  - [ ] asynchronous image loading (background decode, progressive)
+  - [x] asynchronous image loading (background decode, progressive) —
+    fdk_image_load_async (src/image_async.c): a decode thread per
+    request, progress reported by the PNG, JPEG, TIFF, TGA and PPM
+    decoders, delivery and progress on the main thread, cancellation;
+    the decoders' lazy tables are built once per process; checked in
+    [image_async_regression](tests/image_async_regression.c)
   - [ ] embedded resources (compiled-in images and fonts)
 
 **Animation**

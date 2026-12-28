@@ -229,6 +229,24 @@ An animated GIF is an `fdk_anim_image`: every image of the file is a frame
 with its duration and disposal method, composited onto a canvas the size
 of the logical screen. `fdk_image_load` on a GIF gives the first frame.
 
+An image can be decoded on a worker thread, so the window never waits
+for a large file:
+
+```c
+static void loaded(void *user, fdk_image *image, const char *error) {
+    fdk_widget *w = user;
+    if (image)
+        fdk_widget_set_image(w, image);   /* copies it; the request frees its own */
+    else
+        fprintf(stderr, "%s\n", error);
+}
+fdk_image_request *req = fdk_image_load_async("photo.jpg", loaded, NULL, icon_widget);
+/* the request handle may be dropped; keep it only to call
+   fdk_image_load_cancel(req) before the picture arrived */
+```
+
+The callbacks run from the event loop on the main thread.
+
 Icons come from the installed freedesktop.org icon themes
 (`fdk_icon_theme_lookup` finds the file, `fdk_icon_theme_load` decodes
 it; `fdk_icon_lookup`/`fdk_icon_load` use the theme named by

@@ -63,17 +63,6 @@ static int list(const char *theme, fdk_color color)
     return found || loaded ? 0 : 1;
 }
 
-/* the shared flags that take a value */
-static bool takes_value(const char *flag)
-{
-    static const char *const with_value[] = { "--backend", "--frames", "--dump", "--font", "--size",
-                                              "--rgba", "--csd", "--threads", "--theme", NULL };
-    for (int i = 0; with_value[i]; i++)
-        if (!strcmp(flag, with_value[i]))
-            return true;
-    return false;
-}
-
 int main(int argc, char **argv)
 {
     /* the theme and --list are this example's own arguments */
@@ -85,7 +74,7 @@ int main(int argc, char **argv)
             theme = argv[++i];
         } else if (!strcmp(argv[i], "--list")) {
             list_only = true;
-        } else if (argv[i][0] != '-' && !theme && !takes_value(argv[i - 1])) {
+        } else if (argv[i][0] != '-' && !theme && !fdk_example_takes_value(argv[i - 1])) {
             theme = argv[i]; /* a bare name: the theme */
         } else {
             argv[n++] = argv[i];

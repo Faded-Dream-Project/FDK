@@ -126,6 +126,8 @@ static bool inflate_block(inflate_state *s, const huff_table *lit,
         if (sym < 256) {
             if (!if_push(s, (unsigned char)sym))
                 return false;
+            if ((s->out_n & 4095) == 0 && s->in_n)
+                fdk__image_progress((double)s->in_pos / (double)s->in_n);
             continue;
         }
         if (sym == 256)
@@ -225,6 +227,27 @@ static bool read_dynamic_trees(inflate_state *s, huff_table *lit,
 }
 
 /* raw DEFLATE decode of in[0..n) into *out (malloc'd), length *out_n */
+/* the fixed Huffman trees of deflate (RFC 1951 3.2.6), built once per
+ * process however many threads decode at once */
+static huff_table fixed_lit, fixed_dist;
+static void fixed_trees_build(void)
+{
+    unsigned char ll[288];
+    for (int i = 0; i < 144; i++)
+        ll[i] = 8;
+    for (int i = 144; i < 256; i++)
+        ll[i] = 9;
+    for (int i = 256; i < 280; i++)
+        ll[i] = 7;
+    for (int i = 280; i < 288; i++)
+        ll[i] = 8;
+    huff_build(&fixed_lit, ll, 288);
+    unsigned char dl[30];
+    for (int i = 0; i < 30; i++)
+        dl[i] = 5;
+    huff_build(&fixed_dist, dl, 30);
+}
+
 static bool inflate_raw(const unsigned char *in, size_t n,
                         unsigned char **out, size_t *out_n)
 {
@@ -253,26 +276,9 @@ static bool inflate_raw(const unsigned char *in, size_t n,
                     goto fail;
             s.in_pos += len;
         } else if (type == 1) { /* fixed trees */
-            static huff_table lit, dist;
-            static bool built;
-            if (!built) {
-                unsigned char ll[288];
-                for (int i = 0; i < 144; i++)
-                    ll[i] = 8;
-                for (int i = 144; i < 256; i++)
-                    ll[i] = 9;
-                for (int i = 256; i < 280; i++)
-                    ll[i] = 7;
-                for (int i = 280; i < 288; i++)
-                    ll[i] = 8;
-                huff_build(&lit, ll, 288);
-                unsigned char dl[30];
-                for (int i = 0; i < 30; i++)
-                    dl[i] = 5;
-                huff_build(&dist, dl, 30);
-                built = true;
-            }
-            if (!inflate_block(&s, &lit, &dist))
+            static fdk_once_flag built = FDK_ONCE_FLAG_INIT;
+            FDK_ONCE(&built, fixed_trees_build);
+            if (!inflate_block(&s, &fixed_lit, &fixed_dist))
                 goto fail;
         } else if (type == 2) { /* dynamic trees */
             huff_table lit, dist;
@@ -314,10 +320,47 @@ bool fdk__inflate_zlib(const unsigned char *in, size_t n, unsigned char **out, s
     return zlib_inflate(in, n, out, out_n);
 }
 
+/* ------------------------------------------------------------- progress ---
+ * The decoders report how far they are through the input or the rows;
+ * a hook installed by fdk_image_load_async forwards it to the
+ * application. Reports are throttled to a fiftieth of the work. */
+static _Thread_local struct {
+    fdk_image_progress_fn fn;
+    void *user;
+    double last;
+} image_progress;
+
+void fdk__image_progress(double fraction)
+{
+    if (!image_progress.fn)
+        return;
+    if (fraction < 0)
+        fraction = 0;
+    if (fraction > 1)
+        fraction = 1;
+    if (fraction < 1 && fraction - image_progress.last < 0.02)
+        return;
+    image_progress.last = fraction;
+    image_progress.fn(image_progress.user, fraction);
+}
+
+void fdk__image_progress_begin(fdk_image_progress_fn fn, void *user)
+{
+    image_progress.fn = fn;
+    image_progress.user = user;
+    image_progress.last = 0;
+}
+
+void fdk__image_progress_end(void)
+{
+    image_progress.fn = NULL;
+    image_progress.user = NULL;
+}
+
 /* ---------------------------------------------------------------- CRC32 ---
  * PNG needs it for every chunk. Table-driven, reflected polynomial. */
 static uint32_t crc_table[256];
-static bool crc_built;
+static fdk_once_flag crc_built = FDK_ONCE_FLAG_INIT;
 
 static void crc_init(void)
 {
@@ -327,13 +370,11 @@ static void crc_init(void)
             c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
         crc_table[n] = c;
     }
-    crc_built = true;
 }
 
 static uint32_t crc32_buf(const unsigned char *p, size_t n)
 {
-    if (!crc_built)
-        crc_init();
+    FDK_ONCE(&crc_built, crc_init);
     uint32_t c = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; i++)
         c = crc_table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
@@ -344,8 +385,7 @@ static uint32_t crc32_buf(const unsigned char *p, size_t n)
  * finalize with ~c. png_encode.c chunks with type then data. */
 uint32_t fdk__png_crc32_update(uint32_t c, const unsigned char *p, size_t n)
 {
-    if (!crc_built)
-        crc_init();
+    FDK_ONCE(&crc_built, crc_init);
     for (size_t i = 0; i < n; i++)
         c = crc_table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
     return c;
@@ -1102,6 +1142,7 @@ static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
     }
     size_t ppix = (size_t)(depth / 8);
     for (int y = 0; y < h; y++) {
+        fdk__image_progress((double)y / h);
         int dy = flip_v ? h - 1 - y : y;
         for (int x = 0; x < w; x++) {
             int dx = flip_h ? w - 1 - x : x;
@@ -1195,6 +1236,7 @@ static bool ppm_decode(const unsigned char *p, size_t n, fdk_image *out)
         return false;
     const unsigned char *d = p + i;
     for (int y = 0; y < h; y++) {
+        fdk__image_progress((double)y / h);
         for (int x = 0; x < w; x++) {
             uint32_t *dst = &out->pixels[(size_t)y * w + x];
             if (ppm) {
@@ -1346,6 +1388,7 @@ int fdk_image_load(const char *path, fdk_image *out)
         fdk_image_free(out);
         return -1;
     }
+    fdk__image_progress(1.0); /* the decode is over, whatever the decoder reported */
     return 0;
 }
 

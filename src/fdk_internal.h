@@ -455,6 +455,33 @@ int fdk__keymap_key_count(const fdk_keymap *km);
 
 void fdk__set_error(const char *fmt, ...);
 
+/* Run init once per process (threads) or once per run (no threads):
+ * the lazily built tables of the decoders, which worker threads may
+ * build at the same time. */
+#ifdef FDK_HAVE_THREADS
+#include <threads.h>
+typedef once_flag fdk_once_flag;
+#define FDK_ONCE_FLAG_INIT ONCE_FLAG_INIT
+#define FDK_ONCE(flag, init) call_once((flag), (init))
+#else
+typedef bool fdk_once_flag;
+#define FDK_ONCE_FLAG_INIT false
+#define FDK_ONCE(flag, init) \
+    do { \
+        if (!*(flag)) { \
+            *(flag) = true; \
+            (init)(); \
+        } \
+    } while (0)
+#endif
+
+/* The progress of an image decode on the calling thread (src/image.c):
+ * the decoders report the fraction of the input consumed or of the
+ * rows decoded; fdk_image_load_async installs a hook on its worker. */
+void fdk__image_progress(double fraction);
+void fdk__image_progress_begin(fdk_image_progress_fn fn, void *user);
+void fdk__image_progress_end(void);
+
 /* ------------------------------------------------------------------ backend */
 
 typedef struct fdk_backend {

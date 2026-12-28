@@ -475,6 +475,27 @@ checks the arcs against the areas of the figures they bound, the smooth
 curves against the curves written out, and the transforms against the
 equivalent untransformed shapes.
 
+## Asynchronous loading
+
+`fdk_image_load_async` (src/image_async.c) decodes a file on a thread of
+its own and reports on the main thread through the event loop
+(`fdk_wait_event` and `fdk_next_event` poll the queue; `fdk_async_poll`
+runs it by hand): the progress of the decode as the decoders report it
+(PNG by the deflate input consumed, JPEG by MCU rows, TIFF by strips or
+tiles, TGA and PPM by rows; the other formats report nothing until the
+final 1) and then the decoded image, which the callback may keep by
+moving it. A cancelled request never reports; a decode already running
+ends on its own and its result is dropped. The decoders' lazily built
+tables (deflate's fixed Huffman trees, PNG's CRC table, JPEG's IDCT
+basis) are built once per process under a once guard, so any number of
+threads may decode at the same time; the last error is per thread
+already. `tests/image_async_regression.c` checks the decoded pixels
+against the synchronous decode, the progress fractions, a missing file,
+a cancelled request (leak-checked by the sanitizer) and concurrent loads
+of PNGs that use the fixed trees from four threads; it is meant for the
+thread sanitizer as well (which this sandbox cannot run).
+`examples/async_image.c` loads files into image widgets that way.
+
 ## Icon themes
 
 `fdk_icon_theme_lookup` and `fdk_icon_theme_load` (src/icon_theme.c)

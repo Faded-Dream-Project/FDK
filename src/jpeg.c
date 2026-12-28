@@ -563,6 +563,8 @@ static void decode_scan(jdec *j)
         /* an AC scan is never interleaved: one block per MCU */
         int blocks = one->bw * one->bh;
         for (int b = 0; b < blocks; b++) {
+            if ((b % one->bw) == 0)
+                fdk__image_progress((double)b / blocks);
             if (j->restart_interval && b && b % j->restart_interval == 0) {
                 if (!restart(j))
                     break;
@@ -598,6 +600,8 @@ static void decode_scan(jdec *j)
     /* an interleaved scan walks the MCUs */
     int mcus = j->mcu_w * j->mcu_h;
     for (int m = 0; m < mcus; m++) {
+        if ((m % j->mcu_w) == 0)
+            fdk__image_progress((double)m / mcus);
         if (j->restart_interval && m && m % j->restart_interval == 0) {
             if (!restart(j))
                 break;
@@ -626,19 +630,22 @@ static void decode_scan(jdec *j)
 
 /* ------------------------------------------------------- reconstruction */
 
-/* C(u) cos((2x+1) u pi / 16): the inverse DCT basis */
+/* C(u) cos((2x+1) u pi / 16): the inverse DCT basis, built once per
+ * process however many threads decode at once */
+static float idct_t[8][8];
+static fdk_once_flag idct_ready = FDK_ONCE_FLAG_INIT;
+static void idct_build(void)
+{
+    for (int uu = 0; uu < 8; uu++)
+        for (int xx = 0; xx < 8; xx++)
+            idct_t[uu][xx] = (float)((uu ? 1.0 : 0.70710678118654752) *
+                                     cos((2 * xx + 1) * uu * 0.19634954084936207));
+}
+
 static float idct_basis(int u, int x)
 {
-    static float t[8][8];
-    static bool ready;
-    if (!ready) {
-        for (int uu = 0; uu < 8; uu++)
-            for (int xx = 0; xx < 8; xx++)
-                t[uu][xx] = (float)((uu ? 1.0 : 0.70710678118654752) *
-                                    cos((2 * xx + 1) * uu * 0.19634954084936207));
-        ready = true;
-    }
-    return t[u][x];
+    FDK_ONCE(&idct_ready, idct_build);
+    return idct_t[u][x];
 }
 
 /* dequantize, invert and level-shift one block into the plane; the

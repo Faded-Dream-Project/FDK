@@ -504,8 +504,8 @@ bool fdk__tiff_decode(const uint8_t *p, size_t n, fdk_image *img)
     if (!p || n < 8)
         return fail("not a TIFF image");
     tiff t = { p, n, p[0] == 'M' };
-    entry *e;
-    int ne;
+    entry *e = NULL;
+    int ne = 0;
     if (!read_ifd(&t, &e, &ne))
         return false;
     bool ok = false;
@@ -711,6 +711,7 @@ bits_ok:
     img->h = (int)h;
 
     for (uint64_t b = 0; b < blocks; b++) {
+        fdk__image_progress((double)b / (double)blocks);
         int plane = s.planar ? (int)(b / per_plane) : 0;
         uint64_t index = s.planar ? b % per_plane : b;
         int x0 = 0, y0 = 0, bh;
