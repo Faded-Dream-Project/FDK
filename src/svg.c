@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
+#include <ctype.h>
 
 typedef struct {
     char name[24];
@@ -79,6 +80,63 @@ static bool number(const char **p, double *out)
 
 #include "svg_path.inc"
 
+/* The transform attribute: name(arguments) lists, applied left to
+ * right (matrix, translate, scale, rotate about a point, skewX, skewY). */
+static bool transform_parse(const char *s,fdk_matrix *out)
+{
+    fdk_matrix m=fdk_matrix_identity();
+    if (!s) { *out=m; return true; }
+    s=space(s);
+    while (*s) {
+        char name[16];
+        s=read_name(s,name,sizeof name);
+        s=space(s);
+        if (!s || *s!='(') return false;
+        s=space(s+1);
+        double v[6];
+        int n=0;
+        for (;;) { /* arguments separated by whitespace and/or commas */
+            if (n==6) return false;
+            if (*s==',') s++;
+            if (!number(&s,&v[n])) return false;
+            n++;
+            if (*s==',') { s=space(s+1); continue; }
+            if (isdigit((unsigned char)*s) || *s=='-' || *s=='+' || *s=='.') continue;
+            break;
+        }
+        s=space(s);
+        if (*s!=')') return false;
+        s=space(s+1);
+        fdk_matrix t;
+        bool ok=true;
+        if (!strcmp(name,"matrix") && n==6) t=(fdk_matrix){v[0],v[1],v[2],v[3],v[4],v[5]};
+        else if (!strcmp(name,"translate") && (n==1 || n==2)) t=fdk_matrix_translation(v[0],n==2 ? v[1] : 0);
+        else if (!strcmp(name,"scale") && (n==1 || n==2)) t=fdk_matrix_scaling(v[0],n==2 ? v[1] : v[0]);
+        else if (!strcmp(name,"rotate") && (n==1 || n==3)) {
+            double cx=n==3 ? v[1] : 0,cy=n==3 ? v[2] : 0;
+            t=fdk_matrix_multiply(fdk_matrix_translation(cx,cy),
+                                  fdk_matrix_multiply(fdk_matrix_rotation(v[0]*3.14159265358979323846/180),
+                                                      fdk_matrix_translation(-cx,-cy)));
+        } else if (!strcmp(name,"skewX") && n==1) t=(fdk_matrix){1,0,tan(v[0]*3.14159265358979323846/180),1,0,0};
+        else if (!strcmp(name,"skewY") && n==1) t=(fdk_matrix){1,tan(v[0]*3.14159265358979323846/180),0,1,0,0};
+        else ok=false;
+        if (!ok || !isfinite(t.a) || !isfinite(t.b) || !isfinite(t.c) || !isfinite(t.d) ||
+            !isfinite(t.e) || !isfinite(t.f)) return false;
+        m=fdk_matrix_multiply(m,t);
+    }
+    *out=m;
+    return true;
+}
+
+/* the element's transform in device pixels: the base mapping of the
+ * picture (user units to pixels) around the user-space matrix */
+static fdk_matrix device_matrix(fdk_matrix m,double scale,double ox,double oy)
+{
+    fdk_matrix base={scale,0,0,scale,ox,oy},inverse;
+    if (!fdk_matrix_invert(base,&inverse)) return m;
+    return fdk_matrix_multiply(base,fdk_matrix_multiply(m,inverse));
+}
+
 static bool render(fdk_canvas *cv, int x, int y, int size, const char *p, fdk_color ink)
 {
     element e;
@@ -107,12 +165,17 @@ static bool render(fdk_canvas *cv, int x, int y, int size, const char *p, fdk_co
                  strspn(color+1,"0123456789abcdefABCDEF")==6)
             fg |= (unsigned)strtoul(color+1,NULL,16);
         else if (color || line) return false;
+        fdk_matrix m;
+        if (!transform_parse(get(&e,"transform"),&m)) return false;
         if (path) {
             svg_path shape={.n=0};
             const char *rule=get(&e,"fill-rule");
             if (rule && strcmp(rule,"nonzero") && strcmp(rule,"evenodd")) return false;
-            if (get(&e,"stroke") || get(&e,"transform") ||
-                !path_parse(&shape,get(&e,"d"),scale)) return false;
+            if (get(&e,"stroke") || !path_parse(&shape,get(&e,"d"),scale)) return false;
+            for (size_t i=0;i<shape.n;i++) { /* the transform maps the flattened edges */
+                fdk_matrix_transform_point(m,&shape.edges[i].a.x,&shape.edges[i].a.y);
+                fdk_matrix_transform_point(m,&shape.edges[i].b.x,&shape.edges[i].b.y);
+            }
             if (cv) path_fill(cv,&shape,ox,oy,scale,fg,rule && !strcmp(rule,"evenodd"));
             continue;
         }
@@ -132,9 +195,16 @@ static bool render(fdk_canvas *cv, int x, int y, int size, const char *p, fdk_co
         }
         if ((!line && (v[2]<0 || v[3]<0)) || v[4]<0) return false;
         if (!cv) continue;
+        /* the shape helpers draw under the transform in device pixels */
+        bool transformed=!fdk_matrix_is_identity(m);
+        if (transformed) {
+            if (!fdk_canvas_save(cv)) return false;
+            fdk_canvas_transform(cv,device_matrix(m,scale,ox,oy));
+        }
         if (line) fdk_canvas_stroke_line(cv,ox+v[0],oy+v[1],ox+v[2],oy+v[3],v[4],fg);
         else if (rect) fdk_canvas_fill_round_rect(cv,ox+v[0],oy+v[1],v[2],v[3],v[4],fg);
         else fdk_canvas_fill_disc(cv,ox+v[0],oy+v[1],v[2],fg);
+        if (transformed) fdk_canvas_restore(cv);
     }
 }
 

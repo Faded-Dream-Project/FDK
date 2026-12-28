@@ -455,6 +455,26 @@ sizes, BMP and PNG entries) and the crafted ones agree with Pillow
 where Pillow reads them (Pillow does not apply four bitfield masks and
 treats a zero alpha channel as transparent).
 
+## SVG icons
+
+`fdk_canvas_draw_svg` (src/svg.c) draws a small, self-contained SVG:
+a `viewBox` and `rect`, `circle`, `line` and filled `path` elements
+with `#RRGGBB` and `currentColor`. Path data takes every SVG 1.1
+command — M, L, H, V, C, S, Q, T, A and Z, uppercase or relative — with
+implicit repetitions of the last command; S and T reflect the previous
+curve's control point, and an arc follows the endpoint conversion of
+the specification (radii that grow to fit, the large-arc and sweep
+flags, the x-axis rotation), flattened like the curves. A `transform`
+attribute on any shape applies `matrix`, `translate`, `scale`, `rotate`
+(with or without a centre) and `skewX`/`skewY`: paths are mapped in user
+units before the fill; the shape helpers draw under the equivalent
+device matrix through the canvas transform stack. The fill is a
+scanline fill with four samples per pixel and the nonzero or even-odd
+rule; strokes other than `line` and groups are refused. `tests/art_regression.c`
+checks the arcs against the areas of the figures they bound, the smooth
+curves against the curves written out, and the transforms against the
+equivalent untransformed shapes.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

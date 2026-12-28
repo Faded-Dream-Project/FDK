@@ -2114,7 +2114,10 @@ typedef struct {
 FDK_API int fdk_canvas_draw_spans(fdk_canvas *, int x, int baseline,
                                   const fdk_text_span *, size_t count);
 /* Small, self-contained SVG icons. Supports viewBox, rect, circle,
- * line and filled paths (M L H V Q C Z), with #RRGGBB and currentColor. Rejects unsupported elements. */
+ * line and filled paths (every SVG 1.1 command: M L H V C S Q T A Z and
+ * their relative forms), with #RRGGBB and currentColor, and a transform
+ * attribute on every shape (matrix, translate, scale, rotate, skewX,
+ * skewY). Rejects unsupported elements. */
 FDK_API bool fdk_canvas_draw_svg(fdk_canvas *, int x, int y, int size,
                                 const char *svg, fdk_color current_color);
 

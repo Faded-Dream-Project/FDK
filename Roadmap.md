@@ -878,8 +878,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     pixels verified against Pillow in [ico regression](tests/ico_regression.c)
 - [x] Recolour static SVG shapes and paths with `currentColor` in the art regression.
 - [ ] Extend the static SVG subset to full paths, transforms, animation and events
-  - [ ] extended SVG paths (arcs, full command set)
-  - [ ] SVG transforms
+  - [x] extended SVG paths (arcs, full command set) — every SVG 1.1 command
+    including S, T and elliptical arcs (src/svg_path.inc), checked in the
+    [art regression](tests/art_regression.c)
+  - [x] SVG transforms — the transform attribute on every shape (matrix,
+    translate, scale, rotate about a point, skewX, skewY; src/svg.c),
+    checked in the art regression
   - [ ] SVG animation (SMIL or CSS subset)
   - [ ] SVG events (click targets)
 - [ ] Add icon theme lookup and extend currentColor symbolic recolouring
