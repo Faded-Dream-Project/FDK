@@ -475,6 +475,49 @@ checks the arcs against the areas of the figures they bound, the smooth
 curves against the curves written out, and the transforms against the
 equivalent untransformed shapes.
 
+## Icon themes
+
+`fdk_icon_theme_lookup` and `fdk_icon_theme_load` (src/icon_theme.c)
+follow the freedesktop.org icon theme specification. A theme is a
+directory named after it under an icon root — `~/.icons`,
+`$XDG_DATA_HOME/icons` (by default `~/.local/share/icons`) and every
+`$XDG_DATA_DIRS` entry's `icons` directory — described by an
+`index.theme` file: the `[Icon Theme]` section lists the directories and
+the inherited themes, and every directory section gives its size and
+type. For a requested size the directories are searched by their
+distance from it: a Fixed directory is `|size − Size|` away, a Scalable
+one is 0 away inside `MinSize`..`MaxSize` and the distance to the
+nearest bound outside, and a Threshold one is 0 away inside
+`Size ± Threshold` and `|size − Size| − Threshold` outside; equal
+distances keep the order of the `Directories` line. The defaults are
+`Size` 48, `MinSize`/`MaxSize` = `Size`, `Threshold` 2 and the type
+Threshold. Each directory is tried in every root for `name.png`, then
+`name.svg`, then `name.xpm`. Then come the inherited themes (a chain
+that loops or exceeds 32 themes ends), then `hicolor` — also for a theme
+that is not installed — and last the unthemed icons: `~/.icons/name.*`,
+the `pixmaps` directory next to every system `icons` directory and
+`/usr/share/pixmaps`. The `Scale` key is ignored (a lookup is for scale
+1) and theme, icon and directory names are restricted to letters, digits
+and `-_.+@` (with `/` between directory parts), so nothing can leave the
+icon roots.
+
+`fdk_icon_theme_load` decodes what it finds: a `.svg` is rendered at
+the requested size (up to 2048 pixels) with `current_color` for
+`currentColor` and its own colours kept, anything else goes through
+`fdk_image_load` and keeps its size (the nearest directory was chosen).
+A file FDK cannot decode — an `.xpm` file, a broken file, an SVG with
+unsupported elements — is skipped for the next candidate, so a theme
+whose scalable icons use gradients still yields its bitmaps. Lookups
+read the theme files every time; cache results that are needed often.
+
+`tests/icon_theme_regression.c` builds a theme tree with Fixed,
+Scalable and Threshold directories in two roots, an inheritance chain,
+a hicolor fallback, unthemed icons, loops in the inheritance chain and
+names that try to escape, and checks every rule above plus the loads;
+`examples/icon_browser.c` shows a theme's icons at several sizes and
+lists them with `--list`. The mutation fuzzer runs an `index.theme`
+seed through the parser in a private tree.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

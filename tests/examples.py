@@ -30,6 +30,7 @@ TITLES = {
     "hello_window": "Hello, FDK",
     "i18n_sample": "FDK i18n sample",
     "path_gallery": "FDK path gallery",
+    "icon_browser": "FDK icon browser",
     "image_viewer": "FDK image viewer",
     "settings": "Application preferences",
     "text_editor": "FDK Editor",

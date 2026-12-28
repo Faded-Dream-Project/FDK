@@ -229,6 +229,24 @@ An animated GIF is an `fdk_anim_image`: every image of the file is a frame
 with its duration and disposal method, composited onto a canvas the size
 of the logical screen. `fdk_image_load` on a GIF gives the first frame.
 
+Icons come from the installed freedesktop.org icon themes
+(`fdk_icon_theme_lookup` finds the file, `fdk_icon_theme_load` decodes
+it; `fdk_icon_lookup`/`fdk_icon_load` use the theme named by
+`FDK_ICON_THEME`, or hicolor):
+
+```c
+fdk_image icon;
+if (fdk_icon_load("edit-copy", 32, design.theme.text, &icon) == 0) {
+    fdk_canvas_draw_image(cv, &icon, x, y);  /* a bitmap at its size, an SVG at 32 */
+    fdk_image_free(&icon);
+}
+```
+
+The lookup follows the theme's `index.theme` (directories by distance
+from the size, then the inherited themes, then hicolor and the unthemed
+directories); see docs/rendering.md. Lookups read the theme files every
+time, so cache what you need often.
+
 ```c
 fdk_anim_image *a = fdk_anim_image_load("spinner.gif");
 if (a) {

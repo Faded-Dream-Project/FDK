@@ -3356,6 +3356,33 @@ FDK_API void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, 
 FDK_API void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, int x,
                                   int y, int w, int h);
 
+/* ------------------------------------------------------------ icons ---
+ * The freedesktop.org icon theme lookup: the file of a named icon
+ * ("edit-copy", "folder") for a size in pixels, following the theme's
+ * index.theme (its Directories by distance from the size — Fixed,
+ * Scalable and Threshold — then its Inherits chain, then "hicolor")
+ * through the icon roots (~/.icons, ~/.local/share/icons or
+ * $XDG_DATA_HOME/icons, $XDG_DATA_DIRS/icons) and, last, the unthemed
+ * directories (~/.icons, $XDG_DATA_DIRS/pixmaps, /usr/share/pixmaps),
+ * each for .png, then .svg, then .xpm. Directories with a Scale other
+ * than 1 are not distinguished. The result is a malloc'd path (free
+ * it), or NULL with fdk_last_error() set. Lookups read the theme files
+ * every time: cache results that are needed often.
+ * fdk_icon_theme_load decodes the icon instead: a .svg is rendered at
+ * the requested size (up to 2048) with current_color for currentColor
+ * and its own colours kept; anything else goes through fdk_image_load
+ * and keeps its size (the nearest directory was chosen). A file FDK
+ * cannot decode (.xpm, a broken file) is skipped for the next
+ * candidate. Returns 0 with *out filled (free it with fdk_image_free),
+ * -1 with fdk_last_error() set. The fdk_icon_* functions use the theme
+ * named by the FDK_ICON_THEME environment variable, or "hicolor". */
+FDK_API char *fdk_icon_theme_lookup(const char *theme, const char *icon, int size);
+FDK_API int fdk_icon_theme_load(const char *theme, const char *icon, int size,
+                                fdk_color current_color, fdk_image *out);
+FDK_API char *fdk_icon_lookup(const char *icon, int size);
+FDK_API int fdk_icon_load(const char *icon, int size, fdk_color current_color,
+                          fdk_image *out);
+
 /* -------------------------------------------------- clipboard formats ---
  * Beyond UTF-8 text: offer several MIME types at once with a provider
  * callback (the callback is invoked when SOMEONE ELSE pastes from

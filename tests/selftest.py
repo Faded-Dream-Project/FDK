@@ -882,6 +882,56 @@ def suite_x11():
                   vr.returncode == 0 and "animation: 7 frames, loop 2" in vr.stdout,
                   vr.stdout + vr.stderr)
 
+            # the icon theme lookup on a theme built here: a bitmap keeps
+            # its size whatever the requested one, an SVG renders at the
+            # requested size, a missing icon falls back to hicolor and an
+            # unknown name is missing
+            icons = os.path.join(tmp, "icons")
+            for d in ("TestTheme/48x48/apps", "TestTheme/48x48/mimetypes", "hicolor/48x48/apps"):
+                os.makedirs(os.path.join(icons, d), exist_ok=True)
+            with open(os.path.join(icons, "TestTheme", "index.theme"), "w") as f:
+                f.write("[Icon Theme]\nDirectories=48x48/apps,48x48/mimetypes\n"
+                        "[48x48/apps]\nSize=48\nType=Fixed\n"
+                        "[48x48/mimetypes]\nSize=48\nType=Fixed\n")
+            with open(os.path.join(icons, "hicolor", "index.theme"), "w") as f:
+                f.write("[Icon Theme]\nDirectories=48x48/apps\n[48x48/apps]\nSize=48\n")
+            shutil.copy(os.path.join(imgdir, "big.png"),
+                        os.path.join(icons, "TestTheme", "48x48", "apps", "folder.png"))
+            with open(os.path.join(icons, "TestTheme", "48x48", "mimetypes", "text-x-generic.svg"),
+                      "w") as f:
+                f.write("<svg viewBox='0 0 8 8'><rect width='8' height='8' fill='currentColor'/></svg>")
+            shutil.copy(os.path.join(imgdir, "big.png"),
+                        os.path.join(icons, "hicolor", "48x48", "apps", "document.png"))
+            ienv = dict(env)
+            ienv["HOME"] = os.path.join(tmp, "home")
+            ienv["XDG_DATA_DIRS"] = tmp
+            ienv["XDG_DATA_HOME"] = os.path.join(tmp, "home", "local")
+            os.makedirs(ienv["HOME"], exist_ok=True)
+            browser = os.path.join(BUILD, "examples", "icon_browser")
+            ir = subprocess.run([browser, "--list", "--theme", "TestTheme"],
+                                env=ienv, capture_output=True, text=True, timeout=30)
+            lines = ir.stdout.splitlines()
+            want = [
+                "folder 16 %s 400x300" % os.path.join(icons, "TestTheme", "48x48", "apps", "folder.png"),
+                "folder 64 %s 400x300" % os.path.join(icons, "TestTheme", "48x48", "apps", "folder.png"),
+                "text-x-generic 32 %s 32x32" % os.path.join(icons, "TestTheme", "48x48", "mimetypes", "text-x-generic.svg"),
+                "text-x-generic 64 %s 64x64" % os.path.join(icons, "TestTheme", "48x48", "mimetypes", "text-x-generic.svg"),
+                "document 48 %s 400x300" % os.path.join(icons, "hicolor", "48x48", "apps", "document.png"),
+                "help-about 48 - -",
+            ]
+            report("icon theme: nearest directory, SVG at the size, hicolor fallback, missing name",
+                  ir.returncode == 0 and all(w in lines for w in want) and
+                  "theme TestTheme: 12 found, 12 loaded" in ir.stdout,
+                  ir.stdout + ir.stderr)
+            # FDK_ICON_THEME names the theme for fdk_icon_lookup
+            ienv["FDK_ICON_THEME"] = "TestTheme"
+            ir = subprocess.run([browser, "--list"],
+                                env=ienv, capture_output=True, text=True, timeout=30)
+            report("icon theme: FDK_ICON_THEME selects the theme",
+                  ir.returncode == 0 and ("folder 16 %s 400x300" % os.path.join(
+                      icons, "TestTheme", "48x48", "apps", "folder.png")) in ir.stdout.splitlines(),
+                  ir.stdout + ir.stderr)
+
         with scenario('A1'):
             # --- A1: heap text — a 100 KB textview, a 5000-char label, a
             # 500-key entry; the probe prints PASS/FAIL
