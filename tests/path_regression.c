@@ -394,6 +394,189 @@ static void test_dashes(void)
     fdk_path_destroy(p);
 }
 
+/* the 30x30 rectangle at (10,10), wound clockwise and closed, with its
+ * start vertex `shift` units right of the top-left corner */
+static void build_rect_from(fdk_path *p, double shift)
+{
+    assert(fdk_path_move_to(p, 10 + shift, 10));
+    assert(fdk_path_line_to(p, 40, 10));
+    assert(fdk_path_line_to(p, 40, 40));
+    assert(fdk_path_line_to(p, 10, 40));
+    assert(fdk_path_line_to(p, 10, 10));
+    assert(fdk_path_close(p));
+}
+
+static bool same_pixels(const fdk_canvas *a, const fdk_canvas *b)
+{
+    return fdk_canvas_width(a) == fdk_canvas_width(b) &&
+           fdk_canvas_height(a) == fdk_canvas_height(b) &&
+           memcmp(fdk_canvas_pixels((fdk_canvas *)a),
+                  fdk_canvas_pixels((fdk_canvas *)b),
+                  (size_t)fdk_canvas_stride(a) * fdk_canvas_height(a) * 4) == 0;
+}
+
+/* dashed closed subpaths: a loop the dash never leaves strokes exactly
+ * like the solid one, ink crossing the start vertex joins there instead
+ * of butting two caps together, and only real gaps get caps */
+static void test_dash_seams(void)
+{
+    fdk_stroke_style s = FDK_STROKE_STYLE_INIT;
+    s.width = 6;
+    s.join = FDK_JOIN_MITER;
+    s.cap = FDK_CAP_BUTT;
+    double ds[2] = { 200, 5 };
+    s.dash = ds;
+    s.dash_count = 2;
+
+    /* the 120-unit perimeter fits inside the first 200-unit dash */
+    fdk_path *p = fdk_path_create();
+    build_rect_from(p, 0);
+    fdk_canvas *solid = fdk_canvas_create(64, 64);
+    fdk_canvas *dashed = fdk_canvas_create(64, 64);
+    fdk_canvas_clear(solid, 0);
+    fdk_canvas_clear(dashed, 0);
+    fdk_stroke_style plain = s;
+    plain.dash = NULL;
+    plain.dash_count = 0;
+    fdk_canvas_stroke_path(solid, p, &plain, 0xffffffff);
+    fdk_canvas_stroke_path(dashed, p, &s, 0xffffffff);
+    assert(count_alpha(solid, NULL) == 720);
+    assert(lit(solid, 8, 8)); /* the miter tip at the start vertex */
+    assert(same_pixels(solid, dashed));
+    fdk_canvas_destroy(solid);
+    fdk_canvas_destroy(dashed);
+
+    /* a closed zero-length subpath draws nothing under a dash pattern
+     * either; an open one next to it keeps its round-cap dot */
+    fdk_path_destroy(p);
+    p = fdk_path_create();
+    assert(fdk_path_move_to(p, 20, 20));
+    assert(fdk_path_line_to(p, 20, 20));
+    assert(fdk_path_close(p));
+    assert(fdk_path_move_to(p, 40, 20));
+    assert(fdk_path_line_to(p, 40, 20));
+    fdk_path *dot = fdk_path_create();
+    assert(fdk_path_move_to(dot, 40, 20));
+    assert(fdk_path_line_to(dot, 40, 20));
+    s.cap = FDK_CAP_ROUND;
+    fdk_canvas *both = fdk_canvas_create(64, 64);
+    fdk_canvas *one = fdk_canvas_create(64, 64);
+    fdk_canvas_clear(both, 0);
+    fdk_canvas_clear(one, 0);
+    fdk_canvas_stroke_path(both, p, &s, 0xffffffff);
+    fdk_canvas_stroke_path(one, dot, &s, 0xffffffff);
+    assert(count_alpha(one, NULL) > 0);
+    assert(!lit(both, 20, 20));
+    assert(same_pixels(both, one));
+    fdk_canvas_destroy(both);
+    fdk_canvas_destroy(one);
+    fdk_path_destroy(dot);
+    fdk_path_destroy(p);
+
+    /* zero-length dashes: the offset moves past the dot at the start
+     * point instead of drawing it. Period 10: offsets 5, -5 and 15 place
+     * the first dot at x=15; offsets 0 and 10 place it at x=10. */
+    p = fdk_path_create();
+    assert(fdk_path_move_to(p, 10, 10));
+    assert(fdk_path_line_to(p, 40, 10));
+    double dots[2] = { 0, 10 };
+    s.dash = dots;
+    fdk_canvas *five = fdk_canvas_create(64, 64);
+    fdk_canvas *zero = fdk_canvas_create(64, 64);
+    fdk_canvas_clear(five, 0);
+    fdk_canvas_clear(zero, 0);
+    s.dash_offset = 5;
+    fdk_canvas_stroke_path(five, p, &s, 0xffffffff);
+    s.dash_offset = 0;
+    fdk_canvas_stroke_path(zero, p, &s, 0xffffffff);
+    assert(lit(zero, 10, 10) && lit(zero, 20, 10) && lit(zero, 30, 10));
+    assert(!lit(zero, 15, 10) && !lit(zero, 25, 10) && !lit(zero, 35, 10));
+    assert(!lit(five, 10, 10));
+    assert(lit(five, 15, 10) && lit(five, 25, 10) && lit(five, 35, 10));
+    assert(!lit(five, 20, 10) && !lit(five, 30, 10));
+    fdk_canvas *other = fdk_canvas_create(64, 64);
+    fdk_canvas_clear(other, 0);
+    s.dash_offset = -5;
+    fdk_canvas_stroke_path(other, p, &s, 0xffffffff);
+    assert(same_pixels(five, other));
+    fdk_canvas_destroy(other); /* clear() blends, so start fresh */
+    other = fdk_canvas_create(64, 64);
+    fdk_canvas_clear(other, 0);
+    s.dash_offset = 15;
+    fdk_canvas_stroke_path(other, p, &s, 0xffffffff);
+    assert(same_pixels(five, other));
+    fdk_canvas_destroy(other);
+    other = fdk_canvas_create(64, 64);
+    fdk_canvas_clear(other, 0);
+    s.dash_offset = 10;
+    fdk_canvas_stroke_path(other, p, &s, 0xffffffff);
+    assert(same_pixels(zero, other));
+    fdk_canvas_destroy(other);
+    fdk_canvas_destroy(five);
+    fdk_canvas_destroy(zero);
+
+    /* partial wrap on the 120-unit perimeter with dash [30,10] (period
+     * 40). A starts at (10,10) with offset 15, so ink crosses the start
+     * vertex; B starts 15 units later at (25,10) with offset 30, which
+     * anchors the identical dash placement with the start vertex inside
+     * a gap. The two must render the same pixels. C and D do the same
+     * with the roles exchanged: the gap sits at (10,10) for C. */
+    double wrap[2] = { 30, 10 };
+    s.dash = wrap;
+    fdk_canvas *canvases[4];
+    for (int style = 0; style < 2; style++) {
+        s.join = style ? FDK_JOIN_ROUND : FDK_JOIN_MITER;
+        s.cap = style ? FDK_CAP_ROUND : FDK_CAP_BUTT;
+        for (int i = 0; i < 4; i++) {
+            canvases[i] = fdk_canvas_create(64, 64);
+            fdk_canvas_clear(canvases[i], 0);
+            fdk_path *r = fdk_path_create();
+            build_rect_from(r, i % 2 ? 15 : 0);
+            s.dash_offset = i == 0 ? 15 : i == 1 ? 30 : i == 2 ? 30 : 5;
+            fdk_canvas_stroke_path(canvases[i], r, &s, 0xffffffff);
+            fdk_path_destroy(r);
+        }
+        assert(count_alpha(canvases[0], NULL) > 0);
+        assert(same_pixels(canvases[0], canvases[1]));
+        assert(same_pixels(canvases[2], canvases[3]));
+        assert(!same_pixels(canvases[0], canvases[2]));
+        for (int i = 0; i < 4; i++)
+            fdk_canvas_destroy(canvases[i]);
+    }
+
+    /* multiple closed subpaths: the order of two rectangles with
+     * different dash placements does not change the picture */
+    fdk_path *ab = fdk_path_create();
+    fdk_path *ba = fdk_path_create();
+    build_rect_from(ab, 0);
+    assert(fdk_path_move_to(ab, 50, 50));
+    assert(fdk_path_line_to(ab, 90, 50));
+    assert(fdk_path_line_to(ab, 90, 90));
+    assert(fdk_path_line_to(ab, 50, 90));
+    assert(fdk_path_close(ab));
+    assert(fdk_path_move_to(ba, 50, 50));
+    assert(fdk_path_line_to(ba, 90, 50));
+    assert(fdk_path_line_to(ba, 90, 90));
+    assert(fdk_path_line_to(ba, 50, 90));
+    assert(fdk_path_close(ba));
+    build_rect_from(ba, 0);
+    fdk_canvas *cab = fdk_canvas_create(100, 100);
+    fdk_canvas *cba = fdk_canvas_create(100, 100);
+    fdk_canvas_clear(cab, 0);
+    fdk_canvas_clear(cba, 0);
+    s.join = FDK_JOIN_MITER;
+    s.cap = FDK_CAP_BUTT;
+    s.dash_offset = 15;
+    fdk_canvas_stroke_path(cab, ab, &s, 0xffffffff);
+    fdk_canvas_stroke_path(cba, ba, &s, 0xffffffff);
+    assert(same_pixels(cab, cba));
+    fdk_canvas_destroy(cab);
+    fdk_canvas_destroy(cba);
+    fdk_path_destroy(ab);
+    fdk_path_destroy(ba);
+    fdk_path_destroy(p);
+}
+
 static void test_degenerate(void)
 {
     /* an empty path draws nothing and reports no damage */
@@ -699,6 +882,7 @@ int main(void)
     test_caps();
     test_joins();
     test_dashes();
+    test_dash_seams();
     test_degenerate();
     test_bounds();
     test_stroke_path_equivalence();

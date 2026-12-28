@@ -70,8 +70,13 @@ subpaths under a round cap. The nonzero union of those contours is the
 stroke's coverage, so self-intersecting and reversing paths stay correct.
 Exact folds (180°) draw a dot only with round joins. Dashes cut the
 flattened polylines into open runs first; zero-length dash entries are
-dots under a round cap; the phase wraps like a modulus and odd dash
-counts repeat, as in SVG. Limits: 2^20 commands per path, 2^22 flattened
+dots under a round cap (a dash offset that has already passed such an
+entry at the start point skips it); the phase wraps like a modulus and
+odd dash counts repeat, as in SVG. A closed subpath has no caps of its
+own: a loop the dash never leaves strokes exactly like the solid ring,
+and ink that crosses the start vertex is joined there instead of
+butting two caps together, so only real gaps end in caps. Limits: 2^20
+commands per path, 2^22 flattened
 edges per fill, 1024 dash entries, stroke widths up to 4096, coordinates
 within ±65536 (stroke output may extend past that by construction; the
 engine accepts it). All failures are reported through `fdk_last_error()`

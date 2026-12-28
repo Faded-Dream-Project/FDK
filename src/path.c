@@ -17,9 +17,11 @@
  * contours — one quad per segment, an inner wedge per vertex, an outer
  * join wedge (bevel/round/miter) per corner and a cap shape per open
  * end — whose nonzero union is the stroke's coverage. Dashes cut the
- * flattened polylines into runs first. The decomposition is robust for
- * self-intersecting and reversing paths: every piece is simple on its
- * own and overlaps only ever add ink.
+ * flattened polylines into runs first; a closed subpath keeps its
+ * joins where the ink crosses its start vertex and a loop the dash
+ * never leaves strokes as the solid ring. The decomposition is robust
+ * for self-intersecting and reversing paths: every piece is simple on
+ * its own and overlaps only ever add ink.
  */
 #include "fdk_internal.h"
 
@@ -881,12 +883,19 @@ static bool dash_advance(int *k, double *rem, bool *on, const double *pat,
 
 /* cut one polyline into dash runs. `pat` is the effective pattern (an
  * odd count already duplicated) and `phase` the position within the
- * cycle where the subpath starts. */
+ * cycle where the subpath starts.
+ *
+ * A closed subpath (the ring form repeats its start vertex at the end)
+ * has no caps of its own: the dash walk keeps the seam in mind, so a
+ * loop the dash never leaves strokes as a ring and ink that crosses the
+ * start vertex continues through it. Only real gaps get caps. */
 static bool dash_polyline(const polyline *pl, const double *pat, int npat,
                           double phase, run_list *out)
 {
     if (pl->n < 2) {
-        if (pl->n == 1 && pl->drawn) { /* a zero-length subpath */
+        /* a zero-length subpath: an open one is a round-cap dot, a
+         * closed one draws nothing, like the solid stroke */
+        if (pl->n == 1 && pl->drawn && !pl->closed) {
             if (!run_new(out))
                 return false;
             run_t *r = &out->r[out->n - 1];
@@ -895,14 +904,16 @@ static bool dash_polyline(const polyline *pl, const double *pat, int npat,
         }
         return true;
     }
-    /* walk into the pattern to the entry holding `phase`; zero-length
-     * on-entries passed on the way are dots at the start point */
+    /* walk into the pattern to the entry holding `phase`. A zero-length
+     * on-entry is a dot at the start point only when the phase begins
+     * exactly there; one the phase has already passed lies before the
+     * subpath and draws nothing. */
     int k = 0;
     double pos = phase;
     run_stitch st = { out, -1 };
     while (pos >= pat[k] - 1e-9) {
         pos -= pat[k];
-        if (pat[k] == 0 && (k % 2) == 0) {
+        if (pat[k] == 0 && (k % 2) == 0 && pos <= 1e-9) {
             if (!run_new(out))
                 return false;
             run_t *r = &out->r[out->n - 1];
@@ -914,21 +925,34 @@ static bool dash_polyline(const polyline *pl, const double *pat, int npat,
     }
     bool on = (k % 2) == 0;
     double rem = pat[k] - pos;
+    int first = -1; /* the run opened at the start vertex */
     if (on) {
         if (!stitch_on(&st, pl->v[0].x, pl->v[0].y))
             return false;
+        first = st.index;
     }
+    /* the run whose last point is the closing vertex of a ring */
+    int seam = -1;
+    int last = pl->n - 1;
     for (int i = 1; i < pl->n; i++) {
         double ax = pl->v[i - 1].x, ay = pl->v[i - 1].y;
         double bx = pl->v[i].x, by = pl->v[i].y;
         double len = hypot(bx - ax, by - ay);
         double walked = 0;
         while (walked < len - 1e-12) {
-            double avail = rem < len - walked ? rem : len - walked;
+            bool to_end = rem >= len - walked;
+            double avail = to_end ? len - walked : rem;
             if (on) {
-                double t = (walked + avail) / len;
-                if (!stitch_on(&st, ax + (bx - ax) * t, ay + (by - ay) * t))
+                double x = bx, y = by; /* the exact segment end */
+                if (!to_end) {
+                    double t = (walked + avail) / len;
+                    x = ax + (bx - ax) * t;
+                    y = ay + (by - ay) * t;
+                }
+                if (!stitch_on(&st, x, y))
                     return false;
+                if (to_end && i == last)
+                    seam = st.index;
             }
             walked += avail;
             rem -= avail;
@@ -944,10 +968,29 @@ static bool dash_polyline(const polyline *pl, const double *pat, int npat,
                 }
                 if (!dash_advance(&k, &rem, &on, pat, npat, px, py, &st))
                     return false;
+                if (i == last && walked >= len - 1e-12 && st.index >= 0)
+                    seam = st.index; /* ink continues past the seam */
             }
         }
     }
     stitch_off(&st);
+    if (pl->closed && first >= 0 && seam >= 0) {
+        if (seam == first) {
+            /* one run from the start vertex around to it: a ring */
+            out->r[seam].closed = true;
+        } else {
+            /* the ink reaching the seam continues into the ink leaving
+             * it: join the two runs and drop the start cap */
+            run_t *a = &out->r[seam], *b = &out->r[first];
+            for (int i = 1; i < b->n; i++)
+                if (!run_add(a, b->v[i].x, b->v[i].y))
+                    return false;
+            free(b->v);
+            memmove(out->r + first, out->r + first + 1,
+                    (size_t)(out->n - first - 1) * sizeof *out->r);
+            out->n--;
+        }
+    }
     return true;
 }
 
