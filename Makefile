@@ -148,6 +148,20 @@ $(BUILD)/examples/%: examples/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BU
 
 $(BUILD)/examples/messages-ru.fdkmo: examples/messages-ru.fdkmo | $(BUILD)/examples
 	cp $< $@
+# the resource tool of the host, and the table it writes for the
+# embedded example (examples/data/logo.png and a generated font)
+$(BUILD)/fdkres: tools/fdkres.c | $(BUILD)
+	$(CC) $(CSTD) $(WARN) -O2 tools/fdkres.c -o $@
+$(BUILD)/examples/fixture.ttf: tests/gen_test_font.py | $(BUILD)/examples
+	python3 tests/gen_test_font.py $@ >/dev/null
+$(BUILD)/examples/embedded_res.c $(BUILD)/examples/embedded_res.h: examples/data/logo.png \
+        $(BUILD)/examples/fixture.ttf tools/fdkres.c | $(BUILD)/examples $(BUILD)/fdkres
+	$(BUILD)/fdkres $(BUILD)/examples/embedded_res.c $(BUILD)/examples/embedded_res.h \
+	    logo.png=examples/data/logo.png font.ttf=$(BUILD)/examples/fixture.ttf
+$(BUILD)/examples/embedded: examples/embedded.c $(BUILD)/examples/embedded_res.c $(LIB_A) \
+        $(LIB_HEADERS) examples/args.h | $(BUILD)/examples
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) -I$(BUILD)/examples examples/embedded.c $(BUILD)/examples/embedded_res.c \
+	    $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # header dependencies (a vtable or struct change once shipped a stale
 # mixed-ABI build: new objects wrote one layout, old ones read another)
@@ -231,11 +245,23 @@ install: $(LIB_A) $(LIB_SO)
 
 REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression
 .PHONY: regressions
-regressions: $(REGRESSIONS:%=$(BUILD)/%)
+# resource_regression needs the generated images and font (its rule below)
+regressions: $(REGRESSIONS:%=$(BUILD)/%) $(BUILD)/resource_regression
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done
 
 $(REGRESSIONS:%=$(BUILD)/%): $(BUILD)/%: tests/%.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+
+# the resource regression compares every loader's memory and file paths
+# on the generated images and the generated font
+$(BUILD)/regress-images: tests/gen_test_images.py | $(BUILD)
+	@mkdir -p $(BUILD)/regress
+	@python3 tests/gen_test_images.py $(BUILD)/regress >/dev/null
+	@touch $@
+$(BUILD)/resource_regression: tests/resource_regression.c $(LIB_A) $(BUILD)/regress-images \
+        $(BUILD)/examples/fixture.ttf | $(BUILD)
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) -Isrc -DFDK_REGRESS_DIR="\"$(abspath $(BUILD)/regress)\"" \
+	    -DFDK_REGRESS_FONT="\"$(abspath $(BUILD)/examples/fixture.ttf)\"" $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 $(BUILD)/editor_regression: tests/editor_regression.c examples/text_editor.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@

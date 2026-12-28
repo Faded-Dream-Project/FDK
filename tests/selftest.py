@@ -966,6 +966,28 @@ def suite_x11():
                   ar.returncode == 0 and "loaded big.png 400x300" in ar.stdout.splitlines()
                   and any(l.startswith("failed missing.png: image: cannot read") for l in ar.stdout.splitlines()),
                   ar.stdout + ar.stderr)
+            # embedded resources: the example's table was written by fdkres
+            # at build time; the memory loaders decode its picture and font
+            embedded = os.path.join(BUILD, "examples", "embedded")
+            er = subprocess.run([embedded, "--backend", "x11", "--frames", "3"],
+                                env=env, capture_output=True, text=True, timeout=30)
+            report("embedded resources: a picture and a font compiled in decode from memory",
+                  er.returncode == 0 and "embedded logo.png 8x8 pixel=ff5aa0ff" in er.stdout.splitlines()
+                  and "embedded font.ttf family=FDK Test style=Regular ascent=19" in er.stdout.splitlines(),
+                  er.stdout + er.stderr)
+            # the tool itself: a table written for two files holds their bytes
+            res_c, res_h = os.path.join(tmp, "res.c"), os.path.join(tmp, "res.h")
+            tool = os.path.join(BUILD, "fdkres")
+            tr = subprocess.run([tool, res_c, res_h, "a.bin=" + os.path.join(imgdir, "big.png"),
+                                 "b.bin=" + os.path.join(imgdir, "i_png_a.ico")],
+                                capture_output=True, text=True, timeout=30)
+            text = open(res_c).read() if tr.returncode == 0 else ""
+            report("fdkres writes a table with every file's bytes",
+                  tr.returncode == 0 and '{ "a.bin", fdk_res_0, sizeof fdk_res_0 }' in text
+                  and '{ "b.bin", fdk_res_1, sizeof fdk_res_1 }' in text
+                  and "const size_t fdk_resource_count = 2;" in text
+                  and "extern const fdk_resource fdk_resources[];" in open(res_h).read(),
+                  tr.stdout + tr.stderr + text[:200])
             # SVG click targets: a synthesized click on the play triangle
             # of the example selects "play" through fdk_svg_hit_test
             x11_helper = os.path.join(BUILD, "x11_helper")
@@ -4298,7 +4320,7 @@ def main():
 def run_all(private):
     global BUILD
     for target in ("libfdk.a", "libfdk.so", "examples", "clients",
-                   "x11_helper", "x11_cursor_helper"):
+                   "x11_helper", "x11_cursor_helper", "fdkres"):
         os.symlink(os.path.join(BUILD, target), os.path.join(private, target))
     BUILD = tempfile.tempdir = private
     fonts = os.path.join(private, "ui")

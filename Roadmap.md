@@ -905,14 +905,19 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     (src/svg.c, src/icon_theme.c): every shape in the foreground colour,
     the error/warning/success classes, the `name-symbolic` fallback;
     checked in the art and icon theme regressions
-- [ ] Asynchronous loading, embedded resources
+- [x] Asynchronous loading, embedded resources
   - [x] asynchronous image loading (background decode, progressive) —
     fdk_image_load_async (src/image_async.c): a decode thread per
     request, progress reported by the PNG, JPEG, TIFF, TGA and PPM
     decoders, delivery and progress on the main thread, cancellation;
     the decoders' lazy tables are built once per process; checked in
     [image_async_regression](tests/image_async_regression.c)
-  - [ ] embedded resources (compiled-in images and fonts)
+  - [x] embedded resources (compiled-in images and fonts) — tools/fdkres
+    writes a resource table from files; fdk_resource_find,
+    fdk_image_load_mem, fdk_anim_image_load_mem and fdk_font_load_mem
+    decode it (src/resource.c, src/image.c, src/font.c); checked in
+    [resource_regression](tests/resource_regression.c) and
+    [embedded](examples/embedded.c)
 
 **Animation**
 - [x] Sample timing curves and cancel or replace pending reduced-motion

@@ -1331,17 +1331,32 @@ fdk_anim_image *fdk_anim_image_load(const char *path)
     return a;
 }
 
-int fdk_image_load(const char *path, fdk_image *out)
+fdk_anim_image *fdk_anim_image_load_mem(const void *data, size_t size)
 {
-    if (!path || !out)
-        return -1;
-    memset(out, 0, sizeof *out);
-    size_t n = 0;
-    unsigned char *buf = read_file(path, &n);
-    if (!buf) {
-        fdk__set_error("image: cannot read %s", path);
-        return -1;
+    if (!data || !size || size > (size_t)(1u << 30)) {
+        fdk__set_error("image: %s", data || size ? "the data is too large" : "no data to decode");
+        return NULL;
     }
+    unsigned char *buf = malloc(size);
+    if (!buf) {
+        fdk__set_error("image: out of memory for %zu bytes", size);
+        return NULL;
+    }
+    memcpy(buf, data, size);
+    fdk_anim_image *a;
+    if (size >= 12 && memcmp(buf, "RIFF", 4) == 0 && memcmp(buf + 8, "WEBP", 4) == 0)
+        a = fdk__webp_decode_anim(buf, size);
+    else
+        a = fdk__gif_decode(buf, size);
+    free(buf);
+    if (!a)
+        fdk__set_error("image: the memory is not an animated GIF or WebP");
+    return a;
+}
+
+/* decode a buffer (freed here); path names the file in error messages */
+static int image_decode(unsigned char *buf, size_t n, fdk_image *out, const char *path)
+{
     bool ok = false;
     /* a format whose decoder names the damage in its error */
     bool named = false;
@@ -1390,6 +1405,38 @@ int fdk_image_load(const char *path, fdk_image *out)
     }
     fdk__image_progress(1.0); /* the decode is over, whatever the decoder reported */
     return 0;
+}
+
+int fdk_image_load(const char *path, fdk_image *out)
+{
+    if (!path || !out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    size_t n = 0;
+    unsigned char *buf = read_file(path, &n);
+    if (!buf) {
+        fdk__set_error("image: cannot read %s", path);
+        return -1;
+    }
+    return image_decode(buf, n, out, path);
+}
+
+int fdk_image_load_mem(const void *data, size_t size, fdk_image *out)
+{
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    if (!data || !size || size > (size_t)(1u << 30)) { /* the file reader's limit */
+        fdk__set_error("image: %s", !data || !size ? "no data to decode" : "the data is too large");
+        return -1;
+    }
+    unsigned char *buf = malloc(size);
+    if (!buf) {
+        fdk__set_error("image: out of memory for %zu bytes", size);
+        return -1;
+    }
+    memcpy(buf, data, size);
+    return image_decode(buf, size, out, "<memory>");
 }
 
 void fdk_image_free(fdk_image *img)

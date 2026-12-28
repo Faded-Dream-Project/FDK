@@ -3350,6 +3350,28 @@ struct fdk_image {
  * channel). */
 FDK_API int fdk_image_load(const char *path, fdk_image *out);
 FDK_API void fdk_image_free(fdk_image *img);
+/* The same decoders on a buffer (an embedded resource, a downloaded
+ * file): 0 on success, -1 with fdk_last_error() set. The data is copied,
+ * so the buffer may be released afterwards. */
+FDK_API int fdk_image_load_mem(const void *data, size_t size, fdk_image *out);
+FDK_API fdk_font *fdk_font_load_mem(const void *data, size_t size, int face_index,
+                                    double pixel_height);
+/* An animated GIF or WebP from memory (NULL with fdk_last_error() set). */
+FDK_API fdk_anim_image *fdk_anim_image_load_mem(const void *data, size_t size);
+
+/* Embedded resources: tools/fdkres turns files into a C table
+ * ("fdkres out.c out.h name=file ...": an array fdk_resources of
+ * fdk_resource and its length fdk_resource_count, to link into the
+ * program). fdk_resource_find looks a name up in a table (NULL when
+ * absent); the memory loaders above then decode it exactly as they
+ * would a file. */
+typedef struct {
+    const char *name;
+    const void *data;
+    size_t size;
+} fdk_resource;
+FDK_API const fdk_resource *fdk_resource_find(const fdk_resource *table, size_t count,
+                                              const char *name);
 
 /* Asynchronous loading: fdk_image_load_async decodes the file on a
  * thread of its own and reports on the main thread, from the event loop

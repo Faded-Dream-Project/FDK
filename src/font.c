@@ -1340,6 +1340,8 @@ static int font_apply_size(fdk_font *f, double px)
     return 0;
 }
 
+static fdk_font *font_from_data(uint8_t *data, size_t size, const char *path, int face_index, double px);
+
 fdk_font *fdk_font_load_px(const char *path, int face_index, double px)
 {
     if (!path || !*path) {
@@ -1367,7 +1369,12 @@ fdk_font *fdk_font_load_px(const char *path, int face_index, double px)
         return NULL;
     }
     fclose(fp);
+    return font_from_data(data, (size_t)size, path, face_index, px);
+}
 
+/* a font read into memory (owned here): parse it and set it up */
+static fdk_font *font_from_data(uint8_t *data, size_t size, const char *path, int face_index, double px)
+{
     fdk_font *f = calloc(1, sizeof(*f));
     fdk_cached_glyph *cache = calloc(FDK_FONT_CACHE, sizeof(*cache));
     if (!f || !cache) {
@@ -1404,6 +1411,21 @@ fdk_font *fdk_font_load_px(const char *path, int face_index, double px)
         return NULL;
     }
     return f;
+}
+
+fdk_font *fdk_font_load_mem(const void *data, size_t size, int face_index, double px)
+{
+    if (!data || !size || size > 64u * 1024u * 1024u) {
+        fdk__set_error("font: %s", data || size ? "the font data is too large" : "no font data");
+        return NULL;
+    }
+    uint8_t *copy = malloc(size);
+    if (!copy) {
+        fdk__set_error("font: out of memory");
+        return NULL;
+    }
+    memcpy(copy, data, size);
+    return font_from_data(copy, size, "<memory>", face_index, px);
 }
 
 fdk_font *fdk_font_load(const char *path, int face_index, int pixel_height)

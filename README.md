@@ -75,7 +75,8 @@ the library and Windows-capable examples.
   largest image: BMP entries with their AND mask, PNG entries) and BMP,
   TGA, PPM/PGM, plus a PNG encoder — no libpng, no libjpeg, no libwebp;
   images also decode on a worker thread (`fdk_image_load_async`: progress
-  reported, delivered by the event loop, cancellable)
+  reported, delivered by the event loop, cancellable) and from memory,
+  and `tools/fdkres` compiles pictures and fonts into a program
 - **Icons from the installed themes**: the freedesktop.org icon theme
   lookup (`index.theme` directories by distance, Inherits chains, hicolor
   and the unthemed fallbacks) with a loader that renders SVG icons at
@@ -252,6 +253,7 @@ the next example in the same terminal.
 | `./build/examples/i18n_sample` | Switch between Russian and English with `r` and `e`. Use `+` and `-` to change plural counts. |
 | `./build/examples/typography` | Write `typography.ppm` in the current directory. Optionally pass a color emoji font path. |
 | `./build/examples/image_viewer typography.ppm` | Run typography first, or supply your own image. Zoom with `+` and `-`, press `f` to fit and `q` to quit. |
+| `./build/examples/embedded` | A logo and a font compiled in by `tools/fdkres`, decoded from memory. |
 | `./build/examples/async_image typography.ppm` | Load one or more images on worker threads: the window shows the progress, then the pictures. |
 | `./build/examples/svg_click` | Move over the shapes (the pointer cursor follows the hit test) and click one to select its id. |
 | `./build/examples/svg_animation` | A spinner looping for ever, a progress bar running once and a pulse drawn from the event loop's clock. |

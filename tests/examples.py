@@ -36,6 +36,7 @@ TITLES = {
     "svg_animation": "FDK SVG animation",
     "svg_click": "FDK SVG click targets",
     "async_image": "FDK async image",
+    "embedded": "FDK embedded resources",
     "text_editor": "FDK Editor",
     "text_hello": "FDK text",
     "theme_preview": "FDK theme preview",

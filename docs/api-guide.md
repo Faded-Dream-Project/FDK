@@ -247,6 +247,19 @@ fdk_image_request *req = fdk_image_load_async("photo.jpg", loaded, NULL, icon_wi
 
 The callbacks run from the event loop on the main thread.
 
+Pictures and fonts can be compiled into the program. `tools/fdkres`
+writes a table from files (`build/fdkres out.c out.h logo.png=logo.png`),
+which is linked in and read through the memory loaders:
+
+```c
+extern const fdk_resource fdk_resources[];   /* what fdkres wrote */
+extern const size_t fdk_resource_count;
+
+const fdk_resource *logo = fdk_resource_find(fdk_resources, fdk_resource_count, "logo.png");
+fdk_image img;
+if (logo && fdk_image_load_mem(logo->data, logo->size, &img) == 0) { /* as fdk_image_load */ }
+```
+
 Icons come from the installed freedesktop.org icon themes
 (`fdk_icon_theme_lookup` finds the file, `fdk_icon_theme_load` decodes
 it; `fdk_icon_lookup`/`fdk_icon_load` use the theme named by

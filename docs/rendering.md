@@ -496,6 +496,23 @@ of PNGs that use the fixed trees from four threads; it is meant for the
 thread sanitizer as well (which this sandbox cannot run).
 `examples/async_image.c` loads files into image widgets that way.
 
+## Embedded resources
+
+`tools/fdkres` (built as `build/fdkres`) turns files into a C table:
+`fdkres out.c out.h logo.png=logo.png font.ttf=font.ttf` writes a source
+file with one byte array per file, the array `fdk_resources` of
+`fdk_resource` (name, data, size) and its length `fdk_resource_count`,
+and a header declaring them; link the source into the program.
+`fdk_resource_find` looks a name up, and the memory loaders decode an
+entry exactly as they decode a file: `fdk_image_load_mem`,
+`fdk_anim_image_load_mem` and `fdk_font_load_mem` copy the bytes and run
+the same decoders (the same pixels, the same errors). The data is copied
+because the decoders work on buffers they own. `tests/resource_regression.c`
+compares every generated image through both paths and a font's metrics
+and glyph raster from memory with those from its file;
+`examples/embedded.c` embeds `examples/data/logo.png` and a generated
+font at build time.
+
 ## Icon themes
 
 `fdk_icon_theme_lookup` and `fdk_icon_theme_load` (src/icon_theme.c)

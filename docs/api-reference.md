@@ -352,6 +352,9 @@ false and both calls return -1 naming the backend. See
 - [`void fdk_image_free(fdk_image *img);`](../include/fdk/fdk.h#L1933)
 - [`int fdk_image_load(const char *path, fdk_image *out);`](../include/fdk/fdk.h#L1932)
 - [`int fdk_image_save(const fdk_image *img, const char *path);`](../include/fdk/fdk.h#L1944)
+- [`int fdk_image_load_mem(const void *data, size_t size, fdk_image *out);`](../include/fdk/fdk.h#L3356)
+- [`fdk_font *fdk_font_load_mem(const void *data, size_t size, int face_index, double pixel_height);`](../include/fdk/fdk.h#L3357)
+- [`fdk_anim_image *fdk_anim_image_load_mem(const void *data, size_t size);`](../include/fdk/fdk.h#L3360)
 - [`fdk_image_request *fdk_image_load_async(const char *path, fdk_image_loaded_fn done, fdk_image_progress_fn progress, void *user);`](../include/fdk/fdk.h#L3371)
 - [`void fdk_image_load_cancel(fdk_image_request *request);`](../include/fdk/fdk.h#L3373)
 - [`char *fdk_icon_lookup(const char *icon, int size);`](../include/fdk/fdk.h#L3382)
@@ -439,6 +442,7 @@ false and both calls return -1 naming the backend. See
 - [`void fdk_radio_group(fdk_widget *radio, int id);`](../include/fdk/fdk.h#L1523)
 - [`const char *fdk_render_backend_name(void);`](../include/fdk/fdk.h#L1769)
 
+- [`const fdk_resource *fdk_resource_find(const fdk_resource *table, size_t count, const char *name);`](../include/fdk/fdk.h#L3373)
 ### S
 
 - [`void fdk_set_gpu(int enable);`](../include/fdk/fdk.h#L1703)
