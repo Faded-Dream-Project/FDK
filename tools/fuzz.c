@@ -7,7 +7,8 @@
  * headers — and tests/gen_test_font.py) plus one system TTF. Each
  * iteration applies 1-6 random mutations (byte flips, a truncation,
  * or a header tweak) to a seed, writes it to a temp file and loads it
- * through fdk_image_load / fdk_font_load, then frees the result.
+ * through fdk_image_load / fdk_font_load (and fdk_anim_image_load,
+ * rendering every frame), then frees the result.
  *
  * Built with -fsanitize=address,undefined against a sanitizer-built
  * copy of the library (see the Makefile's fuzz target); any decoder
@@ -149,6 +150,19 @@ int main(int argc, char **argv)
                 accepted++;
                 fdk_image_free(&img);
             }
+            loads++;
+            /* the animated loader (GIF and WebP): every frame is rendered
+             * in order and one frame out of order, which replays from the
+             * first */
+            fdk_anim_image *anim = fdk_anim_image_load(tmp);
+            if (anim) {
+                int count = fdk_anim_image_frame_count(anim);
+                for (int f = 0; f < count; f++)
+                    fdk_anim_image_render(anim, f);
+                fdk_anim_image_render(anim, count > 1 ? (int)(it * 7 % (unsigned)count) : 0);
+                accepted++;
+            }
+            fdk_anim_image_free(anim);
             loads++;
             /* font decode on the same mutated bytes */
             fdk_font *font = fdk_font_load(tmp, 0, 16);

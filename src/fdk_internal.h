@@ -354,6 +354,10 @@ bool fdk__jpeg_decode(const uint8_t *p, size_t n, fdk_image *out);
  * composited onto a canvas. The GIF decoder (src/gif.c) fills one. */
 #define FDK_ANIM_MAX_PIXELS (64u << 20) /* per logical screen or frame */
 #define FDK_ANIM_MAX_FRAMES 4096
+/* how a frame's pixels combine with the canvas */
+#define FDK_ANIM_KEEP_TRANSPARENT 0 /* transparent pixels leave it (GIF) */
+#define FDK_ANIM_REPLACE 1          /* every pixel replaces it (WebP, no blend) */
+#define FDK_ANIM_BLEND 2            /* alpha blending over it (WebP, blend) */
 struct fdk_anim_frame;
 typedef struct fdk_anim_image {
     int w, h;
@@ -363,14 +367,16 @@ typedef struct fdk_anim_image {
     uint32_t *canvas;   /* the composited picture of frame `rendered` */
     uint32_t *saved;    /* the canvas as it was before a restore-previous frame */
     int rendered;       /* the frame on the canvas, -1 when it is empty */
+    bool rendered_key;  /* that frame started a new picture (a key frame) */
     fdk_image view;     /* the canvas as an fdk_image */
 } fdk_anim_image;
 fdk_anim_image *fdk__anim_new(int w, int h);
 fdk_anim_image *fdk__anim_copy(const fdk_anim_image *src);
 void fdk__anim_set_loop(fdk_anim_image *a, int loop);
 bool fdk__anim_add_frame(fdk_anim_image *a, int x, int y, int w, int h,
-                         int disposal, int delay_ms, uint32_t *pixels);
+                         int disposal, int compose, bool alpha, int delay_ms, uint32_t *pixels);
 fdk_anim_image *fdk__gif_decode(const uint8_t *p, size_t n);
+fdk_anim_image *fdk__webp_decode_anim(const uint8_t *p, size_t n);
 bool fdk__webp_decode(const uint8_t *p, size_t n, fdk_image *out);
 
 /* Lossy WebP (src/vp8.c): a decoded key frame as 4:2:0 planes. The

@@ -732,6 +732,7 @@ static bool decode_stream(vpd *d, int xsize, int ysize, bool level0, uint32_t **
         }
     }
     if (!read_groups(d, &st, pxsize, ysize, level0)) {
+        stream_clear(&st);
         d->depth--;
         return false;
     }
@@ -782,7 +783,7 @@ static bool decode_stream(vpd *d, int xsize, int ysize, bool level0, uint32_t **
 }
 
 /* Decode a VP8L chunk into a straight ARGB picture. */
-static bool decode_vp8l(const uint8_t *p, size_t n, fdk_image *img)
+static bool decode_vp8l(const uint8_t *p, size_t n, fdk_image *img, bool *has_alpha)
 {
     if (n < 5 || p[0] != 0x2f)
         return fail("not a lossless WebP picture");
@@ -791,7 +792,9 @@ static bool decode_vp8l(const uint8_t *p, size_t n, fdk_image *img)
     br_init(&d.b, p + 1, n - 1);
     int w = (int)br_read(&d.b, 14) + 1;
     int h = (int)br_read(&d.b, 14) + 1;
-    (void)br_read(&d.b, 1); /* alpha hint */
+    bool alpha_hint = br_read(&d.b, 1) != 0; /* alpha hint */
+    if (has_alpha)
+        *has_alpha = alpha_hint;
     if (br_read(&d.b, 3) != 0 || d.b.eos)
         return fail("unsupported lossless WebP version");
     if ((uint64_t)w * h > WEBP_MAX_PIXELS)
@@ -832,19 +835,105 @@ static bool next_chunk(const uint8_t *p, size_t n, size_t *pos, char *fourcc, ch
     return true;
 }
 
+/* One row of an alpha plane after its horizontal, vertical or gradient
+ * filter (RFC 9649 section 7.3): the deltas add to the pixel on their
+ * left, the pixel above, or the clipped sum of both minus the top-left
+ * corner. `prev` is the restored row above (NULL for the first row). */
+static void unfilter_row(int filter, const uint8_t *prev, uint8_t *row, int w)
+{
+    if (filter == 0)
+        return;
+    if (filter == 2 && prev) {
+        for (int i = 0; i < w; i++)
+            row[i] = (uint8_t)(prev[i] + row[i]);
+        return;
+    }
+    if (filter == 3 && prev) {
+        int top = prev[0], top_left = top, left = top;
+        for (int i = 0; i < w; i++) {
+            top = prev[i];
+            int g = left + top - top_left;
+            left = (row[i] + (g < 0 ? 0 : g > 255 ? 255 : g)) & 0xff;
+            top_left = top;
+            row[i] = (uint8_t)left;
+        }
+        return;
+    }
+    /* horizontal, and the first row of the other two filters */
+    int pred = prev ? prev[0] : 0;
+    for (int i = 0; i < w; i++) {
+        pred = (pred + row[i]) & 0xff;
+        row[i] = (uint8_t)pred;
+    }
+}
+
+/* An ALPH chunk: the alpha plane of a lossy picture. One header byte
+ * names the compression (none, or a VP8L image stream without its
+ * five-byte header whose green channel carries the alpha), the filter
+ * applied to the plane and a level-reduction pre-processing flag (the
+ * reduced levels are kept as decoded, as libwebp does without dithering).
+ * Returns a plane of w*h bytes. */
+static bool decode_alpha(const uint8_t *data, size_t size, int w, int h, uint8_t **out)
+{
+    *out = NULL;
+    if (size <= 1)
+        return fail("truncated alpha chunk");
+    int method = data[0] & 3, filter = (data[0] >> 2) & 3, prep = (data[0] >> 4) & 3;
+    if (method > 1 || filter > 3 || prep > 1 || (data[0] >> 6) != 0)
+        return fail("bad alpha header");
+    size_t n = (size_t)w * h;
+    uint8_t *plane = malloc(n);
+    if (!plane)
+        return fail("out of memory");
+    if (method == 0) {
+        if (size - 1 < n) {
+            free(plane);
+            return fail("truncated alpha chunk");
+        }
+        memcpy(plane, data + 1, n);
+    } else {
+        uint32_t *pixels = NULL;
+        vpd d;
+        memset(&d, 0, sizeof d);
+        br_init(&d.b, data + 1, size - 1);
+        bool ok = decode_stream(&d, w, h, true, &pixels);
+        vpd_free(&d);
+        if (!ok) {
+            free(plane);
+            return false;
+        }
+        for (size_t i = 0; i < n; i++)
+            plane[i] = (uint8_t)(pixels[i] >> 8);
+        free(pixels);
+    }
+    for (int y = 0; y < h; y++)
+        unfilter_row(filter, y ? plane + (size_t)(y - 1) * w : NULL, plane + (size_t)y * w, w);
+    *out = plane;
+    return true;
+}
+
 /* A lossy VP8 chunk: the decoder (src/vp8.c) yields 4:2:0 planes that
- * are upsampled into straight ARGB. */
-static bool decode_vp8(const uint8_t *data, size_t size, fdk_image *img)
+ * are upsampled into straight ARGB, under the alpha plane when there is
+ * one. */
+static bool decode_vp8(const uint8_t *data, size_t size, const uint8_t *alpha_data,
+                       size_t alpha_size, fdk_image *img)
 {
     fdk_vp8_frame frame;
     if (!fdk__vp8_decode(data, size, &frame))
         return false;
+    uint8_t *alpha = NULL;
+    if (alpha_data && !decode_alpha(alpha_data, alpha_size, frame.w, frame.h, &alpha)) {
+        fdk__vp8_frame_free(&frame);
+        return false;
+    }
     uint32_t *pixels = malloc((size_t)frame.w * frame.h * sizeof *pixels);
     if (!pixels) {
+        free(alpha);
         fdk__vp8_frame_free(&frame);
         return fail("out of memory");
     }
-    fdk__y420_to_argb(&frame, NULL, pixels);
+    fdk__y420_to_argb(&frame, alpha, pixels);
+    free(alpha);
     fdk__vp8_frame_free(&frame);
     img->w = frame.w;
     img->h = frame.h;
@@ -852,13 +941,200 @@ static bool decode_vp8(const uint8_t *data, size_t size, fdk_image *img)
     return true;
 }
 
-/* one image chunk: VP8L (lossless) or VP8 (lossy) */
+/* one image chunk: VP8L (lossless) or VP8 (lossy, with its alpha chunk) */
 static bool decode_image_chunk(const char *fourcc, const uint8_t *data, size_t size,
-                               fdk_image *img)
+                               const uint8_t *alpha_data, size_t alpha_size, fdk_image *img,
+                               bool *has_alpha)
 {
-    if (memcmp(fourcc, "VP8L", 4) == 0)
-        return decode_vp8l(data, size, img);
-    return decode_vp8(data, size, img);
+    if (memcmp(fourcc, "VP8L", 4) == 0) {
+        if (alpha_data)
+            return fail("alpha chunk before a lossless picture");
+        return decode_vp8l(data, size, img, has_alpha);
+    }
+    if (has_alpha)
+        *has_alpha = alpha_data != NULL;
+    return decode_vp8(data, size, alpha_data, alpha_size, img);
+}
+
+/* The image of an animation frame: the payload after the frame's
+ * sixteen-byte header holds an optional ALPH chunk, the picture chunk
+ * and possibly chunks this decoder does not read. */
+static bool decode_frame_image(const uint8_t *data, size_t size, fdk_image *img, bool *has_alpha)
+{
+    size_t pos = 0;
+    const uint8_t *alpha_data = NULL;
+    size_t alpha_size = 0;
+    while (pos + 8 <= size) {
+        chunk c;
+        char fourcc[5];
+        if (!next_chunk(data, size, &pos, fourcc, &c))
+            return fail("truncated chunk");
+        if (memcmp(fourcc, "ALPH", 4) == 0) {
+            if (alpha_data)
+                return fail("two alpha chunks");
+            alpha_data = c.data;
+            alpha_size = c.size;
+            continue;
+        }
+        if (memcmp(fourcc, "VP8L", 4) == 0 || memcmp(fourcc, "VP8 ", 4) == 0)
+            return decode_image_chunk(fourcc, c.data, c.size, alpha_data, alpha_size, img, has_alpha);
+    }
+    return fail("no image chunk");
+}
+
+static unsigned le24(const uint8_t *p)
+{
+    return (unsigned)p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16;
+}
+
+/* An extended file: its canvas, or the animation. The still decoder
+ * stops at the first picture; the animation decoder collects every
+ * frame. A still picture given to the animation decoder becomes its
+ * single frame. */
+static bool walk_chunks(const uint8_t *p, size_t n, bool animate, fdk_image *img,
+                        fdk_anim_image **anim)
+{
+    size_t riff_size = (size_t)p[4] | (size_t)p[5] << 8 | (size_t)p[6] << 16 | (size_t)p[7] << 24;
+    size_t limit = riff_size + 8 < n ? riff_size + 8 : n;
+    size_t pos = 12;
+    bool extended = false, animation = false;
+    int canvas_w = 0, canvas_h = 0, loop = 0;
+    const uint8_t *alpha_data = NULL; /* the ALPH chunk before a lossy picture */
+    size_t alpha_size = 0;
+    fdk_anim_image *a = NULL;
+    bool ok = false;
+    while (pos + 8 <= limit) {
+        chunk c;
+        char fourcc[5];
+        if (!next_chunk(p, limit, &pos, fourcc, &c)) {
+            fail(pos + 8 <= limit ? "truncated chunk" : "no image chunk");
+            goto done;
+        }
+        if (memcmp(fourcc, "ALPH", 4) == 0) {
+            if (alpha_data) {
+                fail("two alpha chunks");
+                goto done;
+            }
+            alpha_data = c.data;
+            alpha_size = c.size;
+            continue;
+        }
+        if (memcmp(fourcc, "VP8X", 4) == 0) {
+            if (extended || pos != 30) {
+                fail("misplaced extended header");
+                goto done;
+            }
+            if (c.size < 10) {
+                fail("bad extended header");
+                goto done;
+            }
+            extended = true;
+            canvas_w = 1 + (int)(c.data[4] | c.data[5] << 8 | c.data[6] << 16);
+            canvas_h = 1 + (int)(c.data[7] | c.data[8] << 8 | c.data[9] << 16);
+            if ((uint64_t)canvas_w * canvas_h > WEBP_MAX_PIXELS) {
+                fail("canvas too large");
+                goto done;
+            }
+            continue;
+        }
+        if (memcmp(fourcc, "ANIM", 4) == 0) {
+            if (!extended || animation) {
+                fail("misplaced animation header");
+                goto done;
+            }
+            if (c.size < 6) {
+                fail("bad animation header");
+                goto done;
+            }
+            animation = true;
+            loop = c.data[4] | c.data[5] << 8;
+            continue;
+        }
+        if (memcmp(fourcc, "ANMF", 4) == 0) {
+            if (!animate) {
+                /* the caller decodes the animation and shows its first frame */
+                fail("no image chunk");
+                goto done;
+            }
+            if (!animation || c.size < 16 + 8) {
+                fail(animation ? "truncated frame" : "misplaced frame");
+                goto done;
+            }
+            int x = 2 * (int)le24(c.data), y = 2 * (int)le24(c.data + 3);
+            int w = 1 + (int)le24(c.data + 6), h = 1 + (int)le24(c.data + 9);
+            int delay = (int)le24(c.data + 12);
+            int flags = c.data[15];
+            if ((uint64_t)w * h > WEBP_MAX_PIXELS || x + w > canvas_w || y + h > canvas_h) {
+                fail("frame outside the canvas");
+                goto done;
+            }
+            fdk_image frame;
+            bool alpha = false;
+            if (!decode_frame_image(c.data + 16, c.size - 16, &frame, &alpha))
+                goto done;
+            if (frame.w != w || frame.h != h) {
+                fdk_image_free(&frame);
+                fail("frame size differs from its header");
+                goto done;
+            }
+            if (!a) {
+                a = fdk__anim_new(canvas_w, canvas_h);
+                if (!a) {
+                    fdk_image_free(&frame);
+                    fail("out of memory");
+                    goto done;
+                }
+                fdk__anim_set_loop(a, loop);
+            }
+            /* bit 0: dispose to background; bit 1: no blending */
+            if (!fdk__anim_add_frame(a, x, y, w, h, flags & 1 ? 2 : 1,
+                                     flags & 2 ? FDK_ANIM_REPLACE : FDK_ANIM_BLEND, alpha, delay,
+                                     frame.pixels)) {
+                fail("too many frames");
+                goto done;
+            }
+            continue;
+        }
+        if (memcmp(fourcc, "VP8L", 4) == 0 || memcmp(fourcc, "VP8 ", 4) == 0) {
+            if (animation) {
+                fail("picture chunk inside an animation");
+                goto done;
+            }
+            if (!decode_image_chunk(fourcc, c.data, c.size, alpha_data, alpha_size, img, NULL))
+                goto done;
+            if (extended && (img->w != canvas_w || img->h != canvas_h)) {
+                fdk_image_free(img);
+                fail("picture and canvas sizes differ");
+                goto done;
+            }
+            if (animate) {
+                /* a still picture: one frame covering the canvas */
+                a = fdk__anim_new(img->w, img->h);
+                uint32_t *pixels = img->pixels;
+                img->pixels = NULL;
+                if (!a || !fdk__anim_add_frame(a, 0, 0, img->w, img->h, 1, FDK_ANIM_REPLACE, true, 0, pixels)) {
+                    fdk_anim_image_free(a);
+                    a = NULL;
+                    fail("out of memory");
+                    goto done;
+                }
+            }
+            ok = true;
+            goto done;
+        }
+        /* ICCP, EXIF and XMP are skipped */
+    }
+    if (a) {
+        ok = true;
+        goto done;
+    }
+    fail("no image chunk");
+done:
+    if (ok && animate)
+        *anim = a;
+    else
+        fdk_anim_image_free(a);
+    return ok;
 }
 
 bool fdk__webp_decode(const uint8_t *p, size_t n, fdk_image *img)
@@ -867,35 +1143,33 @@ bool fdk__webp_decode(const uint8_t *p, size_t n, fdk_image *img)
     img->w = img->h = 0;
     if (!p || n < 12 || memcmp(p, "RIFF", 4) != 0 || memcmp(p + 8, "WEBP", 4) != 0)
         return fail("not a WebP image");
-    size_t riff_size = (size_t)p[4] | (size_t)p[5] << 8 | (size_t)p[6] << 16 | (size_t)p[7] << 24;
-    size_t limit = riff_size + 8 < n ? riff_size + 8 : n;
-    size_t pos = 12;
-    bool extended = false;
-    int canvas_w = 0, canvas_h = 0;
-    while (pos + 8 <= limit) {
-        chunk c;
-        char fourcc[5];
-        if (!next_chunk(p, limit, &pos, fourcc, &c))
-            return fail(pos + 8 <= limit ? "truncated chunk" : "no image chunk");
-        if (memcmp(fourcc, "VP8X", 4) == 0) {
-            if (extended || pos != 30)
-                return fail("misplaced extended header");
-            if (c.size < 10)
-                return fail("bad extended header");
-            extended = true;
-            canvas_w = 1 + (c.data[4] | c.data[5] << 8 | c.data[6] << 16);
-            canvas_h = 1 + (c.data[7] | c.data[8] << 8 | c.data[9] << 16);
-            continue;
-        }
-        if (memcmp(fourcc, "VP8L", 4) == 0 || memcmp(fourcc, "VP8 ", 4) == 0) {
-            bool ok = decode_image_chunk(fourcc, c.data, c.size, img);
-            if (ok && extended && (img->w != canvas_w || img->h != canvas_h)) {
-                fdk_image_free(img);
-                return fail("picture and canvas sizes differ");
-            }
-            return ok;
-        }
-        /* ICCP, EXIF, XMP, ANIM, ANMF and ALPH are skipped for now */
+    if (walk_chunks(p, n, false, img, NULL))
+        return true;
+    /* an animation: the first frame on the canvas */
+    fdk_anim_image *a = fdk__webp_decode_anim(p, n);
+    if (!a)
+        return false;
+    const fdk_image *first = fdk_anim_image_render(a, 0);
+    size_t count = (size_t)first->w * first->h;
+    img->pixels = malloc(count * sizeof *img->pixels);
+    if (img->pixels) {
+        memcpy(img->pixels, first->pixels, count * sizeof *img->pixels);
+        img->w = first->w;
+        img->h = first->h;
     }
-    return fail("no image chunk");
+    fdk_anim_image_free(a);
+    return img->pixels ? true : fail("out of memory");
+}
+
+fdk_anim_image *fdk__webp_decode_anim(const uint8_t *p, size_t n)
+{
+    fdk_image img;
+    fdk_anim_image *a = NULL;
+    if (!p || n < 12 || memcmp(p, "RIFF", 4) != 0 || memcmp(p + 8, "WEBP", 4) != 0) {
+        fail("not a WebP image");
+        return NULL;
+    }
+    if (!walk_chunks(p, n, true, &img, &a))
+        return NULL;
+    return a;
 }

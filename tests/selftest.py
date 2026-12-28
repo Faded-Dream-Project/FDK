@@ -790,6 +790,33 @@ def suite_x11():
             report("image: WebP lossy with a cut token partition or a bad partition "
                           "length rejected cleanly", rejected == 2, pr.stdout + pr.stderr)
 
+            # WebP alpha chunk and animation: the loader shows the first frame
+            # of the animation (whole-image hash); the animated loader gives
+            # the frame count, the loop count, the delays and the hash of
+            # every composited frame; a frame reaching outside the canvas is
+            # refused with the decoder's reason
+            pr = subprocess.run([probe, os.path.join(imgdir, "a_alpha.webp"),
+                                 os.path.join(imgdir, "a_anim.webp")],
+                                env=env, capture_output=True, text=True)
+            want = ["ok 6x5 p00=00170014 p01=33350026 plast=00eefff3 hash=74c634448f598af1",
+                    "ok 12x10 p00=00000000 p01=00000000 plast=00000000 hash=219e9828e766a4a6"]
+            got = [line.split(":", 1)[1].strip() for line in pr.stdout.splitlines()
+                   if line.startswith("load")]
+            report("image: WebP alpha chunk and animated file first frame pixel-exact",
+                          got == want, f"got {got!r}")
+            pr = subprocess.run([probe, "--anim", os.path.join(imgdir, "a_anim.webp"),
+                                 "--anim", os.path.join(imgdir, "a_outside.webp")],
+                                env=env, capture_output=True, text=True)
+            lines = pr.stdout.splitlines()
+            report("image: WebP animation frames, delays and loop pixel-exact",
+                  lines and lines[0].split(":", 1)[1].strip() == "7 frames 12x10 loop 2 "
+                  "delays 100 40 70 0 30 60 5 hashes 219e9828e766a4a6 48f9565c303a01b7 "
+                  "3d7e5c2b38142340 d1870b2b4c275bcd c8e449aee6c5f1e6 04403ea3595273b7 "
+                  "9e674eb765c5e973", pr.stdout + pr.stderr)
+            report("image: WebP animation frame outside the canvas rejected cleanly",
+                  len(lines) == 2 and lines[1].endswith("FAIL webp: frame outside the canvas"),
+                  pr.stdout + pr.stderr)
+
             # hostile headers must be REJECTED cleanly: a shift into the
             # sign bit (off high byte >= 0x80 — UBSan trapped on it), the
             # INT32_MIN height (-h_raw overflowed), and a 30-byte TGA
@@ -816,6 +843,15 @@ def suite_x11():
                       ("viewer right half green", 600, 300, (0, 255, 0))]
             check_pixels("image viewer pixels (scaled draw)", vd,
                                 checks)
+            # an animated WebP plays in the widget: the viewer reports the
+            # frames and the loop count of the file
+            vr = subprocess.run([viewer, "--backend", "x11", "--frames", "3",
+                                 "--dump", vd, os.path.join(imgdir, "a_anim.webp")],
+                                env=env, capture_output=True, text=True,
+                                timeout=30)
+            report("image viewer plays an animated WebP",
+                  vr.returncode == 0 and "animation: 7 frames, loop 2" in vr.stdout,
+                  vr.stdout + vr.stderr)
 
         with scenario('A1'):
             # --- A1: heap text — a 100 KB textview, a 5000-char label, a

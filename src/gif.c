@@ -295,7 +295,7 @@ static bool read_image(gif *g, fdk_anim_image *a, const uint8_t *gct,
         pixels[i] = index == transparent ? 0 : colour_at(ct, ct_size, index);
     }
     free(idx);
-    if (!fdk__anim_add_frame(a, x, y, w, h, disposal, delay_ms, pixels)) {
+    if (!fdk__anim_add_frame(a, x, y, w, h, disposal, FDK_ANIM_KEEP_TRANSPARENT, true, delay_ms, pixels)) {
         return fail("too many frames");
     }
     /* an incomplete frame ends the picture: the data was cut or damaged */

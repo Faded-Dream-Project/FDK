@@ -137,11 +137,15 @@ int main(int argc, char **argv)
     img_w = fdk_widget_add(viewport, FDK_W_IMAGE);
     fdk_widget_set_image(img_w, &loaded);
     fdk_widget_set_image_scaled(img_w, true);
-    /* an animated GIF plays in the widget; `loaded` keeps its first frame
-     * for the zoom arithmetic */
+    /* an animated GIF or WebP plays in the widget; `loaded` keeps its
+     * first frame for the zoom arithmetic */
     fdk_anim_image *anim = NULL;
     size_t flen = strlen(file);
-    if (flen > 4 && strcmp(file + flen - 4, ".gif") == 0) {
+    bool animated_ext = flen > 4 && strcmp(file + flen - 4, ".gif") == 0;
+    if (!animated_ext && flen > 5)
+        animated_ext = strcmp(file + flen - 5, ".webp") == 0 ||
+                       strcmp(file + flen - 5, ".WEBP") == 0;
+    if (animated_ext) {
         anim = fdk_anim_image_load(file);
         if (anim) {
             printf("animation: %d frames, loop %d\n", fdk_anim_image_frame_count(anim),

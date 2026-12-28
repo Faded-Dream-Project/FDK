@@ -860,12 +860,13 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     disposal methods composited onto a canvas (src/anim_image.c); the
     image widget plays it on a timer with loop counts and reduced motion;
     pixel-exact [gif regression](tests/gif_regression.c)
-  - [ ] WebP — lossless (VP8L: transforms, palettes, LZ77, colour cache,
-    multiple Huffman groups; src/webp.c) and lossy (VP8 key frames:
-    boolean decoder, segmentation, loop filter, 4x4/16x16 prediction;
-    src/vp8.c) decode bit-exactly against libwebp in
-    [webp regression](tests/webp_regression.c); the alpha chunk and
-    animation remain
+  - [x] WebP — lossless (VP8L: transforms, palettes, LZ77, colour cache,
+    multiple Huffman groups; src/webp.c), lossy (VP8 key frames: boolean
+    decoder, segmentation, loop filter, 4x4/16x16 prediction; src/vp8.c),
+    the alpha chunk and animations (blending, disposal and key frames as
+    libwebp composes them, played by the image widget) decode
+    bit-exactly against libwebp in
+    [webp regression](tests/webp_regression.c)
   - [ ] TIFF
   - [ ] ICO
 - [x] Recolour static SVG shapes and paths with `currentColor` in the art regression.

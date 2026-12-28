@@ -1076,7 +1076,7 @@ static bool copy_image(const fdk_image *src, fdk_image *dst)
 fdk_anim_image *fdk_anim_image_load(const char *path)
 {
     if (!path) {
-        fdk__set_error("gif: no path");
+        fdk__set_error("image: no path");
         return NULL;
     }
     size_t n = 0;
@@ -1085,7 +1085,11 @@ fdk_anim_image *fdk_anim_image_load(const char *path)
         fdk__set_error("image: cannot read %s", path);
         return NULL;
     }
-    fdk_anim_image *a = fdk__gif_decode(buf, n);
+    fdk_anim_image *a;
+    if (n >= 12 && memcmp(buf, "RIFF", 4) == 0 && memcmp(buf + 8, "WEBP", 4) == 0)
+        a = fdk__webp_decode_anim(buf, n);
+    else
+        a = fdk__gif_decode(buf, n);
     free(buf);
     return a;
 }

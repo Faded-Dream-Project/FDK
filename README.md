@@ -69,7 +69,8 @@ the library and Windows-capable examples.
   markers, CMYK), animated GIF (frames, timing, transparency, every
   disposal method, loop counts — played by the image widget), WebP
   (lossless VP8L: transforms, palettes, LZ77, colour cache; lossy VP8
-  key frames) and BMP, TGA,
+  key frames; alpha; animations with blending and disposal — played by
+  the image widget) and BMP, TGA,
   PPM/PGM, plus a PNG encoder — no libpng, no libjpeg, no libwebp
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
   subpixel (LCD) rendering, gamma/contrast, optional HarfBuzz shaping (dlopen,

@@ -3275,8 +3275,8 @@ FDK_API int fdk_settings_save(fdk_settings *s);
  * padding) loaded by FDK itself: PNG (all colour types, no interlace),
  * JPEG (baseline and progressive Huffman coding, 8-bit, grayscale,
  * 4:4:4/4:2:2/4:2:0 and other sampling factors, restart markers, YCbCr,
- * RGB, CMYK and YCCK), WebP (lossless VP8L and lossy VP8 key frames;
- * alpha and animation chunks are not read yet), BMP,
+ * RGB, CMYK and YCCK), WebP (lossless VP8L, lossy VP8 key frames, the
+ * alpha chunk; an animation loads as its first frame), BMP,
  * TGA and binary PPM/PGM. No libpng, no libjpeg, no libwebp. */
 struct fdk_image {
     int w, h;
@@ -3286,27 +3286,32 @@ struct fdk_image {
 /* 0 on success; -1 with fdk_last_error() on an unsupported or broken file.
  * A JPEG cut inside its coded data still loads: the blocks decoded before
  * the cut are kept and the rest of the picture is grey. Lossless and
- * arithmetic-coded JPEG, and 12-bit samples, are refused. A GIF loads as
- * its first frame; use fdk_anim_image_load for the animation. */
+ * arithmetic-coded JPEG, and 12-bit samples, are refused. An animated
+ * GIF or WebP loads as its first frame; use fdk_anim_image_load for the
+ * animation. */
 FDK_API int fdk_image_load(const char *path, fdk_image *out);
 FDK_API void fdk_image_free(fdk_image *img);
 
-/* Animated pictures (GIF87a/GIF89a today): every image of the file as a
- * frame with its rectangle, its duration and its disposal method, and
- * the number of times the file asks for the animation to play (0: for
- * ever).
- * Frames composite onto a canvas the size of the logical screen: drawing
- * a frame paints its opaque pixels, disposing of it then leaves its
- * rectangle (GIF disposal "none" and "do not dispose"), clears it
- * ("restore to background", which means transparent here) or restores
- * what it held before the frame was drawn ("restore to previous").
+/* Animated pictures (GIF87a/GIF89a and WebP): every image of the file
+ * as a frame with its rectangle, its duration and its disposal method,
+ * and the number of times the file asks for the animation to play (0:
+ * for ever).
+ * Frames composite onto a canvas the size of the logical screen (the
+ * WebP canvas). Drawing a GIF frame paints its opaque pixels and
+ * disposing of it then leaves its rectangle (GIF disposal "none" and
+ * "do not dispose"), clears it ("restore to background", which means
+ * transparent here) or restores what it held before the frame was drawn
+ * ("restore to previous"). A WebP frame either replaces its rectangle or
+ * alpha-blends over the canvas, as libwebp composes it, and disposing of
+ * it leaves or clears its rectangle.
  * Rendering frames in order costs one frame; any other frame is reached
  * by replaying from the first. The returned image borrows the canvas and
- * stays valid until the next render or the free. A file cut inside an
- * image keeps the pixels decoded so far; a file without any image fails.
- * Delays of a hundredth of a second or less play as 100 ms, as browsers
- * do. The logical screen and each frame are limited to 64 MiB pixels and
- * a picture to 4096 frames. */
+ * stays valid until the next render or the free. A GIF cut inside an
+ * image keeps the pixels decoded so far; a file without any image fails,
+ * and so does a WebP frame that does not fit its canvas. GIF delays of a
+ * hundredth of a second or less play as 100 ms, as browsers do; WebP
+ * delays are the file's milliseconds. The logical screen and each frame
+ * are limited to 64 MiB pixels and a picture to 4096 frames. */
 typedef struct fdk_anim_image fdk_anim_image;
 /* NULL with fdk_last_error() on an unsupported or broken file. */
 FDK_API fdk_anim_image *fdk_anim_image_load(const char *path);

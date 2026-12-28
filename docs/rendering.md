@@ -260,8 +260,11 @@ for the self-test hashes and the fuzzer seeds.
 
 `fdk_image_load` reads the RIFF container (src/webp.c): a simple file's
 `VP8L` (lossless) or `VP8 ` (lossy) chunk, or a `VP8X` extended header
-followed by the image chunk, whose size must match the canvas. The
-alpha (`ALPH`) and animation (`ANIM`/`ANMF`) chunks are not read yet.
+followed by the image chunk, whose size must match the canvas. An
+`ALPH` chunk before a lossy picture supplies its alpha channel, and an
+animation (`ANIM`/`ANMF`) loads through `fdk_anim_image_load` as frames
+composited onto the canvas; `fdk_image_load` shows its first frame.
+ICC profile, EXIF and XMP chunks are skipped.
 
 #### Lossless (VP8L)
 
@@ -321,15 +324,63 @@ photos and random data. A 1024×768 picture decodes in about 65 ms.
 Scaling and clamping hints are ignored (they describe the display, not
 the samples); inter frames are refused.
 
-`tests/webp_regression.c` embeds four lossless and seven lossy libwebp
-files with a hash of their decoded pixels, writes its own one-symbol
-VP8L streams for exact pixels, and checks the rejections (garbage, a
-non-WebP RIFF file, a cut chunk, a bad version, a canvas mismatch, cuts
-at eight points of a lossy frame, an inter frame, an unknown profile, an
-invisible frame, a wrong signature, a zero size, partitions reaching
-past the chunk, a partition starting with 255) and `fdk_image_load`.
-`tests/gen_test_images.py` writes 1×1 and 2×1 lossless and three small
-lossy WebPs (plus broken ones) for the self-test hashes and the fuzzer
+#### Alpha (ALPH)
+
+A lossy picture may carry an `ALPH` chunk before its `VP8 ` chunk: one
+header byte (the compression: raw bytes, or a VP8L image stream without
+its five-byte header whose green channel is the alpha; a horizontal,
+vertical or gradient filter applied row by row; a pre-processing flag)
+and the plane. The pre-processing flag's level reduction is not undone:
+the levels are kept as decoded, as libwebp does without dithering. The
+plane replaces the opaque alpha of the upsampled picture; transparent
+pixels keep their decoded colour. A lossless picture is transparent when
+its stream's alpha hint says so; an `ALPH` chunk before a `VP8L` chunk
+is refused.
+
+#### Animation (ANIM/ANMF)
+
+An extended file with the animation flag holds an `ANIM` chunk (a
+background colour, which is ignored — the canvas starts transparent, as
+in libwebp's decoder — and a 16-bit loop count: the number of plays, 0
+for ever) and then `ANMF` frames: a 16-byte header (the position in
+half-pixel units and the size, 24-bit little-endian; a duration in
+milliseconds, kept as the file states it; two flags: dispose to
+background and do not blend) followed by the frame's chunks (an optional
+`ALPH`, then `VP8 ` or `VP8L`). Every frame must fit the canvas and
+match the size in its header; a still picture given to the animated
+loader is an animation of one frame.
+
+The frames composite the way libwebp's `WebPAnimDecoder` does, pixel for
+pixel. A frame that does not blend replaces its rectangle. In a blending
+frame, opaque pixels replace the canvas and the others are alpha-blended
+over it with libwebp's integer arithmetic. A *key frame* — the first
+frame; an opaque or non-blending frame covering the canvas; or any frame
+after a frame that restored its rectangle to background, when that frame
+covered the canvas or was itself a key frame — is copied without
+blending, which keeps its colours exact. After a frame restored its
+rectangle to background, the next blending frame's pixels inside that
+rectangle are copied as well (the canvas there is transparent, and
+blending would round their colours down); only the rest of the frame is
+blended. Disposal to background clears the frame's rectangle; WebP has
+no "restore to previous". Rendering a frame after the next one replays
+from the first frame, and the key frame status of the frame on the
+canvas survives between renders.
+
+`tests/webp_regression.c` embeds four lossless, seven lossy, one alpha
+and one animated libwebp file with a hash of the decoded pixels of each
+frame, writes its own one-symbol VP8L streams for exact pixels, and
+checks the rejections (garbage, a non-WebP RIFF file, a cut chunk, a
+bad version, a canvas mismatch, cuts at eight points of a lossy frame,
+an inter frame, an unknown profile, an invisible frame, a wrong
+signature, a zero size, partitions reaching past the chunk, a partition
+starting with 255, an animation header without `VP8X`, a frame without
+`ANIM`, a cut frame header, a frame outside the canvas, a frame whose
+size differs from its header, a picture chunk inside an animation, a cut
+frame, an alpha chunk before a lossless picture, a reserved alpha header
+bit, an unknown alpha pre-processing, a cut alpha chunk), the animation
+in order and out of order, and the two loaders. `tests/gen_test_images.py`
+writes 1×1 and 2×1 lossless, three small lossy, one alpha and one
+animated WebP (plus broken ones) for the self-test hashes and the fuzzer
 seeds.
 
 ## Validation
