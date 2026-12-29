@@ -128,9 +128,11 @@ static void wake_pipe_close(void)
 }
 
 /* --------------------------------------------------------------- sessions */
-/* fdk_init counts the sessions; work started in one (an asynchronous
- * image decode) checks the number before it reports anything, so a
- * delivery that waited through a shutdown never reaches a new session. */
+/* fdk_init and fdk_shutdown advance the session number; work started in
+ * one (an asynchronous image decode) checks the number before it reports
+ * anything, so a delivery that waited through a shutdown — whether the
+ * queue is polled before or after the next init — never reaches an
+ * application callback. */
 static _Atomic unsigned long fdk_session_count;
 
 unsigned long fdk__session_id(void)
@@ -290,6 +292,10 @@ void fdk_shutdown(void)
 {
     if (!fdk_initialized)
         return;
+    /* invalidate outstanding deliveries before anything else: a poll
+     * after this point must see the old session as over, even before
+     * the next fdk_init() */
+    atomic_fetch_add(&fdk_session_count, 1);
     /* running jobs finish and the workers are joined before anything a
      * job or callback could touch goes away; no one writes to the wake
      * pipe after this */

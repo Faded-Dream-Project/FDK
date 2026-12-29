@@ -11,11 +11,11 @@
  * application's callback and then frees whatever the callback did not
  * take.
  *
- * Lifecycle: a request belongs to the FDK session (fdk_init counts them)
- * that started it. Cancelling, a shutdown, or a delivery that waited
- * through a shutdown into a later session all mean the same to a
- * request: cancelled, so neither callback runs and the delivery only
- * releases it. Posts carry a release function, so a shutdown that drops
+ * Lifecycle: a request belongs to the FDK session that started it
+ * (fdk_init and fdk_shutdown both advance the session id). Cancelling,
+ * a shutdown, a delivery that waited through a shutdown, or a result
+ * that arrives after shutdown all mean the same to a request: dropped,
+ * so neither callback runs and the result only releases it. Posts carry a release function, so a shutdown that drops
  * what still waits for the main thread gives the payload back instead of
  * leaking it. The worker thread is detached: shutdown never waits for a
  * decode, not even one blocked in file I/O (it ends when the read
@@ -115,7 +115,8 @@ static bool worker_progress(void *user, double fraction)
     post->request = r;
     post->fraction = fraction;
     atomic_fetch_add(&r->refs, 1);
-    if (!fdk__post_release(progress_deliver, progress_discard, post))
+    if (!fdk__post_session_release(r->session, progress_deliver,
+                                   progress_discard, post))
         request_release(r), free(post);
     return true;
 }
@@ -156,7 +157,9 @@ static int worker(void *p)
 {
     fdk_image_request *r = p;
     decode(r, worker_progress);
-    if (!fdk__post_release(loaded_deliver, (void (*)(void *))request_release, r))
+    if (request_dropped(r) ||
+        !fdk__post_session_release(r->session, loaded_deliver,
+                                   (void (*)(void *))request_release, r))
         request_release(r);
     atomic_fetch_sub(&decoding, 1);
     return 0;

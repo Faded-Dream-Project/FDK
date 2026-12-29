@@ -204,9 +204,9 @@ int main(int argc, char **argv)
     fdk_shutdown();
     check("shutdown does not wait for the blocked decode", fdk_time_ms() - started < 2000);
     check("the blocked decode outlives the session, harmlessly", fdk__image_async_decoding() == 1);
-    check("a third session", fdk_init(FDK_PLATFORM_AUTO) == 0);
-    /* a writer, once the blocked reader has the pipe open; then the end
-     * of its input, which ends the read */
+    /* release the blocked reader while no session is alive, poll the queue
+     * before initializing a new session (the delivery must be discarded,
+     * not run by the shut-down session or the next one) */
     int fd = -1;
     for (int i = 0; i < 2000 && (fd = open(fifo, O_WRONLY | O_NONBLOCK)) < 0; i++) {
         struct timespec ts = { 0, 2000000 };
@@ -221,6 +221,7 @@ int main(int argc, char **argv)
     spin_until(fdk__image_async_decoding, 0, "the unblocked decode did not finish");
     poll_some();
     check("the decode of the shut-down session never reports", g.done_calls == 0);
+    check("a third session", fdk_init(FDK_PLATFORM_AUTO) == 0);
     seen h;
     memset(&h, 0, sizeof h);
     fdk_image_load_async(png, on_loaded, NULL, &h);

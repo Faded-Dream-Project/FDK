@@ -636,8 +636,16 @@ void fdk__async_shutdown(void);
  * without running (a shutdown drops what still waits for the main
  * thread): release(user) then. */
 bool fdk__post_release(void (*fn)(void *), void (*release)(void *), void *user);
-/* The number of the FDK session (fdk_init counts): work started in one
- * session is never delivered in the next. */
+/* Like fdk__post_release, but only when `session` is still the current
+ * FDK session. The check is serialized with fdk__async_shutdown(), so a
+ * post from a shut-down session is refused instead of being left in the
+ * queue after shutdown cleaned it; false means the caller keeps the
+ * payload and must release it. */
+bool fdk__post_session_release(unsigned long session, void (*fn)(void *),
+                               void (*release)(void *), void *user);
+/* The number of the FDK session (fdk_init and fdk_shutdown advance it):
+ * work started in one session is never delivered in another or after
+ * shutdown. */
 unsigned long fdk__session_id(void);
 /* the asynchronous image decodes still running on their workers (the
  * tests wait for zero to know that every delivery is queued) */

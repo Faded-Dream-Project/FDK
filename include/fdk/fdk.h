@@ -3396,7 +3396,10 @@ FDK_API const fdk_resource *fdk_resource_find(const fdk_resource *table, size_t 
  * without threads: the callbacks then run before the call returns) is
  * released by the delivery; fdk_image_load_cancel marks it so that the
  * callbacks never run (a decode already running ends on its own and its
- * result is dropped). */
+ * result is dropped). A request belongs to the FDK session that started
+ * it: fdk_shutdown invalidates it immediately, so no callback runs after
+ * shutdown (or in a later session), a result arriving after shutdown is
+ * released, and shutdown does not wait for a decode blocked in I/O. */
 typedef struct fdk_image_request fdk_image_request;
 typedef void (*fdk_image_progress_fn)(void *user, double fraction);
 typedef void (*fdk_image_loaded_fn)(void *user, fdk_image *image, const char *error);

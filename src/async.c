@@ -714,6 +714,35 @@ bool fdk__post_release(void (*fn)(void *), void (*release)(void *), void *user)
     return true;
 }
 
+bool fdk__post_session_release(unsigned long session, void (*fn)(void *),
+                               void (*release)(void *), void *user)
+{
+    if (!fn) return false;
+    struct fdk_job *job = calloc(1, sizeof *job);
+    if (!job) return false;
+    job->done = fn;
+    job->user = user;
+    job->release = release;
+    job->state = FINISHED;
+    async_enter();
+    lock();
+    /* fdk_shutdown() advances the session id before it takes this lock
+     * to drain the completion list, so a post that passes this check is
+     * either drained by that shutdown or belongs to a live session. */
+    if (fdk__session_id() != session) {
+        unlock();
+        free(job);
+        return false;
+    }
+    complete(job);
+#ifdef FDK_HAVE_THREADS
+    cnd_broadcast(&async.done_cnd);
+    wake();
+#endif
+    unlock();
+    return true;
+}
+
 bool fdk_post(void (*fn)(void *), void *user)
 {
     return fdk__post_release(fn, NULL, user);

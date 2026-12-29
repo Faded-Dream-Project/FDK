@@ -485,7 +485,12 @@ runs it by hand): the progress of the decode as the decoders report it
 tiles, TGA and PPM by rows; the other formats report nothing until the
 final 1) and then the decoded image, which the callback may keep by
 moving it. A cancelled request never reports; a decode already running
-ends on its own and its result is dropped. The decoders' lazily built
+ends on its own and its result is dropped. A request belongs to the FDK
+session that started it: fdk_shutdown invalidates every outstanding
+request immediately, so neither progress nor completion runs after
+shutdown — even if the queue is polled before the next fdk_init — and a
+result that arrives after shutdown is released without a callback.
+Shutdown never waits for a decode blocked in file I/O. The decoders' lazily built
 tables (deflate's fixed Huffman trees, PNG's CRC table, JPEG's IDCT
 basis) are built once per process under a once guard, so any number of
 threads may decode at the same time; the last error is per thread
