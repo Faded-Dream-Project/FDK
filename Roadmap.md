@@ -898,8 +898,11 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   - [x] icon theme lookup (index.theme, inherits, fallbacks) —
     fdk_icon_theme_lookup / fdk_icon_theme_load (src/icon_theme.c): the
     directories by distance (Fixed, Scalable, Threshold), the Inherits
-    chain, hicolor, the unthemed directories; checked in the icon theme
-    regression, shown by examples/icon_browser.c
+    chain, hicolor, the unthemed directories, with the filesystem's
+    answers remembered between lookups and checked by modification time
+    (no repeated traversal; an icon installed or removed is seen at
+    once); checked in the icon theme regression, shown by
+    examples/icon_browser.c
   - [x] symbolic recolouring beyond currentColor —
     fdk_canvas_draw_svg_symbolic and fdk_icon_theme_load_symbolic
     (src/svg.c, src/icon_theme.c): every shape in the foreground colour,

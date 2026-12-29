@@ -3468,8 +3468,13 @@ FDK_API void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img, 
  * directories (~/.icons, $XDG_DATA_DIRS/pixmaps, /usr/share/pixmaps),
  * each for .png, then .svg, then .xpm. Directories with a Scale other
  * than 1 are not distinguished. The result is a malloc'd path (free
- * it), or NULL with fdk_last_error() set. Lookups read the theme files
- * every time: cache results that are needed often.
+ * it), or NULL with fdk_last_error() set. What the filesystem said is
+ * remembered between lookups (the parsed index.theme of a theme under
+ * each root, and the names in each directory) and checked against the
+ * modification times on the way, one stat per directory consulted: a
+ * lookup costs no file opens beyond the icon it returns, and an icon
+ * installed or removed, or a theme changed, is found by the next
+ * lookup. The memory (bounded) is released by fdk_shutdown.
  * fdk_icon_theme_load decodes the icon instead: a .svg is rendered at
  * the requested size (up to 2048) with current_color for currentColor
  * and its own colours kept; anything else goes through fdk_image_load

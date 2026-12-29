@@ -5,6 +5,7 @@
  * unthemed directories; .png before .svg before .xpm. Names that could
  * leave the icon directories are refused and inheritance loops end. */
 #include <fdk/fdk.h>
+#include "../src/fdk_internal.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -399,6 +400,92 @@ int main(void)
         "[Icon Theme]\nDirectories=48x48/apps\n[48x48/apps]\nSize=24\nType=Fi");
     ICON("b/icons/Cut/48x48/apps/cut.png");
     expect("Cut", "cut", 48, "b/icons/Cut/48x48/apps/cut.png");
+
+    /* --- a large theme: what the filesystem said is remembered, and
+     * changes are still seen at once --- */
+    {
+        /* 200 directories, each with an icon; the other roots do not
+         * carry the theme */
+        enum { BIG = 200 };
+        size_t text_size = 64 + (size_t)BIG * 64;
+        char *text = malloc(text_size);
+        assert(text);
+        size_t n = (size_t)snprintf(text, text_size, "[Icon Theme]\nDirectories=");
+        for (int i = 0; i < BIG; i++) {
+            char dir[64];
+            snprintf(dir, sizeof dir, "b/icons/Big/d%d", i);
+            char icon[96];
+            snprintf(icon, sizeof icon, "%s/icon%d.png", dir, i);
+            mk(dir);
+            ICON(icon);
+            n += (size_t)snprintf(text + n, text_size - n, "%sd%d", i ? "," : "", i);
+        }
+        n += (size_t)snprintf(text + n, text_size - n, "\n");
+        for (int i = 0; i < BIG; i++)
+            n += (size_t)snprintf(text + n, text_size - n, "[d%d]\nSize=%d\n", i, 8 + i);
+        put("b/icons/Big/index.theme", text);
+        free(text);
+
+        /* cold: each directory is looked at once, and no icon file is
+         * opened for a miss */
+        unsigned long o0 = fdk__icon_theme_opens(), s0 = fdk__icon_theme_stats();
+        expect("Big", "absent", 48, NULL);
+        unsigned long cold_opens = fdk__icon_theme_opens() - o0;
+        unsigned long cold_stats = fdk__icon_theme_stats() - s0;
+        assert(cold_opens == 0);
+        assert(cold_stats >= BIG);
+        /* warm: still no icon file opened for a miss, and a directory
+         * costs one stat at the most (not three opens) */
+        o0 = fdk__icon_theme_opens();
+        s0 = fdk__icon_theme_stats();
+        expect("Big", "absent", 48, NULL);
+        unsigned long warm_opens = fdk__icon_theme_opens() - o0;
+        unsigned long warm_stats = fdk__icon_theme_stats() - s0;
+        assert(warm_opens == 0);
+        assert(warm_stats <= (unsigned long)BIG + 64);
+        assert(warm_stats <= cold_stats);
+        /* a hit opens the one file it returns */
+        o0 = fdk__icon_theme_opens();
+        s0 = fdk__icon_theme_stats();
+        expect("Big", "icon7", 48, "b/icons/Big/d7/icon7.png");
+        assert(fdk__icon_theme_opens() - o0 == 1);
+        assert(fdk__icon_theme_stats() - s0 <= (unsigned long)BIG + 64);
+        /* the second size of a hit is the same */
+        expect("Big", "icon199", 48, "b/icons/Big/d199/icon199.png");
+
+        /* an icon installed after the lookup is found by the next one,
+         * even in the same clock tick as the listing, and its removal
+         * is seen too */
+        ICON("b/icons/Big/d7/late.png");
+        expect("Big", "late", 48, "b/icons/Big/d7/late.png");
+        char late[1024];
+        snprintf(late, sizeof late, "%s/b/icons/Big/d7/late.png", root);
+        assert(unlink(late) == 0);
+        expect("Big", "late", 48, NULL);
+        expect("Big", "late", 48, NULL);
+        /* a directory of the theme that appears later */
+        mk("b/icons/Big/d7/deeper");
+        ICON("b/icons/Big/d7/deeper/new.png");
+        put("b/icons/Big/index.theme",
+            "[Icon Theme]\nDirectories=d7/deeper\n[d7/deeper]\nSize=48\n");
+        expect("Big", "new", 48, "b/icons/Big/d7/deeper/new.png");
+        expect("Big", "icon7", 48, NULL); /* no longer listed */
+        /* the theme moved away and back */
+        char moved[1024];
+        snprintf(moved, sizeof moved, "%s/b/icons/Big", root);
+        char aside[1024];
+        snprintf(aside, sizeof aside, "%s/b/icons/Big-aside", root);
+        assert(rename(moved, aside) == 0);
+        expect("Big", "new", 48, NULL);
+        assert(rename(aside, moved) == 0);
+        expect("Big", "new", 48, "b/icons/Big/d7/deeper/new.png");
+        /* the cache released: everything is read again, with the same
+         * answers */
+        fdk__icon_theme_cache_free();
+        expect("Big", "new", 48, "b/icons/Big/d7/deeper/new.png");
+        expect("Big", "icon7", 48, NULL);
+        expect("Big", "late", 48, NULL);
+    }
 
     /* the installed themes: the lookup reads the real index files when
      * they exist (the result only needs to be inside the theme) */

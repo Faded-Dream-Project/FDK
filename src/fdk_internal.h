@@ -667,6 +667,12 @@ void fdk__wl_async_reset(void);
 const fdk_cursor_image *fdk__cursor_load(fdk_cursor shape);
 /* Free the per-shape cache (called by fdk_shutdown). */
 void fdk__cursor_shutdown(void);
+/* the icon theme lookup's memory of the filesystem (src/icon_theme.c):
+ * released at shutdown; the two counters tell how many stat calls and
+ * icon file opens the lookups made (the regression watches them) */
+void fdk__icon_theme_cache_free(void);
+unsigned long fdk__icon_theme_stats(void);
+unsigned long fdk__icon_theme_opens(void);
 
 /* Pure 1-bit plane packing for the X11 readback test. */
 void fdk__x11_pack_bitmap(uint8_t *dst, int dst_stride, int order,

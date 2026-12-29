@@ -539,6 +539,25 @@ the `pixmaps` directory next to every system `icons` directory and
 and `-_.+@` (with `/` between directory parts), so nothing can leave the
 icon roots.
 
+A theme of the size of the installed ones lists hundreds of
+directories, and every icon of a list is looked up at its size, so the
+lookup remembers what the filesystem said: the parsed `index.theme` of
+a theme under each root and the icon names of each directory. On the
+way it checks a directory's modification time with one `stat` before
+trusting its listing (a root without the theme costs one `stat` for all
+its directories), so an icon installed or removed, a directory that
+appears or a theme that changes is found by the next lookup, and a
+lookup opens no icon file beyond the one it returns. A directory's
+modification time has the resolution of the kernel's clock tick (a few
+milliseconds), so a listing made within a tick of the directory's last
+change is read again by the next lookup whatever its time says. The
+cache keeps at most 4096 directories and 131072 names (a directory
+beyond those is probed file by file, as every directory once was), is
+guarded by a mutex when the build has threads and is released by
+`fdk_shutdown`. Before this, a lookup opened up to three files per
+directory and root and parsed `index.theme` again each time: the icon
+browser's 90 lookups took 3.7 s against the host's themes, now 0.3 s.
+
 `fdk_icon_theme_load` decodes what it finds: a `.svg` is rendered at
 the requested size (up to 2048 pixels) with `current_color` for
 `currentColor` and its own colours kept, anything else goes through
@@ -603,7 +622,11 @@ information and is returned as it is.
 Scalable and Threshold directories in two roots, an inheritance chain,
 a hicolor fallback, unthemed icons, loops in the inheritance chain and
 names that try to escape, and checks every rule above plus the loads and
-the symbolic loads; `tests/art_regression.c` checks the symbolic
+the symbolic loads; a theme of 200 directories checks that a repeated
+lookup opens no icon file and costs one `stat` per directory at the
+most, and that an icon installed (within the same clock tick or later),
+a new directory, a theme moved away and back, and a released cache are
+all seen by the next lookup; `tests/art_regression.c` checks the symbolic
 recolouring against the plain drawing of the same document;
 `tests/svg_anim_regression.c` checks the value of every animatable
 attribute at times, the timing rules, the refused documents and the

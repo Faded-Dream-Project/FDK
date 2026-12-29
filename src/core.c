@@ -305,6 +305,7 @@ void fdk_shutdown(void)
     fdk__clipboard_formats_clear();
     fdk__events_forget(NULL);
     fdk__cursor_shutdown();
+    fdk__icon_theme_cache_free();
     fdk__deco_shutdown(); /* the chrome's font */
     fdk__backend = NULL;
     platform = NULL;
