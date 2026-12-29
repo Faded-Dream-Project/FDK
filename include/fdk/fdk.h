@@ -3373,8 +3373,9 @@ FDK_API fdk_anim_image *fdk_anim_image_load_mem(const void *data, size_t size);
  * fdk_resource and its length fdk_resource_count, to link into the
  * program). fdk_resource_find looks a name up in a table (NULL when
  * absent); the memory loaders above then decode it exactly as they
- * would a file. A name may hold any bytes (fdkres escapes them) and
- * is compared as a C string. */
+ * would a file. A name may hold any bytes (fdkres escapes them,
+ * including '?' so C trigraphs cannot form) and is compared as a C
+ * string. */
 typedef struct {
     const char *name;
     const void *data;

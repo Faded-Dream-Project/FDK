@@ -1019,6 +1019,40 @@ def suite_x11():
                   tr.returncode == 0 and pc.returncode == 0 and pr is not None and pr.returncode == 0
                   and pr.stdout.splitlines()[:1] == [odd + " " + str(os.path.getsize(big))],
                   (tr.stderr or "") + (pc.stderr if pc.returncode else "") + (pr.stdout + pr.stderr if pr else ""))
+            # every C17 trigraph sequence that can occur in a name (the
+            # '=' sequence is the name=file separator), consecutive
+            # escapes, quotes, backslashes, controls and UTF-8: the
+            # generated table must compile as strict C17 and the lookup
+            # must see the original bytes
+            tri_seqs = [b"??/", b"??'", b"??(", b"??)", b"??!", b"??<", b"??>", b"??-"]
+            all_names = [os.fsdecode(b"n%02d" % i + seq + b"end")
+                         for i, seq in enumerate(tri_seqs)]
+            all_names += [
+                os.fsdecode(b'q"uote\\back\x01\x7f\xc3\xa9'),
+                os.fsdecode(b'\xe2\x82\xac??/??\'??(end'),
+                os.fsdecode(b'consecutive\\"??!??-\\??'),
+                os.fsdecode(b'line\nbreak\ttab\x1f\x7f?a??'),
+            ]
+            res_args = [tool, res_c, res_h] + [n + "=" + big for n in all_names]
+            tr = subprocess.run(res_args, capture_output=True, text=True, timeout=30)
+            probe2 = os.path.join(tmp, "res_probe2")
+            pc2 = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
+                                  "-I" + os.path.join(ROOT, "include"), "-I" + tmp, probe_src, res_c,
+                                  os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lm", "-o", probe2],
+                                 capture_output=True, text=True, timeout=120) \
+                if tr.returncode == 0 else None
+            ok_names = tr.returncode == 0 and pc2 is not None and pc2.returncode == 0
+            detail = (tr.stderr or "") + (pc2.stderr if pc2 is not None and pc2.returncode else "")
+            if ok_names:
+                want = str(os.path.getsize(big))
+                for n in all_names:
+                    nr = subprocess.run([probe2, n, want], capture_output=True, text=True, timeout=30)
+                    if nr.returncode != 0 or nr.stdout.splitlines()[:1] != [n + " " + want]:
+                        ok_names = False
+                        detail = n + ": " + nr.stdout + nr.stderr
+                        break
+            report("fdkres: trigraphs, quotes, backslashes, controls and UTF-8 round-trip in strict C17",
+                  ok_names, detail)
             # an output that is not a regular file is refused, a run that
             # cannot open its outputs writes nothing, and a repeated name
             # or one path for both outputs is a usage error
@@ -1040,6 +1074,61 @@ def suite_x11():
                                 capture_output=True, text=True, timeout=30)
             report("fdkres: one path for both outputs is refused",
                   tr.returncode == 2 and "the same file" in tr.stderr, tr.stdout + tr.stderr)
+            # the same file by another spelling or through a hard link
+            alias_c = os.path.join(tmp, ".", "res.c")
+            tr = subprocess.run([tool, res_c, alias_c, "a=" + big],
+                                capture_output=True, text=True, timeout=30)
+            hard_a, hard_b = os.path.join(tmp, "hard_a"), os.path.join(tmp, "hard_b")
+            open(hard_a, "w").write("x")
+            os.link(hard_a, hard_b)
+            tr2 = subprocess.run([tool, hard_a, hard_b, "a=" + big],
+                                 capture_output=True, text=True, timeout=30)
+            os.remove(hard_a)
+            os.remove(hard_b)
+            report("fdkres: equivalent source and header paths are refused",
+                  tr.returncode == 2 and "the same file" in tr.stderr
+                  and tr2.returncode == 2 and "the same file" in tr2.stderr,
+                  tr.stderr + tr2.stderr)
+            # existing outputs survive a failed run, are both replaced on
+            # success, and leave no temporary or backup files behind
+            open(res_c, "wb").write(b"old source\n")
+            open(res_h, "wb").write(b"old header\n")
+            f_tr = subprocess.run([tool, res_c, os.path.join(tmp, "no-such-dir", "x.h"), "a=" + big],
+                                  capture_output=True, text=True, timeout=30)
+            kept = (f_tr.returncode != 0
+                    and open(res_c, "rb").read() == b"old source\n"
+                    and not glob.glob(os.path.join(tmp, "res.c.tmp*"))
+                    and not glob.glob(os.path.join(tmp, "res.c.bak*")))
+            g_tr = subprocess.run([tool, res_c, res_h, "a=" + big],
+                                  capture_output=True, text=True, timeout=30)
+            clean = not (glob.glob(os.path.join(tmp, "res.c.tmp*"))
+                         or glob.glob(os.path.join(tmp, "res.c.bak*"))
+                         or glob.glob(os.path.join(tmp, "res.h.tmp*"))
+                         or glob.glob(os.path.join(tmp, "res.h.bak*")))
+            replaced = (g_tr.returncode == 0
+                        and open(res_c, "rb").read() != b"old source\n"
+                        and "extern const fdk_resource" in open(res_h).read())
+            report("fdkres: existing outputs survive a failed run and are replaced together on success",
+                  kept and clean and replaced, f_tr.stderr + g_tr.stderr)
+            # if the second rename fails after the first succeeded, the old
+            # pair is restored and no temporary or backup is left
+            tool_test = os.path.join(BUILD, "fdkres_test")
+            open(res_c, "wb").write(b"old source 2\n")
+            open(res_h, "wb").write(b"old header 2\n")
+            env_roll = dict(os.environ, FDKRES_TEST_FAIL_SECOND_RENAME="1")
+            rb = subprocess.run([tool_test, res_c, res_h, "a=" + big], env=env_roll,
+                                capture_output=True, text=True, timeout=30)
+            restored = (rb.returncode != 0
+                        and open(res_c, "rb").read() == b"old source 2\n"
+                        and open(res_h, "rb").read() == b"old header 2\n")
+            new_c, new_h = os.path.join(tmp, "new_out.c"), os.path.join(tmp, "new_out.h")
+            rb2 = subprocess.run([tool_test, new_c, new_h, "a=" + big], env=env_roll,
+                                 capture_output=True, text=True, timeout=30)
+            absent = rb2.returncode != 0 and not os.path.exists(new_c) and not os.path.exists(new_h)
+            clean2 = not (glob.glob(os.path.join(tmp, "res.c.*")) or glob.glob(os.path.join(tmp, "res.h.*"))
+                          or glob.glob(os.path.join(tmp, "new_out.c.*")) or glob.glob(os.path.join(tmp, "new_out.h.*")))
+            report("fdkres: a failed second rename restores the old pair and leaves no stray files",
+                  restored and absent and clean2, rb.stderr + rb2.stderr)
             # the asynchronous loader across the FDK lifecycle: deliveries
             # and progress reports queued through a shutdown never run in
             # the next session (the sanitizer build checks the leaks)

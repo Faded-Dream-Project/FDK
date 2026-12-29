@@ -509,14 +509,18 @@ file with one byte array per file, the array `fdk_resources` of
 `fdk_resource` (name, data, size) and its length `fdk_resource_count`,
 and a header declaring them; link the source into the program. A name
 is everything before the first `=` of its argument: any bytes are
-allowed (a quote, a backslash and bytes outside printable ASCII are
-escaped in the C string, so the name is found again exactly), but every
-name must be different. The files are read before anything is written,
-and the output is written to temporary files beside the targets that
-replace them only once both are complete, so a run that fails (a full
-disk, an output that cannot be opened) leaves no partial output and
-keeps what was there; an output that exists must be a regular file (a
-device or a symlink is refused). `fdk_resource_find` looks a name up,
+allowed (a quote, a backslash, question marks and bytes outside
+printable ASCII are escaped in the C string — '?' always, so a name
+cannot form a C17 trigraph — so the name is found again exactly), but
+every name must be different. The files are read before anything is
+written, and the output is written to temporary files beside the targets
+that replace them only once both are complete; the old pair is moved
+aside and restored if the second rename fails, so a failed run (a full
+disk, an output that cannot be opened) leaves no mismatch and keeps what
+was there. An output that exists must be a regular file (a device or a
+symlink is refused), and equivalent source and header paths (the same
+spelling, inode or canonical target) are refused. Temporary and backup
+files are removed on every exit path. `fdk_resource_find` looks a name up,
 and the memory loaders decode an entry exactly as they decode a file: `fdk_image_load_mem`,
 `fdk_anim_image_load_mem` and `fdk_font_load_mem` copy the bytes and run
 the same decoders (the same pixels, the same errors). The data is copied

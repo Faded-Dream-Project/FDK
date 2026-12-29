@@ -161,6 +161,10 @@ $(BUILD)/examples/messages-ru.fdkmo: examples/messages-ru.fdkmo | $(BUILD)/examp
 # embedded example (examples/data/logo.png and a generated font)
 $(BUILD)/fdkres: tools/fdkres.c | $(BUILD)
 	$(CC) $(CSTD) $(WARN) -O2 tools/fdkres.c -o $@
+# a copy of the tool with a switch that makes the second output rename
+# fail, so the self-test can verify rollback of an existing output pair
+$(BUILD)/fdkres_test: tools/fdkres.c | $(BUILD)
+	$(CC) $(CSTD) $(WARN) -O2 -DFDKRES_TEST_FAIL_SECOND_RENAME tools/fdkres.c -o $@
 $(BUILD)/examples/fixture.ttf: tests/gen_test_font.py | $(BUILD)/examples
 	python3 tests/gen_test_font.py $@ >/dev/null
 $(BUILD)/examples/embedded_res.c $(BUILD)/examples/embedded_res.h: examples/data/logo.png \
@@ -178,7 +182,8 @@ $(BUILD)/examples/embedded: examples/embedded.c $(BUILD)/examples/embedded_res.c
 
 # the suite tests what is in build/: never run it on stale objects
 check: all clients regressions $(BUILD)/editor_regression \
-	$(BUILD)/menu_regression $(BUILD)/x11_helper $(BUILD)/x11_cursor_helper
+	$(BUILD)/menu_regression $(BUILD)/x11_helper $(BUILD)/x11_cursor_helper \
+	$(BUILD)/fdkres_test
 	@readelf -d $(LIB_SO) | grep NEEDED
 	@if readelf -d $(LIB_SO) | grep -q libX11; then exit 1; fi
 	@tests/check_win32.sh
