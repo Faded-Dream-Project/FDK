@@ -30,6 +30,8 @@ struct fdk_job {
     fdk_job_fn fn;
     fdk_job_done_fn done;
     void *user;
+    fdk_job_done_fn release; /* a posted payload FDK discards without
+                              * running it (shutdown): release(user) */
     struct fdk_job *qnext; /* queue, FIFO */
     struct fdk_job *cnext; /* completion list, FIFO */
     int state;
@@ -675,9 +677,13 @@ void fdk__async_shutdown(void)
     async.stopping = false; /* a later fdk_job_run() starts a new pool */
 #endif
     /* whatever finished meanwhile (or was waiting) never runs; this
-     * list is chained through cnext, the queue through qnext */
+     * list is chained through cnext, the queue through qnext. A posted
+     * payload with a release function is given back, so nothing that
+     * was waiting for the main thread is leaked. */
     while (async.done_head) {
         struct fdk_job *next = async.done_head->cnext;
+        if (async.done_head->release)
+            async.done_head->release(async.done_head->user);
         free(async.done_head);
         async.done_head = next;
     }
@@ -688,13 +694,14 @@ void fdk__async_shutdown(void)
     free_queue(queued);
 }
 
-bool fdk_post(void (*fn)(void *), void *user)
+bool fdk__post_release(void (*fn)(void *), void (*release)(void *), void *user)
 {
     if (!fn) return false;
     struct fdk_job *job = calloc(1, sizeof *job);
     if (!job) return false;
     job->done = fn;
     job->user = user;
+    job->release = release;
     job->state = FINISHED;
     async_enter();
     lock();
@@ -705,6 +712,11 @@ bool fdk_post(void (*fn)(void *), void *user)
 #endif
     unlock();
     return true;
+}
+
+bool fdk_post(void (*fn)(void *), void *user)
+{
+    return fdk__post_release(fn, NULL, user);
 }
 
 

@@ -478,8 +478,9 @@ typedef bool fdk_once_flag;
 /* The progress of an image decode on the calling thread (src/image.c):
  * the decoders report the fraction of the input consumed or of the
  * rows decoded; fdk_image_load_async installs a hook on its worker. */
-void fdk__image_progress(double fraction);
-void fdk__image_progress_begin(fdk_image_progress_fn fn, void *user);
+typedef bool (*fdk_image_progress_hook)(void *user, double fraction);
+bool fdk__image_progress(double fraction);
+void fdk__image_progress_begin(fdk_image_progress_hook fn, void *user);
 void fdk__image_progress_end(void);
 
 /* ------------------------------------------------------------------ backend */
@@ -625,6 +626,16 @@ void fdk__async_set_wake_fd(int fd);
  * goes away. The pool starts again on the next fdk_job_run().
  */
 void fdk__async_shutdown(void);
+/* fdk_post with a payload FDK must give back when the post is discarded
+ * without running (a shutdown drops what still waits for the main
+ * thread): release(user) then. */
+bool fdk__post_release(void (*fn)(void *), void (*release)(void *), void *user);
+/* The number of the FDK session (fdk_init counts): work started in one
+ * session is never delivered in the next. */
+unsigned long fdk__session_id(void);
+/* the asynchronous image decodes still running on their workers (the
+ * tests wait for zero to know that every delivery is queued) */
+unsigned fdk__image_async_decoding(void);
 
 /* ------------------------------------------------------------- cursors ---
  * src/cursor.c — system cursor theme loading, shared by the backends. */

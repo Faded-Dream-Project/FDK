@@ -17,6 +17,11 @@
 #include <time.h>
 #ifdef FDK_HAVE_THREADS
 #include <threads.h>
+#define REQUEST_HANDLE(req) assert(req)
+#else
+/* without threads the decode runs before the call returns and there is
+ * no handle to cancel */
+#define REQUEST_HANDLE(req) assert((req) == NULL)
 #endif
 
 #define W 64
@@ -251,7 +256,7 @@ int main(void)
     result r;
     memset(&r, 0, sizeof r);
     fdk_image_request *req = fdk_image_load_async(png_path, on_loaded, on_progress, &r);
-    assert(req);
+    REQUEST_HANDLE(req);
     settle(&r);
     assert(r.image.w == W && r.image.h == H);
     assert(memcmp(r.image.pixels, src.pixels, (size_t)W * H * 4) == 0);
@@ -263,7 +268,7 @@ int main(void)
     /* a PPM reports its rows */
     memset(&r, 0, sizeof r);
     req = fdk_image_load_async(ppm_path, on_loaded, on_progress, &r);
-    assert(req);
+    REQUEST_HANDLE(req);
     settle(&r);
     assert(r.image.w == W && r.image.h == H && r.n_fractions >= 1);
     assert(r.fractions[r.n_fractions - 1] == 1.0);
@@ -272,13 +277,13 @@ int main(void)
     /* a missing file: no image, an error */
     memset(&r, 0, sizeof r);
     req = fdk_image_load_async("/nonexistent-fdk-async/x.png", on_loaded, NULL, &r);
-    assert(req);
+    REQUEST_HANDLE(req);
     settle(&r);
     assert(r.image.pixels == NULL && r.error[0]);
     /* without a progress callback nothing is reported */
     memset(&r, 0, sizeof r);
     req = fdk_image_load_async(png_path, on_loaded, NULL, &r);
-    assert(req);
+    REQUEST_HANDLE(req);
     settle(&r);
     assert(r.image.w == W && r.n_fractions == 0);
     fdk_image_free(&r.image);
@@ -330,6 +335,6 @@ int main(void)
         remove(path);
     }
     assert(rmdir(tmpdir) == 0);
-    printf("image_async_regression: OK\\n");
+    printf("image_async_regression: OK\n");
     return 0;
 }

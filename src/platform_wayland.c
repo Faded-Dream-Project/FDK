@@ -4369,6 +4369,11 @@ static void copy_retire_if_done(void)
 
 static void copy_retire(void) {}
 static void copy_retire_if_done(void) {}
+static bool copy_enqueue(fdk_window *win, const fdk_rect *rects, int n, int buf_idx)
+{
+    (void)win; (void)rects; (void)n; (void)buf_idx;
+    return false; /* no worker: the caller copies inline */
+}
 
 #endif
 

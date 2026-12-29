@@ -3,6 +3,8 @@
  */
 #include "fdk_internal.h"
 
+#include <stdatomic.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -123,6 +125,17 @@ static void wake_pipe_close(void)
         close(wake_wr);
 #endif
     wake_rd = wake_wr = -1;
+}
+
+/* --------------------------------------------------------------- sessions */
+/* fdk_init counts the sessions; work started in one (an asynchronous
+ * image decode) checks the number before it reports anything, so a
+ * delivery that waited through a shutdown never reaches a new session. */
+static _Atomic unsigned long fdk_session_count;
+
+unsigned long fdk__session_id(void)
+{
+    return atomic_load(&fdk_session_count);
 }
 
 /* ------------------------------------------------------------------ errors */
@@ -268,6 +281,7 @@ int fdk_init(fdk_platform preferred)
 
 ok:
     fdk_error_buf[0] = '\0';
+    atomic_fetch_add(&fdk_session_count, 1);
     fdk_initialized = true;
     return 0;
 }

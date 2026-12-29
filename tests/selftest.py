@@ -935,6 +935,10 @@ def suite_x11():
             ienv["FDK_ICON_THEME"] = "TestTheme"
             ir = subprocess.run([browser, "--list"],
                                 env=ienv, capture_output=True, text=True, timeout=30)
+            report("icon theme: FDK_ICON_THEME selects the theme",
+                  ir.returncode == 0 and ("folder 16 %s 400x300" % os.path.join(
+                      icons, "TestTheme", "48x48", "apps", "folder.png")) in ir.stdout.splitlines(),
+                  ir.stdout + ir.stderr)
             # SVG animation: the example's pictures have the frame counts
             # and loop counts of their documents, and the window shows them
             svg_anim = os.path.join(BUILD, "examples", "svg_animation")
@@ -988,6 +992,24 @@ def suite_x11():
                   and "const size_t fdk_resource_count = 2;" in text
                   and "extern const fdk_resource fdk_resources[];" in open(res_h).read(),
                   tr.stdout + tr.stderr + text[:200])
+                  tr.returncode == 2 and "the same file" in tr.stderr, tr.stdout + tr.stderr)
+            # the asynchronous loader across the FDK lifecycle: deliveries
+            # and progress reports queued through a shutdown never run in
+            # the next session (the sanitizer build checks the leaks)
+            lifecycle = os.path.join(BUILD, "clients", "async_lifecycle_probe")
+            lr = subprocess.run([lifecycle, "--backend", "x11"], env=env,
+                                capture_output=True, text=True, timeout=120)
+            report("async image: a delivery waiting through a shutdown never runs later, "
+                   "cancellation before and after the decode, a decode blocked in I/O",
+                  lr.returncode == 0 and "RESULT: PASS (0 failure(s))" in lr.stdout.splitlines()
+                  and "RESULT: FAIL" not in lr.stdout,
+                  "\n".join(l for l in lr.stdout.splitlines() if "FAIL" in l) + lr.stderr[-400:])
+            # the loader's branch for builds without thread support
+            inline = os.path.join(BUILD, "clients", "async_inline_probe")
+            inr = subprocess.run([inline], env=env, capture_output=True, text=True, timeout=60)
+            report("async image: without threads the reports run inline, none after completion",
+                  inr.returncode == 0 and "RESULT: PASS" in inr.stdout and "late=0" in inr.stdout,
+                  inr.stdout + inr.stderr)
             # SVG click targets: a synthesized click on the play triangle
             # of the example selects "play" through fdk_svg_hit_test
             x11_helper = os.path.join(BUILD, "x11_helper")
@@ -1005,10 +1027,6 @@ def suite_x11():
             report("SVG click targets: a click on the play triangle selects it",
                   proc.returncode == 0 and "clicked play" in out and "shape 0: play" in out,
                   out + err)
-            report("icon theme: FDK_ICON_THEME selects the theme",
-                  ir.returncode == 0 and ("folder 16 %s 400x300" % os.path.join(
-                      icons, "TestTheme", "48x48", "apps", "folder.png")) in ir.stdout.splitlines(),
-                  ir.stdout + ir.stderr)
 
         with scenario('A1'):
             # --- A1: heap text — a 100 KB textview, a 5000-char label, a
@@ -1770,16 +1788,18 @@ def suite_x11():
             # fails, target receives F, no fallback is offered, property
             # cleared; directory and sentinel survive, temp file removed
             d = tempfile.mkdtemp(prefix="xds-fail-", dir=tmp)
-            blocked = os.path.join(d, "blocked.txt")
-            os.mkdir(blocked)
-            sentinel = os.path.join(blocked, "sentinel")
+            # (a local name of its own: blocked() is this module's way of
+            # recording an environment-blocked check)
+            blocked_dir = os.path.join(d, "blocked.txt")
+            os.mkdir(blocked_dir)
+            sentinel = os.path.join(blocked_dir, "sentinel")
             with open(sentinel, "wb") as f:
                 f.write(b"KEEP")
             tproc, stop = xds_start_target(d)
             sp = xds_run([xds_probe, "source", "blocked.txt", "NEW DATA",
                           "--expect-cancel"])
             trc, tout = xds_stop_target(tproc, stop)
-            sent_ok = (os.path.isdir(blocked)
+            sent_ok = (os.path.isdir(blocked_dir)
                        and os.path.isfile(sentinel)
                        and open(sentinel, "rb").read() == b"KEEP")
             extra = xds_no_temps(d, {"blocked.txt"})

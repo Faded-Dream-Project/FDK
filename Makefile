@@ -105,7 +105,11 @@ BACKEND_STAMP := $(BUILD)/.flags-xcb-wayland
 LIB_HEADERS := include/fdk/fdk.h src/fdk_internal.h src/fdk_font.h src/dbus.h \
            src/object_internal.h
 
-CLIENTS := $(patsubst tests/clients/%.c,$(BUILD)/clients/%,$(wildcard tests/clients/*.c))
+# async_inline_probe compiles the asynchronous loader's branch for builds
+# without threads: its rule drops the threads define for that one file
+CLIENTS := $(patsubst tests/clients/%.c,$(BUILD)/clients/%,\
+            $(filter-out tests/clients/async_inline_probe.c,$(wildcard tests/clients/*.c))) \
+           $(BUILD)/clients/async_inline_probe
 EXAMPLES := $(patsubst examples/%.c,$(BUILD)/examples/%,$(wildcard examples/*.c))
 # data files an example loads at runtime: shipped next to the binaries
 # so a launch from the build directory (or Explorer) still finds them
@@ -140,6 +144,11 @@ $(LIB_SO): $(OBJS)
 # Independent X11 peers in the conformance probes still use Xlib.
 $(BUILD)/clients/xim_bridge $(BUILD)/clients/cap_probe: CFLAGS += $(BACKEND_FLAGS)
 $(addprefix $(BUILD)/clients/,x11_resize_probe dialog_probe dnd_probe dnd_widgets_probe xds_probe xds_peer stdlib_dialog_probe xim_test clip_manager_probe grab_probe button_map_probe): BACKEND_LIBS += -lX11
+$(BUILD)/clients/async_inline_probe: tests/clients/async_inline_probe.c src/image_async.c $(LIB_A) \
+        $(LIB_HEADERS) | $(BUILD)/clients
+	$(CC) $(filter-out -DFDK_HAVE_THREADS=1,$(CFLAGS) $(THREAD_FLAGS)) -Isrc \
+	    tests/clients/async_inline_probe.c src/image_async.c $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+
 $(BUILD)/clients/%: tests/clients/%.c $(LIB_A) $(LIB_HEADERS) examples/args.h | $(BUILD)/clients
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) -Iexamples $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 

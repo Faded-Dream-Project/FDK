@@ -65,6 +65,7 @@ typedef struct {
     bool marker;        /* the segment ended at a marker or ran out */
     uint8_t marker_id;  /* the marker's second byte, 0 when out of data */
     bool bad_entropy;   /* the scan's data was invalid: stop the scan */
+    bool cancelled;     /* the decode was cancelled: stop at the next progress point */
     bool corrupt;       /* structural damage: reject the picture */
 } jdec;
 
@@ -563,8 +564,10 @@ static void decode_scan(jdec *j)
         /* an AC scan is never interleaved: one block per MCU */
         int blocks = one->bw * one->bh;
         for (int b = 0; b < blocks; b++) {
-            if ((b % one->bw) == 0)
-                fdk__image_progress((double)b / blocks);
+            if ((b % one->bw) == 0 && !fdk__image_progress((double)b / blocks)) {
+                j->cancelled = true;
+                return;
+            }
             if (j->restart_interval && b && b % j->restart_interval == 0) {
                 if (!restart(j))
                     break;
@@ -600,8 +603,10 @@ static void decode_scan(jdec *j)
     /* an interleaved scan walks the MCUs */
     int mcus = j->mcu_w * j->mcu_h;
     for (int m = 0; m < mcus; m++) {
-        if ((m % j->mcu_w) == 0)
-            fdk__image_progress((double)m / mcus);
+        if ((m % j->mcu_w) == 0 && !fdk__image_progress((double)m / mcus)) {
+            j->cancelled = true;
+            return;
+        }
         if (j->restart_interval && m && m % j->restart_interval == 0) {
             if (!restart(j))
                 break;
@@ -972,6 +977,8 @@ bool fdk__jpeg_decode(const uint8_t *p, size_t n, fdk_image *out)
                 j->marker = false;
                 j->bad_entropy = false;
                 decode_scan(j);
+                if (j->cancelled)
+                    return fail(j, "decode cancelled");
                 /* continue at the marker that ended the scan: the FF is
                  * the byte before the reader's position, which sits on
                  * the marker id (or ran out of data at the segment end) */

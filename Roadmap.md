@@ -910,10 +910,15 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     fdk_image_load_async (src/image_async.c): a decode thread per
     request, progress reported by the PNG, JPEG, TIFF, TGA and PPM
     decoders, delivery and progress on the main thread, cancellation;
-    the decoders' lazy tables are built once per process; checked in
-    [image_async_regression](tests/image_async_regression.c)
+    a request belongs to the FDK session that started it, so nothing is
+    delivered into a later session after fdk_shutdown and nothing leaks
+    when a delivery is discarded; a cancelled decode stops at its next
+    progress point; checked in
+    [image_async_regression](tests/image_async_regression.c) and the
+    async lifecycle probe (tests/clients/async_lifecycle_probe.c)
   - [x] embedded resources (compiled-in images and fonts) — tools/fdkres
-    writes a resource table from files; fdk_resource_find,
+    writes a resource table from files (any name, escaped; output
+    replaced only when complete); fdk_resource_find,
     fdk_image_load_mem, fdk_anim_image_load_mem and fdk_font_load_mem
     decode it (src/resource.c, src/image.c, src/font.c); checked in
     [resource_regression](tests/resource_regression.c) and

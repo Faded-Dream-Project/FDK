@@ -711,7 +711,8 @@ bits_ok:
     img->h = (int)h;
 
     for (uint64_t b = 0; b < blocks; b++) {
-        fdk__image_progress((double)b / (double)blocks);
+        if (!fdk__image_progress((double)b / (double)blocks))
+            return fail("decode cancelled");
         int plane = s.planar ? (int)(b / per_plane) : 0;
         uint64_t index = s.planar ? b % per_plane : b;
         int x0 = 0, y0 = 0, bh;

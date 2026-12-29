@@ -26,12 +26,13 @@ static const char *parts[] = {
 };
 #define N_PARTS (sizeof parts / sizeof *parts)
 
-/* one shape, or the whole document, wrapped for the SVG parser */
+/* one shape, or the whole document, wrapped for the SVG parser; NULL
+ * when it does not fit the buffer */
 static char wrapped[1024];
 static const char *svg_of(const char *body)
 {
-    snprintf(wrapped, sizeof wrapped, "<svg viewBox='0 0 48 48'>%s</svg>", body);
-    return wrapped;
+    int n = snprintf(wrapped, sizeof wrapped, "<svg viewBox='0 0 48 48'>%s</svg>", body);
+    return n < 0 || (size_t)n >= sizeof wrapped ? NULL : wrapped;
 }
 
 int main(int argc, char **argv)
@@ -49,7 +50,8 @@ int main(int argc, char **argv)
     char body[1024] = "";
     for (size_t i = 0; i < N_PARTS; i++)
         strcat(body, parts[i]);
-    fdk_svg_animation *doc = fdk_svg_animation_load(svg_of(body));
+    const char *document = svg_of(body);
+    fdk_svg_animation *doc = document ? fdk_svg_animation_load(document) : NULL;
     if (!doc) {
         fprintf(stderr, "svg: %s\n", fdk_last_error());
         return 1;
@@ -89,10 +91,13 @@ int main(int argc, char **argv)
         fdk_widget_frame(win);
         /* the document in the text colour, then the selected id's shapes
          * in the accent colour */
-        fdk_canvas_draw_svg(cv, ICON_X, ICON_Y, ICON_SIZE, svg_of(body), design.theme.text);
+        fdk_canvas_draw_svg(cv, ICON_X, ICON_Y, ICON_SIZE, document, design.theme.text);
         for (size_t i = 0; i < N_PARTS; i++)
-            if (selected >= 0 && (size_t)selected < N_PARTS && !strcmp(ids[i], ids[selected]))
-                fdk_canvas_draw_svg(cv, ICON_X, ICON_Y, ICON_SIZE, svg_of(parts[i]), design.theme.accent);
+            if (selected >= 0 && (size_t)selected < N_PARTS && !strcmp(ids[i], ids[selected])) {
+                const char *part = svg_of(parts[i]);
+                if (part)
+                    fdk_canvas_draw_svg(cv, ICON_X, ICON_Y, ICON_SIZE, part, design.theme.accent);
+            }
         if (args.frames > 0 && ++frame >= args.frames)
             break;
         if (!fdk_wait_event(&ev, args.frames > 0 ? 16 : -1))

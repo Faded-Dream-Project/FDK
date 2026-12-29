@@ -126,8 +126,8 @@ static bool inflate_block(inflate_state *s, const huff_table *lit,
         if (sym < 256) {
             if (!if_push(s, (unsigned char)sym))
                 return false;
-            if ((s->out_n & 4095) == 0 && s->in_n)
-                fdk__image_progress((double)s->in_pos / (double)s->in_n);
+            if ((s->out_n & 4095) == 0 && s->in_n && !fdk__image_progress((double)s->in_pos / (double)s->in_n))
+                return false;
             continue;
         }
         if (sym == 256)
@@ -325,30 +325,35 @@ bool fdk__inflate_zlib(const unsigned char *in, size_t n, unsigned char **out, s
  * a hook installed by fdk_image_load_async forwards it to the
  * application. Reports are throttled to a fiftieth of the work. */
 static _Thread_local struct {
-    fdk_image_progress_fn fn;
+    fdk_image_progress_hook fn; /* false: stop the decode */
     void *user;
     double last;
+    bool stop;
 } image_progress;
 
-void fdk__image_progress(double fraction)
+/* Returns false when the decode must stop (the hook said so: a cancelled
+ * or abandoned asynchronous load); the decoders fail with "cancelled". */
+bool fdk__image_progress(double fraction)
 {
     if (!image_progress.fn)
-        return;
+        return true;
     if (fraction < 0)
         fraction = 0;
     if (fraction > 1)
         fraction = 1;
     if (fraction < 1 && fraction - image_progress.last < 0.02)
-        return;
+        return !image_progress.stop;
     image_progress.last = fraction;
-    image_progress.fn(image_progress.user, fraction);
+    image_progress.stop = !image_progress.fn(image_progress.user, fraction);
+    return !image_progress.stop;
 }
 
-void fdk__image_progress_begin(fdk_image_progress_fn fn, void *user)
+void fdk__image_progress_begin(fdk_image_progress_hook fn, void *user)
 {
     image_progress.fn = fn;
     image_progress.user = user;
     image_progress.last = 0;
+    image_progress.stop = false;
 }
 
 void fdk__image_progress_end(void)
@@ -1142,7 +1147,10 @@ static bool tga_decode(const unsigned char *p, size_t n, fdk_image *out)
     }
     size_t ppix = (size_t)(depth / 8);
     for (int y = 0; y < h; y++) {
-        fdk__image_progress((double)y / h);
+        if (!fdk__image_progress((double)y / h)) {
+            fdk__set_error("image: decode cancelled");
+            return false;
+        }
         int dy = flip_v ? h - 1 - y : y;
         for (int x = 0; x < w; x++) {
             int dx = flip_h ? w - 1 - x : x;
@@ -1236,7 +1244,10 @@ static bool ppm_decode(const unsigned char *p, size_t n, fdk_image *out)
         return false;
     const unsigned char *d = p + i;
     for (int y = 0; y < h; y++) {
-        fdk__image_progress((double)y / h);
+        if (!fdk__image_progress((double)y / h)) {
+            fdk__set_error("image: decode cancelled");
+            return false;
+        }
         for (int x = 0; x < w; x++) {
             uint32_t *dst = &out->pixels[(size_t)y * w + x];
             if (ppm) {

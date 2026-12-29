@@ -398,6 +398,7 @@ static void data_destroy(fdk_object *d, void *u)
     data_frees++;
 }
 
+#ifdef FDK_HAVE_THREADS
 /* 10: the worker-thread context */
 static struct {
     fdk_object *o;
@@ -413,6 +414,7 @@ static int worker_main(void *p)
     fdk_object_unref(c->o);   /* back to the single main reference */
     return 0;
 }
+#endif
 
 /* --------------------------------------------------------------- tests */
 
@@ -764,7 +766,11 @@ int main(void)
     raw->level = 42;
     fdk_object_unref(o);
     assert(loud_finalizes == 2);
+#ifdef FDK_HAVE_THREADS
     assert(counter_finalizes == 13);
+#else
+    assert(counter_finalizes == 12); /* section 10's object was never made */
+#endif
 
     /* --- the last error is per-thread ------------------------------ */
     {
