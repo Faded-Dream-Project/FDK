@@ -427,8 +427,10 @@ static void decode_block_dc(jdec *j, jcomp *c, int16_t *blk)
         c->dc_pred += t ? extend(get_bits(j, t), t) : 0;
         blk[0] = (int16_t)(c->dc_pred * (1 << j->s_al));
     } else if (get_bit(j)) {
-        int step = 1 << j->s_al;
-        blk[0] = (int16_t)(blk[0] < 0 ? blk[0] - step : blk[0] + step);
+        /* the correction bit is bit Al of the two's complement value,
+         * which the first scan (an algebraic shift) left clear: setting
+         * it raises a negative value too (-16 becomes -14) */
+        blk[0] |= (int16_t)(1 << j->s_al);
     }
 }
 
