@@ -15,6 +15,7 @@ Layers, from inside out:
 Collects failures across independent scenarios before exiting non-zero.
 """
 import ctypes
+import glob
 import os
 from contextlib import contextmanager
 import traceback
@@ -992,6 +993,52 @@ def suite_x11():
                   and "const size_t fdk_resource_count = 2;" in text
                   and "extern const fdk_resource fdk_resources[];" in open(res_h).read(),
                   tr.stdout + tr.stderr + text[:200])
+            # a name with a quote, a backslash, control and non-ASCII
+            # bytes is escaped in the C string and found again as given
+            odd = os.fsdecode(b'q"uote\\back\x01\x7f\xc3\xa9')
+            tr = subprocess.run([tool, res_c, res_h, odd + "=" + big],
+                                capture_output=True, text=True, timeout=30)
+            probe_src = os.path.join(tmp, "res_probe.c")
+            with open(probe_src, "w") as f:
+                f.write('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'
+                        '#include "res.h"\n'
+                        'int main(int argc, char **argv) {\n'
+                        '    (void)argc;\n'
+                        '    const fdk_resource *r = fdk_resource_find(fdk_resources, fdk_resource_count, argv[1]);\n'
+                        '    printf("%s %zu\\n", r ? r->name : "-", r ? r->size : 0);\n'
+                        '    return !(r && !strcmp(r->name, argv[1]) && r->size == strtoul(argv[2], NULL, 10));\n'
+                        '}\n')
+            probe = os.path.join(tmp, "res_probe")
+            pc = subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", *SAN_FLAGS,
+                                 "-I" + os.path.join(ROOT, "include"), "-I" + tmp, probe_src, res_c,
+                                 os.path.join(BUILD, "libfdk.a"), *ARCHIVE_LIBS, "-lm", "-o", probe],
+                                capture_output=True, text=True, timeout=120)
+            pr = subprocess.run([probe, odd, str(os.path.getsize(big))], capture_output=True, text=True, timeout=30) \
+                if pc.returncode == 0 else None
+            report("fdkres: a name with a quote, a backslash and other bytes round-trips through fdk_resource_find",
+                  tr.returncode == 0 and pc.returncode == 0 and pr is not None and pr.returncode == 0
+                  and pr.stdout.splitlines()[:1] == [odd + " " + str(os.path.getsize(big))],
+                  (tr.stderr or "") + (pc.stderr if pc.returncode else "") + (pr.stdout + pr.stderr if pr else ""))
+            # an output that is not a regular file is refused, a run that
+            # cannot open its outputs writes nothing, and a repeated name
+            # or one path for both outputs is a usage error
+            tr = subprocess.run([tool, "/dev/full", res_h, "a=" + big], capture_output=True, text=True, timeout=30)
+            report("fdkres: an output that is not a regular file is refused",
+                  tr.returncode != 0 and "not a regular file" in tr.stderr, tr.stdout + tr.stderr)
+            os.remove(res_c)
+            os.remove(res_h)
+            tr = subprocess.run([tool, res_c, os.path.join(tmp, "no-such-dir", "x.h"), "a=" + big],
+                                capture_output=True, text=True, timeout=30)
+            report("fdkres: a run that cannot write leaves no output behind",
+                  tr.returncode != 0 and not os.path.exists(res_c)
+                  and not glob.glob(os.path.join(tmp, "res.c.tmp*")), tr.stdout + tr.stderr)
+            tr = subprocess.run([tool, res_c, res_h, "a=" + big, "a=" + big],
+                                capture_output=True, text=True, timeout=30)
+            report("fdkres: a name given twice is refused",
+                  tr.returncode == 2 and "given twice" in tr.stderr, tr.stdout + tr.stderr)
+            tr = subprocess.run([tool, res_c, res_c, "a=" + big],
+                                capture_output=True, text=True, timeout=30)
+            report("fdkres: one path for both outputs is refused",
                   tr.returncode == 2 and "the same file" in tr.stderr, tr.stdout + tr.stderr)
             # the asynchronous loader across the FDK lifecycle: deliveries
             # and progress reports queued through a shutdown never run in
