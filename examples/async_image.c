@@ -7,10 +7,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <time.h>
+#endif
 
 #include "fdk/fdk.h"
 #include "args.h"
+
+static void sleep_ms(long ms)
+{
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts = { 0, ms * 1000000L };
+    nanosleep(&ts, NULL);
+#endif
+}
 
 #define MAX_FILES 6
 
@@ -129,8 +143,7 @@ int main(int argc, char **argv)
         if (!pending)
             break;
         fdk_async_poll();
-        struct timespec ts = { 0, 10000000 };
-        nanosleep(&ts, NULL);
+        sleep_ms(10);
     }
     for (int i = 0; i < n_slots; i++)
         fdk_image_load_cancel(slots[i].request);
