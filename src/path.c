@@ -522,6 +522,7 @@ static bool fill_core(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
              cb = fdk_color_b(color);
     size_t stride = cv->stride / 4;
     bool any = false;
+    bool skip = fdk__skips_transparent(cv);
 
     for (int y = row0; y < row1; y++) {
         memset(cover, 0, (size_t)(col1 - col0) * sizeof *cover);
@@ -578,7 +579,7 @@ static bool fill_core(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
             if (c > 1)
                 c = 1;
             unsigned alpha = (unsigned)lround((double)ca * c);
-            if (!alpha)
+            if (!alpha && skip)
                 continue;
             line[x] = alpha == 255 && !fdk__compositing(cv)
                           ? color
@@ -655,7 +656,8 @@ void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
     if (!cv || !cv->pixels || !p || p->cmd_n == 0 ||
         (rule != FDK_FILL_NONZERO && rule != FDK_FILL_EVEN_ODD))
         return;
-    if (fdk_color_a(color) == 0)
+    /* nothing drawn keeps the backdrop only under some operators */
+    if (fdk_color_a(color) == 0 && fdk__skips_transparent(cv))
         return;
     fill_under_ctm(cv, p, rule, color, NULL, NULL);
 }
@@ -1628,7 +1630,7 @@ void fdk_canvas_stroke_path(fdk_canvas *cv, const fdk_path *p,
         return;
     if (!stroke_style_check(style))
         return;
-    if (fdk_color_a(color) == 0)
+    if (fdk_color_a(color) == 0 && fdk__skips_transparent(cv))
         return;
     fdk_path *tmp = fdk_path_create();
     if (!tmp) {

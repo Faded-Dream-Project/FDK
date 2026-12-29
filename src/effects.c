@@ -225,7 +225,9 @@ static mask *cached(fdk_canvas *cv, fdk_round_box b, double stroke, int blur)
 void fdk_canvas_paint_box(fdk_canvas *cv, fdk_round_box b, double stroke,
                           fdk_color color)
 {
-    if (!cv || !normalize(&b) || !(stroke >= 0) || !fdk_color_a(color))
+    if (!cv || !normalize(&b) || !(stroke >= 0))
+        return;
+    if (!fdk_color_a(color) && fdk__skips_transparent(cv))
         return;
     if (!fdk__ctm_identity(cv)) {
         fdk__xform_paint_box(cv, b, stroke, color);
@@ -245,6 +247,7 @@ void fdk_canvas_paint_box(fdk_canvas *cv, fdk_round_box b, double stroke,
         hole.radius[i] -= stroke;
     bool ring = stroke > 0 && normalize(&hole);
     bool fast = !fdk__compositing(cv);
+    bool skip = fdk__skips_transparent(cv);
     for (int y = area.y; y < area.y + area.h; y++) {
         fdk_color *row = cv->pixels + (size_t)y * (cv->stride/4);
         int start = -1;
@@ -268,7 +271,7 @@ void fdk_canvas_paint_box(fdk_canvas *cv, fdk_round_box b, double stroke,
                 fdk__fill_span(row+start, color, x-start);
                 start = -1;
             }
-            if (alpha)
+            if (alpha || !skip)
                 row[x] = fdk__composite_pixel(cv, row[x],
                                               (color & 0xffffff) | (alpha << 24));
         }

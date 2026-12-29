@@ -703,6 +703,7 @@ void fdk__xform_image(fdk_canvas *cv, const fdk_image *img, double x,
     if (!area.w)
         return;
     size_t row = cv->stride / 4;
+    bool skip_transparent = fdk__skips_transparent(cv);
     /* the user rectangle's edges: four sub-samples per axis */
     for (int py = area.y; py < area.y + area.h; py++) {
         fdk_color *line = cv->pixels + (size_t)py * row;
@@ -742,7 +743,7 @@ void fdk__xform_image(fdk_canvas *cv, const fdk_image *img, double x,
             double fy = (v - y) / h * img->h - .5;
             fdk_color c = sample_bilinear(img, fx, fy);
             unsigned a = fdk_color_a(c);
-            if (!a)
+            if (!a && skip_transparent)
                 continue;
             if (cover < 16)
                 a = (a * cover + 8) / 16;

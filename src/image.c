@@ -1522,13 +1522,14 @@ void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
     if (r <= l || b <= t)
         return;
     bool direct = img->w == w && img->h == h && floor(x) == x && floor(y) == y;
+    bool skip = fdk__skips_transparent(cv);
     for (int py = (int)t; py < (int)b; py++) {
         fdk_color *dst = cv->pixels + (size_t)py*(cv->stride/4);
         footprint fy = sample_axis(py,y,h,img->h);
         for (int px = (int)l; px < (int)r; px++) {
             fdk_color c = direct ? img->pixels[(size_t)(py-y)*img->w+(size_t)(px-x)]
                                  : filtered(img, sample_axis(px,x,w,img->w), fy);
-            if (fdk_color_a(c))
+            if (fdk_color_a(c) || !skip)
                 dst[px] = fdk__composite_pixel(cv, dst[px], c);
         }
     }

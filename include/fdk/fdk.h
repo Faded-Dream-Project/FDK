@@ -1913,7 +1913,14 @@ FDK_API double fdk_canvas_get_opacity(const fdk_canvas *cv);
  * layer starts from the saved transform and clip with source-over at
  * full opacity, and nothing set inside leaks out. Up to 16 layers nest;
  * pair every push with a pop before presenting or reading the canvas,
- * and close everything opened inside a layer before popping it. */
+ * and close everything opened inside a layer before popping it: a pop
+ * under a save made inside the layer fails, like a restore under an
+ * open layer, and balancing the stacks recovers. Where nothing is
+ * drawn (a transparent layer pixel, or one that the opacity or a mask
+ * leaves with nothing) the backdrop stays as it is under source-over
+ * and the other operators that keep it; under clear, source and the
+ * in/out operators the formula applies to nothing as well, so source
+ * clears the backdrop there. */
 typedef struct fdk_image fdk_image; /* decoded pixels; see images below */
 
 typedef enum {
@@ -1957,7 +1964,9 @@ FDK_API bool fdk_canvas_pop_mask(fdk_canvas *cv);
  * canvas when w or h <= 0) in place and damages it. A
  * part of the canvas keeps its border: the pixels around the rectangle
  * take part in the blur, so the rim of a blurred region does not
- * darken. */
+ * darken. Inside a layer the rectangle names the layer's own pixels,
+ * like the clip rectangle, so a layer at (2, 2) holds device (8, 8) at
+ * its (6, 6). */
 FDK_API bool fdk_image_blur(fdk_image *img, int radius);
 FDK_API bool fdk_canvas_blur(fdk_canvas *cv, int x, int y, int w, int h,
                              int radius);

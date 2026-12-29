@@ -621,6 +621,366 @@ static void test_blur(void)
     fdk_canvas_destroy(cv);
 }
 
+/* the picture the blur comparisons draw: an opaque white field, a black
+ * pixel at (9, 9) and a grey bar at (14, 4) */
+static void paint_field(fdk_canvas *cv)
+{
+    fdk_canvas_clear(cv, WHITE);
+    fdk_canvas_fill_rect(cv, 9, 9, 1, 1, BLACK);
+    fdk_canvas_fill_rect(cv, 14, 4, 2, 1, GREY);
+}
+
+/* every pixel of the square [from, to) must match between the two
+ * canvases */
+static bool square_matches(const fdk_canvas *a, const fdk_canvas *b, int from,
+                           int to)
+{
+    for (int y = from; y < to; y++)
+        for (int x = from; x < to; x++)
+            if (px(a, x, y) != px(b, x, y))
+                return false;
+    return true;
+}
+
+/* a rectangle blur inside a layer blurs the layer's pixels at that
+ * place (not its origin), keeps the rim from the surrounding pixels,
+ * leaves the rest alone and damages the layer when it is composited */
+static void test_layer_blur_region(void)
+{
+    /* the review's picture: a white 16 x 16 layer with a black pixel at
+     * (9, 9), blurred at (8, 8, 4, 4) with radius 1 */
+    fdk_canvas *cv = fdk_canvas_create(16, 16);
+    fdk_canvas_clear(cv, 0);
+    assert(fdk_canvas_push_layer(cv, 0, 0, 16, 16));
+    fdk_canvas_clear(cv, WHITE);
+    fdk_canvas_fill_rect(cv, 9, 9, 1, 1, BLACK);
+    assert(fdk_canvas_blur(cv, 8, 8, 4, 4, 1));
+    assert(fdk_canvas_pop_layer(cv));
+    assert(px(cv, 0, 0) == WHITE);          /* the corner is not blurred */
+    assert(px(cv, 9, 9) != BLACK);          /* the centre lightens */
+    assert(fdk_color_a(px(cv, 9, 9)) == 255 && fdk_color_r(px(cv, 9, 9)) > 0);
+    /* outside the rectangle nothing moved */
+    assert(px(cv, 7, 9) == WHITE && px(cv, 12, 9) == WHITE);
+    assert(px(cv, 9, 7) == WHITE && px(cv, 9, 12) == WHITE);
+    assert(px(cv, 8, 0) == WHITE && px(cv, 15, 15) == WHITE);
+
+    /* the same blur on a layer with an offset equals the blur of the
+     * same picture drawn directly. The rectangle is in the current
+     * buffer's pixels, like the clip rectangle: the layer at (2, 2)
+     * holds device (8, 8) at its own (6, 6) */
+    fdk_canvas *direct = fdk_canvas_create(20, 20);
+    paint_field(direct);
+    assert(fdk_canvas_blur(direct, 8, 8, 4, 4, 1));
+    fdk_canvas *layered = fdk_canvas_create(20, 20);
+    fdk_canvas_clear(layered, BLUE);
+    fdk_rect taken[4];
+    fdk__canvas_take_damage(layered, taken, 4); /* the clear's damage */
+    assert(fdk_canvas_push_layer(layered, 2, 2, 16, 16));
+    paint_field(layered);
+    assert(fdk_canvas_blur(layered, 6, 6, 4, 4, 1));
+    assert(fdk_canvas_pop_layer(layered));
+    assert(square_matches(direct, layered, 2, 17));
+    assert(px(layered, 0, 0) == BLUE && px(layered, 19, 19) == BLUE);
+    int n = fdk__canvas_take_damage(layered, taken, 4);
+    assert(n == 1 && taken[0].x == 2 && taken[0].y == 2 && taken[0].w == 16 &&
+           taken[0].h == 16);
+
+    /* unshifted, the rectangle names the layer's own pixels: device
+     * (10, 10, 4, 4), away from the black pixel */
+    fdk_canvas *shifted = fdk_canvas_create(20, 20);
+    fdk_canvas_clear(shifted, BLUE);
+    assert(fdk_canvas_push_layer(shifted, 2, 2, 16, 16));
+    paint_field(shifted);
+    assert(fdk_canvas_blur(shifted, 8, 8, 4, 4, 1));
+    assert(fdk_canvas_pop_layer(shifted));
+    assert(px(shifted, 9, 9) == BLACK && px(shifted, 8, 8) == WHITE);
+    assert(px(shifted, 10, 10) != WHITE); /* the blurred field's rim */
+    fdk_canvas_destroy(shifted);
+
+    /* nested layers: the blur reaches the innermost buffer, in its
+     * pixels (the inner layer at (6, 6) holds device (8, 8) at (2, 2)) */
+    fdk_canvas *nested = fdk_canvas_create(20, 20);
+    fdk_canvas_clear(nested, BLUE);
+    assert(fdk_canvas_push_layer(nested, 2, 2, 16, 16));
+    paint_field(nested);
+    assert(fdk_canvas_push_layer(nested, 6, 6, 8, 8));
+    paint_field(nested);
+    assert(fdk_canvas_blur(nested, 2, 2, 4, 4, 1));
+    assert(fdk_canvas_pop_layer(nested));
+    assert(fdk_canvas_pop_layer(nested));
+    assert(square_matches(direct, nested, 2, 17));
+
+    /* a rectangle at the canvas corner, one running past the edge and
+     * the whole buffer: the layer and the direct canvas agree there too
+     * (the layer sits on nothing, so its opened rim shows as it is) */
+    const int rects[][4] = { { 0, 0, 4, 4 }, { 12, 12, 8, 8 }, { 6, 0, 3, 20 },
+                             { 0, 0, 0, 0 } };
+    for (size_t i = 0; i < sizeof rects / sizeof rects[0]; i++) {
+        fdk_canvas *d = fdk_canvas_create(16, 16);
+        fdk_canvas *l = fdk_canvas_create(16, 16);
+        paint_field(d);
+        assert(fdk_canvas_push_layer(l, 0, 0, 16, 16));
+        paint_field(l);
+        assert(fdk_canvas_blur(d, rects[i][0], rects[i][1], rects[i][2],
+                               rects[i][3], (int)i));
+        assert(fdk_canvas_blur(l, rects[i][0], rects[i][1], rects[i][2],
+                               rects[i][3], (int)i));
+        assert(fdk_canvas_pop_layer(l));
+        assert(square_matches(d, l, 0, 16));
+        fdk_canvas_destroy(d);
+        fdk_canvas_destroy(l);
+    }
+    fdk_canvas_destroy(cv);
+    fdk_canvas_destroy(direct);
+    fdk_canvas_destroy(layered);
+    fdk_canvas_destroy(nested);
+}
+
+/* what a mask pixel contributes: its alpha, or its luminosity weighted
+ * by the alpha (black and nothing both hide) */
+static double mask_value(fdk_color c, fdk_mask_kind kind)
+{
+    double a = fdk_color_a(c) / 255.;
+    if (kind == FDK_MASK_LUMINOSITY)
+        return a * (.3 * fdk_color_r(c) + .59 * fdk_color_g(c) +
+                    .11 * fdk_color_b(c)) / 255.;
+    return a;
+}
+
+/* a layer with the given left and right halves composited over a
+ * backdrop with `how`: every pixel must be what fdk__composite gives
+ * for the layer pixel, transparent ones included */
+static void check_layer_formula(fdk_color backdrop, fdk_color left,
+                                fdk_color right, const fdk_composite *how,
+                                const fdk_image *mask, fdk_blend_mode mode)
+{
+    fdk_canvas *cv = fdk_canvas_create(8, 8);
+    fdk_canvas_clear(cv, backdrop);
+    assert(fdk_canvas_push_layer(cv, 0, 0, 8, 8));
+    fdk_canvas_fill_rect(cv, 0, 0, 4, 8, left);
+    fdk_canvas_fill_rect(cv, 4, 0, 4, 8, right);
+    fdk_composite h = *how;
+    h.blend = mode;
+    h.mask = mask;
+    assert(fdk_canvas_pop_layer_ex(cv, &h));
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) {
+            fdk_color s = x < 4 ? left : right;
+            double op = h.opacity;
+            if (mask) {
+                int mx = x - (int)lround(h.mask_x), my = y - (int)lround(h.mask_y);
+                op *= (mx >= 0 && my >= 0 && mx < mask->w && my < mask->h)
+                          ? mask_value(mask->pixels[my * mask->w + mx],
+                                       h.mask_kind)
+                          : 0;
+            }
+            fdk_color want = fdk__composite(mode, op, backdrop, s);
+            if (px(cv, x, y) != want) {
+                printf("mode %d opacity %g at (%d, %d): %08x, formula %08x\n",
+                       (int)mode, op, x, y, px(cv, x, y), want);
+                assert(false);
+            }
+        }
+    fdk_canvas_destroy(cv);
+}
+
+/* Every operator composites a transparent source pixel as the formula
+ * says: source-over and its relatives leave the backdrop, but source,
+ * clear and the other "in/out" operators have a result of their own.
+ * Transparent sources, partially transparent ones, opacity and masks
+ * (an alpha mask and a path mask group) all follow the same formula. */
+static void test_transparent_source_operators(void)
+{
+    /* the review's picture: opaque red on the left, nothing on the
+     * right, composited with source over blue: the right clears */
+    fdk_canvas *cv = fdk_canvas_create(8, 8);
+    fdk_canvas_clear(cv, BLUE);
+    assert(fdk_canvas_push_layer(cv, 0, 0, 8, 8));
+    fdk_canvas_fill_rect(cv, 0, 0, 4, 8, RED);
+    fdk_composite how = FDK_COMPOSITE_INIT;
+    how.blend = FDK_BLEND_SOURCE;
+    assert(fdk_canvas_pop_layer_ex(cv, &how));
+    assert(px(cv, 0, 0) == RED);
+    assert(px(cv, 7, 0) == 0);
+    fdk_canvas_destroy(cv);
+
+    /* an alpha mask keeping the left four columns (opaque black there,
+     * nothing elsewhere), and a luminosity mask keeping them (white
+     * there, black elsewhere: opaque throughout) */
+    uint32_t mask_pixels[8 * 8], lum_pixels[8 * 8];
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) {
+            mask_pixels[y * 8 + x] = x < 4 ? 0xff000000u : 0u;
+            lum_pixels[y * 8 + x] = x < 4 ? WHITE : BLACK;
+        }
+    fdk_image mask = { 8, 8, mask_pixels }, lum = { 8, 8, lum_pixels };
+    const fdk_color backdrops[] = { BLUE, 0x00000000u, 0x8000ff00u, WHITE };
+    const fdk_color halves[][2] = {
+        { RED, 0x00000000u },          /* a transparent right half */
+        { 0x80ff0000u, 0x0000ff00u }, /* partial, and transparent with colour */
+        { 0x00000000u, 0x00000000u }, /* nothing at all */
+        { RED, 0x40ffffffu },
+    };
+    const double opacities[] = { 1, 0.5, 0 };
+    for (int m = FDK_BLEND_SOURCE_OVER; m <= FDK_BLEND_LUMINOSITY; m++) {
+        for (size_t b = 0; b < sizeof backdrops / sizeof backdrops[0]; b++)
+            for (size_t h = 0; h < sizeof halves / sizeof halves[0]; h++)
+                for (size_t o = 0; o < sizeof opacities / sizeof opacities[0]; o++) {
+                    fdk_composite how = FDK_COMPOSITE_INIT;
+                    how.opacity = opacities[o];
+                    check_layer_formula(backdrops[b], halves[h][0], halves[h][1],
+                                        &how, NULL, (fdk_blend_mode)m);
+                    /* the same behind each mask, read both ways */
+                    const fdk_image *masks[] = { &mask, &lum };
+                    for (size_t k = 0; k < 2; k++)
+                        for (int kind = 0; kind < 2; kind++) {
+                            how.mask = masks[k];
+                            how.mask_kind = kind ? FDK_MASK_LUMINOSITY : FDK_MASK_ALPHA;
+                            check_layer_formula(backdrops[b], halves[h][0], halves[h][1],
+                                                &how, masks[k], (fdk_blend_mode)m);
+                        }
+                }
+    }
+
+    /* a path mask group: the layer is opaque everywhere, the group
+     * keeps a rectangle; with source the rest of the group clears */
+    for (int mode = 0; mode < 2; mode++) {
+        fdk_canvas *g = fdk_canvas_create(12, 12);
+        fdk_canvas_clear(g, BLUE);
+        fdk_path *keep = fdk_path_create();
+        rect_path(keep, 2, 2, 4, 4);
+        assert(fdk_canvas_push_mask(g, keep, FDK_FILL_NONZERO));
+        fdk_canvas_fill_rect(g, 0, 0, 12, 12, RED);
+        fdk_composite h = FDK_COMPOSITE_INIT;
+        h.blend = mode ? FDK_BLEND_SOURCE : FDK_BLEND_SOURCE_OVER;
+        assert(fdk_canvas_pop_layer_ex(g, &h));
+        assert(px(g, 3, 3) == RED);
+        assert(px(g, 0, 0) == (mode ? 0 : BLUE));
+        assert(px(g, 11, 11) == (mode ? 0 : BLUE));
+        fdk_path_destroy(keep);
+        fdk_canvas_destroy(g);
+    }
+}
+
+/* the drawing primitives write a transparent source through the blend
+ * state too: with source the covered pixels clear, with source-over
+ * they stay */
+static void test_transparent_source_primitives(void)
+{
+    const fdk_color nothing = 0x00000000u;
+    for (int mode = 0; mode < 2; mode++) {
+        fdk_blend_mode blend = mode ? FDK_BLEND_SOURCE : FDK_BLEND_SOURCE_OVER;
+        fdk_color want = mode ? 0 : GREEN; /* the covered pixel */
+        fdk_canvas *cv = fdk_canvas_create(16, 16);
+        fdk_canvas_clear(cv, GREEN);
+        assert(fdk_canvas_set_blend(cv, blend));
+        fdk_canvas_fill_rect(cv, 0, 0, 3, 3, nothing);
+        assert(px(cv, 1, 1) == want && px(cv, 4, 1) == GREEN);
+
+        fdk_path *p = fdk_path_create();
+        rect_path(p, 4, 4, 4, 4);
+        fdk_canvas_fill_path(cv, p, FDK_FILL_NONZERO, nothing);
+        assert(px(cv, 5, 5) == want && px(cv, 3, 5) == GREEN);
+        fdk_path_destroy(p);
+
+        /* a 1 px stroke around a 3 x 3 rectangle: the rows along its
+         * bottom edge (y = 5) are written, the interior is not */
+        p = fdk_path_create();
+        rect_path(p, 10, 2, 3, 3);
+        fdk_stroke_style style = FDK_STROKE_STYLE_INIT;
+        style.width = 1;
+        fdk_canvas_stroke_path(cv, p, &style, nothing);
+        assert(px(cv, 11, 4) == want && px(cv, 11, 5) == want);
+        assert(px(cv, 11, 3) == GREEN);
+        fdk_path_destroy(p);
+
+        fdk_round_box box = { 2, 10, 4, 4, { 0, 0, 0, 0 } };
+        fdk_canvas_paint_box(cv, box, 0, nothing);
+        assert(px(cv, 3, 11) == want && px(cv, 7, 11) == GREEN);
+
+        /* an image whose right half is transparent */
+        uint32_t pixels[4 * 4];
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++)
+                pixels[y * 4 + x] = x < 2 ? RED : nothing;
+        fdk_image img = { 4, 4, pixels };
+        fdk_canvas_reset_matrix(cv);
+        fdk_canvas_draw_image(cv, &img, 10, 10);
+        assert(px(cv, 10, 10) == RED && px(cv, 13, 13) == want);
+        /* the same image under a transform */
+        fdk_canvas_clear(cv, GREEN);
+        assert(fdk_canvas_translate(cv, 0.5, 0.25));
+        fdk_canvas_draw_image(cv, &img, 10, 10);
+        /* the image now spans 10.5..14.5: (11, 11) lies in its red half,
+         * (13, 13) in its transparent one */
+        assert(px(cv, 11, 11) == RED && px(cv, 13, 13) == want);
+        fdk_canvas_destroy(cv);
+    }
+    /* opacity scales the source first: nothing left, with source,
+     * clears */
+    fdk_canvas *cv = fdk_canvas_create(8, 8);
+    fdk_canvas_clear(cv, GREEN);
+    assert(fdk_canvas_set_blend(cv, FDK_BLEND_SOURCE));
+    assert(fdk_canvas_set_opacity(cv, 0));
+    fdk_canvas_fill_rect(cv, 2, 2, 4, 4, RED);
+    assert(px(cv, 3, 3) == 0 && px(cv, 0, 0) == GREEN);
+    fdk_canvas_destroy(cv);
+}
+
+/* saves and layers nest: a pop that would close a layer under an open
+ * save fails, changes nothing, and balancing the stacks recovers */
+static void test_save_layer_nesting(void)
+{
+    /* save, layer, save: the pop is refused, the restore closes the
+     * inner save, then the pop and the outer restore succeed */
+    fdk_canvas *cv = fdk_canvas_create(16, 16);
+    fdk_canvas_clear(cv, GREEN);
+    assert(fdk_canvas_save(cv));
+    assert(fdk_canvas_push_layer(cv, 0, 0, 16, 16));
+    assert(fdk_canvas_save(cv));
+    fdk_canvas_fill_rect(cv, 4, 4, 4, 4, RED);
+    assert(!fdk_canvas_pop_layer(cv));
+    assert(fdk_canvas_layer_depth(cv) == 1);
+    assert(fdk_canvas_save_depth(cv) == 2);
+    assert(px(cv, 5, 5) == RED); /* still drawing inside the layer */
+    assert(fdk_canvas_restore(cv));
+    assert(fdk_canvas_pop_layer(cv));
+    assert(fdk_canvas_restore(cv));
+    assert(fdk_canvas_layer_depth(cv) == 0 && fdk_canvas_save_depth(cv) == 0);
+    assert(px(cv, 5, 5) == RED && px(cv, 0, 0) == GREEN);
+    /* the stacks are usable afterwards */
+    assert(fdk_canvas_save(cv));
+    assert(fdk_canvas_push_layer(cv, 0, 0, 8, 8));
+    fdk_canvas_fill_rect(cv, 1, 1, 2, 2, BLUE);
+    assert(fdk_canvas_pop_layer(cv));
+    assert(fdk_canvas_restore(cv));
+    assert(px(cv, 1, 1) == BLUE && px(cv, 5, 5) == RED);
+    fdk_canvas_destroy(cv);
+
+    /* layer, save: the same, and the reverse order (a restore under an
+     * open layer) is refused as before */
+    cv = fdk_canvas_create(8, 8);
+    assert(fdk_canvas_push_layer(cv, 0, 0, 8, 8));
+    assert(fdk_canvas_save(cv));
+    assert(!fdk_canvas_pop_layer(cv));
+    assert(fdk_canvas_restore(cv));
+    assert(fdk_canvas_pop_layer(cv));
+    assert(!fdk_canvas_restore(cv));
+    /* a save from before the layer is not restored inside it (as
+     * before), and the inner save is; then the stacks close in order */
+    assert(fdk_canvas_save(cv));
+    assert(fdk_canvas_push_layer(cv, 0, 0, 4, 4));
+    assert(!fdk_canvas_restore(cv));
+    assert(fdk_canvas_save(cv));
+    assert(!fdk_canvas_pop_layer(cv));
+    assert(fdk_canvas_save_depth(cv) == 2 && fdk_canvas_layer_depth(cv) == 1);
+    assert(fdk_canvas_restore(cv));
+    assert(fdk_canvas_pop_layer(cv));
+    assert(fdk_canvas_restore(cv));
+    assert(fdk_canvas_save_depth(cv) == 0 && fdk_canvas_layer_depth(cv) == 0);
+    fdk_canvas_destroy(cv);
+}
+
 int main(void)
 {
     test_blend_modes();
@@ -629,6 +989,10 @@ int main(void)
     test_layers();
     test_masks();
     test_blur();
+    test_layer_blur_region();
+    test_transparent_source_operators();
+    test_transparent_source_primitives();
+    test_save_layer_nesting();
     printf("composite_regression: all checks passed\n");
     return 0;
 }

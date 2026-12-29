@@ -116,6 +116,12 @@ fdk_color fdk__gradient_over(fdk_canvas *cv, fdk_color dst, fdk_color from,
 
 /* ---- compositing (composite.c) ---- */
 bool fdk__compositing(const fdk_canvas *cv);
+/* the blend operators under which a fully transparent source pixel (or
+ * one that opacity or a mask leaves with nothing) keeps the backdrop;
+ * under the others (clear, source and the in/out forms) nothing drawn
+ * still writes, so primitives must not skip those pixels */
+bool fdk__transparent_source_keeps_backdrop(fdk_blend_mode mode);
+bool fdk__skips_transparent(const fdk_canvas *cv);
 fdk_color fdk__composite_pixel(const fdk_canvas *cv, fdk_color dst,
                                fdk_color src);
 fdk_color fdk__composite(fdk_blend_mode mode, double opacity, fdk_color dst,

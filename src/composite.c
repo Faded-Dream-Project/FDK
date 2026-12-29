@@ -199,6 +199,33 @@ static bool porter_duff(fdk_blend_mode m, double as, double ab, double *fa,
     }
 }
 
+/* The operators whose result is the unchanged backdrop wherever the
+ * source is fully transparent (after opacity and masks): every blend
+ * mode and the Porter-Duff forms that keep the destination (over,
+ * destination, destination-out, source-atop, xor). Clear, source,
+ * source-in, destination-in, source-out and destination-atop have a
+ * result of their own for nothing (source clears the backdrop), so
+ * their pixels go through the formula even where nothing is drawn. */
+bool fdk__transparent_source_keeps_backdrop(fdk_blend_mode mode)
+{
+    switch (mode) {
+    case FDK_BLEND_CLEAR:
+    case FDK_BLEND_SOURCE:
+    case FDK_BLEND_SOURCE_IN:
+    case FDK_BLEND_DESTINATION_IN:
+    case FDK_BLEND_SOURCE_OUT:
+    case FDK_BLEND_DESTINATION_ATOP:
+        return false;
+    default:
+        return true;
+    }
+}
+
+bool fdk__skips_transparent(const fdk_canvas *cv)
+{
+    return fdk__transparent_source_keeps_backdrop((fdk_blend_mode)cv->blend);
+}
+
 /* composite `src` onto `dst` (both straight) with `mode`, after scaling
  * the source alpha by `opacity` (0..1). Pure: no canvas state. */
 fdk_color fdk__composite(fdk_blend_mode mode, double opacity, fdk_color dst,
@@ -486,9 +513,14 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
                        "is still open");
         return false;
     }
-    if (cv->saved_n < l->saves) {
-        fdk__set_error("pop_layer: a saved state from before the layer "
-                       "was restored inside it");
+    /* saves and layers nest: every save opened inside the layer is
+     * closed before the pop, and none from before it was closed inside */
+    if (cv->saved_n != l->saves) {
+        fdk__set_error(cv->saved_n > l->saves
+                           ? "pop_layer: a saved state opened inside the "
+                             "layer is still open"
+                           : "pop_layer: a saved state from before the layer "
+                             "was restored inside it");
         return false;
     }
     fdk_composite defaults = { FDK_BLEND_SOURCE_OVER, 1, NULL, FDK_MASK_ALPHA, 0, 0 };
@@ -501,6 +533,10 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
                                                              : FDK_BLEND_SOURCE_OVER;
     double opacity = isfinite(how->opacity) ? how->opacity : 1;
     opacity = opacity < 0 ? 0 : opacity > 1 ? 1 : opacity;
+    /* where nothing is drawn (a transparent layer pixel, or one the
+     * opacity or a mask excludes) the pixel keeps its backdrop only
+     * under the operators that say so; the others still write */
+    bool keeps = fdk__transparent_source_keeps_backdrop(mode);
     if (l->pixels) {
         size_t prow = l->parent_stride / 4;
         for (int y = 0; y < l->h; y++) {
@@ -508,12 +544,12 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
             const fdk_color *src = l->pixels + (size_t)y * l->w;
             for (int x = 0; x < l->w; x++) {
                 fdk_color s = src[x];
-                if (!fdk_color_a(s))
+                if (!fdk_color_a(s) && keeps)
                     continue;
                 double op = opacity * mask_factor(how, &l->ctm, l->x + x, l->y + y);
                 if (l->mask)
                     op *= l->mask[(size_t)y * l->w + x] / 255.;
-                if (!(op > 0))
+                if (!(op > 0) && keeps)
                     continue;
                 dst[x] = fdk__composite(mode, op, dst[x], s);
             }
@@ -738,8 +774,9 @@ bool fdk_canvas_blur(fdk_canvas *cv, int x, int y, int w, int h, int radius)
         fdk__canvas_damage(cv, x, y, w, h);
         return true;
     }
-    if (cv->layer_n || (x == 0 && y == 0 && w == cv->w && h == cv->h)) {
-        /* the whole buffer blurs with zero outside it, like an image */
+    if (x == 0 && y == 0 && w == cv->w && h == cv->h) {
+        /* the whole buffer (the canvas or the current layer) blurs with
+         * zero outside it, like an image */
         return blur_argb(cv->pixels + 0, w, h, radius)
                    ? (fdk__canvas_damage(cv, x, y, w, h), true)
                    : (fdk__set_error("canvas_blur: out of memory"), false);
