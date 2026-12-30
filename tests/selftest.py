@@ -593,6 +593,21 @@ def suite_x11():
                         and ("RESULT: SKIPPED: no GL context here" in sr.stdout) != gl_here)
             report(f"x11 scene graph: GL against the canvas ({path}), fallback, lifecycle",
                    scene_ok, sr.stdout[-3000:] + sr.stderr[-2000:])
+            # --- GL areas: OpenGL inside a widget window on the CPU and
+            # the GL present path, composited at the widget's rectangle,
+            # with animation, idle frames, a size change, transparency,
+            # error reporting and the lifecycles; the X server's own
+            # pixels checked on the GL window. The area needs a GL
+            # context: with the libraries present it must come up;
+            # without them the probe says it skipped.
+            area = os.path.join(BUILD, "clients", "gl_area_probe")
+            ar = subprocess.run([area, "--backend", "x11"], env=genv,
+                                capture_output=True, text=True, timeout=120)
+            area_ok = (ar.returncode == 0 and "RESULT: FAIL" not in ar.stdout
+                       and ar.stdout.count("RESULT: PASS") >= 38
+                       and ("RESULT: SKIPPED: no GL context for an area here" in ar.stdout) != gl_here)
+            report(f"x11 GL area: OpenGL inside a widget window ({path}), both present paths, lifecycle",
+                   area_ok, ar.stdout[-3000:] + ar.stderr[-2000:])
             bench = os.path.join(BUILD, "clients", "perf_scene")
             for mode in ("cpu", "gpu"):
                 benv = dict(env, FDK_RENDER=mode)
@@ -4165,6 +4180,15 @@ def suite_wayland():
                  rc.returncode == 0 and "ALL CHECKS PASSED" in rc.stdout and
                  "RESULT: SKIPPED: no GL context here" in rc.stdout and
                  "RESULT: FAIL" not in rc.stdout, rc.stdout[-3000:] + rc.stderr[-2000:])
+    # a GL area through the Wayland backend: no EGL on the mock, so the
+    # probe reports the skip instead of a pass
+    rc = run_scenario([sys.executable, mock, "--scenario", "gl_area"],
+                      capture_output=True, text=True, timeout=120)
+    ok &= report("wayland GL area (no EGL on the mock: the skip is said honestly)",
+                 rc.returncode == 0 and "ALL CHECKS PASSED" in rc.stdout and
+                 "RESULT: FAIL" not in rc.stdout and
+                 ("RESULT: SKIPPED: no GL context for an area here" in rc.stdout or
+                  rc.stdout.count("RESULT: PASS") >= 38), rc.stdout[-3000:] + rc.stderr[-2000:])
     rc = run_scenario([sys.executable, mock, "--scenario", "keys"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland keyboard conformance (keymap, shift/caps/level3)",

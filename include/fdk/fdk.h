@@ -2898,6 +2898,57 @@ FDK_API bool fdk_window_gl_make_current(fdk_window *);
 FDK_API fdk_gl_proc fdk_window_gl_proc(fdk_window *, const char *name);
 FDK_API bool fdk_window_gl_swap(fdk_window *);
 
+/* GL areas: OpenGL content inside a widget window, on any presentation
+ * path (CPU or GL presented; X11, Wayland). An area is a widget
+ * (fdk_widget_get_type: FDK_W_CUSTOM) with an offscreen framebuffer of
+ * its own, sized to its widget rectangle, with a depth/stencil buffer.
+ * fdk_widget_frame renders it: FDK makes a GL context current, binds
+ * the framebuffer, clears it to transparent and calls the render
+ * callback; the pixels are then composited into the canvas at the
+ * widget's rectangle under the canvas clip and reach the screen through
+ * the window's normal present path. One render is one readback of the
+ * area's size — the price of compositing with the widgets around it.
+ * The window renders the area when it is dirty: after
+ * fdk_gl_area_render, on the next fdk_widget_frame, and whenever the
+ * tree relayouts or the window resizes.
+ *
+ * The context is the window's area context: one per window, shared by
+ * its areas, sharing GL objects (textures, shaders, buffers) with the
+ * window's presentation context when it has one (fdk_gpu_active). Its
+ * GL state is its own, so nothing the callback leaves behind reaches
+ * FDK's drawing, and FDK sets nothing of it up for the callback except
+ * the framebuffer binding and the viewport: enable blending, the depth
+ * test and whatever else the drawing needs on every render. GL
+ * functions come from fdk_gl_area_proc. The framebuffer holds what GL
+ * blending produces (premultiplied colour); FDK un-premultiplies the
+ * pixels it composites. The first GL error of a render is cleared and
+ * reported by fdk_gl_area_last_error. Everything runs on the UI thread.
+ *
+ * fdk_gl_area_create returns NULL when no context can be made on the
+ * window's display (fdk_last_error says why); fdk_gl_area_available
+ * reports it later (a context the platform lost). */
+typedef void (*fdk_gl_area_render_fn)(fdk_widget *area, int width, int height,
+                                      void *user);
+typedef bool (*fdk_gl_area_input_fn)(fdk_widget *area, const fdk_event *event,
+                                     void *user);
+/* width and height: the preferred size in pixels; a layout may assign
+ * another (the framebuffer follows the assigned rectangle). */
+FDK_API fdk_widget *fdk_gl_area_create(fdk_widget *parent, int width, int height);
+FDK_API bool fdk_gl_area_set_render(fdk_widget *area, fdk_gl_area_render_fn render,
+                                    void *user);
+/* events reaching the area (pointer, key, ...); true consumes one */
+FDK_API bool fdk_gl_area_set_input(fdk_widget *area, fdk_gl_area_input_fn input,
+                                   void *user);
+FDK_API bool fdk_gl_area_available(const fdk_widget *area);
+/* outside the render callback: to create textures or shaders once.
+ * The context is released again by fdk_gl_area_release. */
+FDK_API bool fdk_gl_area_make_current(fdk_widget *area);
+FDK_API void fdk_gl_area_release(fdk_widget *area);
+FDK_API fdk_gl_proc fdk_gl_area_proc(const fdk_widget *area, const char *name);
+FDK_API unsigned fdk_gl_area_last_error(const fdk_widget *area);
+/* render on the window's next frame */
+FDK_API void fdk_gl_area_render(fdk_widget *area);
+
 /* ------------------------------------------------------- scene graph ---
  * A retained scene graph: the application builds a tree of nodes once
  * and changes nodes as things move; a window the scene is attached to

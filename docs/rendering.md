@@ -742,6 +742,59 @@ under Xvfb with Mesa llvmpipe only (software rendering); hardware GPU
 output and performance are unverified, and the mock Wayland compositor
 offers no EGL, so the Wayland GL path is unverified as well.
 
+## GL areas
+
+A GL area puts OpenGL drawing inside a widget window: `fdk_gl_area_create`
+adds it to a widget tree like any widget, `fdk_gl_area_set_render` installs
+the drawing callback, and `fdk_widget_frame` renders it into the canvas at
+the widget's rectangle, under the canvas clip, next to the other widgets
+([gl area example](../examples/gl_area.c)).
+
+Each render makes the window's *area context* current, binds an offscreen
+framebuffer of the widget rectangle's size (an RGBA8 colour texture and a
+24-bit depth / 8-bit stencil renderbuffer), clears it to transparent and
+calls the callback with the width and height in pixels. The pixels are read
+back (`glReadPixels`, RGBA, unsigned bytes), flipped to the canvas's top-down
+order, un-premultiplied and drawn as an image. The canvas then reaches the
+screen through the window's normal present path, CPU or GL: the same area
+code on X11 and Wayland, and the window's `fdk_gpu_active` state does not
+change.
+
+The area context is one context per window, created on first use
+(`fdk_gl_area_create`): a pbuffer context on the platform's EGL display,
+sharing GL objects with the window's presentation context when it has one.
+Its state is separate from FDK's own GL drawing, so a callback that changes
+blending, depth testing, shaders or vertex arrays cannot affect the present
+path or a scene. FDK sets only the framebuffer binding and the viewport for
+the callback; everything else (blending, the depth test, the projection) is
+the callback's to set on every render. The context is released after the
+readback; `fdk_gl_area_make_current` makes it current outside a render (to
+create textures or shaders once) and `fdk_gl_area_release` releases it.
+
+* Rendering happens when the widget is dirty: after `fdk_gl_area_render`
+  (or `fdk_widget_invalidate`), on the next `fdk_widget_frame`, and whenever
+  the tree relayouts or the window resizes. An idle frame does not render.
+* GL errors: the first error raised during a render is cleared and reported
+  by `fdk_gl_area_last_error`; the window's own present path does not see it.
+* `fdk_gl_area_create` returns NULL when no context can be made (no EGL on
+  the display, a backend without GL) and `fdk_last_error` says why;
+  `fdk_gl_area_available` turns false when the context is lost later. The
+  application then draws a fallback with a custom widget.
+* Cost: one framebuffer readback of the area's size per render and a context
+  switch — the price of compositing with the widgets around the area. The
+  [scene graph](#retained-scenes) or a dedicated GL window
+  (`fdk_window_gl_make_current`) suit a whole window drawn at a high rate.
+
+Verification: `tests/clients/gl_area_probe.c` runs a CPU-presented and a
+GL-presented window under Xvfb with Mesa llvmpipe and checks the canvas
+pixels (both halves, the top and bottom rows, the rectangle's bounds, a
+half-transparent clear composited un-premultiplied within ±2), the X
+server's own pixels on the GL window, animation, idle frames, a size change,
+error reporting, two areas, the input hook and the release in either order;
+it is part of the self-test with ASan+UBSan+LSan. The Wayland mock compositor
+offers no EGL, so the probe reports a skip there. Hardware GPU output and
+performance are unverified.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

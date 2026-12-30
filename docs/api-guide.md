@@ -216,6 +216,50 @@ the [rendering guide](rendering.md#retained-scenes). The scene owns its
 nodes; `fdk_scene_destroy` frees them and detaches the scene from every
 window showing it. See [scene gallery](../examples/scene_gallery.c).
 
+### GL areas
+
+To draw one part of a widget window with OpenGL, add a GL area to the tree
+and render into it: the area's pixels are composited like any widget's, on a
+window that presents on the CPU or on GL.
+
+```c
+static void (*clear_color)(float, float, float, float);
+static void (*clear)(unsigned);
+
+static void render(fdk_widget *area, int w, int h, void *user)
+{
+    (void)w; (void)h; (void)user;
+    if (!clear_color) {                  /* load the entry points once */
+        fdk_gl_proc p = fdk_gl_area_proc(area, "glClearColor");
+        memcpy(&clear_color, &p, sizeof p);
+        p = fdk_gl_area_proc(area, "glClear");
+        memcpy(&clear, &p, sizeof p);
+    }
+    clear_color(0.1f, 0.2f, 0.3f, 1.f);
+    clear(0x4000u);                      /* GL_COLOR_BUFFER_BIT */
+}
+
+fdk_widget *area = fdk_gl_area_create(fdk_widget_create(win), 400, 280);
+if (area) {
+    fdk_gl_area_set_render(area, render, NULL);
+    fdk_widget_set_expand(area, true);
+}
+
+/* in the frame loop */
+fdk_gl_area_render(area);                /* or fdk_widget_invalidate(area) */
+fdk_widget_frame(win);                   /* renders the area, then presents */
+```
+
+Render again by invalidating the area; an idle frame costs nothing. The
+framebuffer starts transparent, with a depth/stencil buffer attached, and
+the callback sets up its own blending, depth test and projection (FDK sets
+only the viewport). GL functions come from `fdk_gl_area_proc`; the first GL
+error of a render is reported by `fdk_gl_area_last_error` and cleared, so it
+does not reach the window's present path. Without a GL context
+(`fdk_gl_area_create` returns NULL) draw a fallback with a custom widget. See
+[gl_area.c](../examples/gl_area.c) and the
+[rendering guide](rendering.md#gl-areas).
+
 ## 6. Text
 
 ```c

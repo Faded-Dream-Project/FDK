@@ -3963,6 +3963,12 @@ fail:
     return -1;
 }
 
+/* a GL area on a CPU-presented window: EGL's own context (pbuffer) */
+static bool wl_gl_area_init(fdk_window *win)
+{
+    return fdk_gl_area_init_wayland(win, wl.display);
+}
+
 static void wl_window_destroy(fdk_window *win)
 {
     wl_window *st = wl_state(win);
@@ -4005,7 +4011,7 @@ static void wl_window_destroy(fdk_window *win)
         fdk__wl_proxy_destroy((struct wl_proxy *)st->xdg_surface);
         if (st->frame_cb)
             fdk__wl_proxy_destroy((struct wl_proxy *)st->frame_cb);
-        if (win->gl_ctx)
+        if (win->gl_ctx || win->gl_area_ctx)
             fdk_gl_teardown(win); /* EGL surfaces outlive nothing */
         fdk__wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_DESTROY);
         fdk__wl_proxy_destroy((struct wl_proxy *)st->surface);
@@ -4548,6 +4554,7 @@ static const fdk_backend wayland_backend = {
     .primary_get = wl_primary_get,
     .drag_start = wl_drag_start,
     .subpixel = wl_subpixel,
+    .gl_area_init = wl_gl_area_init,
 };
 
 const fdk_backend *fdk__wayland_backend(void)

@@ -18,11 +18,24 @@
 
 #ifdef FDK_HAVE_XCB
 bool fdk_gl_init_xcb(fdk_window *,void *,uint32_t *);
+/* a GL area's context (gl_area.c) on a CPU-presented window: a 1x1
+ * pbuffer on the platform's display, no presentation */
+bool fdk_gl_area_init_xcb(fdk_window *,void *,uint32_t *);
 #endif
 #ifdef FDK_HAVE_WAYLAND
 bool fdk_gl_init_wayland(fdk_window *win, void *wl_display,
                          void *wl_surface);
+bool fdk_gl_area_init_wayland(fdk_window *win, void *wl_display);
 #endif
+
+/* the GL area context (one per window with areas): made current on
+ * the UI thread for a render, released after it */
+bool fdk__gl_area_make_current(fdk_window *win);
+void fdk__gl_area_release(fdk_window *win);
+/* releases the context (window teardown) */
+void fdk__gl_area_teardown(fdk_window *win);
+/* eglGetProcAddress through the loaded EGL library; NULL without one */
+fdk_gl_proc fdk__gl_lookup(const char *name);
 
 /* damage-aware present: upload the canvas rectangles into the texture,
  * composite, swap. n == 0 means "texture is stale, upload everything". */

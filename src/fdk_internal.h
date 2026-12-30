@@ -213,6 +213,8 @@ struct fdk_window {
     void *backend;           /* backend-private state */
     void *gl_ctx;            /* gl_backend.c state when the GPU path is
                               * active (Phase 6); NULL = CPU present */
+    void *gl_area_ctx;       /* gl_backend.c state of the context GL
+                              * areas made on a CPU-presented window */
     bool gpu;                /* the GL context actually came up */
     fdk_scene *scene;        /* the scene graph presented each frame
                               * (fdk_window_set_scene), or NULL */
@@ -581,6 +583,9 @@ typedef struct fdk_backend {
      * FDK_TEXT_RGBA chose one. NULL or FDK_SUBPIXEL_NONE when unknown.
      */
     fdk_subpixel (*subpixel)(void);
+    /* Optional: a GL context for GL areas on this window when it
+     * presents on the CPU (gl_backend.c); false = none could be made */
+    bool (*gl_area_init)(fdk_window *win);
 } fdk_backend;
 
 extern const fdk_backend *fdk__backend;

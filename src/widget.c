@@ -1805,6 +1805,7 @@ void fdk_widget_destroy(fdk_widget *w)
         fdk__menu_destroy(w);
     if (w->type == FDK_W_IMAGE)
         fdk__image_destroy(w);
+    fdk__gl_area_destroy(w); /* a GL area's GL objects go with the widget */
     /* Phase 1: an installed layout manager is owned by the container
      * ("until detached or destroyed") — release it here */
     if (w->layout_manager)

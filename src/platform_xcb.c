@@ -433,6 +433,15 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
     return 0;
 }
 
+/* a GL area on a CPU-presented window: EGL's own context (pbuffer) */
+static bool gl_area_init_xcb(fdk_window *win)
+{
+    native *st=state(win);
+    uint32_t id=st->id;
+    free(xcb_get_input_focus_reply(server.c,xcb_get_input_focus(server.c),NULL));
+    return fdk_gl_area_init_xcb(win,server.c,&id);
+}
+
 static void destroy_xcb(fdk_window *win)
 {
     xi_forget(win);
@@ -1523,7 +1532,7 @@ static const fdk_backend backend={
     .button_map=button_map_xcb,
     .button_map_set=button_map_set_xcb,
     .primary_set=set_primary, .primary_get=get_primary,
-    .pump=pump_xcb, .set_wake_fd=wake_fd
+    .pump=pump_xcb, .set_wake_fd=wake_fd, .gl_area_init=gl_area_init_xcb
 };
 const fdk_backend *fdk__x11_backend(void) { return &backend; }
 

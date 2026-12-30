@@ -2003,6 +2003,10 @@ def main():
         # mock offers no EGL, so the window draws the scene by the CPU
         # and the probe says so
         example = os.path.join(root, "build", "clients", "scene_gpu_probe")
+    elif scenario == "gl_area":
+        # a GL area through the Wayland backend: with no EGL on the
+        # mock the probe says it skipped, honestly
+        example = os.path.join(root, "build", "clients", "gl_area_probe")
 
     log_lines = []
 
@@ -2033,7 +2037,7 @@ def main():
                                           "inputts", "seats", "axes",
                                           "constraint", "relative",
                                           "inputrate", "fractional",
-                                          "icon", "icon-none", "scene") else None
+                                          "icon", "icon-none", "scene", "gl_area") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -2237,6 +2241,17 @@ def main():
               "connection error" not in client_out
               and "connection error" not in wire)
         check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "gl_area":
+        # the mock offers no EGL: the probe must say so. Should a GL
+        # context come up after all, every check must pass instead.
+        skipped = "RESULT: SKIPPED: no GL context for an area here" in client_out
+        check("gl_area: without a GL context the skip is said honestly",
+              skipped or client_out.count("RESULT: PASS") >= 38)
+        check("gl_area: no check failed", "RESULT: FAIL" not in client_out)
+        check("gl_area: the client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 

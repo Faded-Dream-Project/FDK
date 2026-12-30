@@ -98,9 +98,11 @@ the library and Windows-capable examples.
 - **System integration**: file dialogs, notifications (raw-C D-Bus client
   or self-drawn toast), `fdk_open_uri`, settings store, async jobs/timers
 - **Acceleration**: SIMD kernels with runtime dispatch, optional OpenGL
-  present path (EGL, runtime-loaded, automatic CPU fallback), and a
+  present path (EGL, runtime-loaded, automatic CPU fallback), a
   retained scene graph drawn through GL or the canvas (see
-  [retained scenes](docs/rendering.md#retained-scenes))
+  [retained scenes](docs/rendering.md#retained-scenes)) and GL areas that
+  put OpenGL drawing inside widget windows on any present path (see
+  [GL areas](docs/rendering.md#gl-areas))
 - **Wayland** uses a runtime-loaded client library. Tests exercise the
   protocol with a mock compositor and check the marshalled surface requests.
 
@@ -190,6 +192,12 @@ the canvas otherwise, with the same compositing formulas on both paths.
 [rendering guide](docs/rendering.md#retained-scenes) has the model, the
 limits and the measured tolerances between the two paths.
 
+OpenGL drawing can also live inside a widget window: a GL area
+(`fdk_gl_area_create`) is a widget whose content an application draws with
+GL; its pixels are composited at the widget's rectangle on CPU- and
+GL-presented windows alike (`build/examples/gl_area`; see
+[GL areas](docs/rendering.md#gl-areas)).
+
 Timers and jobs plug into that same loop. `fdk_timer_every(16, on_frame, NULL)`
 calls `on_frame` every 16 ms on the main thread, and each time it fired the
 `fdk_wait_event()` above returns an `FDK_EVENT_TICK` instead of waiting for
@@ -221,7 +229,7 @@ make check-examples
 ```
 
 On Linux, `make check-examples` uses Python 3, Xvfb, the Xlib development
-headers, a system font and Mesa software GL. It runs all 25 examples with
+headers, a system font and Mesa software GL. It runs all 26 examples with
 temporary settings and sample files. It checks that 22 windows draw content,
 saves their screenshots in `build/screenshots/`, and exercises the gallery's
 dropdown, wheel, scrollbar and resize behavior. It also checks scrolling in
@@ -269,6 +277,7 @@ the next example in the same terminal.
 | `./build/examples/svg_animation` | A spinner looping for ever, a progress bar running once and a pulse drawn from the event loop's clock. |
 | `./build/examples/icon_browser [theme]` | Shows the theme's icons at four sizes and their symbolic form (`--theme NAME` or `FDK_ICON_THEME`); `--list` prints the lookups without a window. |
 | `./build/examples/scene_gallery` | A retained scene graph animating on the canvas or on GL (`FDK_RENDER=gpu`); the terminal says which path drew it and what the GL can do. |
+| `./build/examples/gl_area` | A rotating, depth-tested triangle drawn with OpenGL inside a widget window, between a label and a button that pauses it; the terminal names the GL renderer, or says that the canvas fallback drew the picture. |
 | `./build/examples/gl_surface` | Look for `GL pixel 0 255 255` in the terminal. The GL window closes after readback. |
 
 Examples using [the shared option parser](examples/args.h) accept

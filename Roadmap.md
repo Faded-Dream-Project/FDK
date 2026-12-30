@@ -853,7 +853,22 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 - [x] Render directly into a [dedicated GL window](examples/gl_surface.c)
   and read back cyan pixels on Xvfb and Weston with Mesa llvmpipe.
 - [ ] Add an embeddable GL area alongside the dedicated GL window. Keep Vulkan optional
-  - [ ] embeddable GL area (a widget child surface sharing the window)
+  - [x] embeddable GL area (`fdk_gl_area_create`: a widget whose content the
+    application draws with OpenGL, rendered into an offscreen framebuffer on
+    a per-window GL context — sharing objects with the presentation context
+    when the window has one — and composited into the canvas at the widget's
+    rectangle, so it works on CPU- and GL-presented windows; `--dump`,
+    animation, idle frames, size changes, transparency, GL error reporting,
+    input and the lifecycles are covered by
+    [gl_area_probe](tests/clients/gl_area_probe.c) and
+    [gl_area.c](examples/gl_area.c); verified under Xvfb with Mesa llvmpipe
+    on both present paths, with the X server's pixels checked on the GL
+    window, and under ASan+UBSan+LSan. Each render reads the framebuffer
+    back, the price of compositing with the widgets around it. Hardware GPU
+    output and speed are unverified; the mock Wayland compositor offers no
+    EGL, so the Wayland path is unverified as well; see
+    [GL areas](docs/rendering.md#gl-areas). Vulkan is not involved: it stays
+    optional and is not implemented.)
   - [ ] Vulkan stays optional (an additional backend, never required)
 - [ ] Colour management, wide gamut, HDR
 - [ ] High-performance canvas comparable to Qt Canvas Painter

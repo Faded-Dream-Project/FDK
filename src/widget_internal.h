@@ -49,10 +49,14 @@ struct event_hook {
     event_hook *next;
 };
 
+/* gl_area.c: release a GL area widget's state and GL objects */
+void fdk__gl_area_destroy(fdk_widget *w);
+
 struct fdk_widget {
     unsigned accessible_id;
     fdk_custom_hooks custom;
     void *custom_user;
+    struct fdk_gl_area *gl_area; /* gl_area.c state of a GL area widget */
     struct fdk_layout_manager *layout_manager; /* Phase 1: custom layout */
     bool in_layout_hook;      /* a manager hook is running (reentrancy
                                * guard: no tree mutation, no fdk_widget_rect
