@@ -89,8 +89,9 @@ the library and Windows-capable examples.
 - **Text**: built-in TrueType/OpenType rasterizer with system font discovery,
   subpixel (LCD) rendering, gamma/contrast, optional HarfBuzz shaping (dlopen,
   never required), the full UAX #9 bidi reordering, Arabic/Indic shaping,
-  OpenType features (kern, liga, ssXX…), and font fallback across scripts
-  (CJK and colour emoji inside Latin text, from the system's fonts)
+  OpenType features (kern, liga, ssXX…), font fallback across scripts
+  (CJK and colour emoji inside Latin text, from the system's fonts), and
+  variable fonts (axes, named instances, `gvar` outlines, `HVAR` advances)
 - **The widget layer**: retained tree, stacks/boxes/grids, themes, buttons,
   entries, checkboxes, radios, lists, scrollbars, tabs, the multi-line
   TEXTEDIT editor (undo/redo, selection, clipboard), menus composed from
@@ -231,7 +232,7 @@ make check-examples
 ```
 
 On Linux, `make check-examples` uses Python 3, Xvfb, the Xlib development
-headers, a system font and Mesa software GL. It runs all 34 examples with
+headers, a system font and Mesa software GL. It runs all 35 examples with
 temporary settings and sample files. It checks that 22 windows draw content,
 saves their screenshots in `build/screenshots/`, and exercises the gallery's
 dropdown, wheel, scrollbar and resize behavior. It also checks scrolling in
@@ -280,6 +281,7 @@ the next example in the same terminal.
 | `./build/examples/icon_browser [theme]` | Shows the theme's icons at four sizes and their symbolic form (`--theme NAME` or `FDK_ICON_THEME`); `--list` prints the lookups without a window. |
 | `./build/examples/scene_gallery` | A retained scene graph animating on the canvas or on GL (`FDK_RENDER=gpu`); the terminal says which path drew it and what the GL can do. |
 | `./build/examples/color_spaces` | Swatches and gradients described in sRGB, Display P3, Adobe RGB, Rec. 2020 and Rec. 2100 PQ, each brought into the canvas's sRGB; the terminal lists the conversions. |
+| `./build/examples/variable_font` | One variable font drawn at every coordinate of its weight axis; the terminal names the axes and the named instances. |
 | `./build/examples/font_fallback` | One default font drawing Latin, Chinese, Japanese, Korean, Greek, Cyrillic, shaped Arabic and Devanagari, and colour emoji: the characters the font lacks come from the system's fonts, named per row. |
 | `./build/examples/gl_area` | A rotating, depth-tested triangle drawn with OpenGL inside a widget window, between a label and a button that pauses it; the terminal names the GL renderer, or says that the canvas fallback drew the picture. |
 | `./build/examples/gl_surface` | Look for `GL pixel 0 255 255` in the terminal. The GL window closes after readback. |

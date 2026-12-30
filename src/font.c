@@ -30,6 +30,8 @@
 
 static size_t utf8_put(char *out, uint32_t cp);
 static bool font_maps(const fdk_font *f, uint32_t cp);
+static int font_coords(const fdk_font *f, double *out, int cap);
+static bool var_active(const fdk_font *f);
 
 #ifdef _WIN32
 /* MinGW has no strcasestr(); the font fast path only needs a
@@ -363,6 +365,7 @@ struct fdk_font {
     bool system_fallback; /* the system's fonts after the list */
     char language[16]; /* BCP 47 language tag as given ("" = the default) */
     uint32_t lang_tag; /* its OpenType language system tag, 0 = default */
+    fdk_var *var; /* the axes of a variable font, NULL for a static one */
     /* decoded colour bitmaps (CBDT glyphs decode a PNG each; a few stay
      * decoded, replaced in turn) */
     struct {
@@ -541,7 +544,9 @@ static const fdk_cached_glyph *font_glyph(fdk_font *f, uint32_t gid, int phase,
     memset(&o, 0, sizeof(o));
     if (fdk__outline_load(&f->sf, (uint16_t)gid, &o)) {
         fdk_glyph_bit gb;
-        bool hint = f->grid_fit && f->px <= FDK_HINT_MAX_PX;
+        /* the hinting zones are the default instance's: a varied outline
+         * is rendered unhinted */
+        bool hint = f->grid_fit && f->px <= FDK_HINT_MAX_PX && !var_active(f);
         if (sp == FDK_SUBPIXEL_NONE)
             fdk__glyph_render(&o, hint ? &f->zones : NULL, f->scale,
                               phase * 0.25, &gb);
@@ -931,7 +936,8 @@ static void draw_one(fdk_canvas *cv, fdk_font *f, int gx266, int y,
  * -2 = output buffer too small (an error) */
 int fdk__hb_shape(const void *data, size_t size, int face, double px,
                   const char *utf8, int len, bool visual,
-                  fdk_shaped_glyph *out, size_t max, const char *language);
+                  fdk_shaped_glyph *out, size_t max, const char *language,
+                  const double *coords, int n_coords);
 
 size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
                       fdk_shaped_glyph *out, size_t max, int flags)
@@ -945,9 +951,10 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
      * carries no features of its own (the features are the built-in
      * engine's) */
     if (g_shaper != FDK_SHAPER_BUILTIN && !font_changes_features(f)) {
+        double coords[FDK_VAR_AXES_MAX];
         int n = fdk__hb_shape(f->sf.data, f->sf.size, f->face, f->px, utf8,
                               len, (flags & FDK_SHAPE_VISUAL) != 0, out, max,
-                              f->language);
+                              f->language, coords, font_coords(f, coords, FDK_VAR_AXES_MAX));
         if (n >= 0) {
             g_last_shaper = FDK_SHAPER_HARFBUZZ;
             return (size_t)n;
@@ -1063,6 +1070,8 @@ static int chunk_end(const char *utf8, int at, int len)
 static fdk_font *font_for_cp(fdk_font *f, uint32_t cp, fdk_font *prev, int presentation);
 static int presentation_after(const char *utf8, int p, int end);
 static bool font_maps(const fdk_font *f, uint32_t cp);
+static int font_coords(const fdk_font *f, double *out, int cap);
+static bool var_active(const fdk_font *f);
 static bool fb_ignorable(uint32_t cp);
 
 /* one font's stretch of text: shaped whole and drawn (or measured) */
@@ -1591,6 +1600,25 @@ int fdk_font_enumerate(fdk_font_info *out, int max_out)
 
 /* ------------------------------------------------------------- public API --- */
 
+/* the advance of every glyph in 26.6 px at the current size and, for
+ * a variable font, the current coordinates (HVAR) */
+static void font_advances(fdk_font *f)
+{
+    for (uint32_t gid = 0; gid < f->sf.num_glyphs; gid++) {
+        uint32_t idx =
+            gid < f->sf.num_hmetrics ? gid : (uint32_t)f->sf.num_hmetrics - 1;
+        uint16_t aw = fdk__be_u16(f->sf.hmtx + (size_t)idx * 4);
+        double units = (double)aw + fdk__var_hvar(f->var, (uint16_t)gid);
+        f->adv[gid] = (int)(f->scale * units * 64.0 + 0.5);
+    }
+}
+
+/* a variable font away from its default coordinates */
+static bool var_active(const fdk_font *f)
+{
+    return f->var && f->var->active;
+}
+
 static int font_apply_size(fdk_font *f, double px)
 {
     if (!(px >= 2.0 && px <= 2048.0)) {
@@ -1621,12 +1649,7 @@ static int font_apply_size(fdk_font *f, double px)
         return -1;
     }
     f->adv = adv;
-    for (uint32_t gid = 0; gid < f->sf.num_glyphs; gid++) {
-        uint32_t idx =
-            gid < f->sf.num_hmetrics ? gid : (uint32_t)f->sf.num_hmetrics - 1;
-        uint16_t aw = fdk__be_u16(f->sf.hmtx + (size_t)idx * 4);
-        adv[gid] = (int)(f->scale * aw * 64.0 + 0.5);
-    }
+    font_advances(f);
     fdk__zones_init(&f->zones, &f->sf, f->scale);
     return 0;
 }
@@ -1688,6 +1711,16 @@ static fdk_font *font_from_data(uint8_t *data, size_t size, const char *path, in
         return NULL;
     }
     f->data = data;
+    /* a variable font keeps its axis state next to the tables */
+    fdk_var *var = malloc(sizeof *var);
+    if (var) {
+        if (fdk__var_open(var, &f->sf)) {
+            f->var = var;
+            f->sf.var = var;
+        } else {
+            free(var);
+        }
+    }
     {
         char family[96] = "", style[32] = "";
         uint32_t len = 0;
@@ -1820,6 +1853,79 @@ bool fdk_font_set_language(fdk_font *font, const char *language)
 const char *fdk_font_language(const fdk_font *font)
 {
     return font ? font->language : "";
+}
+
+/* -------------------------------------------------------- variable fonts --- */
+
+int fdk_font_variation_axes(const fdk_font *font, fdk_variation_axis *out, int cap)
+{
+    if (!font || !font->var || !out || cap <= 0)
+        return 0;
+    return fdk__var_axes(font->var, out, cap);
+}
+
+bool fdk_font_set_variation(fdk_font *font, uint32_t tag, double value)
+{
+    if (!font) {
+        fdk__set_error("font: no font");
+        return false;
+    }
+    if (!font->var || !fdk__var_set(font->var, tag, value)) {
+        fdk__set_error("font: no such axis");
+        return false;
+    }
+    font_advances(font);
+    font_clear_cache(font);
+    return true;
+}
+
+double fdk_font_variation(const fdk_font *font, uint32_t tag)
+{
+    if (!font || !font->var)
+        return NAN;
+    fdk_variation_axis axes[FDK_VAR_AXES_MAX];
+    int n = fdk__var_axes(font->var, axes, FDK_VAR_AXES_MAX);
+    for (int i = 0; i < n; i++)
+        if (axes[i].tag == tag)
+            return axes[i].value;
+    return NAN;
+}
+
+/* the coordinates in effect, for a shaper that takes them */
+static int font_coords(const fdk_font *f, double *out, int cap)
+{
+    if (!f->var)
+        return 0;
+    fdk_variation_axis axes[FDK_VAR_AXES_MAX];
+    int n = fdk__var_axes(f->var, axes, cap < FDK_VAR_AXES_MAX ? cap : FDK_VAR_AXES_MAX);
+    for (int i = 0; i < n; i++)
+        out[i] = axes[i].value;
+    return n;
+}
+
+int fdk_font_named_instances(const fdk_font *font, fdk_named_instance *out, int cap)
+{
+    if (!font || !font->var || !out || cap <= 0)
+        return 0;
+    int n = fdk__var_instances(font->var, out, cap);
+    for (int i = 0; i < n; i++)
+        fdk__var_instance_name(font->var, &font->sf, i, out[i].name, sizeof(out[i].name));
+    return n;
+}
+
+bool fdk_font_set_named_instance(fdk_font *font, int index)
+{
+    if (!font) {
+        fdk__set_error("font: no font");
+        return false;
+    }
+    if (!font->var || !fdk__var_set_instance(font->var, index)) {
+        fdk__set_error("font: no such instance");
+        return false;
+    }
+    font_advances(font);
+    font_clear_cache(font);
+    return true;
 }
 
 /* --------------------------------------------------------- font fallback --- */
@@ -2550,6 +2656,8 @@ void fdk_font_destroy(fdk_font *font)
         font->ccache = NULL;
     }
     fdk__cff_done(&font->sf);
+    free(font->var);
+    font->var = NULL;
     font_clear_cache(font);
     free(font->cache);
     free(font->adv);

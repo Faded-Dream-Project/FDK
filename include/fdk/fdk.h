@@ -2177,6 +2177,42 @@ FDK_API int fdk_font_features(const fdk_font *font, uint32_t script, uint32_t *t
  * Returns false on a bad argument (a tag longer than 15 bytes). */
 FDK_API bool fdk_font_set_language(fdk_font *font, const char *language);
 FDK_API const char *fdk_font_language(const fdk_font *font);
+
+/* Variable fonts. A variable font interpolates its outlines and
+ * advances between the extremes of its axes (wght 200..900, for one);
+ * the default coordinate of every axis is the font's static outlines.
+ * A coordinate is set in design units and clamped to the axis range; a
+ * static font has no axes and refuses every coordinate. */
+#define FDK_VAR_AXES_MAX 8
+typedef struct {
+    uint32_t tag;     /* an FDK_OT_TAG, e.g. FDK_OT_TAG('w', 'g', 'h', 't') */
+    double minimum;   /* the axis range in design units */
+    double def;
+    double maximum;
+    double value;     /* the coordinate in effect */
+} fdk_variation_axis;
+/* The axes, at most `cap`; their number (0 for a static font). */
+FDK_API int fdk_font_variation_axes(const fdk_font *font, fdk_variation_axis *out,
+                                    int cap);
+/* Set one axis; the outlines and advances follow at once. Returns false
+ * for a static font or an axis the font lacks. */
+FDK_API bool fdk_font_set_variation(fdk_font *font, uint32_t tag, double value);
+/* The coordinate of an axis; `def` when the axis is not set, NaN when
+ * the font lacks the axis. */
+FDK_API double fdk_font_variation(const fdk_font *font, uint32_t tag);
+typedef struct {
+    char name[64];    /* the instance's name from the font */
+    int n_coords;
+    uint32_t tags[FDK_VAR_AXES_MAX];
+    double values[FDK_VAR_AXES_MAX];
+} fdk_named_instance;
+/* The named instances the font defines (Regular, Bold, ...), at most
+ * `cap`; their number (0 for a static font). */
+FDK_API int fdk_font_named_instances(const fdk_font *font, fdk_named_instance *out,
+                                     int cap);
+/* Set every axis to a named instance's coordinates (the index into
+ * fdk_font_named_instances). Returns false for a bad index. */
+FDK_API bool fdk_font_set_named_instance(fdk_font *font, int index);
 /* The shaper behind fdk_font_shape and the text drawing. AUTO uses
  * libharfbuzz when its library loads at run time and the built-in
  * engine otherwise; BUILTIN never loads it; HARFBUZZ insists on it and

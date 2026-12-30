@@ -1039,6 +1039,40 @@ The example `examples/font_fallback.c` draws one font's text in Latin,
 Chinese, Japanese, Korean, Greek, Cyrillic, Arabic, Devanagari and emoji
 rows, naming the font behind each.
 
+## Variable fonts
+
+A font with an `fvar` table carries axes (`fdk_font_variation_axes`: the
+tag, the range and the default in design units, and the coordinate in
+effect) and named instances (`fdk_font_named_instances`: a name and one
+coordinate per axis). `fdk_font_set_variation` sets a coordinate, clamped
+to the axis; `fdk_font_set_named_instance` sets a whole instance; the
+outlines and advances follow at once. A static font has no axes and
+refuses every coordinate.
+
+The outlines come from the `gvar` table: each glyph's tuples carry
+deltas for the points they name, scaled by the tuple's scalar at the
+normalized coordinates, and are applied to a simple glyph's points or a
+composite's component offsets before anything is transformed. The
+advances come from `HVAR` (its index map, regions and delta sets). A
+varied outline is rendered without hinting (the hinting zones are the
+default instance's). The coordinates are also handed to libharfbuzz.
+
+Not implemented: the interpolation of unnamed points (IUP), so a font
+that names few points in its tuples interpolates less smoothly than it
+should (Noto Serif SC names them all); `CFF2` outlines; `VVAR` and
+`MVAR` (vertical metrics, the font's ascent and descent). Point lists
+with more than 255 points are not read (a zero count means every
+point).
+
+Verification: `tests/varfont_regression.c` sets Noto Serif SC Variable
+(`wght` 200–900, eight named instances) to its extreme weight and
+compares the ink of `A`, `o`, `5` and `中` with the family's static
+Black face (extents within a pixel, ink within 3 %; here they are
+identical), compares advances with libharfbuzz at four coordinates
+(it reads `HVAR` itself), checks that the ink grows and the advance
+never shrinks along the axis, clamping, the named instances, and that
+the default instance draws the same after a round trip.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

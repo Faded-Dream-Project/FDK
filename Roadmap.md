@@ -916,7 +916,15 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   support. See [typography](examples/typography.c) and the art regression.
 - [ ] Extend colour emoji beyond CBLC index 1 and CBDT format 17. Add variable fonts and OpenType features
   - [ ] colour emoji beyond CBLC index 1 and CBDT format 17
-  - [ ] variable fonts (named instances and axis interpolation)
+  - [x] variable fonts (named instances and axis interpolation):
+    `fdk_font_variation_axes`, `fdk_font_set_variation`,
+    `fdk_font_named_instances`, `fdk_font_set_named_instance`; `gvar`
+    deltas on the outlines (simple and composite glyphs) and `HVAR` on
+    the advances, the coordinates handed to libharfbuzz. The
+    [regression](tests/varfont_regression.c) sets Noto Serif SC Variable
+    to weight 900 and matches the family's static Black face (ink within
+    3 %, identical here) and libharfbuzz's advances at four coordinates.
+    Open: interpolation of unnamed points (IUP), CFF2, VVAR/MVAR.
   - [ ] OpenType features (kern, liga, ssXX, locl...)
     - [x] the layout tables and a feature API: `fdk_font_set_feature`,
       `fdk_font_features`, `fdk_set_shaper`; the built-in engine applies

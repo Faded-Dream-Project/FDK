@@ -14,6 +14,8 @@
 
 /* ------------------------------------------------------------ sfnt types --- */
 
+struct fdk_var;
+
 typedef struct {
     uint8_t *data;
     size_t size;
@@ -30,12 +32,55 @@ typedef struct {
     uint32_t glyf_len, loca_len, cmap_len, hmtx_len, kern_len, cff_len;
     bool is_cff; /* outlines come from CFF charstrings, not 'glyf' */
     void *cff_ctx; /* cff.c's parse of the CFF table, lazily built */
+    const struct fdk_var *var; /* the variable-font state (varfont.c), set by the font */
 } fdk_sfnt;
 
 uint32_t fdk__be_u32(const uint8_t *p);
 uint16_t fdk__be_u16(const uint8_t *p);
 int16_t fdk__be_i16(const uint8_t *p);
 const uint8_t *fdk__find_table(fdk_sfnt *t, uint32_t tag, uint32_t *len_out);
+
+/* ------------------------------------------------------- variable fonts --- */
+
+/* The axes and the current coordinates of a variable font (fvar), its
+ * named instances, and the tables that carry the deltas (gvar, HVAR).
+ * A coordinate is normalized to -1..1 per axis as the delta tables
+ * expect it; the font's static outlines are the default instance. */
+#define FDK_VAR_MAX_AXES 8
+
+typedef struct {
+    uint32_t tag;
+    int32_t min, def, max; /* 16.16 */
+    double value;          /* the coordinate set, in design units */
+    double norm;           /* -1..1, 0 at the default */
+} fdk_var_axis;
+
+typedef struct fdk_var {
+    int n_axes;
+    fdk_var_axis axes[FDK_VAR_MAX_AXES];
+    const uint8_t *instances; /* fvar's instance records */
+    uint16_t n_instances, instance_size;
+    const uint8_t *gvar, *hvar; /* NULL when the font has no such table */
+    uint32_t gvar_len, hvar_len;
+    const uint8_t *shared, *data; /* gvar: shared tuples, glyph data */
+    uint16_t shared_count, glyph_count;
+    bool short_offsets;
+    bool active; /* a coordinate is away from its default */
+} fdk_var;
+
+bool fdk__var_open(fdk_var *v, fdk_sfnt *sf);
+int fdk__var_axes(const fdk_var *v, fdk_variation_axis *out, int cap);
+bool fdk__var_set(fdk_var *v, uint32_t tag, double value);
+int fdk__var_instances(const fdk_var *v, fdk_named_instance *out, int cap);
+void fdk__var_instance_name(const fdk_var *v, const fdk_sfnt *sf, int index, char *out,
+                            size_t cap);
+bool fdk__var_set_instance(fdk_var *v, int index);
+/* the outline deltas of a glyph (font units) for its n_points points
+ * (a simple glyph's points and four phantom points; a composite's
+ * component offsets and four phantom points); false when there are none */
+bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n_points);
+/* the advance delta of a glyph (font units) from HVAR */
+double fdk__var_hvar(const fdk_var *v, uint16_t gid);
 
 /* Parse the sfnt wrapper of a file (TrueType, OpenType/CFF, collections).
  * Returns 0 on success, -1 with fdk__set_error() filled otherwise. */

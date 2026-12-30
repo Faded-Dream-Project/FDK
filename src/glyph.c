@@ -168,6 +168,12 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
         /* composite glyph: bake every component with its transform.
          * local maps the component's font units into this glyph's, m is
          * what the parents accumulated so far, so a point goes local→m. */
+        /* a variable font's deltas for the component offsets (up to 64
+         * components and the four phantom points) */
+        double cdx[68], cdy[68];
+        int n_comp = 0;
+        bool has_comp_deltas =
+            t->var && t->var->active && fdk__var_gvar(t->var, gid, cdx, cdy, 68);
         uint16_t flags;
         do {
             if (avail < 4)
@@ -221,6 +227,11 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
             }
             if (xy) {
                 double dx = a1, dy = a2;
+                /* a variable font moves the component's offset */
+                if (has_comp_deltas && n_comp < 64) {
+                    dx += cdx[n_comp];
+                    dy += cdy[n_comp];
+                }
                 /* SCALED_COMPONENT_OFFSET: the offset lives in the
                  * component's space and goes through its transform. The
                  * default (neither bit, like every platform does) and
@@ -235,6 +246,7 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
                 local.f = dy;
             }
             int c0 = o->n;
+            n_comp++;
             if (!glyf_outline_rec(t, comp, affine_mul(local, m), o, depth + 1))
                 return false;
             if (!xy) {
@@ -327,6 +339,25 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
             out[k] = v;
         }
     }
+    /* a variable font's deltas for this glyph (its points and the four
+     * phantom points that follow them) */
+    double *px = NULL, *py = NULL;
+    if (t->var && t->var->active && npts > 0) {
+        double *d = malloc(sizeof(double) * 2 * ((size_t)npts + 4));
+        if (d) {
+            if (fdk__var_gvar(t->var, gid, d, d + npts + 4, npts + 4)) {
+                px = malloc(sizeof(double) * 2 * (size_t)npts);
+                if (px) {
+                    py = px + npts;
+                    for (int j = 0; j < npts; j++) {
+                        px[j] = xs[j] + d[j];
+                        py[j] = ys[j] + d[npts + 4 + j];
+                    }
+                }
+            }
+            free(d);
+        }
+    }
     /* emit contours (transformed) */
     {
         int start = 0;
@@ -334,8 +365,8 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
         for (int c = 0; c < ncont && ok; c++) {
             int end = end_pt[c];
             for (int j = start; j <= end && ok; j++) {
-                fdk_gpoint q = affine_pt(m, (double)xs[j], (double)ys[j],
-                                         (flags[j] & 0x01u) != 0);
+                fdk_gpoint q = affine_pt(m, px ? px[j] : (double)xs[j],
+                                         py ? py[j] : (double)ys[j], (flags[j] & 0x01u) != 0);
                 if (j == start)
                     ok = fdk__outline_push(o, q.x, q.y, q.on);
                 else
@@ -343,6 +374,7 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
             }
             start = end + 1;
         }
+        free(px);
         if (!ok) {
             /* allocation failure: keep what was appended */
             free(flags);
