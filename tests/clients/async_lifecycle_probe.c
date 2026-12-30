@@ -4,8 +4,10 @@
  * through fdk_shutdown never runs in the next session and leaks nothing;
  * a cancellation before the decode ends and one after it (before the
  * delivery) both silence the callbacks; a shutdown during a decode
- * blocked in file I/O returns at once and the decode's result is dropped;
- * loads of the new session are delivered normally; a failed load is an
+ * blocked in file I/O returns at once and the decode's result is dropped,
+ * whether the reader is released and polled before the next session
+ * starts or only after it has started; loads of the new session are
+ * delivered normally; a failed load is an
  * error, not a crash. Needs a display (fdk_init). Prints RESULT lines.
  *
  * Synchronization is by the library's count of running decodes: when it
@@ -229,6 +231,47 @@ int main(int argc, char **argv)
     poll_some();
     check("the third session delivers its own load", h.done_calls == 1 && h.image.pixels != NULL);
     free(h.image.pixels);
+
+    /* ---- the other order: a decode blocked in file I/O is released
+     * only after the next session has started; its delivery must not
+     * run there either ---- */
+    unlink(fifo);
+    if (mkfifo(fifo, 0600) != 0) {
+        printf("RESULT: FAIL: mkfifo (second pipe): %s\n", strerror(errno));
+        return 1;
+    }
+    seen g2;
+    memset(&g2, 0, sizeof g2);
+    fdk_image_request *blocked_again = fdk_image_load_async(fifo, on_loaded, NULL, &g2);
+    check("load of a pipe queued for the other order", blocked_again != NULL);
+    spin_until(fdk__image_async_decoding, 1, "the second decode of the pipe did not start");
+    started = fdk_time_ms();
+    fdk_shutdown();
+    check("shutdown does not wait for the blocked decode, again", fdk_time_ms() - started < 2000);
+    check("a fourth session starts while the decode is still blocked",
+          fdk_init(FDK_PLATFORM_AUTO) == 0 && fdk__image_async_decoding() == 1);
+    /* only now the reader is released, in the new session */
+    fd = -1;
+    for (int i = 0; i < 2000 && (fd = open(fifo, O_WRONLY | O_NONBLOCK)) < 0; i++) {
+        struct timespec ts = { 0, 2000000 };
+        nanosleep(&ts, NULL);
+    }
+    check("the blocked decode has the second pipe open", fd >= 0);
+    if (fd >= 0) {
+        if (write(fd, "x", 1) < 0)
+            printf("  (write: %s)\n", strerror(errno));
+        close(fd);
+    }
+    spin_until(fdk__image_async_decoding, 0, "the decode released in the new session did not finish");
+    poll_some();
+    check("the decode released after reinitialization never reports there", g2.done_calls == 0);
+    seen i2;
+    memset(&i2, 0, sizeof i2);
+    fdk_image_load_async(png, on_loaded, NULL, &i2);
+    spin_until(fdk__image_async_decoding, 0, "the decode did not finish in the fourth session");
+    poll_some();
+    check("the fourth session delivers its own load", i2.done_calls == 1 && i2.image.pixels != NULL);
+    free(i2.image.pixels);
     fdk_shutdown();
 
     unlink(png);
