@@ -818,7 +818,38 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   [composite regression](tests/composite_regression.c) and [composite
   gallery](examples/composite_gallery.c). Verified under
   ASan+UBSan+LSan.
-- [ ] Retained scene graph with GPU drawing (today GL mainly presents a CPU canvas)
+- [x] Retained scene graph with GPU drawing (GL drew a CPU canvas before)
+  - [x] nodes and ownership (groups, rectangles, circles, paths, images;
+    the scene owns and copies them; removal, cycles refused, 256 levels)
+  - [x] transform, clip, opacity and layer nodes (a blend mode of a node's
+    own composites its subtree as a unit, as a layer does)
+  - [x] damage (old and new place of a changed node, grown for the
+    anti-aliased fringe; partial frames skip nodes outside the place)
+  - [x] GPU drawing: batched analytic shapes with exact pixel coverage,
+    premultiplied-filtered image textures, paths rasterised in device
+    pixels and cached, layers and blended nodes in offscreen buffers
+    composited by a shader applying the canvas's W3C formulas
+  - [x] CPU fallback (a clip under a rotated or skewed transform, a buffer
+    or texture that cannot be made, a window without a context) and
+    whole redraws whenever the path changes
+  - [x] capability reporting (`fdk_scene_capabilities`), the last frame's
+    path, readback of a window's picture after either path
+  - [x] several windows sharing one scene; destruction in either order;
+    the window's own title bar over GPU frames; resize
+  - [x] the immediate-mode canvas unchanged (`make regressions`, every
+    example)
+
+  `fdk_scene_create` … `fdk_window_set_scene`: [scene
+  regression](tests/scene_regression.c), [GL against the canvas with
+  documented tolerances, the X server's own pixels, fallback, decorated
+  window, lifecycles](tests/clients/scene_gpu_probe.c) on X11 and the
+  canvas path through the mock Wayland compositor, [scene
+  gallery](examples/scene_gallery.c), [benchmark](tests/clients/perf_scene.c)
+  (400 nodes: 157 whole frames/s on the canvas and 77 through software GL;
+  20 moving nodes: 436 and 177 partial frames/s — Mesa llvmpipe under
+  Xvfb, a software renderer). Verified under ASan+UBSan+LSan. Hardware
+  GPU output and speed, and the Wayland GL path (the mock compositor has
+  no EGL), are unverified; see [retained scenes](docs/rendering.md#retained-scenes).
 - [x] Render directly into a [dedicated GL window](examples/gl_surface.c)
   and read back cyan pixels on Xvfb and Weston with Mesa llvmpipe.
 - [ ] Add an embeddable GL area alongside the dedicated GL window. Keep Vulkan optional

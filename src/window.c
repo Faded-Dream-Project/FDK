@@ -116,6 +116,7 @@ fdk_window *fdk_window_create(const fdk_window_desc *desc)
     win->csd = !d.popup_parent && csd_from_desc(d.csd);
     win->buffer_scale = 1;
     win->pixel_scale = 1;
+    win->scene_path = -1;
     if (!strcmp(fdk__backend->name,"x11")) {
         fdk_design design;
         fdk_design_current(&design);
@@ -161,6 +162,9 @@ void fdk_window_destroy(fdk_window *win)
     if (!win)
         return;
 
+    /* the scene's GPU resources go while the context is still there */
+    if (win->scene)
+        fdk_window_set_scene(win, NULL);
     fdk__cursor_stop(win);
     for (;;) {
         fdk_window *child=NULL;
@@ -320,6 +324,10 @@ void fdk_window_present(fdk_window *win)
      * go to the server; an app that drew nothing sends nothing. The
      * chrome (CSD) is repainted only when its look changed or the app
      * drew over it — an idle title bar costs nothing. */
+    /* a window with a scene draws the scene's changes first (into the
+     * canvas, or through GL in the backend's present) */
+    if (win->scene)
+        fdk__scene_present(win, win->scene);
     fdk_rect dmg[128];
     int n = fdk__canvas_take_damage(&win->canvas, dmg, 64);
     if (win->csd) {
@@ -404,6 +412,8 @@ int fdk__window_resized(fdk_window *win, int new_w, int new_h)
         return 0;
     if (fdk__canvas_alloc(&win->canvas, new_w, new_h) != 0)
         return -1;
+    if (win->scene)
+        fdk_scene_invalidate_all(win->scene); /* the new canvas is blank */
     if (win->gl_ctx)
         fdk_gl_resized(win); /* the texture follows the canvas */
     fdk_event ev = { .type = FDK_EVENT_WINDOW_RESIZE, .window = win };

@@ -1998,6 +1998,11 @@ def main():
         # frame callbacks held then answered: the client must report
         # both occlusion transitions and exit cleanly
         example = os.path.join(root, "build", "clients", "occlusion_probe")
+    elif scenario == "scene":
+        # the retained scene graph through the Wayland backend: the
+        # mock offers no EGL, so the window draws the scene by the CPU
+        # and the probe says so
+        example = os.path.join(root, "build", "clients", "scene_gpu_probe")
 
     log_lines = []
 
@@ -2028,7 +2033,7 @@ def main():
                                           "inputts", "seats", "axes",
                                           "constraint", "relative",
                                           "inputrate", "fractional",
-                                          "icon", "icon-none") else None
+                                          "icon", "icon-none", "scene") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -2232,6 +2237,15 @@ def main():
               "connection error" not in client_out
               and "connection error" not in wire)
         check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "scene":
+        check("scene: no GL context against the mock, said honestly",
+              "RESULT: SKIPPED: no GL context here" in client_out)
+        check("scene: every CPU-path check passed",
+              "RESULT: FAIL" not in client_out and client_out.count("RESULT: PASS") >= 10)
+        check("scene: the client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 

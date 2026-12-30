@@ -139,6 +139,55 @@ void fdk_path_reset(fdk_path *p)
     p->cx = p->cy = p->sx = p->sy = 0;
 }
 
+/* append every command of src to dst (the scene graph keeps copies of
+ * the paths it is given); false, with dst unchanged, on failure */
+bool fdk__path_copy(fdk_path *dst, const fdk_path *src)
+{
+    if (!dst || !src)
+        return false;
+    fdk_path *tmp = fdk_path_create();
+    if (!tmp)
+        return false;
+    const double *pt = src->pt;
+    bool ok = true;
+    for (int i = 0; i < src->cmd_n && ok; i++) {
+        switch (src->cmd[i]) {
+        case P_MOVE:
+            ok = fdk_path_move_to(tmp, pt[0], pt[1]);
+            pt += 2;
+            break;
+        case P_LINE:
+            ok = fdk_path_line_to(tmp, pt[0], pt[1]);
+            pt += 2;
+            break;
+        case P_QUAD:
+            ok = fdk_path_quadratic_to(tmp, pt[0], pt[1], pt[2], pt[3]);
+            pt += 4;
+            break;
+        case P_CUBIC:
+            ok = fdk_path_cubic_to(tmp, pt[0], pt[1], pt[2], pt[3], pt[4], pt[5]);
+            pt += 6;
+            break;
+        case P_CLOSE:
+            ok = fdk_path_close(tmp);
+            break;
+        default:
+            ok = false;
+            break;
+        }
+    }
+    if (ok) {
+        /* move the storage over */
+        free(dst->cmd);
+        free(dst->pt);
+        *dst = *tmp;
+        free(tmp);
+    } else {
+        fdk_path_destroy(tmp);
+    }
+    return ok;
+}
+
 /* a draw command on a subpath opened by a close records the implicit
  * move first, so the flatteners always see a fresh subpath (SVG keeps
  * drawing from the close point) */

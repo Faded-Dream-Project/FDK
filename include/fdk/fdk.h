@@ -1633,6 +1633,11 @@ FDK_API void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
 /* Fractional pixel coordinates. Corner radii run clockwise from top
  * left and are clamped to half the smaller dimension. Stroke zero
  * fills a box, positive widths stroke it from the inside. */
+/* An integer rectangle in pixels (damage, clips, scene damage). */
+typedef struct {
+    int x, y, w, h;
+} fdk_rect;
+
 typedef struct {
     double x, y, w, h;
     double radius[4];
@@ -2892,6 +2897,197 @@ typedef void (*fdk_gl_proc)(void);
 FDK_API bool fdk_window_gl_make_current(fdk_window *);
 FDK_API fdk_gl_proc fdk_window_gl_proc(fdk_window *, const char *name);
 FDK_API bool fdk_window_gl_swap(fdk_window *);
+
+/* ------------------------------------------------------- scene graph ---
+ * A retained scene graph: the application builds a tree of nodes once
+ * and changes nodes as things move; a window the scene is attached to
+ * (fdk_window_set_scene) then redraws it on every frame it presents,
+ * through GL when the window has a context (fdk_set_gpu(1)) and through
+ * the immediate-mode canvas otherwise. The canvas API is unchanged and
+ * remains available; a scene is another way to drive a window. The
+ * scene's pixels are the window's content area (fdk_window_content_rect:
+ * the whole window without client-side decorations, the area under the
+ * title bar with them); the window draws its own chrome over nothing
+ * of the scene.
+ *
+ * A scene owns its nodes and their content (a node keeps its own copy
+ * of a path or an image). Nodes are created in a scene, added under a
+ * parent (the root by default) and removed with their subtree; a node
+ * pointer stays valid until its node is destroyed with the scene, or
+ * by fdk_node_destroy, or by destroying an ancestor. A node cannot
+ * become its own descendant.
+ *
+ * Every node has a local transform (user coordinates of its parent),
+ * an opacity (0..1, multiplied down the tree), a blend mode (source-over
+ * by default), an optional clip rectangle (its own user coordinates), a
+ * visibility flag and a layer flag. The layer flag makes the subtree
+ * compose as a unit, drawn then with the node's opacity and blend; a
+ * node with a blend mode of its own composites the same way (its
+ * subtree is composed first, then blended over what is under it, as a
+ * layer or a CSS mix-blend-mode does), so inside such a node the
+ * children draw source-over until they set a mode of their own. A clip
+ * on a layer node bounds it. The content of a node is one of: a group
+ * (children only), a rectangle (with optional corner radius), a
+ * circle, a path (filled and/or stroked) or an image (drawn into a
+ * rectangle). A content node may also have children.
+ *
+ * A tree may be nested at most 256 levels deep (the root counts):
+ * fdk_node_create_child and fdk_node_add refuse a deeper one with an
+ * error, since the drawing walks the tree recursively.
+ *
+ * Changing a node marks it changed; the scene remembers where the node
+ * was and where it is now, so the next frame redraws only those places
+ * (fdk_scene_damage tells them; a window with a scene presents them).
+ * fdk_scene_invalidate_all asks for a whole frame, as after a resize.
+ *
+ * What the GPU draws: rectangles and circles analytically (the exact
+ * part of each pixel covered), images as textured quads filtered
+ * premultiplied like the canvas, paths rasterised with the canvas in
+ * device pixels and kept as textures, and layers or nodes with a blend
+ * mode in offscreen buffers composited by a shader applying the
+ * canvas's own compositing and blending formulas. A clip under a
+ * rotated or skewed transform makes the frame drawn by the CPU
+ * instead, and so does a buffer or texture that cannot be made (the
+ * canvas then draws the whole frame, so nothing is lost); a window
+ * without a GL context draws every frame by the CPU. fdk_scene_capabilities
+ * reports this for a window (all false when it has no GL context), and
+ * fdk_scene_last_path tells which way the last frame went.
+ */
+typedef struct fdk_scene fdk_scene;
+typedef struct fdk_node fdk_node;
+
+typedef enum {
+    FDK_NODE_GROUP,
+    FDK_NODE_RECT,   /* x, y, w, h, radius, fill */
+    FDK_NODE_CIRCLE, /* x, y = centre, radius, fill */
+    FDK_NODE_PATH,   /* a copy of a path; fill and/or stroke */
+    FDK_NODE_IMAGE   /* a copy of an image drawn into x, y, w, h */
+} fdk_node_kind;
+
+typedef enum {
+    FDK_SCENE_CPU, /* drawn through the immediate-mode canvas */
+    FDK_SCENE_GPU  /* drawn through the window's GL context */
+} fdk_scene_path;
+
+typedef struct {
+    bool gpu;             /* the window has a GL context */
+    bool shapes;          /* rectangles, rounded rectangles, circles */
+    bool images;          /* images as textured quads */
+    bool layers;          /* offscreen buffers (framebuffer objects) */
+    bool raster_paths;    /* paths rasterised into textures */
+    bool blend_modes;     /* nodes with a blend mode of their own (every
+                           * mode of fdk_blend_mode) composited on the GPU */
+    bool clip_transformed; /* a clip under any transform (always false
+                            * in this version: such a frame goes to the CPU) */
+} fdk_scene_caps;
+
+FDK_API fdk_scene *fdk_scene_create(void);
+FDK_API void fdk_scene_destroy(fdk_scene *scene);
+FDK_API fdk_node *fdk_scene_root(fdk_scene *scene);
+
+FDK_API fdk_node *fdk_node_create(fdk_scene *scene, fdk_node_kind kind);
+FDK_API fdk_node *fdk_node_create_child(fdk_node *parent, fdk_node_kind kind);
+/* Remove the node and its subtree from the scene and destroy them.
+ * NULL and the root (destroyed with its scene) do nothing. */
+FDK_API void fdk_node_destroy(fdk_node *node);
+/* Make child a child of parent (taken out of its current parent first);
+ * false, changing nothing, when parent is child itself or one of its
+ * descendants, or when the nodes belong to different scenes. */
+FDK_API bool fdk_node_add(fdk_node *parent, fdk_node *child);
+/* Take the node out of its parent (the node stays alive, unattached,
+ * until it is added again or destroyed). */
+FDK_API void fdk_node_remove(fdk_node *node);
+FDK_API fdk_node *fdk_node_parent(const fdk_node *node);
+FDK_API fdk_node *fdk_node_first_child(const fdk_node *node);
+FDK_API fdk_node *fdk_node_next(const fdk_node *node);
+FDK_API fdk_node *fdk_node_previous(const fdk_node *node);
+FDK_API int fdk_node_child_count(const fdk_node *node);
+FDK_API fdk_node_kind fdk_node_kind_of(const fdk_node *node);
+/* the scene a node belongs to (NULL for NULL) */
+FDK_API fdk_scene *fdk_node_scene(const fdk_node *node);
+
+FDK_API bool fdk_node_set_transform(fdk_node *node, fdk_matrix m);
+FDK_API fdk_matrix fdk_node_get_transform(const fdk_node *node);
+/* The opacity, clamped to 0..1 (false only for a non-finite value). */
+FDK_API bool fdk_node_set_opacity(fdk_node *node, double opacity);
+FDK_API double fdk_node_get_opacity(const fdk_node *node);
+FDK_API bool fdk_node_set_blend(fdk_node *node, fdk_blend_mode mode);
+FDK_API fdk_blend_mode fdk_node_get_blend(const fdk_node *node);
+/* A clip in the node's own user coordinates; w or h <= 0 removes it. */
+FDK_API bool fdk_node_set_clip(fdk_node *node, double x, double y, double w, double h);
+FDK_API bool fdk_node_get_clip(const fdk_node *node, double *x, double *y,
+                               double *w, double *h);
+FDK_API bool fdk_node_set_visible(fdk_node *node, bool visible);
+FDK_API bool fdk_node_is_visible(const fdk_node *node);
+FDK_API bool fdk_node_set_layer(fdk_node *node, bool layer);
+FDK_API bool fdk_node_is_layer(const fdk_node *node);
+
+FDK_API bool fdk_node_set_rect(fdk_node *node, double x, double y, double w,
+                               double h, double radius, fdk_color fill);
+FDK_API bool fdk_node_set_circle(fdk_node *node, double cx, double cy,
+                                 double radius, fdk_color fill);
+/* The node keeps its own copy of the path (NULL clears it). A fill or a
+ * stroke with zero alpha draws nothing; stroke_width 0 draws no stroke. */
+FDK_API bool fdk_node_set_path(fdk_node *node, const fdk_path *path,
+                               fdk_color fill, fdk_color stroke,
+                               double stroke_width);
+/* The node keeps its own copy of the image, drawn into the rectangle
+ * (w or h <= 0: the image's own size); NULL, or an image without
+ * pixels, clears it. */
+FDK_API bool fdk_node_set_image(fdk_node *node, const fdk_image *image,
+                                double x, double y, double w, double h);
+
+/* The rectangle the node's subtree covers in the root's user
+ * coordinates (false when it is empty or infinite). */
+FDK_API bool fdk_node_bounds(const fdk_node *node, double *x, double *y,
+                             double *w, double *h);
+
+/* The places changed since the last frame, in the pixels of an area of
+ * the given size (a window's content area; the canvas of fdk_scene_draw)
+ * with the root's transform applied; at most n rectangles, their union
+ * clipped to that area. Returns the count, or
+ * -1 when every pixel must be redrawn (the first frame, after
+ * fdk_scene_invalidate_all, or when no rectangle can be given). The
+ * list is emptied by the frame that uses it (fdk_scene_draw,
+ * fdk_window_present of a window the scene is attached to). */
+FDK_API int fdk_scene_damage(fdk_scene *scene, int width, int height,
+                             fdk_rect *rects, int n);
+FDK_API void fdk_scene_invalidate_all(fdk_scene *scene);
+/* Redraw the node's place at the next frame, as if it had changed:
+ * for a picture updated behind the scene's back. */
+FDK_API void fdk_node_invalidate(fdk_node *node);
+/* The colour of a place no node covers (opaque white at first). */
+FDK_API bool fdk_scene_set_background(fdk_scene *scene, fdk_color color);
+FDK_API fdk_color fdk_scene_get_background(const fdk_scene *scene);
+
+/* Draw the whole scene into any canvas (the root's user coordinates
+ * are the canvas pixels), within the canvas's clip rectangle, by the
+ * canvas; the scene's list of changes is emptied by the frame. Returns
+ * false on a failure (fdk_last_error()). */
+FDK_API bool fdk_scene_draw(fdk_scene *scene, fdk_canvas *cv);
+
+/* Present the window with the scene (attached first when it is not
+ * yet): the same as fdk_window_present after fdk_window_set_scene,
+ * through the window's GL context or its canvas (see the
+ * capabilities), which fdk_scene_last_path tells. The window's canvas
+ * holds the picture after a CPU frame; after a GPU frame
+ * fdk_scene_readback gives it. */
+FDK_API bool fdk_scene_draw_window(fdk_scene *scene, fdk_window *win);
+/* The window's picture of the scene after its last frame, into an image
+ * of the window's size (ARGB8888, free it with fdk_image_free): read
+ * back from the GPU after a GPU frame, copied from the canvas after a
+ * CPU one. False when the window has no picture yet. */
+FDK_API bool fdk_scene_readback(const fdk_scene *scene, fdk_window *win, fdk_image *out);
+FDK_API fdk_scene_path fdk_scene_last_path(const fdk_scene *scene);
+FDK_API void fdk_scene_capabilities(const fdk_scene *scene, fdk_window *win,
+                                    fdk_scene_caps *caps);
+
+/* Attach the scene to a window: from now on every fdk_window_present of
+ * the window draws the scene first (into its canvas, or through GL).
+ * NULL detaches. A scene may be attached to several windows; a window
+ * has one scene. Destroying the scene detaches it from its windows. */
+FDK_API bool fdk_window_set_scene(fdk_window *win, fdk_scene *scene);
+FDK_API fdk_scene *fdk_window_get_scene(const fdk_window *win);
 
 /*
  * Frame pacing. A Wayland compositor reports every frame it shows; while

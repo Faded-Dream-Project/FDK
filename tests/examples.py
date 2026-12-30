@@ -33,6 +33,7 @@ TITLES = {
     "icon_browser": "FDK icon browser",
     "image_viewer": "FDK image viewer",
     "settings": "Application preferences",
+    "scene_gallery": "FDK scene gallery",
     "svg_animation": "FDK SVG animation",
     "svg_click": "FDK SVG click targets",
     "async_image": "FDK async image",

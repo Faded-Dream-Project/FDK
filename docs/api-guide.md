@@ -183,6 +183,39 @@ matrix is rejected and a singular one (scale 0) draws nothing.
 [transform gallery](../examples/transform_gallery.c) and the
 [transform regression](../tests/transform_regression.c).
 
+### Retained scenes
+
+When a window shows many things that move independently, build them once
+as a scene graph and change the nodes instead of redrawing the whole
+canvas per frame. Attach the scene with `fdk_window_set_scene`; every
+`fdk_window_present` then redraws the places that changed, through GL
+when the window has a context and through the canvas otherwise.
+
+```c
+fdk_scene *sc = fdk_scene_create();
+fdk_scene_set_background(sc, FDK_RGB(0x14, 0x14, 0x1e));
+fdk_node *card = fdk_node_create(sc, FDK_NODE_RECT);
+fdk_node_set_rect(card, 40, 40, 200, 120, 16, FDK_RGB(0xe0, 0x53, 0x3f));
+fdk_node *badge = fdk_node_create_child(card, FDK_NODE_CIRCLE);
+fdk_node_set_circle(badge, 240, 40, 20, FDK_RGB(0x3f, 0xd0, 0x68));
+fdk_node_set_layer(card, true);           /* the card and its badge    */
+fdk_node_set_opacity(card, 0.8);          /* fade as one unit          */
+fdk_window_set_scene(win, sc);
+
+/* to move: change the node; the next present redraws its two places */
+fdk_node_set_transform(card, fdk_matrix_translation(dx, dy));
+fdk_window_present(win);
+```
+
+Nodes nest: a child's coordinates are its parent's, and its opacity is
+multiplied by the ancestors'. A group with `fdk_node_set_blend` composites
+its subtree as a unit with that mode. `fdk_scene_capabilities` says what
+the window's GL can do and `fdk_scene_last_path` which path drew the last
+frame; both paths give the same picture within the tolerances listed in
+the [rendering guide](rendering.md#retained-scenes). The scene owns its
+nodes; `fdk_scene_destroy` frees them and detaches the scene from every
+window showing it. See [scene gallery](../examples/scene_gallery.c).
+
 ## 6. Text
 
 ```c

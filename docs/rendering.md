@@ -656,6 +656,92 @@ an animated state, overlapping shapes, the ids) and
 lists them with `--list`. The mutation fuzzer runs an `index.theme`
 seed through the parser in a private tree.
 
+## Retained scenes
+
+A retained scene graph sits next to the immediate-mode canvas:
+`fdk_scene_create` makes a scene, `fdk_node_create` and
+`fdk_node_create_child` add nodes (groups, rectangles with a corner
+radius, circles, filled and stroked paths, images), and
+`fdk_window_set_scene` attaches the scene to a window, which then redraws
+it on every `fdk_window_present`. The scene's pixels are the window's
+content area (under the title bar when the window draws its own
+decorations). The canvas API is unchanged: a window without a scene
+draws exactly as before, and a window with one can go back to the canvas
+by detaching the scene.
+
+Every node has a transform in its parent's coordinates, an opacity
+multiplied down the tree, a blend mode (source-over by default), an
+optional clip rectangle and a visibility flag; a layer flag makes the
+subtree compose as a unit. A node with a blend mode of its own composites
+the same way: its subtree is composed first and the result is blended
+over what is under it (as a layer or a CSS `mix-blend-mode` does), by the
+canvas's own compositing formulas on both paths. Scenes own their nodes
+and copy paths and images; a tree may be nested at most 256 levels and
+layers at most 16 (the canvas's buffer limit). Changing a node marks
+where it was and where it is: the next frame redraws those places only
+(`fdk_scene_damage` lists them; a partial frame skips every node outside
+the place being redrawn). An unchanged scene presented again sends
+nothing.
+
+**Drawing by the canvas.** Without a GL context the window draws the
+scene through the canvas, node for node: transforms through the canvas
+transform, a clip through a path mask group, a layer or a blended node
+through `fdk_canvas_push_layer` with the node's blend and opacity at the
+pop. `fdk_scene_draw` draws a scene into any canvas the same way.
+
+**Drawing by GL.** With a context (`FDK_RENDER=gpu` or the automatic
+choice on a direct-rendering X server) the scene is drawn into a frame
+buffer that persists between frames, so a partial frame redraws only the
+changed places; the frame is copied to the window at every present.
+Rectangles and circles are batches of quads whose fragment shader
+evaluates the signed distance of the shape in its own units and covers
+exactly the part of each pixel the shape covers (through the inverse
+transpose of the transform, so rotated and scaled edges are exact).
+Images are textured quads filtered premultiplied, as the canvas filters
+them. Paths are rasterised with the canvas in device pixels, in
+window-aligned axes (never resampled), and kept as textures per content,
+transform and place. A layer or a blended node is drawn into an offscreen
+buffer sized to its box and composited by a shader that applies the W3C
+compositing and blending formulas to the buffer and the frame's own
+texture, so every blend mode of `fdk_blend_mode` gives the canvas's
+result. The window's own chrome (its title bar and edges, which the
+canvas holds) is drawn over the frame from the canvas's pixels.
+
+**What the CPU does instead.** A clip under a rotated or skewed
+transform sends the frame to the canvas (a GL scissor is a rectangle in
+window pixels); so does a buffer or texture that could not be made, and
+a window whose context cannot be made current. After a frame drawn by
+the canvas the next GL frame is whole again, and after GL frames the
+canvas draws everything again, so the two paths alternate without a
+gap. `fdk_scene_capabilities` reports what a window's GL does for a
+scene and `fdk_scene_last_path` which way the last frame went;
+`fdk_scene_readback` gives a window's picture after either kind of frame.
+
+**Tolerances between the two paths.** Interior pixels agree exactly up to
+rounding (one level, from premultiplication in 8 bits). Along
+anti-aliased edges the canvas quantises coverage to 16 levels while GL
+computes the exact area, so rim pixels differ by a few levels; at
+corners and along arcs the difference can reach a third of the range
+on isolated pixels. The comparison in `tests/clients/scene_gpu_probe.c`
+allows at most 0.5% of a window's pixels to differ by more than 8 levels
+and none by more than 48, and checks interior points of every node kind,
+a layer, a clip, a non-uniform scale and a blend mode exactly (up to
+three levels). It also verifies through the X server that the window
+shows the frame pixel for pixel, partial frames, the fallback and the
+return to GL, a second window sharing the scene, a decorated window, and
+the lifecycles (a scene destroyed while shown, a window destroyed while
+showing one, detaching, idle frames).
+
+`tests/scene_regression.c` covers the tree (ownership, removal, cycles,
+the depth and layer limits, refused arguments), bounds, change tracking
+and damage, and the canvas drawing against layer compositing done by
+hand. `examples/scene_gallery.c` animates a scene on either path and
+`tests/clients/perf_scene.c` measures both (400 nodes: whole frames with
+every node moving, partial frames with 20). The GL path was verified
+under Xvfb with Mesa llvmpipe only (software rendering); hardware GPU
+output and performance are unverified, and the mock Wayland compositor
+offers no EGL, so the Wayland GL path is unverified as well.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

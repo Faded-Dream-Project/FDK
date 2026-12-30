@@ -4146,8 +4146,17 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
         return;
     if (win->gl_ctx) {
         /* EGL owns the buffers and the swap is the commit; the frame
-         * callback keeps pacing us either way */
-        fdk_gl_present(win, rects, n);
+         * callback keeps pacing us either way. A scene draws itself
+         * through GL, or into the canvas when the frame needs the CPU */
+        if (win->scene && fdk__scene_gl_present(win, rects, n))
+            return;
+        if (win->scene && fdk__scene_cpu_draw(win, win->scene, rects, n)) {
+            /* the canvas was drawn whole: it is presented whole */
+            fdk_rect whole = { 0, 0, win->canvas.w, win->canvas.h };
+            fdk_gl_present(win, &whole, 1);
+        } else {
+            fdk_gl_present(win, rects, n);
+        }
         return;
     }
     bool pipelined = fdk__render_threads() > 0;

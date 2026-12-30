@@ -461,7 +461,19 @@ void fdk__xcb_frame_swapped(fdk_window *win)
 static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
 {
     if (win->gpu) {
-        fdk_gl_present(win,rects,n);
+        /* a scene draws itself through GL, or into the canvas when the
+         * frame needs the CPU, and is presented from the canvas then */
+        if (win->scene && fdk__scene_gl_present(win,rects,n)) {
+            sync_presented(state(win));
+            return;
+        }
+        if (win->scene && fdk__scene_cpu_draw(win,win->scene,rects,n)) {
+            /* the canvas was drawn whole: it is presented whole */
+            fdk_rect whole = { 0, 0, win->canvas.w, win->canvas.h };
+            fdk_gl_present(win,&whole,1);
+        } else {
+            fdk_gl_present(win,rects,n);
+        }
         sync_presented(state(win));
         return;
     }

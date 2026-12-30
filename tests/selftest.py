@@ -575,6 +575,36 @@ def suite_x11():
                        and "perf: anim frames=60" in ar.stdout)
             report(f"x11 gpu_anim: 60 animated frames through {path}",
                           ok_anim, ar.stdout + ar.stderr)
+            # --- the retained scene graph: the same scene through GL and
+            # through the canvas, compared with documented tolerances;
+            # the window's own pixels (X11) against the frame; partial
+            # frames, the CPU fallback and back, a second window, a
+            # decorated window, and the lifecycles. With the libraries
+            # present the GL path must be taken; without them the probe
+            # says it skipped it.
+            scene = os.path.join(BUILD, "clients", "scene_gpu_probe")
+            sr = subprocess.run([scene, "--backend", "x11"], env=genv,
+                                capture_output=True, text=True, timeout=120)
+            gl_here = path == "EGL"
+            scene_ok = (sr.returncode == 0 and "RESULT: FAIL" not in sr.stdout
+                        and sr.stdout.count("RESULT: PASS") >= 40
+                        and (("RESULT: PASS: the frame went through the GPU" in sr.stdout)
+                             == gl_here)
+                        and ("RESULT: SKIPPED: no GL context here" in sr.stdout) != gl_here)
+            report(f"x11 scene graph: GL against the canvas ({path}), fallback, lifecycle",
+                   scene_ok, sr.stdout[-3000:] + sr.stderr[-2000:])
+            bench = os.path.join(BUILD, "clients", "perf_scene")
+            for mode in ("cpu", "gpu"):
+                benv = dict(env, FDK_RENDER=mode)
+                br = subprocess.run([bench, "--backend", "x11", "--frames", "120"],
+                                    env=benv, capture_output=True, text=True, timeout=300)
+                lines = [l for l in br.stdout.splitlines() if l.startswith("perf: scene")]
+                ok = br.returncode == 0 and len(lines) == 2 and all(
+                    f"path={mode}" in l for l in lines)
+                if ok and mode == "gpu" and gl_here:
+                    ok = "renderer=llvmpipe" in lines[0] or "renderer=softpipe" in lines[0]
+                report(f"x11 scene benchmark ({mode} requested, software rendering)",
+                       ok, br.stdout + br.stderr)
 
         with scenario('images'):
             # --- images: FDK's own decoders (PNG every colour type and
@@ -4126,6 +4156,15 @@ def suite_wayland():
                         timeout=120)
     ok &= report("wayland GPU->CPU fallback (mock compositor, FDK_GPU=1)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    # the retained scene graph through the Wayland backend: the mock
+    # offers no EGL, so the window draws the scene by the canvas and the
+    # probe says that the GL path is skipped here
+    rc = run_scenario([sys.executable, mock, "--scenario", "scene"],
+                      capture_output=True, text=True, timeout=120)
+    ok &= report("wayland scene graph (canvas path through the mock; GL skipped, no EGL)",
+                 rc.returncode == 0 and "ALL CHECKS PASSED" in rc.stdout and
+                 "RESULT: SKIPPED: no GL context here" in rc.stdout and
+                 "RESULT: FAIL" not in rc.stdout, rc.stdout[-3000:] + rc.stderr[-2000:])
     rc = run_scenario([sys.executable, mock, "--scenario", "keys"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland keyboard conformance (keymap, shift/caps/level3)",

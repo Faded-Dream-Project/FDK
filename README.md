@@ -98,7 +98,9 @@ the library and Windows-capable examples.
 - **System integration**: file dialogs, notifications (raw-C D-Bus client
   or self-drawn toast), `fdk_open_uri`, settings store, async jobs/timers
 - **Acceleration**: SIMD kernels with runtime dispatch, optional OpenGL
-  present path (EGL, runtime-loaded, automatic CPU fallback)
+  present path (EGL, runtime-loaded, automatic CPU fallback), and a
+  retained scene graph drawn through GL or the canvas (see
+  [retained scenes](docs/rendering.md#retained-scenes))
 - **Wayland** uses a runtime-loaded client library. Tests exercise the
   protocol with a mock compositor and check the marshalled surface requests.
 
@@ -180,6 +182,14 @@ presentation. The XCB EGL platform remains a fallback. Set
 X11 or Wayland. Run `build/examples/gl_surface` to check the driver and
 pixel readback. The normal FDK canvas still rasterizes on the CPU.
 
+A window can also show a retained scene graph (`fdk_window_set_scene`):
+nodes are built once and changed as things move, and the window redraws
+only the changed places, through GL when it has a context and through
+the canvas otherwise, with the same compositing formulas on both paths.
+`build/examples/scene_gallery` shows it; the
+[rendering guide](docs/rendering.md#retained-scenes) has the model, the
+limits and the measured tolerances between the two paths.
+
 Timers and jobs plug into that same loop. `fdk_timer_every(16, on_frame, NULL)`
 calls `on_frame` every 16 ms on the main thread, and each time it fired the
 `fdk_wait_event()` above returns an `FDK_EVENT_TICK` instead of waiting for
@@ -258,6 +268,7 @@ the next example in the same terminal.
 | `./build/examples/svg_click` | Move over the shapes (the pointer cursor follows the hit test) and click one to select its id. |
 | `./build/examples/svg_animation` | A spinner looping for ever, a progress bar running once and a pulse drawn from the event loop's clock. |
 | `./build/examples/icon_browser [theme]` | Shows the theme's icons at four sizes and their symbolic form (`--theme NAME` or `FDK_ICON_THEME`); `--list` prints the lookups without a window. |
+| `./build/examples/scene_gallery` | A retained scene graph animating on the canvas or on GL (`FDK_RENDER=gpu`); the terminal says which path drew it and what the GL can do. |
 | `./build/examples/gl_surface` | Look for `GL pixel 0 255 255` in the terminal. The GL window closes after readback. |
 
 Examples using [the shared option parser](examples/args.h) accept

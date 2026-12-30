@@ -9,10 +9,6 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-typedef struct {
-    int x, y, w, h;
-} fdk_rect;
-
 /* ------------------------------------------------------------------ canvas */
 
 /* one saved drawing state (fdk_canvas_save): transform, device clip
@@ -89,6 +85,7 @@ bool fdk__xform_shadow(fdk_canvas *cv, fdk_round_box b, int dx, int dy,
 /* a user-space rounded box as a closed path (radii clamped); false on
  * allocation failure */
 bool fdk__path_round_box(fdk_path *p, fdk_round_box b);
+bool fdk__path_copy(fdk_path *dst, const fdk_path *src);
 /* the device rectangle a transformed box touches, clipped to the
  * canvas clip (w == 0 when nothing is visible) */
 fdk_rect fdk__xform_box_area(fdk_canvas *cv, fdk_round_box b);
@@ -121,6 +118,7 @@ bool fdk__compositing(const fdk_canvas *cv);
  * under the others (clear, source and the in/out forms) nothing drawn
  * still writes, so primitives must not skip those pixels */
 bool fdk__transparent_source_keeps_backdrop(fdk_blend_mode mode);
+bool fdk_blend_mode_is_valid(fdk_blend_mode m);
 bool fdk__skips_transparent(const fdk_canvas *cv);
 fdk_color fdk__composite_pixel(const fdk_canvas *cv, fdk_color dst,
                                fdk_color src);
@@ -216,6 +214,16 @@ struct fdk_window {
     void *gl_ctx;            /* gl_backend.c state when the GPU path is
                               * active (Phase 6); NULL = CPU present */
     bool gpu;                /* the GL context actually came up */
+    fdk_scene *scene;        /* the scene graph presented each frame
+                              * (fdk_window_set_scene), or NULL */
+    fdk_window *scene_next;  /* the scene's list of its windows */
+    int scene_path;          /* FDK_SCENE_CPU or FDK_SCENE_GPU: how this
+                              * window drew its last frame of its scene
+                              * (-1 before it drew any): the canvas holds
+                              * the picture after CPU frames, the GL
+                              * frame buffer after GPU frames, so a
+                              * change of path redraws everything */
+    void *scene_gl;          /* scene_gl.c: the GPU resources of the scene */
     void *widgets;           /* widget.c: per-window tree state */
 };
 
@@ -675,6 +683,38 @@ void fdk__wl_async_reset(void);
 const fdk_cursor_image *fdk__cursor_load(fdk_cursor shape);
 /* Free the per-shape cache (called by fdk_shutdown). */
 void fdk__cursor_shutdown(void);
+/* the scene graph (src/scene.c, src/scene_gl.c) */
+void fdk__node_changed(fdk_node *n);
+void fdk__scene_present(fdk_window *win, fdk_scene *sc);
+/* True (and an error) when the scene nests more layers than the canvas
+ * can hold: the CPU drawing refuses it, GL hands the frame to the CPU. */
+bool fdk__scene_layers_too_deep(fdk_scene *sc);
+/* the CPU fallback of a GL window with a scene: the rectangles into the
+ * canvas, for the GL present path to upload */
+/* Draw the scene's changes into the window's canvas (the CPU path of a
+ * window with a GL context). Returns true when it drew the whole
+ * canvas, which the caller must then present whole. */
+bool fdk__scene_cpu_draw(fdk_window *win, fdk_scene *sc, const fdk_rect *rects, int n);
+void fdk__scene_frame_done(fdk_scene *sc);
+/* the GPU's frame of the window into an image of the canvas's size */
+bool fdk__scene_gl_readback(fdk_window *win, fdk_image *out);
+/* the GL renderer of a scene: draws the changed rectangles into the
+ * window's frame and presents it; false when the frame needs the CPU
+ * (no context, or something the GPU path does not draw) */
+bool fdk__scene_gl_present(fdk_window *win, const fdk_rect *rects, int n);
+void fdk__scene_gl_capabilities(fdk_window *win, fdk_scene_caps *caps);
+/* releases the window's GPU resources of its scene (GL objects while
+ * the context can still be made current) */
+void fdk__scene_gl_free(fdk_window *win);
+/* Drop whatever the window's GL caches hold for the node of this serial
+ * (it is being destroyed). */
+void fdk__scene_gl_forget_node(fdk_window *win, uint64_t serial);
+void fdk__scene_frame_path(fdk_scene *sc, fdk_scene_path path);
+uint64_t fdk__node_content_version(const fdk_node *n);
+bool fdk__node_device_box(const fdk_scene *sc, const fdk_node *n, int width, int height,
+                          fdk_rect *out);
+fdk_color fdk__scene_background(const fdk_scene *sc);
+
 /* the icon theme lookup's memory of the filesystem (src/icon_theme.c):
  * released at shutdown; the two counters tell how many stat calls and
  * icon file opens the lookups made (the regression watches them) */

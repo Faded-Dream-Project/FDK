@@ -142,8 +142,8 @@ $(LIB_SO): $(OBJS)
 	$(CC) -shared -o $@ $^ $(THREAD_FLAGS) $(BACKEND_LIBS) $(LIBM)
 
 # Independent X11 peers in the conformance probes still use Xlib.
-$(BUILD)/clients/xim_bridge $(BUILD)/clients/cap_probe: CFLAGS += $(BACKEND_FLAGS)
-$(addprefix $(BUILD)/clients/,x11_resize_probe dialog_probe dnd_probe dnd_widgets_probe xds_probe xds_peer stdlib_dialog_probe xim_test clip_manager_probe grab_probe button_map_probe): BACKEND_LIBS += -lX11
+$(BUILD)/clients/xim_bridge $(BUILD)/clients/cap_probe $(BUILD)/clients/scene_gpu_probe: CFLAGS += $(BACKEND_FLAGS)
+$(addprefix $(BUILD)/clients/,x11_resize_probe dialog_probe dnd_probe dnd_widgets_probe xds_probe xds_peer stdlib_dialog_probe xim_test clip_manager_probe grab_probe button_map_probe scene_gpu_probe): BACKEND_LIBS += -lX11
 $(BUILD)/clients/async_inline_probe: tests/clients/async_inline_probe.c src/image_async.c $(LIB_A) \
         $(LIB_HEADERS) | $(BUILD)/clients
 	$(CC) $(filter-out -DFDK_HAVE_THREADS=1,$(CFLAGS) $(THREAD_FLAGS)) -Isrc \
@@ -257,7 +257,7 @@ install: $(LIB_A) $(LIB_SO)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
 	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
 
-REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression
+REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression scene_regression
 .PHONY: regressions
 # resource_regression needs the generated images and font (its rule below)
 regressions: $(REGRESSIONS:%=$(BUILD)/%) $(BUILD)/resource_regression
