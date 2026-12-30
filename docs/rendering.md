@@ -939,12 +939,29 @@ default language system, and the feature's lookups in order.
 Implemented: GSUB types 1 (single), 3 (alternate), 4 (ligature), 5
 (context) and 6 (chaining context) in formats 1, 2 and 3, and 7
 (extension); GPOS types 1 (single adjustment), 2 (pair adjustment, both
-formats) and 9 (extension). Every offset is checked against its table;
-a substituted glyph id must exist in the font; a malformed table shapes
-as if absent. Not implemented: mark attachment (GPOS 4, 5, 6), so
-combining marks are positioned by their advances alone, and language
-systems other than the default (`locl` resolves, but no language tag can
-be chosen yet); device tables are read for their size only.
+formats), 4 (mark to base), 5 (mark to ligature), 6 (mark to mark) and 9
+(extension). Every offset is checked against its table; a substituted
+glyph id must exist in the font; a malformed table shapes as if absent.
+
+Marks: a combining mark composes with the glyph before it into one
+glyph when the composed character exists and the font has it (`á`,
+as HarfBuzz composes); otherwise it stays a glyph of its own and the
+font's mark positioning moves it so that its anchor meets the anchor of
+its base (the mark-to-base lookup's; over intervening marks only when
+the lookup ignores them), of a ligature's last component, or of the
+mark before it. An attached mark joins its base's cluster (the
+grapheme's first character), whether or not it attached. A lookup
+restricted to a GDEF mark attachment type applies to a mark set FDK
+does not read, so it is left out (Liberation Sans keeps its mark-to-mark
+lookup for the Hebrew marks that way). Device tables are read for their
+size only.
+
+Language systems: `fdk_font_set_language` takes a BCP 47 tag ("mk",
+"tr", "zh-Hant"), maps it to the OpenType language system tags of the
+registered list (the common languages; a tag the list lacks selects the
+default system) and resolves the font's `locl` feature through it: DejaVu
+Sans draws the Cyrillic б the Macedonian way under "mk" and the Serbian
+way under "sr". The language is also given to libharfbuzz.
 
 Verification: `tests/otlayout_regression.c` compares the built-in
 engine with libharfbuzz on DejaVu Sans, DejaVu Serif, Liberation Sans
@@ -955,8 +972,13 @@ adjustment separately). It also checks `liga` and `kern` switched off
 and on again, the feature list, `salt` changing glyphs, the shaper
 switch, and that a `GSUB` or `GPOS` table overwritten with four
 patterns of garbage (all ones, zeros, pseudo-random, a counter) still
-shapes glyphs inside the font. Reference comparisons with Arabic and
-Indic fonts, and mark positioning, are open.
+shapes glyphs inside the font. Since the mark attachment work it also
+compares the offsets of an attached accent (DejaVu Sans and Liberation
+Sans, `q` + U+0301) within 1/64 px, the composition of a base and a
+mark (`á`, `Å`), and the glyphs under a language (`mk`, `sr`). Open: the
+placement of a second mark on one base differs from libharfbuzz in
+DejaVu Sans, and there are no reference comparisons with Arabic and
+Indic fonts yet.
 
 ## Font fallback
 

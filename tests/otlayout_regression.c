@@ -53,6 +53,10 @@ static void compare(fdk_font *f, const char *text)
               b[i].x_advance);
         CHECK(a[i].cluster == b[i].cluster, "\"%s\" glyph %zu: cluster %u against %u", text, i,
               a[i].cluster, b[i].cluster);
+        /* marks: the placement is the anchor attachment */
+        CHECK(abs(a[i].x_offset - b[i].x_offset) <= 1 && abs(a[i].y_offset - b[i].y_offset) <= 1,
+              "\"%s\" glyph %zu: offset (%d, %d) against HarfBuzz's (%d, %d)", text, i,
+              a[i].x_offset, a[i].y_offset, b[i].x_offset, b[i].y_offset);
     }
 }
 
@@ -134,7 +138,106 @@ static void test_font(const char *path, int has_liga)
         compare(f, "AVATAR WWW");
         compare(f, "Te Wa Yo AV");
         compare(f, "The quick brown fox jumps over the lazy dog.");
+        compare(f, "q\xcc\x81 \xcc\x80 e\xcc\x88 o\xcc\x82 n\xcc\x83");
+        compare(f, "fi\xcc\x81 o\xcc\x8a A\xcc\x8a\xcc\x81 \xc3\xa5\xcc\x81");
     }
+    fdk_font_destroy(f);
+}
+
+/* marks attach to their base: the accent sits above the base glyph's
+ * anchor (not at the pen), a second mark stacks on the first */
+static void test_marks(const char *path)
+{
+    fdk_font *f = fdk_font_load(path, 0, 20);
+    if (!f) {
+        printf("otlayout_regression: SKIP %s (not installed)\n", path);
+        skips++;
+        return;
+    }
+    fdk_shaped_glyph g[MAX_G];
+    /* q + acute has no precomposed character: two glyphs, the accent
+     * attached to the base's anchor */
+    size_t n = shape(f, FDK_SHAPER_BUILTIN, "q\xcc\x81", g);
+    CHECK(n == 2, "%s: q + combining acute is two glyphs (got %zu)", path, n);
+    if (n == 2) {
+        fdk_shaped_glyph lone[MAX_G];
+        CHECK(shape(f, FDK_SHAPER_BUILTIN, "\xcc\x81", lone) == 1, "%s: the accent alone shapes", path);
+        CHECK(g[1].gid == lone[0].gid && g[1].cluster == 0,
+              "%s: the attached accent joins its base's cluster (got %u)", path, g[1].cluster);
+        if (fdk_harfbuzz_available()) {
+            fdk_shaped_glyph h[MAX_G];
+            size_t m = shape(f, FDK_SHAPER_HARFBUZZ, "q\xcc\x81", h);
+            CHECK(m == 2 && h[1].gid == g[1].gid && abs(h[1].x_offset - g[1].x_offset) <= 1 &&
+                  abs(h[1].y_offset - g[1].y_offset) <= 1,
+                  "%s: the attached accent sits where HarfBuzz puts it (%d, %d against %d, %d)", path,
+                  g[1].x_offset, g[1].y_offset, m == 2 ? h[1].x_offset : -9999,
+                  m == 2 ? h[1].y_offset : -9999);
+        }
+    }
+    /* a base and a mark that have a precomposed character are one glyph
+     * when the font has it (as HarfBuzz composes) */
+    n = shape(f, FDK_SHAPER_BUILTIN, "a\xcc\x81", g);
+    fdk_shaped_glyph a[MAX_G];
+    size_t na = shape(f, FDK_SHAPER_BUILTIN, "\xc3\xa1", a); /* á */
+    CHECK(n == 1 && na == 1 && g[0].gid == a[0].gid && g[0].cluster == 0,
+          "%s: a + combining acute composes to á (got %zu glyphs, %u against %u)", path, n,
+          n ? g[0].gid : 0, na ? a[0].gid : 1);
+    /* two marks on one base: open (the second mark's placement differs
+     * from HarfBuzz in DejaVu Sans, which lists marks as bases of
+     * other marks in several lookups); the first mark must still sit
+     * right and the run must keep three glyphs */
+    n = shape(f, FDK_SHAPER_BUILTIN, "q\xcc\x81\xcc\x80", g); /* q + acute + grave */
+    CHECK(n == 3, "%s: q with two accents keeps three glyphs (got %zu)", path, n);
+    fdk_font_destroy(f);
+}
+
+/* the language system: DejaVu Sans draws the Cyrillic б the
+ * Macedonian way under "mk" (its cyrl/MKD language system's locl);
+ * HarfBuzz, given the same language, must agree on the glyph */
+static void test_language(const char *path)
+{
+    fdk_font *f = fdk_font_load(path, 0, 20);
+    if (!f) {
+        printf("otlayout_regression: SKIP %s (not installed)\n", path);
+        skips++;
+        return;
+    }
+    fdk_shaped_glyph d[MAX_G], m[MAX_G];
+    CHECK(fdk_font_set_language(f, "mk"), "the language is taken");
+    CHECK(!strcmp(fdk_font_language(f), "mk"), "the language reads back");
+    CHECK(!fdk_font_set_language(NULL, "mk"), "no font: refused");
+    CHECK(!fdk_font_set_language(f, "aaaaaaaaaaaaaaaaaaaaaaaa"), "a 24-byte tag is refused");
+    CHECK(!strcmp(fdk_font_language(f), "mk"), "a refused tag changes nothing");
+    size_t nd = 0;
+    fdk_font_set_language(f, "");
+    nd = shape(f, FDK_SHAPER_BUILTIN, "\xd0\xb1", d); /* б */
+    CHECK(nd == 1 && *fdk_font_language(f) == '\0', "the default language system shapes");
+    fdk_font_set_language(f, "mk");
+    size_t nm = shape(f, FDK_SHAPER_BUILTIN, "\xd0\xb1", m);
+    CHECK(nm == 1 && nd == 1 && m[0].gid != d[0].gid,
+          "%s: б under Macedonian is another glyph (%u against %u)", path, nm ? m[0].gid : 0,
+          nd ? d[0].gid : 0);
+    /* "mk-MK" (a region subtag) is the same language */
+    fdk_font_set_language(f, "mk-MK");
+    fdk_shaped_glyph r[MAX_G];
+    CHECK(shape(f, FDK_SHAPER_BUILTIN, "\xd0\xb1", r) == 1 && r[0].gid == m[0].gid,
+          "mk-MK shapes like mk");
+    /* a language the list lacks: the default system */
+    fdk_font_set_language(f, "xx");
+    CHECK(shape(f, FDK_SHAPER_BUILTIN, "\xd0\xb1", r) == 1 && r[0].gid == d[0].gid,
+          "an unknown language shapes like the default");
+    if (fdk_harfbuzz_available()) {
+        fdk_shaped_glyph h[MAX_G];
+        fdk_font_set_language(f, "mk");
+        size_t nh = shape(f, FDK_SHAPER_HARFBUZZ, "\xd0\xb1", h);
+        CHECK(nh == 1 && h[0].gid == m[0].gid, "%s: HarfBuzz with language mk draws б as %u (built-in %u)",
+              path, nh ? h[0].gid : 0, nm ? m[0].gid : 0);
+        fdk_font_set_language(f, "");
+        nh = shape(f, FDK_SHAPER_HARFBUZZ, "\xd0\xb1", h);
+        CHECK(nh == 1 && h[0].gid == d[0].gid, "%s: HarfBuzz without a language draws б as %u (built-in %u)",
+              path, nh ? h[0].gid : 0, nd ? d[0].gid : 0);
+    }
+    fdk_font_set_language(f, NULL);
     fdk_font_destroy(f);
 }
 
@@ -256,6 +359,9 @@ int main(void)
     test_font("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf", 1);
     test_font("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", 0);
     test_font("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf", 0);
+    test_marks("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+    test_marks("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf");
+    test_language("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
     test_alternates("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
     test_malformed("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
     fdk_set_shaper(FDK_SHAPER_AUTO);

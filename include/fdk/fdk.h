@@ -2168,6 +2168,15 @@ FDK_API bool fdk_font_set_feature(fdk_font *font, uint32_t tag, uint32_t value);
  * for DFLT): at most `cap` into `tags`; the number found, -1 on error. */
 FDK_API int fdk_font_features(const fdk_font *font, uint32_t script, uint32_t *tags,
                               int cap);
+/* The language the font's language systems are chosen for, as a BCP 47
+ * tag ("mk", "tr", "zh-Hant"): the font's `locl` feature then gives the
+ * language its own glyphs where it defines them (Liberation Sans draws
+ * the Cyrillic б the Macedonian way under "mk"). The tag is mapped to
+ * the OpenType language system tags of the registered list; a tag the
+ * list lacks, NULL or "" selects the font's default language system.
+ * Returns false on a bad argument (a tag longer than 15 bytes). */
+FDK_API bool fdk_font_set_language(fdk_font *font, const char *language);
+FDK_API const char *fdk_font_language(const fdk_font *font);
 /* The shaper behind fdk_font_shape and the text drawing. AUTO uses
  * libharfbuzz when its library loads at run time and the built-in
  * engine otherwise; BUILTIN never loads it; HARFBUZZ insists on it and

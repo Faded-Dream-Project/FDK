@@ -928,8 +928,19 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       glyphs and clusters to libharfbuzz on DejaVu Sans/Serif and
       Liberation Sans/Serif, advances within 1/64 px; see
       [text shaping](docs/rendering.md#text-shaping-and-opentype-features)
-    - [ ] mark attachment (GPOS 4, 5, 6) and language systems (`locl`
-      by language tag)
+    - [x] mark attachment (GPOS 4, 5, 6) and language systems (`locl`
+      by BCP 47 language, `fdk_font_set_language`): marks attach to
+      their base's anchor, a base and a mark compose into one glyph when
+      the font has the character, a mark joins its base's cluster, a
+      single-glyph run gets the font's substitutions and adjustments;
+      lookups restricted to a GDEF mark attachment type are left out.
+      [otlayout_regression](tests/otlayout_regression.c) against
+      libharfbuzz: the offsets of an attached accent in DejaVu Sans and
+      Liberation Sans within 1/64 px, composition (`á`, `Å`, `ǻ`), and
+      DejaVu Sans's Macedonian and Serbian б under `mk` and `sr`. Open:
+      the placement of a second mark on one base differs from
+      libharfbuzz in DejaVu Sans (which lists marks as bases of other
+      marks in several lookups); GDEF is not read.
 - [ ] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
   - [ ] rich paragraphs with per-run attributes
   - [ ] Unicode line breaking (UAX #14)

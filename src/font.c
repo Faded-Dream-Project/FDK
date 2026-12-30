@@ -26,6 +26,10 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <fdk/fdk_unicode.h>
+
+static size_t utf8_put(char *out, uint32_t cp);
+static bool font_maps(const fdk_font *f, uint32_t cp);
 
 #ifdef _WIN32
 /* MinGW has no strcasestr(); the font fast path only needs a
@@ -357,6 +361,8 @@ struct fdk_font {
     fdk_font *fallback[FDK_FALLBACK_MAX]; /* borrowed, tried in order */
     int n_fallback;
     bool system_fallback; /* the system's fonts after the list */
+    char language[16]; /* BCP 47 language tag as given ("" = the default) */
+    uint32_t lang_tag; /* its OpenType language system tag, 0 = default */
     /* decoded colour bitmaps (CBDT glyphs decode a PNG each; a few stay
      * decoded, replaced in turn) */
     struct {
@@ -925,7 +931,7 @@ static void draw_one(fdk_canvas *cv, fdk_font *f, int gx266, int y,
  * -2 = output buffer too small (an error) */
 int fdk__hb_shape(const void *data, size_t size, int face, double px,
                   const char *utf8, int len, bool visual,
-                  fdk_shaped_glyph *out, size_t max);
+                  fdk_shaped_glyph *out, size_t max, const char *language);
 
 size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
                       fdk_shaped_glyph *out, size_t max, int flags)
@@ -940,7 +946,8 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
      * engine's) */
     if (g_shaper != FDK_SHAPER_BUILTIN && !font_changes_features(f)) {
         int n = fdk__hb_shape(f->sf.data, f->sf.size, f->face, f->px, utf8,
-                              len, (flags & FDK_SHAPE_VISUAL) != 0, out, max);
+                              len, (flags & FDK_SHAPE_VISUAL) != 0, out, max,
+                              f->language);
         if (n >= 0) {
             g_last_shaper = FDK_SHAPER_HARFBUZZ;
             return (size_t)n;
@@ -955,11 +962,33 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
     size_t count = 0;
     const char *p = utf8;
     const char *end = utf8 + len;
+    uint32_t prev = 0; /* the code point of the last glyph (0: none) */
     while (count < max) {
         const char *cluster = p;
         uint32_t cp = utf8_next(&p, end);
         if (cp == 0)
             break;
+        /* a combining mark composes with the glyph before it when the
+         * character exists and the font has it (á as one glyph), as
+         * HarfBuzz does; otherwise it stays a glyph of its own and is
+         * attached to its base by the font's mark positioning */
+        if (count > 0 && prev && fdk__is_combining(cp)) {
+            char pair[16], composed[16];
+            size_t n = utf8_put(pair, prev);
+            n += utf8_put(pair + n, cp);
+            pair[n] = 0;
+            if (fdk_utf8_normalize(pair, composed, sizeof composed, FDK_NFC) > 0) {
+                const char *q = composed;
+                uint32_t c1 = utf8_next(&q, composed + strlen(composed));
+                if (*q == 0 && c1 != prev && font_maps(f, c1)) {
+                    prev = c1;
+                    out[count - 1].gid = fdk__cmap_lookup(&f->sf, c1);
+                    out[count - 1].x_advance = advance_266(f, out[count - 1].gid);
+                    continue;
+                }
+            }
+        }
+        prev = cp;
         uint32_t gid = fdk__cmap_lookup(&f->sf, cp);
         if (gid >= f->sf.num_glyphs)
             gid = 0;
@@ -968,16 +997,23 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
         out[count].x_offset = 0;
         out[count].y_offset = 0;
         out[count].cluster = (uint32_t)(cluster - utf8);
+        /* a mark belongs to the cluster of the glyph before it (the
+         * grapheme's first character), attached or not */
+        if (count > 0 && fdk__is_combining(cp))
+            out[count].cluster = out[count - 1].cluster;
         count++;
     }
-    if (count > 1) {
+    /* a single glyph gets the font's substitutions and adjustments too
+     * (a localized form, a mark's position) */
+    if (count > 0) {
         uint32_t script = script_tag_of(utf8, len);
         int *components = malloc(count * sizeof *components);
         if (components) {
             for (size_t i = 0; i < count; i++)
                 components[i] = 1;
-            count = fdk__otl_substitute(&f->sf, out, count, components, script, 0,
-                                        f->feat_tag, f->feat_val, f->n_feat);
+            count = fdk__otl_substitute(&f->sf, out, count, components, script,
+                                        f->lang_tag, f->feat_tag, f->feat_val,
+                                        f->n_feat);
             free(components);
             /* a substituted glyph has its own advance */
             for (size_t i = 0; i < count; i++)
@@ -986,8 +1022,8 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
         bool kern_off = false;
         for (int i = 0; i < f->n_feat; i++)
             kern_off |= f->feat_tag[i] == FDK_OT_TAG('k', 'e', 'r', 'n') && f->feat_val[i] == 0;
-        if (!fdk__otl_position(&f->sf, out, count, script, 0, f->feat_tag, f->feat_val,
-                               f->n_feat, f->scale * 64.0) &&
+        if (!fdk__otl_position(&f->sf, out, count, script, f->lang_tag, f->feat_tag,
+                               f->feat_val, f->n_feat, f->scale * 64.0) &&
             !kern_off) {
             /* the legacy kern table when GPOS positions nothing */
             for (size_t i = 1; i < count; i++)
@@ -1095,13 +1131,11 @@ static int shaped_run(fdk_canvas *cv, const fdk_font *font, int x266, int y,
         if (n == 0)
             break;
         pen = draw_glyph_run(cv, f, pen, y, gs, n, color);
-        /* continue after the last glyph's first character */
-        const char *q = utf8 + at + (int)gs[n - 1].cluster;
-        const char *q0 = q;
-        utf8_next(&q, utf8 + len);
-        at = (int)(q - utf8);
-        if (q == q0)
-            break;
+        /* a chunk of 128 bytes is at most 128 glyphs: the shaper takes
+         * all of it (it used to advance by the last glyph's cluster,
+         * which a trailing mark — now in its base's cluster — turned
+         * into a second draw of the mark) */
+        at = end;
     }
     return pen;
 }
@@ -1598,6 +1632,7 @@ static int font_apply_size(fdk_font *f, double px)
 }
 
 static fdk_font *font_from_data(uint8_t *data, size_t size, const char *path, int face_index, double px);
+static uint32_t lang_tag_of(const char *bcp47);
 
 fdk_font *fdk_font_load_px(const char *path, int face_index, double px)
 {
@@ -1644,6 +1679,7 @@ static fdk_font *font_from_data(uint8_t *data, size_t size, const char *path, in
     f->cache = cache;
     f->grid_fit = true;
     f->system_fallback = true;
+    f->lang_tag = lang_tag_of("");
     f->face = face_index;
     if (fdk__sfnt_parse(&f->sf, data, (size_t)size, face_index) != 0) {
         free(data);
@@ -1705,6 +1741,85 @@ static bool font_is_text_font(const fdk_font_info *info)
             strstr(info->style, fdk_non_text_families[i]))
             return false;
     return !info->pictorial;
+}
+
+/* --------------------------------------------------------- language systems --- */
+
+/* BCP 47 language tags and the OpenType language system tags fonts
+ * register (the OpenType registered list; checked against
+ * libharfbuzz's own mapping in the layout regression). The script-less
+ * tag of a language with several scripts is the one its script
+ * lists first; zh-Hans and zh-Hant pick the Chinese script. */
+static const struct {
+    const char *bcp47;
+    uint32_t tag;
+} lang_tags[] = {
+    { "az", 0x415A4520u },   { "be", 0x42454C20u },   { "bg", 0x42475220u },
+    { "bn", 0x42454E20u },   { "br", 0x42524520u },   { "bs", 0x424F5320u },
+    { "ca", 0x43415420u },   { "cs", 0x43535920u },   { "cu", 0x43534C20u },
+    { "cy", 0x57454C20u },   { "da", 0x44414E20u },   { "de", 0x44455520u },
+    { "el", 0x454C4C20u },   { "en", 0x454E4720u },   { "eo", 0x4E544F20u },
+    { "es", 0x45535020u },   { "et", 0x45544920u },   { "eu", 0x45555120u },
+    { "fa", 0x46415220u },   { "fi", 0x46494E20u },   { "fr", 0x46524120u },
+    { "ga", 0x49524920u },   { "gl", 0x47414C20u },   { "gu", 0x47554A20u },
+    { "ha", 0x48415520u },   { "he", 0x49575220u },   { "hi", 0x48494E20u },
+    { "hr", 0x48525620u },   { "hu", 0x48554E20u },   { "hy", 0x48594520u },
+    { "is", 0x49534C20u },   { "it", 0x49544120u },   { "ja", 0x4A414E20u },
+    { "kk", 0x4B415A20u },   { "km", 0x4B484D20u },   { "kn", 0x4B414E20u },
+    { "ko", 0x4B4F5220u },   { "lt", 0x4C544820u },   { "lv", 0x4C564920u },
+    { "mk", 0x4D4B4420u },   { "ml", 0x4D414C20u },   { "mr", 0x4D415220u },
+    { "ms", 0x4D4C5920u },   { "mt", 0x4D545320u },   { "ne", 0x4E455020u },
+    { "nl", 0x4E4C4420u },   { "no", 0x4E4F5220u },   { "pa", 0x50414E20u },
+    { "pl", 0x504C4B20u },   { "pt", 0x50544720u },   { "ro", 0x524F4D20u },
+    { "ru", 0x52555320u },   { "sa", 0x53414E20u },   { "sk", 0x534B5920u },
+    { "sl", 0x534C5620u },   { "sq", 0x53514920u },   { "sr", 0x53524220u },
+    { "sv", 0x53564520u },   { "sw", 0x53574B20u },   { "ta", 0x54414D20u },
+    { "te", 0x54454C20u },   { "th", 0x54484120u },   { "tr", 0x54524B20u },
+    { "tt", 0x54415420u },   { "uk", 0x554B5220u },   { "ur", 0x55524420u },
+    { "uz", 0x555A4220u },   { "vi", 0x56495420u },   { "wa", 0x574C4E20u },
+    { "zh-Hans", 0x5A485320u }, { "zh-Hant", 0x5A485420u },
+    { "zh-Hant-HK", 0x5A484820u },
+};
+
+static uint32_t lang_tag_of(const char *bcp47)
+{
+    if (!bcp47 || !*bcp47)
+        return 0;
+    for (size_t i = 0; i < sizeof lang_tags / sizeof lang_tags[0]; i++) {
+        const char *a = bcp47, *b = lang_tags[i].bcp47;
+        while (*a && *b) {
+            char ca = *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a;
+            char cb = *b >= 'A' && *b <= 'Z' ? (char)(*b + 32) : *b;
+            if (ca != cb)
+                break;
+            a++, b++;
+        }
+        /* the whole tag, or a region subtag after it ("mk-MK") */
+        if (!*b && (*a == '\0' || *a == '-'))
+            return lang_tags[i].tag;
+    }
+    return 0; /* not in the list: the font's default language system */
+}
+
+bool fdk_font_set_language(fdk_font *font, const char *language)
+{
+    if (!font) {
+        fdk__set_error("font: no font");
+        return false;
+    }
+    if (language && strlen(language) >= sizeof(font->language)) {
+        fdk__set_error("font: language tag too long");
+        return false;
+    }
+    snprintf(font->language, sizeof(font->language), "%s", language ? language : "");
+    font->lang_tag = lang_tag_of(font->language);
+    font_clear_cache(font);
+    return true;
+}
+
+const char *fdk_font_language(const fdk_font *font)
+{
+    return font ? font->language : "";
 }
 
 /* --------------------------------------------------------- font fallback --- */
@@ -1866,6 +1981,31 @@ static bool fb_colour_glyph(const fdk_sfnt *sf, uint32_t gid)
             return true;
     }
     return false;
+}
+
+/* one code point as UTF-8 (1 to 4 bytes) */
+static size_t utf8_put(char *out, uint32_t cp)
+{
+    if (cp < 0x80) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800) {
+        out[0] = (char)(0xC0 | cp >> 6);
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | cp >> 12);
+        out[1] = (char)(0x80 | (cp >> 6 & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | cp >> 18);
+    out[1] = (char)(0x80 | (cp >> 12 & 0x3F));
+    out[2] = (char)(0x80 | (cp >> 6 & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
 }
 
 /* the glyph the font draws for the code point, 0 when it has none */

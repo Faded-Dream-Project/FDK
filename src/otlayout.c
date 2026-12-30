@@ -714,6 +714,121 @@ static bool gpos_pair(tab st, buf *b, size_t i, double k)
     return false;
 }
 
+/* an anchor's coordinates, scaled like the value records; false when
+ * the anchor lies outside its table or has an unknown format */
+static bool anchor_xy(tab st, uint32_t off, double k, int *x, int *y)
+{
+    tab a = sub(st, off);
+    if (!valid(a) || a.len < 6)
+        return false;
+    uint16_t fmt = rd16(a, 0);
+    if (fmt < 1 || fmt > 3)
+        return false;
+    /* formats 2 and 3 add a point number and device tables: the
+     * coordinates are the same */
+    int32_t ax = rds16(a, 2), ay = rds16(a, 4);
+    *x = (int)(ax * k + (ax * k >= 0 ? .5 : -.5));
+    *y = (int)(ay * k + (ay * k >= 0 ? .5 : -.5));
+    return true;
+}
+
+/* the class and anchor offset (from the MarkArray) of the mark with
+ * coverage index ci */
+static bool mark_record(tab marks, int ci, uint16_t class_count, uint16_t *cls,
+                        uint32_t *anchor)
+{
+    uint32_t at = 2 + 4u * (uint32_t)ci;
+    if (!valid(marks) || at + 4 > marks.len)
+        return false;
+    *cls = rd16(marks, at);
+    *anchor = rd16(marks, at + 2);
+    return *cls < class_count && *anchor != 0;
+}
+
+/* GPOS 4 (mark to base), 5 (mark to ligature) and 6 (mark to mark): the
+ * mark at i moves so that its anchor meets the anchor of the glyph it
+ * attaches to — the base before the run of marks (4), the ligature
+ * before them (5: its last component, as FDK does not track which
+ * component a mark belongs to) or the mark right before it (6). */
+/* GPOS 4 (mark to base), 5 (mark to ligature) and 6 (mark to mark): the
+ * mark at i moves so that its anchor meets the anchor of the glyph it
+ * attaches to: the base or ligature right before it (over the marks
+ * between only when the lookup ignores marks; a ligature's last
+ * component stands for the component the mark belongs to, which FDK
+ * does not track), or for a mark the mark right before it. */
+static bool gpos_mark(tab st, buf *b, size_t i, double k, int type,
+                      bool skip_marks)
+{
+    if (rd16(st, 0) != 1 || i == 0)
+        return false;
+    tab mark_cov = sub(st, rd16(st, 2));
+    tab base_cov = sub(st, rd16(st, 4));
+    int mi, bi;
+    size_t j;
+    if (type == 6) {
+        /* mark to mark: the mark at i is a Mark2 that attaches back to
+         * a Mark1 right before it */
+        mi = cov_index(base_cov, b->g[i].gid);
+        j = i - 1;
+        bi = cov_index(mark_cov, b->g[j].gid);
+    } else {
+        mi = cov_index(mark_cov, b->g[i].gid);
+        j = i - 1;
+        /* only a lookup that ignores marks reaches over the marks
+         * between a mark and its base (the lookup flag) */
+        if (skip_marks)
+            while (j > 0 && cov_index(mark_cov, b->g[j].gid) >= 0)
+                j--;
+        bi = cov_index(base_cov, b->g[j].gid);
+    }
+    if (mi < 0 || bi < 0)
+        return false;
+    uint16_t n_classes = rd16(st, 6);
+    tab marks = sub(st, rd16(st, 8));
+    tab bases = sub(st, rd16(st, 10));
+    uint16_t mcls;
+    uint32_t manchor;
+    if (n_classes == 0 || !mark_record(marks, mi, n_classes, &mcls, &manchor))
+        return false;
+    int bx, by, mx, my;
+    uint32_t banchor;
+    if (type == 5) {
+        /* LigatureArray: offsets to a LigatureAttach per ligature; a
+         * LigatureAttach holds classCount anchors per component */
+        uint16_t n_lig = valid(bases) ? rd16(bases, 0) : 0;
+        if (bi >= n_lig)
+            return false;
+        uint32_t la_off = rd16(bases, 2 + 2u * (uint32_t)bi);
+        tab la = sub(bases, la_off);
+        uint16_t n_comp = valid(la) ? rd16(la, 0) : 0;
+        if (!la_off || n_comp == 0)
+            return false;
+        uint32_t at = 2 + 2u * n_classes * (uint32_t)(n_comp - 1) + 2u * mcls;
+        banchor = at + 2 <= la.len ? rd16(la, at) : 0;
+        bases = la;
+    } else {
+        /* BaseArray and Mark2Array: classCount anchors per glyph,
+         * offsets from the array's start */
+        uint32_t at = 2 + 2u * n_classes * (uint32_t)bi + 2u * mcls;
+        banchor = valid(bases) && at + 2 <= bases.len ? rd16(bases, at) : 0;
+    }
+    if (!banchor || !anchor_xy(bases, banchor, k, &bx, &by) ||
+        !anchor_xy(marks, manchor, k, &mx, &my))
+        return false;
+    /* the mark's pen has moved past everything from the attached glyph
+     * on; its anchor has to meet the attached glyph's anchor in that
+     * glyph's final position */
+    int shift = 0;
+    for (size_t q = j; q < i; q++)
+        shift += b->g[q].x_advance;
+    b->g[i].x_offset += b->g[j].x_offset + bx - mx - shift;
+    b->g[i].y_offset += b->g[j].y_offset + by - my;
+    /* an attached mark belongs to its base's cluster (as HarfBuzz
+     * reports it): a caret never stops between a base and its mark */
+    b->g[i].cluster = b->g[j].cluster;
+    return true;
+}
+
 bool fdk__otl_position(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, uint32_t script,
                        uint32_t lang, const uint32_t *tags, const uint32_t *values,
                        int n_tags, double k)
@@ -723,8 +838,12 @@ bool fdk__otl_position(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, uint32
     layout l;
     if (!layout_open(&l, base, len, sf->num_glyphs) || !l.n_lookups || n == 0)
         return false;
-    /* GPOS features: ccmp-less; mark features attach later */
-    static const uint32_t defaults[] = { 0x6b65726eu /* kern */, 0x64697374u /* dist */ };
+    /* the default GPOS features in the order HarfBuzz applies them:
+     * marks attach before anything kerns */
+    static const uint32_t defaults[] = {
+        0x6d61726bu /* mark */, 0x6d6b6d6bu /* mkmk */, 0x6b65726eu /* kern */,
+        0x64697374u /* dist */
+    };
     uint32_t want[32];
     int nw = 0;
     for (int u = 0; u < n_tags && nw < 32; u++) {
@@ -759,10 +878,22 @@ bool fdk__otl_position(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, uint32
         for (int s = 0; s < lookup_count(lk); s++) {
             int type = 0;
             tab st = lookup_sub(&l, lk, s, &type);
-            if (!valid(st) || (type != 1 && type != 2))
+            if (!valid(st) || type < 1 || type > 6)
                 continue;
+            /* the lookup flag: IgnoreMarks lets a mark reach over the
+             * marks before it; a lookup restricted to a GDEF mark
+             * attachment type (bits 8–15) applies to a mark set FDK
+             * does not read, so it is left out (Liberation Sans keeps
+             * its mark-to-mark lookup for the Hebrew marks that way) */
+            uint16_t flag = lk.len >= 4 ? rd16(lk, 2) : 0;
+            if (flag & 0xFF00u)
+                continue;
+            bool skip_marks = (flag & 0x0008u) != 0;
             for (size_t i = 0; i < b.n; i++) {
-                if (type == 1) {
+                if (type >= 4 && type <= 6) {
+                    if (gpos_mark(st, &b, i, k, type, skip_marks))
+                        any = true;
+                } else if (type == 1) {
                     tab cov = sub(st, rd16(st, 2));
                     int ci = cov_index(cov, b.g[i].gid);
                     uint16_t fmt = rd16(st, 0), vf = rd16(st, 4);

@@ -23,7 +23,7 @@ bool fdk_harfbuzz_available(void)
 
 int fdk__hb_shape(const void *data, size_t size, int face, double px,
                   const char *utf8, int len, bool visual,
-                  fdk_shaped_glyph *out, size_t max)
+                  fdk_shaped_glyph *out, size_t max, const char *language)
 {
     (void)data;
     (void)size;
@@ -34,6 +34,7 @@ int fdk__hb_shape(const void *data, size_t size, int face, double px,
     (void)visual;
     (void)out;
     (void)max;
+    (void)language;
     return -1;
 }
 
@@ -69,6 +70,8 @@ typedef hb_buffer_t *(*hb_buffer_create_fn)(void);
 typedef void (*hb_buffer_add_utf8_fn)(hb_buffer_t *, const char *,
                                       int, unsigned int, int);
 typedef void (*hb_buffer_guess_segment_properties_fn)(hb_buffer_t *);
+typedef void *(*hb_language_from_string_fn)(const char *, int);
+typedef void (*hb_buffer_set_language_fn)(hb_buffer_t *, void *);
 typedef void (*hb_buffer_set_direction_fn)(hb_buffer_t *, int);
 typedef int (*hb_shape_fn)(hb_font_t *, hb_buffer_t *, const void *,
                            unsigned int);
@@ -90,6 +93,8 @@ typedef struct {
     hb_buffer_create_fn buffer_create;
     hb_buffer_add_utf8_fn buffer_add_utf8;
     hb_buffer_guess_segment_properties_fn guess;
+    hb_language_from_string_fn language_from_string;
+    hb_buffer_set_language_fn set_language;
     hb_buffer_set_direction_fn set_direction;
     hb_shape_fn shape;
     hb_buffer_get_length_fn get_length;
@@ -128,6 +133,8 @@ static void hb_load(void)
     HB_TRY(buffer_add_utf8, buffer_add_utf8, "hb_buffer_add_utf8");
     HB_TRY(guess, buffer_guess_segment_properties,
            "hb_buffer_guess_segment_properties");
+    HB_TRY(language_from_string, language_from_string, "hb_language_from_string");
+    HB_TRY(set_language, buffer_set_language, "hb_buffer_set_language");
     HB_TRY(set_direction, buffer_set_direction,
            "hb_buffer_set_direction");
     HB_TRY(shape, shape, "hb_shape");
@@ -170,7 +177,7 @@ bool fdk_harfbuzz_available(void)
  * Positions are exact 26.6 pixels, as harfbuzz reports them. */
 int fdk__hb_shape(const void *data, size_t size, int face, double px,
                   const char *utf8, int len, bool visual,
-                  fdk_shaped_glyph *out, size_t max)
+                  fdk_shaped_glyph *out, size_t max, const char *language)
 {
     hb_load();
     if (!hb.shape)
@@ -212,6 +219,12 @@ int fdk__hb_shape(const void *data, size_t size, int face, double px,
         hb.set_direction(buf, HB_DIRECTION_LTR);
     } else {
         hb.guess(buf);
+    }
+    /* the language chooses the font's language system (locl) */
+    if (language && *language && hb.language_from_string && hb.set_language) {
+        void *lang = hb.language_from_string(language, -1);
+        if (lang)
+            hb.set_language(buf, lang);
     }
     /* output scale: 26.6 pixels, kept exact — rounding here once made
      * every glyph a whole pixel wide and the pen drift from the width
