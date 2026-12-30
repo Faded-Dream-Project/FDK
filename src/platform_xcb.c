@@ -474,6 +474,7 @@ static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
          * frame needs the CPU, and is presented from the canvas then */
         if (win->scene && fdk__scene_gl_present(win,rects,n)) {
             sync_presented(state(win));
+            fdk__frameclock_presented(win, 0);
             return;
         }
         if (win->scene && fdk__scene_cpu_draw(win,win->scene,rects,n)) {
@@ -484,6 +485,7 @@ static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
             fdk_gl_present(win,rects,n);
         }
         sync_presented(state(win));
+        fdk__frameclock_presented(win, 0);
         return;
     }
     fdk_canvas *cv=&win->canvas;
@@ -528,6 +530,7 @@ static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
         win->last_present_pixels+=(unsigned long)r.w*r.h;
     }
     sync_presented(st);
+    fdk__frameclock_presented(win, 0);
     xcb_flush(server.c);
 }
 

@@ -309,7 +309,15 @@ struct fdk_window {
                               * change of path redraws everything */
     void *scene_gl;          /* scene_gl.c: the GPU resources of the scene */
     void *widgets;           /* widget.c: per-window tree state */
+    void *frameclock;        /* frameclock.c: the window's frame clock */
 };
+
+/* frameclock.c: the platform reports a presented frame (monotonic
+ * microseconds, 0 when it cannot tell when) and occlusion; the clock
+ * is created on the first frame callback and freed with the window. */
+void fdk__frameclock_presented(fdk_window *win, int64_t monotonic_us);
+void fdk__frameclock_occluded(fdk_window *win, bool occluded);
+void fdk__frameclock_destroy(fdk_window *win);
 
 extern fdk_window *fdk__window_list;
 

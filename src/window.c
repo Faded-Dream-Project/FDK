@@ -185,6 +185,7 @@ void fdk_window_destroy(fdk_window *win)
 
     fdk__atspi_close(win);
     fdk__widgets_destroy(win);
+    fdk__frameclock_destroy(win);
     fdk__backend->window_destroy(win);
     fdk__events_forget(win);
     fdk__canvas_free(&win->canvas);

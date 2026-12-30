@@ -1102,8 +1102,21 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 - [x] Sample timing curves and cancel or replace pending reduced-motion
   animations in [animation regression](tests/animation_regression.c).
 - [ ] Extend timer-driven curves and transitions with a frame clock, springs, property animation and state machines
-  - [ ] frame clock (vsync-aligned, per-window)
-  - [ ] springs (physical, interruptible)
+  - [x] frame clock (vsync-aligned, per-window) — `fdk_window_add_frame_callback`
+      (`src/frameclock.c`): one callback per frame before the draw; under
+      Wayland the next frame waits for the compositor's frame callback of
+      the frame before and runs right after it, an occluded window runs
+      no frames, a compositor that does not answer gets the refresh rate;
+      under X11 and Windows the refresh interval from the last frame's
+      start (no bursts). The presentation time (Wayland's frame callback
+      timestamp) and the estimated refresh interval (the shortest
+      presentation interval seen) are in `fdk_frame_times`; the clock
+      stops without callbacks and wakes a waiting loop with a tick event
+  - [x] springs (physical, interruptible) — `fdk_spring` (`src/animation.c`):
+      the damped oscillator in closed form (a step of any length equals
+      many small ones; underdamped, critically damped and overdamped),
+      physical or response/damping parameters, a new target keeps the
+      value and the velocity in flight
   - [ ] property animation (tween any property)
   - [ ] state machines
 - [x] Respect reduced motion in the animation API
@@ -1148,6 +1161,28 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     measuring, the Unicode rules and ink on a canvas).
 - [ ] Support animation groups, timelines, keyframes, interruption, reversal,
   coordinated layout changes, vector animation and frame presentation feedback.
+  - [x] timelines and keyframes — `fdk_track_timeline` (keys with the values
+      at their time and the curve into the next key; a step at equal times;
+      the ends hold), sampled by `fdk_track_sample`
+  - [x] interruption and reversal — `fdk_player_retarget` continues from the
+      values in flight towards new ones; `fdk_player_reverse` plays the
+      track backwards from the position in flight (again: forward)
+  - [x] groups — `fdk_group_new`/`_add`/`_play`/`_cancel`: parallel or
+      sequential players on one clock
+  - [x] vector animation — tracks hold n values (a path's points, a colour's
+      channels) on one clock (`fdk_track_tween`, vector keyframes)
+  - [x] frame presentation feedback — the frame clock's
+      `presentation_time_us` (Wayland's frame callback timestamp on the
+      monotonic clock; 0 where the platform cannot tell), the estimated
+      `refresh_interval_us`, `fdk_window_frame_times`; the existing
+      `fdk_window_frame_pending` and occlusion events stay
+  - [ ] coordinated layout changes
+  - [x] players on either clock — `fdk_player_new` takes a window (its frame
+      clock) or none (the core timers); `tests/animation_regression.c`
+      covers springs, tracks, players, groups and the frame clock;
+      `examples/animation.c` shows them under Xvfb, the mock Wayland
+      compositor and weston (where the presentation timestamps and a
+      16 ms refresh interval are reported)
 
 ## Phase 4 Widgets
 

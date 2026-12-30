@@ -1214,6 +1214,70 @@ canvas, the font metrics and vertical writing (with a CJK font when one
 is installed). Hyphenation is not implemented: no hyphenation patterns
 ship with the toolkit.
 
+## Animation
+
+The animation API has three layers: the frame clock that paces a window's
+frames, the springs and tracks that compute values, and the players that
+run a track on a clock. The timer-driven `fdk_animation` of the first
+release stays as it was (a callback every 16 ms from the core timers, the
+end value at once with reduced motion). [examples/animation.c](../examples/animation.c)
+shows the three layers on one window.
+
+**The frame clock** (`fdk_window_add_frame_callback`) runs a callback once
+per frame of a window, before the frame is drawn. Under Wayland the clock
+waits for the compositor's frame callback of the frame before: the next
+frame runs right after the previous one reached the screen, so an
+animation draws exactly one frame per refresh and never queues a second
+one; a compositor that does not answer within a quarter of a second
+(occluded, or very slow) gets frames at the refresh rate again, and a
+window the compositor reports as occluded runs no frames until it is
+shown again. Under X11 and Windows nothing reports the presentation, and
+the frames follow the refresh interval from the last frame's start; a
+slow frame delays the next one instead of producing a burst. The interval
+is estimated from the timestamps of the presentations (`time` of
+Wayland's frame callback, on the monotonic clock): the shortest interval
+seen is the refresh, since a slow frame spans two of them. Without
+timestamps 60 Hz is assumed. The `fdk_frame_times` a callback receives
+hold the frame counter, the frame's start time, when the frame before
+reached the screen (0 when the platform cannot tell) and the estimated
+interval (0 when unknown); `fdk_window_frame_times` returns the last
+frame's times to code without a callback. The callback returns false to
+remove itself; with no callback left the clock stops, so an idle window
+costs nothing. After a frame ran the event loop receives a
+`FDK_EVENT_TICK`, which wakes a loop blocked in `fdk_wait_event` to draw
+and present the frame.
+
+**Springs** (`fdk_spring`) are a mass on a damped spring, solved in
+closed form: a step of any length is as exact as many small ones, so a
+late frame changes neither the shape nor the stability, and the state is
+the value and the velocity alone — a new target (`fdk_spring_target`)
+keeps both and the motion continues from where it is, which is the
+interruptible retargeting of a direct-manipulation interface. The
+parameters are physical (`fdk_spring_set_physical`: mass, stiffness,
+damping) or perceptual (`fdk_spring_set_response`: the period of the
+undamped spring and a damping fraction, 0 oscillating, 1 critically
+damped). The spring does not look at the reduced-motion setting: a
+program that honours it sets the value to the target instead of stepping
+(`fdk_spring_settled` tells when a spring has come to rest).
+
+**Tracks and players.** A track maps a time to *n* values: a timeline of
+keyframes (`fdk_track_timeline`; each key holds the values at its time and
+the curve into the next key, two keys at one time make a step, outside
+the keys the first and last values hold) or the two-key tween between
+two value vectors (`fdk_track_tween`). *n* = 1 is a scalar animation; a
+vector track animates several values on one clock — the points of a
+path, the channels of a colour. A player (`fdk_player_new`, `fdk_player_play`)
+runs a track on a clock — the frame clock of its window when it has one,
+the core timers otherwise — and hands every step's values to its
+callback, with `finished` set once at the end (at once with reduced
+motion). `fdk_player_pause` and `fdk_player_play` stop and restart a
+player; `fdk_player_reverse` plays the track backwards from the position
+in flight (reversing again plays forward), which is how a timeline is
+scrubbed back; `fdk_player_retarget` replaces the track by a tween from
+the values in flight to new ones, which is the interruption that keeps a
+motion continuous when its goal changes. A group (`fdk_group_new`) runs
+players together or one after the other on one clock.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

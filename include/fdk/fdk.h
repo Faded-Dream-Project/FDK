@@ -169,6 +169,8 @@ FDK_API const char *fdk_last_error(void);
 
 /* Monotonic milliseconds since fdk_init(); use for animation timing. */
 FDK_API uint64_t fdk_time_ms(void);
+/* The same clock in microseconds: frame timing (fdk_frame_times). */
+FDK_API uint64_t fdk_time_us(void);
 
 /* ------------------------------------------------------------- object ---
  * Phase 1 core architecture: the object system (docs/abi.md §6).
@@ -3670,6 +3672,159 @@ FDK_API bool fdk_animation_start(fdk_animation *, double from, double to,
                                  void (*update)(double, bool, void *), void *user);
 FDK_API void fdk_animation_cancel(fdk_animation *);
 FDK_API double fdk_curve_sample(fdk_curve curve, double progress);
+
+/* ---------------------------------------------------- frame clock ---
+ * One clock per window, aligned with the display's refresh: a frame
+ * callback runs once per frame, before the frame is drawn, and is
+ * where an animation advances and marks what it changed. Under
+ * Wayland the next frame waits for the compositor's frame callback of
+ * the frame before (the callback runs right after the previous frame
+ * reached the screen); under X11 and Windows it runs on a timer at the
+ * estimated refresh interval (60 Hz unless the platform reports
+ * another). A window that is occluded (Wayland) runs no frames until
+ * it is shown again. With no callback registered the clock stops.
+ *
+ * The callback returns true to run again on the next frame, false to
+ * remove itself. It may add or remove callbacks (a removal during the
+ * frame takes effect at the next frame). Callbacks run on the thread
+ * that pumps events (fdk_wait_event / fdk_async_poll / the main
+ * context), in registration order; after a frame ran, a FDK_EVENT_TICK
+ * event wakes a loop that waits, so the frame's damage is presented.
+ */
+typedef struct {
+    uint64_t frame_counter;       /* frames of this window so far, this one included */
+    int64_t frame_time_us;        /* fdk_time_us() when the frame started */
+    int64_t presentation_time_us; /* when the frame before reached the
+                                   * screen (fdk_time_us() clock); 0 when
+                                   * the platform cannot tell */
+    int64_t refresh_interval_us;  /* the estimated refresh interval; 0
+                                   * when the platform cannot tell */
+} fdk_frame_times;
+/* return: true = keep running; false = remove */
+typedef bool (*fdk_frame_fn)(fdk_window *win, const fdk_frame_times *times,
+                             void *user);
+/* 0 on a bad argument (fdk_last_error()); ids are unique per window */
+FDK_API uint64_t fdk_window_add_frame_callback(fdk_window *win,
+                                               fdk_frame_fn fn, void *user);
+/* an unknown id is ignored */
+FDK_API void fdk_window_remove_frame_callback(fdk_window *win, uint64_t id);
+/* The times of the window's last frame (0: no frame ran yet — *out is
+ * zeroed). 1 = filled, 0 = none, -1 on a bad argument. */
+FDK_API int fdk_window_frame_times(const fdk_window *win,
+                                   fdk_frame_times *out);
+
+/* ------------------------------------------------------- springs ---
+ * A physical spring: a mass on a spring with damping, solved exactly
+ * for any step, so a late frame or a long one changes neither the
+ * shape nor the stability. The state is a value and a velocity; a new
+ * target keeps both, which is what makes a retargeted spring continue
+ * from where it is (interruptible). Units: value in whatever you
+ * animate, time in seconds.
+ */
+typedef struct {
+    double value, velocity;    /* the state in flight */
+    double target;             /* where the spring comes to rest */
+    double mass;               /* kg */
+    double stiffness;          /* N/m */
+    double damping;            /* N·s/m */
+} fdk_spring;
+/* a spring at rest at value: mass 1, stiffness 170, damping 26
+ * (a settled, slightly bouncy response of about 0.5 s) */
+FDK_API void fdk_spring_init(fdk_spring *s, double value);
+FDK_API void fdk_spring_target(fdk_spring *s, double target);
+FDK_API bool fdk_spring_set_physical(fdk_spring *s, double mass,
+                                     double stiffness, double damping);
+/* The same spring from a response and a damping fraction: response is
+ * the period the undamped spring would have (seconds), damping 0
+ * oscillates forever, 1 is critically damped, in between bounces.
+ * stiffness = (2π / response)² · mass; damping = 4π · fraction ·
+ * mass / response. */
+FDK_API bool fdk_spring_set_response(fdk_spring *s, double response_s,
+                                     double damping_fraction);
+/* Advance by dt seconds (a negative or non-finite dt does nothing);
+ * returns the new value. */
+FDK_API double fdk_spring_step(fdk_spring *s, double dt_s);
+/* true when the value is within epsilon of the target and the velocity
+ * could not move it further than epsilon within 1/ω0 seconds (about a
+ * sixth of the spring's own period). */
+FDK_API bool fdk_spring_settled(const fdk_spring *s, double epsilon);
+
+/* ------------------------------------------- tracks, players, groups ---
+ * A track maps a time in seconds to n values: a timeline of keyframes
+ * (each key holds the values at its time and the curve into the next
+ * key; the first key's time is 0, the keys are sorted; outside the
+ * keys the first and last values hold), or the two-key special case
+ * of a tween between two value vectors (n = 1 is a scalar animation,
+ * n > 1 animates several values on one clock — the points of a path,
+ * a colour's channels). A player runs a track on a clock: a window's
+ * frame clock when it has a window, otherwise the core timers. The
+ * callback receives the values of every step and finished = true once
+ * at the end (and immediately when reduced motion ends the animation).
+ *
+ * Interruption: fdk_player_retarget keeps the player and its callback
+ * and continues from the values in flight towards new ones. Reversal:
+ * fdk_player_reverse plays the track backwards from the current
+ * position; reversing again plays forward. A group runs players
+ * together (parallel) or one after the other (sequential) on one clock.
+ */
+typedef struct {
+    double time_s;          /* from the start of the track */
+    const double *values;   /* n values at this time */
+    fdk_curve curve;       /* the curve from this key to the next */
+} fdk_keyframe;
+typedef struct fdk_track fdk_track;
+/* the keys are copied; returns NULL (fdk_last_error()) for no key, a
+ * key time below 0, times out of order, a non-finite value or n < 1 */
+FDK_API fdk_track *fdk_track_timeline(const fdk_keyframe *keys, int n_keys,
+                                      int n_values);
+FDK_API fdk_track *fdk_track_tween(const double *from, const double *to,
+                                   int n_values, double duration_s,
+                                   fdk_curve curve);
+FDK_API void fdk_track_free(fdk_track *track);
+FDK_API int fdk_track_n_values(const fdk_track *track);
+FDK_API double fdk_track_duration(const fdk_track *track);
+/* the values at time_s into out (n values); the time is clamped to the
+ * track. Returns n, or -1 on a bad argument. */
+FDK_API int fdk_track_sample(const fdk_track *track, double time_s,
+                             double *out);
+
+typedef struct fdk_player fdk_player;
+typedef void (*fdk_player_fn)(const double *values, int n, bool finished,
+                              void *user);
+/* A player holds its own copy of the track. win may be NULL (core
+ * timers). The player is idle until fdk_player_play. */
+FDK_API fdk_player *fdk_player_new(const fdk_track *track, fdk_window *win,
+                                   fdk_player_fn fn, void *user);
+/* Start or restart from the beginning (a running player restarts). */
+FDK_API void fdk_player_play(fdk_player *player);
+FDK_API void fdk_player_pause(fdk_player *player);
+/* Stop and deliver finished = true once (a paused player too). */
+FDK_API void fdk_player_cancel(fdk_player *player);
+/* Continue from the values in flight towards `to` over duration_s
+ * (the track becomes a tween from the current values); 0, or -1 on a
+ * bad argument (the player keeps running). */
+FDK_API int fdk_player_retarget(fdk_player *player, const double *to,
+                                int n_values, double duration_s,
+                                fdk_curve curve);
+/* 0 = reversed, 1 = nothing to reverse (not playing), -1 on a bad
+ * argument */
+FDK_API int fdk_player_reverse(fdk_player *player);
+FDK_API bool fdk_player_playing(const fdk_player *player);
+FDK_API bool fdk_player_finished(const fdk_player *player);
+FDK_API double fdk_player_time(const fdk_player *player);
+FDK_API void fdk_player_free(fdk_player *player);
+
+typedef struct fdk_group fdk_group;
+FDK_API fdk_group *fdk_group_new(fdk_window *win, bool sequential);
+/* the group runs the player on its own clock from then on; 0 or -1 */
+FDK_API int fdk_group_add(fdk_group *group, fdk_player *player);
+/* parallel: every player starts now; sequential: the first starts now
+ * and each next one when the one before finished. */
+FDK_API void fdk_group_play(fdk_group *group);
+FDK_API void fdk_group_cancel(fdk_group *group);
+FDK_API bool fdk_group_finished(const fdk_group *group);
+/* frees the group; the players stay alive (free them separately) */
+FDK_API void fdk_group_free(fdk_group *group);
 /* Run due timers (earliest first) and finished jobs' callbacks on the
  * calling thread. Returns how many ran. Never blocks. */
 FDK_API int fdk_async_poll(void);

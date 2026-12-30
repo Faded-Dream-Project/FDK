@@ -271,6 +271,8 @@ the next example in the same terminal.
 | `./build/examples/composite_gallery` | Compare blend modes, layers with opacity and masks, path masks, blur and blended text. |
 | `./build/examples/anim_bounce` | Resize the window and watch the balls bounce inside the content area. |
 | `./build/examples/transition` | Click to reverse the animation. Try `FDK_REDUCE_MOTION=1` to skip motion. |
+| `./build/examples/animation` | The frame clock at work: drag a spring-driven ball, a timeline that reverses on click and a morphing quadrilateral; the status line reports the presentation time and the refresh interval. |
+| `./build/examples/paragraph` | A styled paragraph with a caret and selection (click, drag, arrows), a right-to-left paragraph, tab stops, an elided line and a vertical column. |
 | `./build/examples/async_demo` | Click to restart the background job while the timer keeps moving. |
 | `./build/examples/csd_demo` | Drag the title bar, resize from a corner and toggle the title bar. |
 | `./build/examples/font_browser` | Scroll with the wheel, arrows or page keys. Home and End jump to the first and last pages. |

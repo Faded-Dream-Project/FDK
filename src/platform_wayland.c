@@ -1451,6 +1451,7 @@ static void wl_check_occlusion(void)
         if (st->frame_cb && st->frame_cb_us && !st->occluded
             && now - st->frame_cb_us > WL_OCCLUSION_US) {
             st->occluded = true;
+            fdk__frameclock_occluded(w, true);
             fdk_event ev = { .type = FDK_EVENT_WINDOW_OCCLUSION,
                              .window = w };
             ev.as.occlusion.occluded = true;
@@ -1467,15 +1468,19 @@ static void frame_done(void *data, struct wl_callback *proxy, uint32_t time)
     if (st->frame_cb == proxy) {
         st->frame_cb = NULL;
         st->frame_cb_us = 0;
+        fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
+        /* the frame clock: this frame reached the screen at `time`
+         * (the compositor's monotonic milliseconds) */
+        fdk__frameclock_presented(win, time ? (int64_t)time * 1000 : 0);
         /* frames arriving again ends an occlusion */
         if (st->occluded) {
             st->occluded = false;
+            fdk__frameclock_occluded(win, false);
             fdk_event ev = { .type = FDK_EVENT_WINDOW_OCCLUSION,
                              .window = win };
             ev.as.occlusion.occluded = false;
             fdk__push_event(&ev);
         }
-        fdk__wl_proxy_destroy((struct wl_proxy *)proxy);
     }
     /* a present made while this frame was still on its way runs now:
      * the queued frame goes out once (presents in between collapsed) */

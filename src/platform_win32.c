@@ -297,6 +297,7 @@ static void win32_present_all(fdk_window *win)
      * it (top-down rows map 1:1 onto the window's client area) */
     BitBlt(dc, 0, 0, cw, ch, st->mem_dc, 0, 0, SRCCOPY);
     ReleaseDC(st->hwnd, dc);
+    fdk__frameclock_presented(win, 0);
 }
 
 static void win32_present(fdk_window *win)
@@ -342,6 +343,7 @@ static void win32_present_damage(fdk_window *win, const fdk_rect *rects,
         BitBlt(dc, x0, y0, dw, dh, st->mem_dc, x0, y0, SRCCOPY);
     }
     ReleaseDC(st->hwnd, dc);
+    fdk__frameclock_presented(win, 0);
 }
 
 /* ------------------------------------------------------------- events --- */
