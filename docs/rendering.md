@@ -795,6 +795,55 @@ it is part of the self-test with ASan+UBSan+LSan. The Wayland mock compositor
 offers no EGL, so the probe reports a skip there. Hardware GPU output and
 performance are unverified.
 
+## Colour spaces
+
+The canvas works in sRGB: every `fdk_color` is an sRGB value (8 bits per
+channel, straight alpha) and that is what every present path shows.
+`fdk_color_in` brings a colour described in another space into it and
+`fdk_image_convert` rewrites an image's pixels into it
+([colour spaces example](../examples/color_spaces.c)).
+
+| Space | Primaries | Transfer function |
+|---|---|---|
+| `FDK_COLOR_SRGB` | BT.709 | sRGB curve (the canvas's own) |
+| `FDK_COLOR_LINEAR_SRGB` | BT.709 | none (linear light) |
+| `FDK_COLOR_DISPLAY_P3` | DCI-P3 D65 | sRGB curve |
+| `FDK_COLOR_ADOBE_RGB` | Adobe RGB (1998) | pure gamma 2.19921875 |
+| `FDK_COLOR_REC2020` | BT.2020 | pure gamma 2.4 (BT.1886) |
+| `FDK_COLOR_REC2100_PQ` | BT.2020 | SMPTE ST 2084 (PQ), 0..1 = 0..10,000 cd/m² |
+
+Conversion runs in double precision: the transfer function decodes to
+linear light, a matrix derived from the two spaces' primaries and white
+points (all D65) maps the chromaticity, the result is clipped to the sRGB
+gamut channel by channel and encoded with the sRGB curve. Display P3
+shares sRGB's curve and white point, so greys are identical in both and
+only saturated colours differ; Adobe RGB and Rec. 2020 use other curves,
+so their encoded mid-grey is not sRGB mid-grey.
+
+* **Gamut:** a colour outside the sRGB gamut becomes the nearest sRGB
+  colour channel by channel. That can shift its hue (a half-strength
+  Rec. 2020 green, linear (−0.111, 0.215, −0.019), becomes (0, 128, 0)).
+  There is no perceptual gamut mapping.
+* **HDR:** `FDK_COLOR_REC2100_PQ` is tone mapped for an SDR output. Linear
+  light is scaled so that the diffuse white of ITU-R BT.2408 (203 cd/m²)
+  is sRGB white; anything brighter clips to white and its detail is
+  lost — an 8-bit SDR canvas has no headroom. 100 cd/m² becomes sRGB 186.
+  The map is not reversible: `fdk_color_out` refuses the PQ space.
+* **Output:** FDK tells the platform nothing about colour spaces. On a
+  wide-gamut or HDR display the system shows the canvas as sRGB; HDR
+  output through a compositor protocol (Wayland's colour management
+  protocol, Windows' advanced colour) is not implemented.
+
+Verification: `tests/color_regression.c` checks the sRGB identity, the
+sRGB curve's linear toe, the primaries of Display P3, Adobe RGB and
+Rec. 2020 (each clips to the sRGB primary of its hue), in-gamut colours
+against values computed independently from the published primaries and
+curves (for example Display P3 (0.9, 0.5, 0.2) is sRGB (245, 121, 13)),
+the grey of each space, white and black in every space, the PQ code of
+diffuse white (0.5806) and of 100 cd/m² (sRGB 186), round trips within a
+quantisation step, image conversion with alpha preserved, and the
+refused arguments.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

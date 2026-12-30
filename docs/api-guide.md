@@ -260,6 +260,27 @@ does not reach the window's present path. Without a GL context
 [gl_area.c](../examples/gl_area.c) and the
 [rendering guide](rendering.md#gl-areas).
 
+### Colour spaces
+
+Every `fdk_color` is sRGB. To use a colour known in another space — a
+brand colour in Display P3, an image in Adobe RGB, an HDR frame in
+Rec. 2100 PQ — convert it once:
+
+```c
+fdk_color p3 = fdk_color_in(FDK_COLOR_DISPLAY_P3, 0.9, 0.5, 0.2, 1.0);
+fdk_color hdr = fdk_color_in(FDK_COLOR_REC2100_PQ, 0.58, 0.58, 0.58, 1.0);
+
+fdk_image img;                          /* pixels in Adobe RGB */
+if (fdk_image_load(&img, "photo.jpg") == 0)
+    fdk_image_convert(&img, FDK_COLOR_ADOBE_RGB);   /* now in sRGB */
+```
+
+Colours outside the sRGB gamut clip channel by channel; PQ is tone
+mapped with 203 cd/m² as white. `fdk_color_out` gives an sRGB colour's
+components in another (non-HDR) space. See
+[color_spaces.c](../examples/color_spaces.c) and the
+[rendering guide](rendering.md#colour-spaces).
+
 ## 6. Text
 
 ```c

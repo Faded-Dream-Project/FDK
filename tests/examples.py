@@ -35,6 +35,7 @@ TITLES = {
     "settings": "Application preferences",
     "scene_gallery": "FDK scene gallery",
     "gl_area": "FDK GL area",
+    "color_spaces": "FDK colour spaces",
     "svg_animation": "FDK SVG animation",
     "svg_click": "FDK SVG click targets",
     "async_image": "FDK async image",

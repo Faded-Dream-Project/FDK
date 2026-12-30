@@ -871,6 +871,18 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     optional and is not implemented.)
   - [ ] Vulkan stays optional (an additional backend, never required)
 - [ ] Colour management, wide gamut, HDR
+  - [x] colour-space conversion into the canvas's sRGB (`fdk_color_in`,
+    `fdk_color_out`, `fdk_image_convert`: sRGB, linear sRGB, Display P3,
+    Adobe RGB, Rec. 2020, Rec. 2100 PQ tone mapped with 203 cd/m² as white;
+    out-of-gamut colours clip channel by channel) —
+    [color_regression](tests/color_regression.c) against independently
+    computed values, [color_spaces.c](examples/color_spaces.c); see
+    [colour spaces](docs/rendering.md#colour-spaces)
+  - [ ] wide-gamut output: the canvas in a space wider than sRGB and the
+    output's space reported by the platform (needs a compositor colour
+    management protocol and a wide-gamut display to verify)
+  - [ ] HDR output with highlights above diffuse white (needs an HDR
+    display and protocol to verify)
 - [ ] High-performance canvas comparable to Qt Canvas Painter
 
 **Text**

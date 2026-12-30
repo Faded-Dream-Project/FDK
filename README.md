@@ -229,7 +229,7 @@ make check-examples
 ```
 
 On Linux, `make check-examples` uses Python 3, Xvfb, the Xlib development
-headers, a system font and Mesa software GL. It runs all 26 examples with
+headers, a system font and Mesa software GL. It runs all 27 examples with
 temporary settings and sample files. It checks that 22 windows draw content,
 saves their screenshots in `build/screenshots/`, and exercises the gallery's
 dropdown, wheel, scrollbar and resize behavior. It also checks scrolling in
@@ -277,6 +277,7 @@ the next example in the same terminal.
 | `./build/examples/svg_animation` | A spinner looping for ever, a progress bar running once and a pulse drawn from the event loop's clock. |
 | `./build/examples/icon_browser [theme]` | Shows the theme's icons at four sizes and their symbolic form (`--theme NAME` or `FDK_ICON_THEME`); `--list` prints the lookups without a window. |
 | `./build/examples/scene_gallery` | A retained scene graph animating on the canvas or on GL (`FDK_RENDER=gpu`); the terminal says which path drew it and what the GL can do. |
+| `./build/examples/color_spaces` | Swatches and gradients described in sRGB, Display P3, Adobe RGB, Rec. 2020 and Rec. 2100 PQ, each brought into the canvas's sRGB; the terminal lists the conversions. |
 | `./build/examples/gl_area` | A rotating, depth-tested triangle drawn with OpenGL inside a widget window, between a label and a button that pauses it; the terminal names the GL renderer, or says that the canvas fallback drew the picture. |
 | `./build/examples/gl_surface` | Look for `GL pixel 0 255 255` in the terminal. The GL window closes after readback. |
 

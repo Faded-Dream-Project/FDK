@@ -845,6 +845,56 @@ static inline uint8_t fdk_color_r(fdk_color c) { return (uint8_t)(c >> 16); }
 static inline uint8_t fdk_color_g(fdk_color c) { return (uint8_t)(c >> 8); }
 static inline uint8_t fdk_color_b(fdk_color c) { return (uint8_t)c; }
 
+/* Colour spaces. The canvas works in sRGB (IEC 61966-2-1) and every
+ * fdk_color is an sRGB value; these functions bring colours and images
+ * described in another space into it.
+ *
+ * fdk_color_in converts components in 0..1 of `space` (alpha in 0..1)
+ * to the sRGB fdk_color: decoded to linear light with the space's
+ * transfer function, mapped through the space's primaries and white
+ * point (all below use D65) to the sRGB primaries, clipped to the sRGB
+ * gamut channel by channel, and encoded with the sRGB curve. Clipping
+ * is the documented limit: an out-of-gamut colour becomes the nearest
+ * sRGB colour by channel, which can change its hue; there is no
+ * perceptual gamut mapping.
+ *
+ * FDK_COLOR_REC2100_PQ carries HDR (BT.2020 primaries, SMPTE ST 2084
+ * perceptual quantiser, 0..1 covering 0..10,000 cd/m²). It is tone
+ * mapped for an SDR output: linear light is scaled so that the
+ * reference diffuse white of ITU-R BT.2408 (203 cd/m²) becomes sRGB
+ * white, and anything brighter clips to white — an 8-bit SDR canvas
+ * has no headroom for highlights, so their detail is lost (a display
+ * with HDR output would show it; FDK has none). fdk_color_out is the
+ * inverse for the non-HDR spaces only (false for PQ: the tone map is
+ * not reversible).
+ *
+ * Images are straight-alpha ARGB8888 in sRGB. fdk_image_convert takes
+ * an image whose pixels are in `from` and rewrites them in sRGB in
+ * place (the alpha is untouched), so the canvas draws it with the
+ * colours the space describes. Wide-gamut and HDR output (a compositor
+ * colour management protocol, a wide-gamut or HDR display) is not part
+ * of this: FDK shows everything as sRGB, and that is unverified. */
+typedef enum {
+    FDK_COLOR_SRGB = 0,     /* the canvas's space */
+    FDK_COLOR_LINEAR_SRGB,  /* sRGB primaries, linear light */
+    FDK_COLOR_DISPLAY_P3,  /* DCI-P3 primaries, the sRGB curve */
+    FDK_COLOR_ADOBE_RGB,   /* Adobe RGB (1998), gamma 2.19921875 */
+    FDK_COLOR_REC2020,     /* BT.2020 primaries, BT.1886 gamma 2.4 */
+    FDK_COLOR_REC2100_PQ,  /* BT.2020 primaries, ST 2084 PQ (HDR) */
+    FDK_COLOR_COUNT
+} fdk_color_space;
+/* "sRGB", "linear sRGB", "Display P3", "Adobe RGB", "Rec. 2020",
+ * "Rec. 2100 PQ"; false for an unknown space */
+FDK_API bool fdk_color_space_name(fdk_color_space space, const char **name);
+FDK_API fdk_color fdk_color_in(fdk_color_space space, double r, double g,
+                               double b, double a);
+/* an sRGB fdk_color as components of `space` (alpha 0..1) */
+FDK_API bool fdk_color_out(fdk_color c, fdk_color_space space, double *r,
+                           double *g, double *b, double *a);
+/* rewrite the image's pixels from `from` into sRGB; 0 on success */
+struct fdk_image;
+FDK_API int fdk_image_convert(struct fdk_image *img, fdk_color_space from);
+
 /* ----------------------------------------------------------------- window */
 
 typedef struct fdk_window fdk_window;
