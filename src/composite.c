@@ -27,10 +27,18 @@ typedef struct {
     double r, g, b, a;
 } rgba;
 
+/* c / 255 for every channel value, folded at compile time: the same
+ * correctly rounded quotients the divisions produce, without a
+ * division per channel */
+#define R4(n) ((n) / 255.), ((n) + 1) / 255., ((n) + 2) / 255., ((n) + 3) / 255.
+#define R16(n) R4(n), R4((n) + 4), R4((n) + 8), R4((n) + 12)
+#define R64(n) R16(n), R16((n) + 16), R16((n) + 32), R16((n) + 48)
+static const double over255[256] = { R64(0), R64(64), R64(128), R64(192) };
+
 static rgba unpack(fdk_color c)
 {
-    return (rgba){ fdk_color_r(c) / 255., fdk_color_g(c) / 255.,
-                   fdk_color_b(c) / 255., fdk_color_a(c) / 255. };
+    return (rgba){ over255[fdk_color_r(c)], over255[fdk_color_g(c)],
+                   over255[fdk_color_b(c)], over255[fdk_color_a(c)] };
 }
 
 static unsigned unit(double v)
@@ -233,6 +241,21 @@ fdk_color fdk__composite(fdk_blend_mode mode, double opacity, fdk_color dst,
 {
     if (mode == FDK_BLEND_SOURCE_OVER && opacity >= 1)
         return fdk__blend_pixel(dst, src);
+    /* An opaque source at full opacity over an opaque backdrop is the
+     * blend function alone: the Porter-Duff factors k1 and k3 are 0,
+     * k2 and the result alpha are exactly 1, so the general formula
+     * below reduces to it without a change of value (k1*s + k2*b +
+     * k3*d = b and b/1 = b in IEEE arithmetic). The Porter-Duff
+     * operators keep their own factors and take the general path. */
+    if (mode >= FDK_BLEND_MULTIPLY && opacity >= 1 && fdk_color_a(src) == 255 &&
+        fdk_color_a(dst) == 255) {
+        rgba s = unpack(src), d = unpack(dst);
+        if (is_nonseparable(mode))
+            return pack(colour_blend(mode, d, s));
+        return FDK_RGBA(unit(channel_blend(mode, d.r, s.r)),
+                        unit(channel_blend(mode, d.g, s.g)),
+                        unit(channel_blend(mode, d.b, s.b)), 255);
+    }
     rgba s = unpack(src), d = unpack(dst);
     if (isfinite(opacity) && opacity < 1)
         s.a *= opacity > 0 ? opacity : 0;
@@ -539,6 +562,27 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
     bool keeps = fdk__transparent_source_keeps_backdrop(mode);
     if (l->pixels) {
         size_t prow = l->parent_stride / 4;
+        bool image_mask = how->mask && how->mask->pixels;
+        /* Source-over at a constant opacity below 1, without masks:
+         * for an opaque layer pixel over an opaque backdrop the
+         * source alpha (the opacity), the backdrop factor and the
+         * result alpha of fdk__composite are the same for every pixel,
+         * so they are computed once; the per-pixel arithmetic is the
+         * general formula's, operation for operation, and the result
+         * is identical. */
+        bool uniform = mode == FDK_BLEND_SOURCE_OVER && opacity < 1 && !image_mask &&
+                       !l->mask;
+        double as_u = opacity, fb_u = 1 - as_u, ao_u = as_u * 1 + 1 * fb_u;
+        bool unit_alpha = uniform && ao_u == 1.0;
+        /* as * (c / 255) and fb * (c / 255) for every channel value:
+         * the products the general formula forms per pixel, computed
+         * once (the same IEEE operations, so the same values) */
+        double pre_s[256], pre_d[256];
+        if (uniform)
+            for (int c = 0; c < 256; c++) {
+                pre_s[c] = as_u * over255[c];
+                pre_d[c] = fb_u * over255[c];
+            }
         for (int y = 0; y < l->h; y++) {
             fdk_color *dst = l->parent_pixels + (size_t)(l->y + y) * prow + l->x;
             const fdk_color *src = l->pixels + (size_t)y * l->w;
@@ -546,12 +590,29 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
                 fdk_color s = src[x];
                 if (!fdk_color_a(s) && keeps)
                     continue;
-                double op = opacity * mask_factor(how, &l->ctm, l->x + x, l->y + y);
+                double op = opacity;
+                if (image_mask)
+                    op *= mask_factor(how, &l->ctm, l->x + x, l->y + y);
                 if (l->mask)
                     op *= l->mask[(size_t)y * l->w + x] / 255.;
                 if (!(op > 0) && keeps)
                     continue;
-                dst[x] = fdk__composite(mode, op, dst[x], s);
+                fdk_color d = dst[x];
+                if (uniform && fdk_color_a(s) == 255 && fdk_color_a(d) == 255) {
+                    /* sc.a is 255/255 * opacity = opacity, dc.a is 1:
+                     * as, fb and ao are the hoisted values */
+                    double r = pre_s[fdk_color_r(s)] + pre_d[fdk_color_r(d)];
+                    double g = pre_s[fdk_color_g(s)] + pre_d[fdk_color_g(d)];
+                    double b = pre_s[fdk_color_b(s)] + pre_d[fdk_color_b(d)];
+                    if (!unit_alpha) {
+                        r /= ao_u;
+                        g /= ao_u;
+                        b /= ao_u;
+                    }
+                    dst[x] = FDK_RGBA(unit(r), unit(g), unit(b), unit(ao_u));
+                } else {
+                    dst[x] = fdk__composite(mode, op, d, s);
+                }
             }
         }
     }

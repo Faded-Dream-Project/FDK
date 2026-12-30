@@ -3290,6 +3290,25 @@ def suite_x11():
             report("x11 perf_anim (moving balls: damage stays small)",
                           ok, detail)
 
+        with scenario('perf_canvas'):
+            # --- perf_canvas: the immediate-mode canvas under fourteen
+            # representative workloads (rectangles, blend modes, clipping,
+            # a long path, a stroke, repeated boxes, text, a scaled image,
+            # a gradient, a shadow, a layer at half opacity, half-opacity
+            # draws), each on a fresh 800x600 canvas with a fixed seed, one
+            # warm-up and five measured passes; the medians go into the
+            # log, the check is that every workload ran
+            pcanvas = os.path.join(BUILD, "clients", "perf_canvas")
+            rc = subprocess.run([pcanvas], env=env, capture_output=True,
+                                text=True, timeout=600)
+            lines = [l for l in rc.stdout.splitlines() if l.startswith("perf: canvas")]
+            medians = re.findall(r"perf: canvas (\S+) passes=5 median=(\S+) ms", rc.stdout)
+            ok = (rc.returncode == 0 and len(medians) == 14
+                  and all(float(m[1]) > 0 for m in medians))
+            report("x11 perf_canvas (fourteen canvas workloads measured)",
+                   ok, " ".join(f"{m[0]}={m[1]}ms" for m in medians) if ok
+                   else (rc.stdout + rc.stderr)[-300:])
+
         with scenario('system theme'):
             # --- system theme: the EWMH color-scheme property on the root
             # (planted through Xlib directly — the sandbox has no xprop)

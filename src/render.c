@@ -432,15 +432,11 @@ void fdk_canvas_clear(fdk_canvas *cv, fdk_color color)
     cv->dmg_n = 0;
 }
 
-void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
-                          fdk_color color)
+/* the direct path: device coordinates, an identity or already-shifted
+ * transform (the public entry points shift, then call these) */
+static inline void fill_rect_direct(fdk_canvas *cv, int x, int y, int w, int h,
+                                    fdk_color color)
 {
-    if (!cv || !cv->pixels || w <= 0 || h <= 0)
-        return;
-    if (!fdk__ctm_identity(cv)) {
-        fdk__xform_fill_rect(cv, x, y, w, h, color);
-        return;
-    }
     int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
     if (x0 < cv->clip_x) x0 = cv->clip_x;
     if (y0 < cv->clip_y) y0 = cv->clip_y;
@@ -466,30 +462,21 @@ void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
     fdk__canvas_damage(cv, x0, y0, x1 - x0, y1 - y0);
 }
 
-void fdk_canvas_draw_rect(fdk_canvas *cv, int x, int y, int w, int h,
+void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
                           fdk_color color)
 {
-    if (!cv || w <= 0 || h <= 0)
+    if (!cv || !cv->pixels || w <= 0 || h <= 0)
         return;
-    if (!fdk__ctm_identity(cv)) {
-        fdk__xform_stroke_rect(cv, x, y, w, h, 1, color);
+    if (!fdk__ctm_identity(cv) && !fdk__shift_ints(cv, &x, &y)) {
+        fdk__xform_fill_rect(cv, x, y, w, h, color);
         return;
     }
-    fdk_canvas_draw_line(cv, x, y, x + w - 1, y, color);
-    fdk_canvas_draw_line(cv, x, y + h - 1, x + w - 1, y + h - 1, color);
-    fdk_canvas_draw_line(cv, x, y, x, y + h - 1, color);
-    fdk_canvas_draw_line(cv, x + w - 1, y, x + w - 1, y + h - 1, color);
+    fill_rect_direct(cv, x, y, w, h, color);
 }
 
-void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
-                         fdk_color color)
+static void line_direct(fdk_canvas *cv, int x0, int y0, int x1, int y1,
+                        fdk_color color)
 {
-    if (!cv)
-        return;
-    if (!fdk__ctm_identity(cv)) {
-        fdk__xform_pixel_line(cv, x0, y0, x1, y1, color);
-        return;
-    }
     if (y0 == y1) {
         /* Bound the inclusive endpoints before computing width, even
          * when the original coordinates span the entire int range. */
@@ -500,7 +487,7 @@ void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
         if (left < 0) left = 0;
         if (right >= cv->w) right = cv->w - 1;
         if (right >= left)
-            fdk_canvas_fill_rect(cv, left, y0, right - left + 1, 1, color);
+            fill_rect_direct(cv, left, y0, right - left + 1, 1, color);
         return;
     }
     /* Bresenham, all octants (the endpoints are the box to damage) */
@@ -521,6 +508,34 @@ void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
     int bx0 = ox0 < ox1 ? ox0 : ox1, bx1 = ox0 < ox1 ? ox1 : ox0;
     int by0 = oy0 < oy1 ? oy0 : oy1, by1 = oy0 < oy1 ? oy1 : oy0;
     fdk__canvas_damage(cv, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
+}
+
+void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
+                         fdk_color color)
+{
+    if (!cv)
+        return;
+    if (!fdk__ctm_identity(cv) &&
+        !(fdk__shift_ints(cv, &x0, &y0) && fdk__shift_ints(cv, &x1, &y1))) {
+        fdk__xform_pixel_line(cv, x0, y0, x1, y1, color);
+        return;
+    }
+    line_direct(cv, x0, y0, x1, y1, color);
+}
+
+void fdk_canvas_draw_rect(fdk_canvas *cv, int x, int y, int w, int h,
+                          fdk_color color)
+{
+    if (!cv || w <= 0 || h <= 0)
+        return;
+    if (!fdk__ctm_identity(cv) && !fdk__shift_ints(cv, &x, &y)) {
+        fdk__xform_stroke_rect(cv, x, y, w, h, 1, color);
+        return;
+    }
+    line_direct(cv, x, y, x + w - 1, y, color);
+    line_direct(cv, x, y + h - 1, x + w - 1, y + h - 1, color);
+    line_direct(cv, x, y, x, y + h - 1, color);
+    line_direct(cv, x + w - 1, y, x + w - 1, y + h - 1, color);
 }
 
 /* ---------------------------------------------------------- vector shapes */
@@ -629,7 +644,8 @@ void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0,
 {
     if (!cv || width <= 0)
         return;
-    if (!fdk__ctm_identity(cv)) {
+    if (!fdk__ctm_identity(cv) &&
+        !(fdk__shift_doubles(cv, &x0, &y0) && fdk__shift_doubles(cv, &x1, &y1))) {
         fdk__xform_line(cv, x0, y0, x1, y1, width, color);
         return;
     }
@@ -647,7 +663,7 @@ void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
     if (!cv || r < 0)
         return;
     if (r == 0) {
-        if (!fdk__ctm_identity(cv)) {
+        if (!fdk__ctm_identity(cv) && !fdk__shift_ints(cv, &cx, &cy)) {
             fdk__xform_disc(cv, cx + .5, cy + .5, .5, color);
             return;
         }
@@ -663,7 +679,7 @@ void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
     if (!cv || r < 0)
         return;
     if (r == 0) {
-        if (!fdk__ctm_identity(cv)) {
+        if (!fdk__ctm_identity(cv) && !fdk__shift_ints(cv, &cx, &cy)) {
             fdk__xform_disc(cv, cx + .5, cy + .5, .5, color);
             return;
         }

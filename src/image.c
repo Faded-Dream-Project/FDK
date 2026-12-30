@@ -1481,16 +1481,25 @@ static footprint sample_axis(int pixel, double origin, double extent, int n)
     return (footprint){lo,hi,b-a,(int)lo,(int)ceil(hi)};
 }
 
-static fdk_color filtered(const fdk_image *img, footprint x, footprint y)
+/* the row weights of a footprint: dy[j - y.first] for each of its texels */
+static void axis_weights(const footprint *f, double *w)
+{
+    for (int j = f->first; j < f->end; j++)
+        w[j - f->first] = fmin(j+1,f->hi) - fmax(j,f->lo);
+}
+
+/* dy: the row weights of y (axis_weights), or NULL to compute them */
+static fdk_color filtered(const fdk_image *img, footprint x, footprint y,
+                          const double *dy)
 {
     double alpha = 0, red = 0, green = 0, blue = 0;
     for (int j = y.first; j < y.end; j++) {
-        double dy = fmin(j+1,y.hi) - fmax(j,y.lo);
+        double dyj = dy ? dy[j - y.first] : fmin(j+1,y.hi) - fmax(j,y.lo);
         const fdk_color *row = img->pixels + (size_t)j*img->w;
         for (int i = x.first; i < x.end; i++) {
             double dx = fmin(i+1,x.hi) - fmax(i,x.lo);
             fdk_color c = row[i];
-            double weight = dx*dy*fdk_color_a(c);
+            double weight = dx*dyj*fdk_color_a(c);
             alpha += weight;
             red += weight*fdk_color_r(c);
             green += weight*fdk_color_g(c);
@@ -1512,7 +1521,7 @@ void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
         || !(w > 0) || !(h > 0) || !isfinite(x) || !isfinite(y)
         || !isfinite(x+w) || !isfinite(y+h))
         return;
-    if (!fdk__ctm_identity(cv)) {
+    if (!fdk__ctm_identity(cv) && !fdk__shift_doubles(cv, &x, &y)) {
         fdk__xform_image(cv, img, x, y, w, h);
         return;
     }
@@ -1523,17 +1532,35 @@ void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
         return;
     bool direct = img->w == w && img->h == h && floor(x) == x && floor(y) == y;
     bool skip = fdk__skips_transparent(cv);
+    int span = (int)r - (int)l;
+    /* the horizontal footprints depend on the column alone: once per
+     * draw instead of once per pixel */
+    footprint stack_fx[256];
+    footprint *fx = span <= 256 ? stack_fx : malloc((size_t)span * sizeof *fx);
+    if (!fx)
+        return;
+    if (!direct)
+        for (int i = 0; i < span; i++)
+            fx[i] = sample_axis((int)l + i, x, w, img->w);
     for (int py = (int)t; py < (int)b; py++) {
         fdk_color *dst = cv->pixels + (size_t)py*(cv->stride/4);
         footprint fy = sample_axis(py,y,h,img->h);
+        double dy[64];
+        const double *dyv = NULL;
+        if (!direct && fy.end - fy.first <= 64 && fy.end - fy.first > 0) {
+            axis_weights(&fy, dy);
+            dyv = dy;
+        }
         for (int px = (int)l; px < (int)r; px++) {
             fdk_color c = direct ? img->pixels[(size_t)(py-y)*img->w+(size_t)(px-x)]
-                                 : filtered(img, sample_axis(px,x,w,img->w), fy);
+                                 : filtered(img, fx[px - (int)l], fy, dyv);
             if (fdk_color_a(c) || !skip)
                 dst[px] = fdk__composite_pixel(cv, dst[px], c);
         }
     }
     fdk__canvas_damage(cv,(int)l,(int)t,(int)(r-l),(int)(b-t));
+    if (fx != stack_fx)
+        free(fx);
 }
 
 void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img,

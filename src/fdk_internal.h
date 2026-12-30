@@ -63,6 +63,38 @@ void fdk__matrix_map(const fdk_matrix *m, double *x, double *y);
 bool fdk__ctm_identity(const fdk_canvas *cv);
 /* true when the transform only moves drawing by whole pixels */
 bool fdk__ctm_int_translation(const fdk_canvas *cv, int *tx, int *ty);
+/* Under an integer translation (a layer's, or fdk_canvas_translate by
+ * whole pixels) an axis-aligned primitive drawn at the shifted place
+ * covers the same device pixels with the same coverage and composite
+ * as the general transformed path, so the primitives shift their
+ * coordinates and take their direct path. These helpers apply the
+ * shift; they return false when the transform is anything else (the
+ * caller draws through the transformed path) or when the shifted
+ * value would leave the int range. */
+static inline bool fdk__shift_doubles(fdk_canvas *cv, double *x, double *y)
+{
+    int tx, ty;
+    if (!fdk__ctm_int_translation(cv, &tx, &ty))
+        return false;
+    double nx = *x + tx, ny = *y + ty;
+    if (nx < -1e9 || nx > 1e9 || ny < -1e9 || ny > 1e9)
+        return false;
+    *x = nx;
+    *y = ny;
+    return true;
+}
+static inline bool fdk__shift_ints(fdk_canvas *cv, int *x, int *y)
+{
+    int tx, ty;
+    if (!fdk__ctm_int_translation(cv, &tx, &ty))
+        return false;
+    int64_t nx = (int64_t)*x + tx, ny = (int64_t)*y + ty;
+    if (nx < -(1 << 30) || nx > (1 << 30) || ny < -(1 << 30) || ny > (1 << 30))
+        return false;
+    *x = (int)nx;
+    *y = (int)ny;
+    return true;
+}
 /* the shape helpers under a non-identity transform: each builds user
  * geometry and draws it through the path engine */
 void fdk__xform_fill_rect(fdk_canvas *cv, double x, double y, double w, double h,

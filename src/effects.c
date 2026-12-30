@@ -229,7 +229,7 @@ void fdk_canvas_paint_box(fdk_canvas *cv, fdk_round_box b, double stroke,
         return;
     if (!fdk_color_a(color) && fdk__skips_transparent(cv))
         return;
-    if (!fdk__ctm_identity(cv)) {
+    if (!fdk__ctm_identity(cv) && !fdk__shift_doubles(cv, &b.x, &b.y)) {
         fdk__xform_paint_box(cv, b, stroke, color);
         return;
     }
@@ -491,7 +491,9 @@ void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
 {
     if (!cv || !normalize(&b))
         return;
-    if (!fdk__ctm_identity(cv)) {
+    if (!fdk__ctm_identity(cv) &&
+        !(fdk__shift_doubles(cv, &b.x, &b.y) && fdk__shift_doubles(cv, &g.x0, &g.y0) &&
+          fdk__shift_doubles(cv, &g.x1, &g.y1))) {
         fdk__xform_gradient(cv, b, g);
         return;
     }
@@ -523,7 +525,7 @@ bool fdk_canvas_shadow(fdk_canvas *cv, fdk_round_box b, int dx, int dy,
 {
     if (!cv || !normalize(&b) || blur < 0 || blur > 128)
         return false;
-    if (!fdk__ctm_identity(cv))
+    if (!fdk__ctm_identity(cv) && !fdk__shift_doubles(cv, &b.x, &b.y))
         return fdk__xform_shadow(cv, b, dx, dy, blur, inner, color);
     fdk_round_box shifted = b;
     shifted.x += (double)dx-blur;
