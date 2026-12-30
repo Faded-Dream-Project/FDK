@@ -958,6 +958,65 @@ patterns of garbage (all ones, zeros, pseudo-random, a counter) still
 shapes glyphs inside the font. Reference comparisons with Arabic and
 Indic fonts, and mark positioning, are open.
 
+## Font fallback
+
+A font maps the characters it was made for; the others come from fallback
+fonts, tried in this order: the explicit list of `fdk_font_set_fallbacks`,
+then the system's fonts (`fdk_font_set_system_fallback`, on for every
+font). A character nothing covers stays with the font itself and draws
+its `.notdef`. Combining marks, variation selectors and the joiners stay
+with the font of the character before them; a default-ignorable
+character (a variation selector, ZWJ, ZWNJ, the byte-order mark) that
+this font does not map is dropped rather than drawn from another font.
+All text drawing and measuring goes through the fallbacks —
+`fdk_canvas_draw_text`, `fdk_text_width`, `fdk_canvas_draw_spans` and the
+widgets — so a label shows a CJK ideograph or an emoji inside Latin text
+at the right width. The text is cut where the font changes; each stretch
+is shaped with its own font (ligatures and kerning never reach across
+fonts), and every font sits on the same baseline.
+
+An emoji is drawn in colour when a font has it so: for the emoji blocks
+by default, for any character followed by the emoji selector U+FE0F, and
+in the font's own monochrome glyph when the text selector U+FE0E follows.
+A colour font's own glyphs are always used (no search for another font);
+its bitmaps stay decoded — the last 64 per font — so a run that repeats
+an emoji decodes it once.
+
+The system search reads each font file of the system font directories
+(`FDK_FONT_PATH`, `~/.fonts`, `/usr/share/fonts`, `C:\Windows\Fonts`)
+once per process, the first time a character needs a script no loaded
+font covers. Only the tables the probe needs are read (the header
+tables, `cmap`, `name`, `OS/2`, `CBLC`/`CBDT`); the file is remembered
+by the scripts it covers (probed with one character per script), whether
+it is a text face and whether it has colour emoji. A file is loaded and
+kept only when it is chosen: text comes from text faces that cover the
+script, the closest family first (sans, serif or mono like the asking
+font, the same family brand, an upright regular weight), with a colour
+glyph preferred for emoji. At most four files are loaded per question
+(sixteen for a script nobody probed for), at most 32 stay loaded, and a
+character no system font covers is remembered so it is not searched for
+again. On this sandbox's 312 files the first question costs about
+40 ms; later questions are answered from the probe results and the
+loaded fonts (`tests/clients/fallback_timing`).
+
+`fdk_font_covers` tells whether a glyph other than `.notdef` exists for
+a code point; `fdk_font_for` names the font that draws it.
+
+Verification: `tests/fallback_regression.c` finds a CJK font and a
+colour emoji font through the system enumeration (skipping what is not
+installed) and checks, with DejaVu Sans as the font: the font chosen for
+each character, the width of `A中B` as the sum of its parts, ink where
+the ideograph stands and a difference from the `.notdef` box, a colour
+emoji (and the monochrome glyph after U+FE0E), a combining mark adding
+no advance, measuring the same as drawing, the same through the system
+search, and that a noncharacter and the controls stay with the font.
+The label ellipsis probe (`tests/clients/ellipsis_probe.c`, run by the
+self-test) draws 700 CJK characters and 700 emoji through the fallbacks
+at every width around the clipping point.
+The example `examples/font_fallback.c` draws one font's text in Latin,
+Chinese, Japanese, Korean, Greek, Cyrillic, Arabic, Devanagari and emoji
+rows, naming the font behind each.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

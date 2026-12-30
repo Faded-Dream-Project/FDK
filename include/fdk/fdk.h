@@ -2186,6 +2186,38 @@ FDK_API fdk_shaper fdk_get_shaper(void);
 /* the shaper that shaped the last run: BUILTIN or HARFBUZZ */
 FDK_API fdk_shaper fdk_shaper_last(void);
 
+/* Font fallback. A font maps the characters it was made for; the ones
+ * it lacks (a CJK ideograph in Latin text, an emoji) are drawn by
+ * fallback fonts, tried in this order: the explicit list below, then
+ * the system's fonts. Every font starts with the system search on and
+ * an empty list. A character nothing covers stays with the font itself
+ * (.notdef). Combining marks, variation selectors and the joiners stay
+ * with the font of the character before them. All text drawing and
+ * measuring (fdk_canvas_draw_text, fdk_text_width, the widgets) goes
+ * through the fallbacks. */
+FDK_API bool fdk_font_set_fallbacks(fdk_font *font, fdk_font *const *fallbacks,
+                                    int count);
+/* The fallback fonts are borrowed: the caller keeps them alive for as
+ * long as the font draws. At most FDK_FALLBACK_MAX; count 0 clears the
+ * list. Returns false (and changes nothing) on a bad argument. */
+#define FDK_FALLBACK_MAX 8
+FDK_API int fdk_font_fallback_count(const fdk_font *font);
+/* The system search reads each font file of the system font
+ * directories once per process, the first time a character needs a
+ * script no loaded font covers, and keeps at most 32 of the files that
+ * covered something loaded. It is what a default font owes a text in
+ * any script; switch it off for drawing that must show only the font's
+ * own glyphs. Returns false on a bad argument. */
+FDK_API bool fdk_font_set_system_fallback(fdk_font *font, bool on);
+FDK_API bool fdk_font_system_fallback(const fdk_font *font);
+/* Does a glyph other than .notdef exist for the code point in the font
+ * or one of its fallbacks? The system search runs when it has to. */
+FDK_API bool fdk_font_covers(const fdk_font *font, uint32_t codepoint);
+/* The font that draws the code point: the font itself when nothing
+ * covers it. The pointer stays valid until the font it names is
+ * destroyed or fdk_shutdown; copy what is needed in between. */
+FDK_API const fdk_font *fdk_font_for(const fdk_font *font, uint32_t codepoint);
+
 /* Draw a shaped run (the baseline at x, y). Returns the new pen. */
 FDK_API int fdk_canvas_draw_shaped(fdk_canvas *cv, const fdk_font *font, int x,
                            int y, const fdk_shaped_glyph *glyphs,

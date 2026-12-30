@@ -131,6 +131,11 @@ and compacts remaining indices. Refresh cached indices after a removal.
   off (0), on (1) or to an alternate (2 and up) for the built-in engine
   (`fdk_set_shaper`); `fdk_font_features` lists a font's features. See
   [text shaping](rendering.md#text-shaping-and-opentype-features).
+- Draw any script with one font: the characters a font lacks come from
+  its fallback fonts (`fdk_font_set_fallbacks`) and the system's fonts
+  (`fdk_font_set_system_fallback`, on by default); `fdk_font_covers` and
+  `fdk_font_for` tell what draws a character. See
+  [font fallback](rendering.md#font-fallback).
 - Colours and images described in another space come into the canvas's
   sRGB with `fdk_color_in` and `fdk_image_convert` (Display P3, Adobe RGB,
   Rec. 2020, linear sRGB, Rec. 2100 PQ tone mapped); `fdk_color_out` is
@@ -229,9 +234,15 @@ false and both calls return -1 naming the backend. See
 
 ### A
 
+- [`bool fdk_font_covers(const fdk_font *font, uint32_t codepoint)`](../include/fdk/fdk.h#L2215)
+- [`bool fdk_font_set_fallbacks(fdk_font *font, fdk_font *const *fallbacks, int count)`](../include/fdk/fdk.h#L2198)
+- [`bool fdk_font_set_system_fallback(fdk_font *font, bool on)`](../include/fdk/fdk.h#L2211)
+- [`bool fdk_font_system_fallback(const fdk_font *font)`](../include/fdk/fdk.h#L2212)
+- [`const fdk_font *fdk_font_for(const fdk_font *font, uint32_t codepoint)`](../include/fdk/fdk.h#L2219)
 - [`int fdk_a11y_count(fdk_window *win)`](../include/fdk/fdk.h#L2677)
 - [`bool fdk_a11y_get(fdk_window *win, int index, fdk_a11y_node *out)`](../include/fdk/fdk.h#L2679)
 - [`fdk_anim_image *fdk_anim_image_load(const char *path)`](../include/fdk/fdk.h#L3763)
+- [`int fdk_font_fallback_count(const fdk_font *font)`](../include/fdk/fdk.h#L2204)
 - [`void fdk_anim_image_free(fdk_anim_image *a)`](../include/fdk/fdk.h#L3764)
 - [`int fdk_anim_image_width(const fdk_anim_image *a)`](../include/fdk/fdk.h#L3765)
 - [`int fdk_anim_image_height(const fdk_anim_image *a)`](../include/fdk/fdk.h#L3766)

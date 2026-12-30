@@ -332,6 +332,9 @@ typedef struct {
     int w, h, xoff, yoff;
 } fdk_cached_glyph;
 
+/* colour bitmaps kept decoded per font */
+#define FDK_COLOR_CACHE 64
+
 struct fdk_font {
     uint8_t *data;
     char family[96];
@@ -351,6 +354,16 @@ struct fdk_font {
     uint32_t feat_tag[16]; /* OpenType features asked for */
     uint32_t feat_val[16];
     int n_feat;
+    fdk_font *fallback[FDK_FALLBACK_MAX]; /* borrowed, tried in order */
+    int n_fallback;
+    bool system_fallback; /* the system's fonts after the list */
+    /* decoded colour bitmaps (CBDT glyphs decode a PNG each; a few stay
+     * decoded, replaced in turn) */
+    struct {
+        uint32_t gid[FDK_COLOR_CACHE];
+        fdk_image img[FDK_COLOR_CACHE];
+    } *ccache;
+    int ccache_next;
 };
 
 #define FDK_FONT_MAX_FEATURES ((int)(sizeof ((fdk_font *)0)->feat_tag / sizeof(uint32_t)))
@@ -799,12 +812,38 @@ static bool color_glyph(fdk_canvas *cv, fdk_font *f, uint32_t gid, double x, dou
             if (n > end-start-9 || n < 24 ||
                 fdk__be_u32(record+25) != record[1] ||
                 fdk__be_u32(record+29) != record[0]) return false;
-            fdk_image img = {0};
-            if (!fdk__png_decode(record+9,n,&img)) return false;
+            /* decoded once and kept: a run of text repeats a glyph many
+             * times, and each decode is a PNG */
+            fdk_image *img = NULL;
+            if (!f->ccache)
+                f->ccache = calloc(1, sizeof(*f->ccache));
+            if (f->ccache) {
+                for (int k = 0; k < FDK_COLOR_CACHE; k++)
+                    if (f->ccache->gid[k] == gid + 1) { img = &f->ccache->img[k]; break; }
+                if (!img) {
+                    int k = f->ccache_next++ % FDK_COLOR_CACHE;
+                    fdk_image_free(&f->ccache->img[k]);
+                    if (fdk__png_decode(record+9,n,&f->ccache->img[k])) {
+                        f->ccache->gid[k] = gid + 1;
+                        img = &f->ccache->img[k];
+                    } else
+                        f->ccache->gid[k] = 0;
+                }
+            }
+            if (!img) {
+                /* no cache (out of memory): decode for this draw alone */
+                fdk_image tmp = {0};
+                if (!fdk__png_decode(record+9, n, &tmp))
+                    return false;
+                double s0 = f->px / strike[45];
+                fdk_canvas_draw_image_at(cv, &tmp, x + s0 * (int8_t)record[2],
+                                         y - s0 * (int8_t)record[3], s0 * tmp.w, s0 * tmp.h);
+                fdk_image_free(&tmp);
+                return true;
+            }
             double s = f->px/strike[45];
-            fdk_canvas_draw_image_at(cv,&img,x+s*(int8_t)record[2],y-s*(int8_t)record[3],
-                                     s*img.w,s*img.h);
-            fdk_image_free(&img);
+            fdk_canvas_draw_image_at(cv,img,x+s*(int8_t)record[2],y-s*(int8_t)record[3],
+                                     s*img->w,s*img->h);
             return true;
         }
     }
@@ -976,16 +1015,36 @@ static int draw_glyph_run(fdk_canvas *cv, fdk_font *f, int x266, int y,
  * character boundary (never inside a UTF-8 sequence) */
 static int chunk_end(const char *utf8, int at, int len)
 {
-    int want = len - at < 128 ? len - at : at + 128;
+    /* the end position: the whole rest when it is short enough (the old
+     * code returned the rest's length here, which read as an end before
+     * the chunk and sent the fallback loop back around forever) */
+    int want = len - at < 128 ? len : at + 128;
     while (want < len && ((unsigned char)utf8[want] & 0xC0) == 0x80)
         want--;
     return want;
 }
 
+static fdk_font *font_for_cp(fdk_font *f, uint32_t cp, fdk_font *prev, int presentation);
+static int presentation_after(const char *utf8, int p, int end);
+static bool font_maps(const fdk_font *f, uint32_t cp);
+static bool fb_ignorable(uint32_t cp);
+
+/* one font's stretch of text: shaped whole and drawn (or measured) */
+static int shape_with(fdk_canvas *cv, fdk_font *f, int pen, int y,
+                      const char *utf8, int len, fdk_shaped_glyph *gs,
+                      fdk_color color)
+{
+    size_t n = fdk_font_shape(f, utf8, len, gs, 256, FDK_SHAPE_VISUAL);
+    if (n == 0)
+        return pen;
+    return draw_glyph_run(cv, f, pen, y, gs, n, color);
+}
+
 /* Shape and lay out a non-ASCII run in 26.6 px, drawing it when cv is
  * given (NULL measures). Runs of up to 128 bytes shape in one pass, so
  * a ligature or kern pair is never split; longer text goes in chunks of
- * whole characters. */
+ * whole characters. With fallbacks, a chunk is cut where the font that
+ * draws a character changes, and each stretch shapes with its font. */
 static int shaped_run(fdk_canvas *cv, const fdk_font *font, int x266, int y,
                       const char *utf8, int len, fdk_color color)
 {
@@ -993,8 +1052,44 @@ static int shaped_run(fdk_canvas *cv, const fdk_font *font, int x266, int y,
     fdk_shaped_glyph gs[256];
     int pen = x266;
     int at = 0;
+    bool fallback = f->n_fallback > 0 || f->system_fallback;
     while (at < len) {
-        int take = chunk_end(utf8, at, len) - at;
+        int end = chunk_end(utf8, at, len);
+        if (fallback) {
+            int start = at;
+            fdk_font *cur = f;
+            for (int p = at; p < end;) {
+                const char *q = utf8 + p;
+                uint32_t cp = utf8_next(&q, utf8 + end);
+                int next = (int)(q - utf8);
+                if (next <= p)
+                    break;
+                /* a default-ignorable character (variation selector,
+                 * joiner, byte-order mark) has no glyph of its own: when
+                 * the font in use does not map it, it is dropped rather
+                 * than drawn from another font or as .notdef */
+                if (fb_ignorable(cp) && !font_maps(cur, cp) && !font_maps(f, cp)) {
+                    pen = shape_with(cv, cur, pen, y, utf8 + start, p - start, gs,
+                                     color);
+                    start = next;
+                    p = next;
+                    continue;
+                }
+                fdk_font *nf = font_for_cp(f, cp, cur,
+                                           presentation_after(utf8, next, end));
+                if (nf != cur) {
+                    pen = shape_with(cv, cur, pen, y, utf8 + start, p - start, gs,
+                                     color);
+                    cur = nf;
+                    start = p;
+                }
+                p = next;
+            }
+            pen = shape_with(cv, cur, pen, y, utf8 + start, end - start, gs, color);
+            at = end;
+            continue;
+        }
+        int take = end - at;
         size_t n = fdk_font_shape(f, utf8 + at, take, gs, 256,
                                   FDK_SHAPE_VISUAL);
         if (n == 0)
@@ -1548,6 +1643,7 @@ static fdk_font *font_from_data(uint8_t *data, size_t size, const char *path, in
     }
     f->cache = cache;
     f->grid_fit = true;
+    f->system_fallback = true;
     f->face = face_index;
     if (fdk__sfnt_parse(&f->sf, data, (size_t)size, face_index) != 0) {
         free(data);
@@ -1609,6 +1705,539 @@ static bool font_is_text_font(const fdk_font_info *info)
             strstr(info->style, fdk_non_text_families[i]))
             return false;
     return !info->pictorial;
+}
+
+/* --------------------------------------------------------- font fallback --- */
+
+#ifdef FDK_HAVE_THREADS
+static mtx_t fb_lock;
+static fdk_once_flag fb_once = FDK_ONCE_FLAG_INIT;
+
+static void fb_lock_init(void)
+{
+    mtx_init(&fb_lock, mtx_plain);
+}
+
+static void fb_enter(void)
+{
+    FDK_ONCE(&fb_once, fb_lock_init);
+    mtx_lock(&fb_lock);
+}
+
+static void fb_leave(void)
+{
+    mtx_unlock(&fb_lock);
+}
+#else
+static void fb_enter(void)
+{
+}
+
+static void fb_leave(void)
+{
+}
+#endif
+
+/* The scripts a font file is probed for. A file is read once per
+ * process, when a character first needs a script no loaded font covers;
+ * the probe keeps the script bits and frees the data, and only a file
+ * that covers the character at hand is loaded and kept. */
+enum {
+    FB_LATIN = 1u << 0,
+    FB_GREEK = 1u << 1,
+    FB_CYRILLIC = 1u << 2,
+    FB_HEBREW = 1u << 3,
+    FB_ARABIC = 1u << 4,
+    FB_DEVANAGARI = 1u << 5,
+    FB_INDIC = 1u << 6,
+    FB_CJK = 1u << 7,
+    FB_EMOJI = 1u << 8,
+    FB_SYMBOL = 1u << 9
+};
+
+static const struct {
+    uint32_t lo, hi, bit;
+} fb_ranges[] = {
+    {0x0000, 0x024F, FB_LATIN},       {0x1E00, 0x1EFF, FB_LATIN},
+    {0x0370, 0x03FF, FB_GREEK},       {0x1F00, 0x1FFF, FB_GREEK},
+    {0x0400, 0x052F, FB_CYRILLIC},    {0x0530, 0x058F, 0}, /* Armenian */
+    {0x0590, 0x05FF, FB_HEBREW},      {0x0600, 0x06FF, FB_ARABIC},
+    {0x0750, 0x077F, FB_ARABIC},      {0x08A0, 0x08FF, FB_ARABIC},
+    {0xFB50, 0xFDFF, FB_ARABIC},      {0xFE70, 0xFEFF, FB_ARABIC},
+    {0x0900, 0x097F, FB_DEVANAGARI},  {0x0980, 0x0BFF, FB_INDIC},
+    {0x0C00, 0x0DFF, FB_INDIC},       {0x0E00, 0x0EFF, FB_INDIC}, /* Thai, Lao */
+    {0x0F00, 0x0FFF, FB_INDIC},       /* Tibetan */
+    {0x1000, 0x109F, FB_INDIC},       /* Myanmar */
+    {0x1780, 0x17FF, FB_INDIC},       /* Khmer */
+    {0x10A0, 0x10FF, 0},              /* Georgian */
+    {0x1100, 0x11FF, FB_CJK},         /* Hangul jamo */
+    {0x1800, 0x18AF, 0},              /* Mongolian */
+    {0x2000, 0x206F, FB_SYMBOL},      {0x20A0, 0x20CF, FB_SYMBOL},
+    {0x2100, 0x2BFF, FB_SYMBOL},      {0x2E80, 0x2FDF, FB_CJK},
+    {0x3000, 0x30FF, FB_CJK},         {0x3130, 0x318F, FB_CJK},
+    {0x31C0, 0x31EF, FB_CJK},         {0x3400, 0x4DBF, FB_CJK},
+    {0x4E00, 0x9FFF, FB_CJK},         {0xA960, 0xA97F, FB_CJK},
+    {0xAC00, 0xD7FF, FB_CJK},         {0xF900, 0xFAFF, FB_CJK},
+    {0xFE30, 0xFE4F, FB_CJK},         {0xFF00, 0xFFEF, FB_CJK},
+    {0x20000, 0x3FFFF, FB_CJK},       {0x1F100, 0x1F2FF, FB_EMOJI},
+    {0x1F300, 0x1F5FF, FB_EMOJI},     {0x1F600, 0x1F64F, FB_EMOJI},
+    {0x1F650, 0x1F67F, FB_EMOJI},     {0x1F680, 0x1F6FF, FB_EMOJI},
+    {0x1F900, 0x1F9FF, FB_EMOJI},     {0x1FA00, 0x1FBFF, FB_EMOJI},
+    {0x1F000, 0x1F0FF, FB_SYMBOL},    {0x1F700, 0x1F8FF, FB_SYMBOL},
+};
+
+/* the bit a code point is looked up under; 0 tries every text file */
+static uint32_t fb_bit(uint32_t cp)
+{
+    for (size_t i = 0; i < sizeof fb_ranges / sizeof fb_ranges[0]; i++)
+        if (cp >= fb_ranges[i].lo && cp <= fb_ranges[i].hi)
+            return fb_ranges[i].bit;
+    return 0;
+}
+
+/* the characters each bit is probed with */
+static const struct {
+    uint32_t cp, bit;
+} fb_probes[] = {
+    {'A', FB_LATIN},         {0x00E9, FB_LATIN},        {0x0151, FB_LATIN},
+    {0x03B1, FB_GREEK},      {0x0430, FB_CYRILLIC},     {0x05D0, FB_HEBREW},
+    {0x0627, FB_ARABIC},     {0x0915, FB_DEVANAGARI},   {0x0995, FB_INDIC},
+    {0x0E01, FB_INDIC},      {0x0F40, FB_INDIC},        {0x1000, FB_INDIC},
+    {0x1780, FB_INDIC},      {0x4E2D, FB_CJK},          {0x3042, FB_CJK},
+    {0xAC00, FB_CJK},        {0x1F600, FB_EMOJI},       {0x2192, FB_SYMBOL},
+    {0x20AC, FB_SYMBOL},
+};
+
+typedef struct {
+    char path[512];
+    char family[96], style[32];
+    int weight; /* OS/2 usWeightClass, 0 unknown */
+    uint32_t mask; /* the scripts the file covers */
+    bool probed;
+    bool text;   /* a text face, not symbols or emoji */
+    bool colour; /* a colour glyph for the emoji probe */
+} fb_file;
+
+/* at most this many system fonts stay loaded (memory is bounded) */
+#define FB_MAX_LOADED 32
+
+/* code points no system font covers (bit 31: asked for colour) */
+#define FB_NONE_MAX 256
+
+static struct {
+    bool known; /* the system's font files were listed */
+    fb_file *files;
+    int n_files;
+    fdk_font *loaded[FB_MAX_LOADED];
+    bool colour[FB_MAX_LOADED]; /* has colour emoji */
+    int n_loaded;
+    uint32_t none[FB_NONE_MAX];
+    int n_none;
+} fb_sys;
+
+static bool fb_known_none(uint32_t cp, bool colour)
+{
+    uint32_t key = cp | (colour ? 0x80000000u : 0u);
+    for (int i = 0; i < fb_sys.n_none; i++)
+        if (fb_sys.none[i] == key)
+            return true;
+    return false;
+}
+
+static void fb_remember_none(uint32_t cp, bool colour)
+{
+    if (fb_sys.n_none < FB_NONE_MAX)
+        fb_sys.none[fb_sys.n_none++] = cp | (colour ? 0x80000000u : 0u);
+}
+
+/* does a bitmap strike hold a colour image for the glyph? */
+static bool fb_colour_glyph(const fdk_sfnt *sf, uint32_t gid)
+{
+    const uint8_t *loc = sf->cblc;
+    if (!loc || !sf->cbdt || sf->cblc_len < 8)
+        return false;
+    uint32_t count = fdk__be_u32(loc + 4);
+    if (count > (sf->cblc_len - 8) / 48)
+        return false;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *strike = loc + 8 + i * 48;
+        if (gid >= fdk__be_u16(strike + 40) && gid <= fdk__be_u16(strike + 42) &&
+            strike[45])
+            return true;
+    }
+    return false;
+}
+
+/* the glyph the font draws for the code point, 0 when it has none */
+static bool font_maps(const fdk_font *f, uint32_t cp)
+{
+    uint32_t gid = fdk__cmap_lookup(&f->sf, cp);
+    return gid != 0 && gid < f->sf.num_glyphs;
+}
+
+/* the tables the probe reads: the header tables the parser needs, the
+ * character map, the names and the colour bitmaps */
+static bool fb_wanted(uint32_t tag)
+{
+    return tag == 0x68656164u /* head */ || tag == 0x6D617870u /* maxp */ ||
+           tag == 0x68686561u /* hhea */ || tag == 0x636D6170u /* cmap */ ||
+           tag == 0x6E616D65u /* name */ || tag == 0x4F532F32u /* OS/2 */ ||
+           tag == 0x43424C43u /* CBLC */ || tag == 0x43424454u /* CBDT */;
+}
+
+static bool fb_read_at(FILE *fp, uint8_t *data, size_t size, uint32_t off,
+                       uint32_t len)
+{
+    if (len == 0 || off > size || len > size - off)
+        return true; /* outside the file: the parser rejects it */
+    return fseek(fp, (long)off, SEEK_SET) == 0 &&
+           fread(data + off, 1, len, fp) == len;
+}
+
+/* Read a font file once: the scripts it covers, whether it is a text
+ * face and whether it has colour emoji. Only the tables the probe
+ * needs are read (a CJK font's outlines stay on disk); the data is
+ * released again, and a file is loaded for good only when it is
+ * chosen. */
+static void fb_probe(fb_file *file)
+{
+    file->probed = true;
+    FILE *fp = fopen(file->path, "rb");
+    if (!fp)
+        return;
+    fseek(fp, 0, SEEK_END);
+    long size = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (size <= 0 || (unsigned long)size > 64u * 1024u * 1024u) {
+        fclose(fp);
+        return;
+    }
+    /* zeroed: the tables left on disk read as zeros, never as a
+     * previous file's bytes */
+    uint8_t *data = calloc(1, (size_t)size);
+    if (!data) {
+        fclose(fp);
+        return;
+    }
+    /* the table directory: at the start, or where a collection's first
+     * face says */
+    uint32_t dir = 0;
+    bool ok = fread(data, 1, 12, fp) == 12;
+    if (ok && fdk__be_u32(data) == 0x74746366u /* 'ttcf' */) {
+        ok = fread(data + 12, 1, 4, fp) == 4 &&
+             (dir = fdk__be_u32(data + 12)) + 12 <= (uint32_t)size &&
+             fb_read_at(fp, data, (size_t)size, dir, 12);
+    }
+    if (ok) {
+        uint16_t n_tables = fdk__be_u16(data + dir + 4);
+        if (dir + 12 + 16u * n_tables <= (uint32_t)size) {
+            ok = fb_read_at(fp, data, (size_t)size, dir, 12 + 16u * n_tables);
+            for (uint16_t i = 0; ok && i < n_tables; i++) {
+                const uint8_t *rec = data + dir + 12 + 16 * i;
+                uint32_t tag = fdk__be_u32(rec);
+                if (fb_wanted(tag))
+                    ok = fb_read_at(fp, data, (size_t)size, fdk__be_u32(rec + 8),
+                                    fdk__be_u32(rec + 12));
+            }
+        }
+    }
+    fclose(fp);
+    fdk_sfnt sf;
+    memset(&sf, 0, sizeof(sf));
+    if (ok && fdk__sfnt_parse(&sf, data, (size_t)size, 0) == 0) {
+        for (size_t i = 0; i < sizeof fb_probes / sizeof fb_probes[0]; i++) {
+            uint32_t gid = fdk__cmap_lookup(&sf, fb_probes[i].cp);
+            if (gid == 0 || gid >= sf.num_glyphs)
+                continue;
+            file->mask |= fb_probes[i].bit;
+            if (fb_probes[i].bit == FB_EMOJI && fb_colour_glyph(&sf, gid))
+                file->colour = true;
+        }
+        /* the family name decides text against symbols */
+        uint32_t len = 0;
+        const uint8_t *nm = fdk__find_table(&sf, 0x6E616D65u /* 'name' */, &len);
+        fdk_font_info info;
+        memset(&info, 0, sizeof(info));
+        char style[32] = "";
+        font_names(nm, len, file->family, sizeof(file->family), style, sizeof(style));
+        snprintf(file->style, sizeof(file->style), "%s", style);
+        uint32_t os2_len = 0;
+        const uint8_t *os2 = fdk__find_table(&sf, 0x4F532F32u /* OS/2 */, &os2_len);
+        if (os2 && os2_len >= 8)
+            file->weight = fdk__be_u16(os2 + 4);
+        snprintf(info.family, sizeof(info.family), "%s", file->family);
+        snprintf(info.style, sizeof(info.style), "%s", style);
+        file->text = font_is_text_font(&info);
+    }
+    fdk__cff_done(&sf);
+    free(data);
+}
+
+/* sans, serif or mono by the family name */
+static int fb_generic(const char *family)
+{
+    if (strstr(family, "Mono"))
+        return 1;
+    if (strstr(family, "Serif"))
+        return 2;
+    return 0;
+}
+
+/* how well a file stands in for the font asking: the same kind (sans,
+ * serif, mono), the same family brand (its first word), an upright
+ * regular weight */
+static int fb_score(const fb_file *file, const fdk_font *for_font)
+{
+    int sc = 0;
+    if (fb_generic(file->family) == fb_generic(for_font->family))
+        sc += 8;
+    size_t a = strcspn(file->family, " "), b = strcspn(for_font->family, " ");
+    if (a && a == b && strncmp(file->family, for_font->family, a) == 0)
+        sc += 4;
+    bool upright = !strstr(file->style, "Italic") && !strstr(file->style, "Oblique");
+    if (upright && file->weight == 400)
+        sc += 2;
+    else if (upright && (file->weight == 0 || file->weight == 300 ||
+                         file->weight == 500))
+        sc += 1;
+    return sc;
+}
+
+/* The system font that draws cp at the size of the font asking, loaded
+ * and kept; NULL when no file covers it (remembered, so a character
+ * nothing has is not searched for again). Text comes from text faces,
+ * the best family match first; emoji from a font with colour glyphs
+ * when there is one, monochrome emoji after those. With colour_only
+ * only a font with colour glyphs is taken (whatever the script). At
+ * most FB_TRIES_PER_LOOKUP files are loaded per question; one that
+ * turns out not to cover the character is released again. The caller
+ * holds the fallback lock. */
+#define FB_TRIES_PER_LOOKUP 4
+
+static fdk_font *fb_system_lookup(uint32_t cp, const fdk_font *for_font,
+                                 bool colour_only)
+{
+    uint32_t bit = fb_bit(cp);
+    double px = for_font->px;
+    for (int i = 0; i < fb_sys.n_loaded; i++) {
+        fdk_font *f = fb_sys.loaded[i];
+        if (f->px == px && font_maps(f, cp) &&
+            (!colour_only || fb_sys.colour[i]))
+            return f;
+    }
+    if (fb_known_none(cp, colour_only))
+        return NULL;
+    if (!fb_sys.known) {
+        fb_sys.known = true;
+        found_paths f;
+        discover(&f);
+        fb_sys.files = calloc(f.n ? (size_t)f.n : 1, sizeof(fb_file));
+        if (fb_sys.files) {
+            for (int i = 0; i < f.n; i++)
+                snprintf(fb_sys.files[i].path, sizeof(fb_sys.files[i].path), "%s",
+                         f.paths[i]);
+            fb_sys.n_files = f.n;
+        }
+        for (int i = 0; i < f.n; i++)
+            free(f.paths[i]);
+        free(f.paths);
+    }
+    if (fb_sys.n_files <= 0 || !fb_sys.files) {
+        fb_remember_none(cp, colour_only);
+        return NULL;
+    }
+    uint8_t *tried = calloc((size_t)fb_sys.n_files, 1);
+    if (!tried)
+        return NULL;
+    fdk_font *found = NULL;
+    /* a script nobody probed for has no shortlist: more files may be
+     * tried before the character is given up */
+    int max_loads = bit ? FB_TRIES_PER_LOOKUP : 4 * FB_TRIES_PER_LOOKUP;
+    for (int loads = 0; loads < max_loads;) {
+        int best = -1, best_score = -1;
+        for (int i = 0; i < fb_sys.n_files; i++) {
+            fb_file *file = &fb_sys.files[i];
+            if (tried[i] || strcmp(file->path, for_font->path) == 0)
+                continue; /* never the asking font's own file */
+            if (!file->probed)
+                fb_probe(file);
+            if (colour_only) {
+                if (!file->colour)
+                    continue;
+            } else {
+                if (!file->text || (bit && !(file->mask & bit)))
+                    continue;
+            }
+            /* a colour glyph wins an emoji; then the family match */
+            int sc = fb_score(file, for_font);
+            if (bit == FB_EMOJI && file->colour)
+                sc += 16;
+            if (sc > best_score)
+                best = i, best_score = sc;
+        }
+        if (best < 0 || fb_sys.n_loaded >= FB_MAX_LOADED)
+            break;
+        tried[best] = 1;
+        loads++;
+        fb_file *file = &fb_sys.files[best];
+        fdk_font *f = fdk_font_load_px(file->path, 0, px);
+        if (!f) {
+            file->mask = 0; /* unreadable now: never tried again */
+            file->colour = false;
+            continue;
+        }
+        if (!font_maps(f, cp)) {
+            fdk_font_destroy(f); /* not this one */
+            continue;
+        }
+        /* a system font draws alone: the asking font's list is the
+         * fallback chain */
+        f->system_fallback = false;
+        fb_sys.colour[fb_sys.n_loaded] = file->colour;
+        fb_sys.loaded[fb_sys.n_loaded++] = f;
+        found = f;
+        break;
+    }
+    free(tried);
+    if (!found)
+        fb_remember_none(cp, colour_only);
+    return found;
+}
+
+/* the font that draws cp: the font itself, an explicit fallback or a
+ * system font (loaded on demand). prev is the font of the character
+ * before; a combining mark, a variation selector or a joiner stays
+ * with it when it maps them. presentation: 1 when the text selector
+ * U+FE0E follows (text glyphs even for emoji), 2 when the emoji
+ * selector U+FE0F follows (colour glyphs whatever the character). */
+static fdk_font *font_for_cp(fdk_font *f, uint32_t cp, fdk_font *prev,
+                             int presentation)
+{
+    if (cp < 0x20 || cp == 0x7F || cp == ' ')
+        return f; /* controls and spaces: the font itself */
+    /* an emoji is drawn in colour when a font has it so: by default
+     * for the emoji blocks, on request (U+FE0F) for any character */
+    bool colour_first = presentation == 2 ||
+                        (fb_bit(cp) == FB_EMOJI && presentation != 1);
+    /* a colour font's own glyph is already the coloured one */
+    if (font_maps(f, cp) && (!colour_first || (f->sf.cblc && f->sf.cbdt)))
+        return f;
+    bool follows = fdk__is_combining(cp) || fb_ignorable(cp);
+    if (follows && prev && font_maps(prev, cp))
+        return prev;
+    for (int i = 0; i < f->n_fallback; i++)
+        if (font_maps(f->fallback[i], cp))
+            return f->fallback[i];
+    if (f->system_fallback) {
+        fb_enter();
+        fdk_font *s = fb_system_lookup(cp, f, colour_first);
+        fb_leave();
+        if (s)
+            return s;
+    }
+    if (colour_first) {
+        /* nothing had it in colour: the font itself, then text faces */
+        if (font_maps(f, cp))
+            return f;
+        if (f->system_fallback) {
+            fb_enter();
+            fdk_font *s = fb_system_lookup(cp, f, false);
+            fb_leave();
+            if (s)
+                return s;
+        }
+    }
+    if (follows && prev)
+        return prev;
+    return f;
+}
+
+/* a default-ignorable character that shapes nothing on its own */
+static bool fb_ignorable(uint32_t cp)
+{
+    return cp == 0xFEFF || (cp >= 0x200B && cp <= 0x200F) ||
+           (cp >= 0x2060 && cp <= 0x2064) || (cp >= 0xFE00 && cp <= 0xFE0F) ||
+           (cp >= 0xE0100 && cp <= 0xE01EF);
+}
+
+/* the presentation selector after the character at p, if any (0 none) */
+static int presentation_after(const char *utf8, int p, int end)
+{
+    if (p >= end)
+        return 0;
+    const char *q = utf8 + p;
+    uint32_t cp = utf8_next(&q, utf8 + end);
+    if (cp == 0xFE0E)
+        return 1;
+    if (cp == 0xFE0F)
+        return 2;
+    return 0;
+}
+
+void fdk__font_fallback_shutdown(void)
+{
+    fb_enter();
+    for (int i = 0; i < fb_sys.n_loaded; i++)
+        fdk_font_destroy(fb_sys.loaded[i]);
+    fb_sys.n_loaded = 0;
+    free(fb_sys.files);
+    fb_sys.files = NULL;
+    fb_sys.n_files = 0;
+    fb_sys.known = false;
+    fb_sys.n_none = 0;
+    fb_leave();
+}
+
+bool fdk_font_set_fallbacks(fdk_font *font, fdk_font *const *fallbacks, int count)
+{
+    if (!font || count < 0 || count > FDK_FALLBACK_MAX || (!fallbacks && count > 0)) {
+        fdk__set_error("font: bad fallback list");
+        return false;
+    }
+    for (int i = 0; i < count; i++) {
+        if (!fallbacks[i] || fallbacks[i] == font) {
+            fdk__set_error("font: a fallback must be another font");
+            return false;
+        }
+    }
+    for (int i = 0; i < count; i++)
+        font->fallback[i] = fallbacks[i];
+    font->n_fallback = count;
+    return true;
+}
+
+int fdk_font_fallback_count(const fdk_font *font)
+{
+    return font ? font->n_fallback : 0;
+}
+
+bool fdk_font_set_system_fallback(fdk_font *font, bool on)
+{
+    if (!font) {
+        fdk__set_error("font: no font");
+        return false;
+    }
+    font->system_fallback = on;
+    return true;
+}
+
+bool fdk_font_system_fallback(const fdk_font *font)
+{
+    return font && font->system_fallback;
+}
+
+bool fdk_font_covers(const fdk_font *font, uint32_t codepoint)
+{
+    if (!font)
+        return false;
+    return font_maps(font_for_cp((fdk_font *)font, codepoint, NULL, 0), codepoint);
+}
+
+const fdk_font *fdk_font_for(const fdk_font *font, uint32_t codepoint)
+{
+    if (!font)
+        return NULL;
+    return font_for_cp((fdk_font *)font, codepoint, NULL, 0);
 }
 
 /* A regular, upright face — what a default font should be. OS/2
@@ -1774,6 +2403,12 @@ void fdk_font_destroy(fdk_font *font)
 {
     if (!font)
         return;
+    if (font->ccache) {
+        for (int k = 0; k < FDK_COLOR_CACHE; k++)
+            fdk_image_free(&font->ccache->img[k]);
+        free(font->ccache);
+        font->ccache = NULL;
+    }
     fdk__cff_done(&font->sf);
     font_clear_cache(font);
     free(font->cache);

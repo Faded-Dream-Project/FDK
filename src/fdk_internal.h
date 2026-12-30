@@ -185,6 +185,11 @@ int fdk__parse_rgba(const char *s);
 
 /* the Bidi_Class of a code point (UAX #9; ucd tables) */
 int fdk__bidi_class(uint32_t cp);
+/* a combining mark (General_Category Mn, Mc, Me; ucd ranges): zero
+ * advance by nature, it belongs to the character before it */
+bool fdk__is_combining(uint32_t cp);
+/* the system fallback fonts (font.c), released by fdk_shutdown */
+void fdk__font_fallback_shutdown(void);
 
 /* non-premultiplied "source over" blend (render.c; shared by font.c) */
 fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src);

@@ -901,7 +901,15 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 **Text**
 - [x] TrueType/CFF, system font discovery, bidi, Arabic shaping, basic Indic, optional HarfBuzz
 - [ ] Own full shaping engine (HarfBuzz is outside the dependency rule)
-- [ ] Font fallback across scripts, verified with CJK and emoji
+- [x] Font fallback across scripts, verified with CJK and emoji: an explicit
+  list (`fdk_font_set_fallbacks`) and the system's fonts (probed once per
+  file for the scripts they cover, the closest family first, colour emoji
+  preferred); `A中B` measures as the sum of its parts, the ideograph
+  draws ink and not the `.notdef` box, the emoji draws in colour and
+  monochrome after U+FE0E ([regression](tests/fallback_regression.c),
+  [example](examples/font_fallback.c),
+  [guide](docs/rendering.md#font-fallback)). The first system question
+  reads the font tables once (about 40 ms on 312 files here).
 - [x] Draw bitmap emoji from Noto Color Emoji with CBLC index 1 and
   CBDT format 17. The [pixel test](tests/emoji_test.c) found 2,069 coloured pixels.
 - [x] Draw styled spans on one baseline with background and decoration

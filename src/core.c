@@ -312,6 +312,7 @@ void fdk_shutdown(void)
     fdk__events_forget(NULL);
     fdk__cursor_shutdown();
     fdk__icon_theme_cache_free();
+    fdk__font_fallback_shutdown(); /* the system fallback fonts */
     fdk__deco_shutdown(); /* the chrome's font */
     fdk__backend = NULL;
     platform = NULL;

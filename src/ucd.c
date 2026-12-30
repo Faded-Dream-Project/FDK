@@ -121,7 +121,7 @@ int fdk_utf8_width(uint32_t cp)
 /* combining marks: General_Category Mn, Mc, Me — approximated for the
  * grapheme walk by the ranges below (the common cases: combining
  * diacritics, Hebrew points, Arabic marks, Indic vowel signs) */
-static bool is_combining(uint32_t cp)
+bool fdk__is_combining(uint32_t cp)
 {
     return (cp >= 0x0300 && cp <= 0x036F) /* combining diacriticals */
            || (cp >= 0x0483 && cp <= 0x0489)
@@ -153,7 +153,7 @@ uint32_t fdk_utf8_grapheme_next(const char *s, size_t *i)
     for (;;) {
         size_t probe = k;
         uint32_t next = fdk_utf8_next(s, &probe);
-        if (!is_combining(next))
+        if (!fdk__is_combining(next))
             break;
         k = probe;
     }
@@ -1588,7 +1588,7 @@ static bool ucd_cased(uint32_t cp)
 /* case-ignorable for the rule: marks and format characters */
 static bool ucd_case_ignorable(uint32_t cp)
 {
-    return is_combining(cp) || (cp >= 0x200B && cp <= 0x200F)
+    return fdk__is_combining(cp) || (cp >= 0x200B && cp <= 0x200F)
            || (cp >= 0x2060 && cp <= 0x2064);
 }
 
