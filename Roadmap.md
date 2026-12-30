@@ -951,7 +951,20 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       marks in several lookups); GDEF is not read.
 - [ ] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
   - [ ] rich paragraphs with per-run attributes
-  - [ ] Unicode line breaking (UAX #14)
+  - [x] Unicode line breaking (UAX #14, Unicode 16.0 rules): line break
+    opportunities at every byte of a UTF-8 string
+    (`fdk_utf8_line_break_boundary`, `fdk_utf8_next_line_break`,
+    `fdk_utf8_prev_line_break`; `FDK_LINE_BREAK_CHINESE` for CJKV
+    text) — the character database's `LineBreakTest.txt` passes with
+    all 16,666 strings and every boundary as expected
+    (`tests/clients/textseg_conformance.c`); the grapheme cluster and
+    word boundary predicates (`fdk_utf8_grapheme_boundary`,
+    `fdk_utf8_word_boundary` and their steps) and the script runs
+    (`fdk_utf8_script`, `fdk_utf8_next_script_run`) pass their
+    conformance files as well (1,093 and 1,826 strings); a selection
+    and the API contract are in [textseg_regression](tests/textseg_regression.c)
+    and the [guide](docs/rendering.md#text-segmentation). The paragraph
+    layout that uses them is the next item.
   - [ ] justification
   - [ ] tabs (alignment stops)
   - [ ] vertical text

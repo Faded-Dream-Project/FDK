@@ -191,6 +191,31 @@ bool fdk__is_combining(uint32_t cp);
 /* the system fallback fonts (font.c), released by fdk_shutdown */
 void fdk__font_fallback_shutdown(void);
 
+/* Text segmentation (textseg.c): one record per character of a string.
+ * lb is the line break class after LB 1 and LB 9/10 (merged marks the
+ * characters joined to their base), raw the class from the table;
+ * script indexes fdk_script_codes (textseg_tables.inc). */
+typedef struct {
+    uint32_t cp;
+    int off;
+    uint8_t len, flags, script_pad, raw, lb, gcb, wb, merged;
+    uint16_t script;
+} fdk_seg_char;
+#define FDK_SEG_EXTPICT 1
+#define FDK_SEG_WIDE 2
+#define FDK_SEG_PI 4
+#define FDK_SEG_PF 8
+#define FDK_SEG_MARK 16
+#define FDK_SEG_UNASSIGNED 32
+int fdk__seg_analyze(const char *utf8, int len, int flags, fdk_seg_char *out, int cap);
+void fdk__seg_scripts(const fdk_seg_char *ch, int n, uint16_t *out);
+/* brk[byte] = 1 where a line may break before the byte (per byte of the
+ * string; len entries) */
+bool fdk__line_breaks(const char *utf8, int len, int flags, uint8_t *brk);
+/* the ISO 15924 code of a script index, packed big-endian */
+#define FDK_SCRIPT_CODE(s) \
+    ((uint32_t)(s)[0] << 24 | (uint32_t)(s)[1] << 16 | (uint32_t)(s)[2] << 8 | (uint32_t)(s)[3])
+
 /* non-premultiplied "source over" blend (render.c; shared by font.c) */
 fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src);
 

@@ -2287,6 +2287,43 @@ typedef struct {
 } fdk_text_span;
 FDK_API int fdk_canvas_draw_spans(fdk_canvas *, int x, int baseline,
                                   const fdk_text_span *, size_t count);
+
+/* Unicode text segmentation over UTF-8 (Unicode 16.0): grapheme
+ * clusters and word boundaries (UAX #29), line break opportunities
+ * (UAX #14) and scripts (UAX #24). A boundary predicate tells whether
+ * a boundary falls at byte `at`; the ends of the string (0 and len)
+ * are grapheme and word boundaries, and len is a line break; a
+ * position inside a character is never one. A step returns the next
+ * or previous boundary from `at` (len at the end, 0 at the start of
+ * the text), or -1 for a bad argument. An invalid byte is a segment of
+ * its own. */
+FDK_API bool fdk_utf8_grapheme_boundary(const char *utf8, int len, int at);
+FDK_API int fdk_utf8_next_grapheme(const char *utf8, int len, int at);
+FDK_API int fdk_utf8_prev_grapheme(const char *utf8, int len, int at);
+FDK_API bool fdk_utf8_word_boundary(const char *utf8, int len, int at);
+FDK_API int fdk_utf8_next_word(const char *utf8, int len, int at);
+FDK_API int fdk_utf8_prev_word(const char *utf8, int len, int at);
+/* Line breaks by the Unicode rules: breaks at spaces, after hyphens,
+ * between ideographs, never inside a word, a number, a quotation of
+ * the word it quotes or an emoji sequence. Mandatory breaks (newline,
+ * U+2028/U+2029, U+0085) are reported like any other break; the
+ * caller tells them apart by the character before. flags:
+ * FDK_LINE_BREAK_CHINESE treats the small kana class as ideographs
+ * (CJKV text: a line may start anywhere). */
+#define FDK_LINE_BREAK_CHINESE 1
+FDK_API bool fdk_utf8_line_break_boundary(const char *utf8, int len, int at, int flags);
+FDK_API int fdk_utf8_next_line_break(const char *utf8, int len, int at, int flags);
+FDK_API int fdk_utf8_prev_line_break(const char *utf8, int len, int at, int flags);
+/* The script of the character at byte `at` as an ISO 15924 code
+ * packed big-endian (FDK_SCRIPT('L', 'a', 't', 'n') is Latin,
+ * FDK_SCRIPT('Z', 'y', 'y', 'y') Common); Common and Inherited
+ * characters (spaces, digits, punctuation, marks) take the script of
+ * the text around them. fdk_utf8_next_script_run returns the byte
+ * where the script changes after `at` (len when it does not). */
+#define FDK_SCRIPT(a, b, c, d) \
+    ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
+FDK_API uint32_t fdk_utf8_script(const char *utf8, int len, int at);
+FDK_API int fdk_utf8_next_script_run(const char *utf8, int len, int at);
 /* Small, self-contained SVG icons. Supports viewBox, rect, circle,
  * line and filled paths (every SVG 1.1 command: M L H V C S Q T A Z and
  * their relative forms), with #RRGGBB and currentColor, and a transform

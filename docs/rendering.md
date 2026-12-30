@@ -1073,6 +1073,34 @@ identical), compares advances with libharfbuzz at four coordinates
 never shrinks along the axis, clamping, the named instances, and that
 the default instance draws the same after a round trip.
 
+## Text segmentation
+
+Grapheme clusters, word boundaries, line breaks and scripts come from
+the Unicode 16.0 data (`tools/gen_textseg.py` builds the tables in
+`src/textseg_tables.inc` from the character database). A predicate
+answers for one byte position of a UTF-8 string:
+`fdk_utf8_grapheme_boundary` (a base and its marks, a Hangul syllable
+of jamo, an emoji ZWJ sequence or a flag pair are one cluster),
+`fdk_utf8_word_boundary` (letters across a dot, comma or apostrophe,
+digits with their separators, Katakana, flags), and
+`fdk_utf8_line_break_boundary` (UAX #14: after spaces, after a hyphen,
+between ideographs, never inside a word, a number, a quotation or an
+emoji sequence; `FDK_LINE_BREAK_CHINESE` lets a line start before the
+small kana as well). `fdk_utf8_next_*` and `fdk_utf8_prev_*` step from
+a byte position to the next or previous boundary (the ends count), or
+return -1 for a position inside a character or a bad argument.
+`fdk_utf8_script` is the ISO 15924 code of the character at a position
+(`FDK_SCRIPT('L', 'a', 't', 'n')`), spaces, digits and marks taking the
+script of the text around them; `fdk_utf8_next_script_run` ends the run
+of one script.
+
+The three conformance files of the character database
+(`GraphemeBreakTest.txt`, `WordBreakTest.txt`, `LineBreakTest.txt`)
+pass with every boundary as expected
+(`tests/clients/textseg_conformance.c`; 1,093, 1,826 and 16,666
+strings); `tests/textseg_regression.c` keeps a selection of them and
+the API contract in `make regressions`.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

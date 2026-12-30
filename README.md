@@ -91,7 +91,9 @@ the library and Windows-capable examples.
   never required), the full UAX #9 bidi reordering, Arabic/Indic shaping,
   OpenType features (kern, liga, ssXX…), font fallback across scripts
   (CJK and colour emoji inside Latin text, from the system's fonts), and
-  variable fonts (axes, named instances, `gvar` outlines, `HVAR` advances)
+  variable fonts (axes, named instances, `gvar` outlines, `HVAR` advances), Unicode text
+  segmentation (grapheme clusters, word boundaries, UAX #14 line breaks and
+  script runs against the Unicode 16.0 conformance files)
 - **The widget layer**: retained tree, stacks/boxes/grids, themes, buttons,
   entries, checkboxes, radios, lists, scrollbars, tabs, the multi-line
   TEXTEDIT editor (undo/redo, selection, clipboard), menus composed from
