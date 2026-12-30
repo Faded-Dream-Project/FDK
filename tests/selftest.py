@@ -4,7 +4,7 @@
 Layers, from inside out:
   1. canvas_test.c    — renderer unit test (no display needed);
                         glyph_test.c — glyph engine: LCD render, strokes;
-                        bidi_test.c — full UAX #9 + conformance subset
+                        bidi_test.c — full UAX #9 + BidiCharacterTest.txt
   2. X11 suite        — every example runs under Xvfb; rendered pixels are
                         verified against the deterministic example layouts;
                         events_probe is driven by tests/x11_helper.c
@@ -327,8 +327,8 @@ def suite_cursor():
 def suite_bidi():
     """tests/bidi_test.c: the full UAX #9 — known vectors (paragraph
     base, embeddings, overrides, isolates, numbers, bracket pairs,
-    mirroring, cluster safety) and the committed conformance subset of
-    Unicode's BidiCharacterTest.txt."""
+    mirroring, cluster safety) and every line of
+    BidiCharacterTest.txt."""
     src = os.path.join(ROOT, "tests", "bidi_test.c")
     exe = os.path.join(BUILD, "bidi_test")
     libs = ["-lX11"] if os.path.exists("/usr/include/X11/Xlib.h") else []
@@ -343,7 +343,7 @@ def suite_bidi():
     rc = subprocess.run([exe, os.path.join(ROOT, "tests",
                                            "BidiCharacterTest.txt")],
                         capture_output=True, text=True, timeout=300)
-    return report("bidi unit test (full UAX #9 + conformance subset)",
+    return report("bidi unit test (full UAX #9 + BidiCharacterTest.txt)",
                   rc.returncode == 0 and "bidi_test: OK" in rc.stdout,
                   rc.stdout + rc.stderr)
 

@@ -949,8 +949,17 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       the placement of a second mark on one base differs from
       libharfbuzz in DejaVu Sans (which lists marks as bases of other
       marks in several lookups); GDEF is not read.
-- [ ] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
-  - [ ] rich paragraphs with per-run attributes
+- [x] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
+  - [x] rich paragraphs with per-run attributes — `fdk_paragraph` lays
+    UTF-8 text out at a wrap width (lazily, after any setting changes):
+    the text is itemized by font, style, script and bidi level, every
+    item shaped with the font's fallbacks, and the lines broken at the
+    UAX #14 opportunities (never inside a shaping cluster; a stretch
+    without an opportunity that is wider than the line is cut where it
+    stops fitting). A style (`fdk_paragraph_add_style`) covers a byte
+    range with a font, a foreground and background colour, an underline,
+    a strikeout and a baseline rise; the latest style covering a byte
+    wins. `fdk_canvas_draw_paragraph` draws a laid-out paragraph.
   - [x] Unicode line breaking (UAX #14, Unicode 16.0 rules): line break
     opportunities at every byte of a UTF-8 string
     (`fdk_utf8_line_break_boundary`, `fdk_utf8_next_line_break`,
@@ -964,10 +973,49 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     conformance files as well (1,093 and 1,826 strings); a selection
     and the API contract are in [textseg_regression](tests/textseg_regression.c)
     and the [guide](docs/rendering.md#text-segmentation). The paragraph
-    layout that uses them is the next item.
-  - [ ] justification
-  - [ ] tabs (alignment stops)
-  - [ ] vertical text
+    layout breaks lines at these opportunities
+    (`fdk_paragraph_set_line_break_flags` passes the flags on).
+  - [x] justification and alignment — `FDK_TEXT_ALIGN_JUSTIFY` gives the
+    slack of every line but the last to its untrimmed spaces (the last
+    line keeps its natural spaces); start, center and end place a line
+    in the wrap width, start being the right edge in a right-to-left
+    paragraph (the base direction comes from the text or
+    `fdk_paragraph_set_direction`). A first-line indent
+    (`fdk_paragraph_set_indent`) and a line height of the paragraph's own
+    (`fdk_paragraph_set_line_height`) complete the line box.
+  - [x] tabs (alignment stops) — `fdk_paragraph_add_tab_stop` places left,
+    right and center stops; a tab advances to the next one (a grid of 8
+    spaces without stops), a right or center stop ends or centers the text
+    after the tab on it, and a stop whose text would start before the pen
+    is passed over for the next one.
+  - [x] vertical text — `fdk_paragraph_set_vertical` turns the lines into
+    columns from the right; ideographs, kana and the CJK punctuation stand
+    upright in the column in their vertical forms (the font's `vert` and
+    `vrt2` substitutions), the rest turns 90 degrees clockwise with its
+    line box centered. Carets, hit tests and selection boxes follow the
+    columns. The column width is the line height.
+
+  The layout answers where everything is: `fdk_paragraph_line` (a line's
+  bytes and box), `fdk_paragraph_hit_test` (the byte a point is nearest
+  to, with the side it sticks to), `fdk_paragraph_caret_rect`,
+  `fdk_paragraph_selection_rects` (one box per visual run piece on each
+  line) and `fdk_paragraph_move_caret` (visual left/right through both
+  directions of a line — moving right completes the glyph on the left,
+  moving left enters the glyph on the right — up and down by the x,
+  line ends, graphemes and words). `fdk_paragraph_set_max_lines` ends a
+  longer paragraph in an ellipsis at its last break opportunity
+  (`fdk_paragraph_ellipsized` tells). Verified by
+  [paragraph_regression](tests/paragraph_regression.c) (lines and widths
+  against `fdk_text_width_266`, alignment, justification, bidi caret
+  order and affinity, hit tests, selection boxes, movement, tabs,
+  elision, line breaks, attributes and decorations on a canvas, the font
+  metrics and vertical writing with a CJK font when one is installed;
+  under ASan, UBSan and LSan, with both shapers) and shown by
+  [paragraph.c](examples/paragraph.c) (click, drag and arrows on a
+  styled paragraph). The [guide](docs/rendering.md#rich-paragraphs) has
+  the model. Open: hyphenation (no patterns ship with the toolkit and
+  none are generated) and the Arabic and Indic reference comparisons of the built-in shaper
+  (HarfBuzz is the default shaper where it is installed).
 
 **Images**
 - [x] PNG load and save; BMP, TGA, PPM
@@ -1076,6 +1124,28 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   font variation axes, language features, bidi caret affinity, selection
   rectangles, hit testing, hyphenation, elision and precise font metrics.
   Compare with [Pango](https://docs.gtk.org/Pango/) and Qt text layout.
+  - [x] grapheme and word boundaries, script runs — the segmentation API
+    above (conformance files passed).
+  - [x] glyph clusters — every shaper's clusters are kept (a mark joins
+    its base's cluster; the paragraph breaks no line inside one, puts one
+    caret at a cluster's edges and reports its bytes).
+  - [x] font variation axes — `fdk_font_variation_axes`,
+    `fdk_font_set_variation`, named instances (varfont_regression).
+  - [x] language features — `fdk_font_set_language` (the `locl` forms of
+    a language) and `fdk_font_set_feature` (otlayout_regression).
+  - [x] bidi caret affinity, selection rectangles, hit testing — the
+    paragraph API (`fdk_paragraph_hit_test` answers the side a caret
+    sticks to where runs of both directions meet; the movement rules are
+    in the [guide](docs/rendering.md#rich-paragraphs)).
+  - [x] elision — `fdk_paragraph_set_max_lines` and the ellipsis.
+  - [x] precise font metrics — `fdk_font_get_metrics` (hhea ascent,
+    descent and line gap, OS/2 x and cap heights, the underline and
+    strikeout lines) in 26.6 px; the decorations are placed by them.
+  - [ ] hyphenation — open: no hyphenation patterns ship with the toolkit
+    and none are generated.
+  - [ ] the comparison with Pango and Qt's layouts — open (the shaper is
+    compared with libharfbuzz; the layout is checked against its own
+    measuring, the Unicode rules and ink on a canvas).
 - [ ] Support animation groups, timelines, keyframes, interruption, reversal,
   coordinated layout changes, vector animation and frame presentation feedback.
 
@@ -1602,7 +1672,10 @@ selection, scrollbar drag at 0.5, scale toggle to 1.5).
       (the committed subset tests 5921 of them; the residual is the
       sequential nested-pair step of N0 and the BD13/BD14
       isolating-run-sequence sos/eos edge cases — marks inside removed
-      controls and deep bracket nesting))
+      controls and deep bracket nesting; closed by the Phase 3
+      paragraph work — the X5a-X5c/X6a override retyping of the isolate
+      controls and the N0 sequence pairing: every line of the 16.0 file
+      now resolves exactly, `tests/bidi_known_gaps.txt` is empty)
 - BiDi and complex text layout (built-in shaper: Arabic done with
       tables derived from the presentation forms' own decompositions,
       Indic basics — the pre-base matras of the nine scripts reorder

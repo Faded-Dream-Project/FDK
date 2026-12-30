@@ -4,8 +4,9 @@
  * 1. Known vectors: the paragraph level (P2/P3), the reorder with an
  *    explicit or auto base, embeddings, overrides, isolates, numbers,
  *    bracket-pair mirroring, cluster safety and the argument checks.
- * 2. The committed conformance subset of Unicode's BidiCharacterTest.txt
- *    (tests/BidiCharacterTest.txt; every line must match).
+ * 2. Unicode's BidiCharacterTest.txt (tests/BidiCharacterTest.txt,
+ *    Unicode 16.0; every line must match — the residual list in
+ *    tests/bidi_known_gaps.txt is empty).
  */
 #include "fdk/fdk.h"
 #include "fdk/fdk_unicode.h"
@@ -363,12 +364,11 @@ static int run_subset(const char *path)
     }
     fclose(f);
 
-    /* the known gaps: the committed residual (tests/bidi_known_gaps.txt
-     * — the isolate-control level bookkeeping, the N0 deep nesting, the
-     * BD13/BD14 chain edges). Every listed line is expected to fail and
-     * every unlisted line to pass: a fix or a regression both change
-     * the counts and break the suite, forcing this file to be updated
-     * with the change. */
+    /* the known gaps: the residual list (tests/bidi_known_gaps.txt,
+     * empty since the Phase 3 paragraph work). Every listed line is
+     * expected to fail and every unlisted line to pass: a fix or a
+     * regression both change the counts and break the suite, forcing
+     * the list to be updated with the change. */
     FILE *gf = fopen("tests/bidi_known_gaps.txt", "r");
     if (!gf) {
         fprintf(stderr, "bidi_test: missing tests/bidi_known_gaps.txt\n");

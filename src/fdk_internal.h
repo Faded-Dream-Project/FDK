@@ -215,6 +215,26 @@ bool fdk__line_breaks(const char *utf8, int len, int flags, uint8_t *brk);
 /* the ISO 15924 code of a script index, packed big-endian */
 #define FDK_SCRIPT_CODE(s) \
     ((uint32_t)(s)[0] << 24 | (uint32_t)(s)[1] << 16 | (uint32_t)(s)[2] << 8 | (uint32_t)(s)[3])
+bool fdk__lb_break_before(const fdk_seg_char *ch, int n, int i);
+bool fdk__gcb_break_before(const fdk_seg_char *ch, int n, int i);
+bool fdk__wb_break_before(const fdk_seg_char *ch, int n, int i);
+
+/* The resolved embedding levels (UAX #9) of n code points; base 0 or 1,
+ * -1 for the paragraph's own level (ucd.c). */
+bool fdk__bidi_levels(const uint32_t *cps, int n, int base, uint8_t *levels);
+int fdk__bidi_base(const uint32_t *cps, int n);
+/* the ISO 15924 code of a script index (textseg.c) */
+const char *fdk__script_code(int script);
+
+/* Shape a logical-order run with the font's fallbacks (font.c): the
+ * glyphs in order and, for each, the font that supplies it (borrowed).
+ * Returns the glyph count, or -1 when out is too small. */
+int fdk__shape_run(const fdk_font *font, const char *utf8, int len, fdk_shaped_glyph *out,
+                   const fdk_font **font_of, size_t max);
+/* the vertical writing form of one character (font.c); false when the
+ * font has none, leaving the glyph and its advance unchanged */
+bool fdk__font_vertical_form(const fdk_font *font, const char *utf8, int len, uint32_t *gid,
+                             int *advance);
 
 /* non-premultiplied "source over" blend (render.c; shared by font.c) */
 fdk_color fdk__blend_pixel(fdk_color dst, fdk_color src);

@@ -1149,6 +1149,123 @@ static int shaped_run(fdk_canvas *cv, const fdk_font *font, int x266, int y,
     return pen;
 }
 
+/* Shape a logical-order run with the font's fallbacks but draw nothing:
+ * the glyphs in order and, for each, the font that supplies it. A
+ * layout engine draws the glyphs itself (grouped by font). Returns the
+ * glyph count, or -1 when out is too small. */
+/* Shape [start, stop) of utf8 with one font, in pieces of whole
+ * characters of at most 256 bytes, and append the glyphs with their
+ * font. False when out is too small. */
+static bool shape_append(fdk_font *cur, const char *utf8, int start, int stop,
+                         fdk_shaped_glyph *gs, fdk_shaped_glyph *out, const fdk_font **font_of,
+                         size_t max, size_t *total)
+{
+    int at = start;
+    while (at < stop) {
+        int take = stop - at;
+        if (take > 256)
+            take = 256;
+        while (take > 0 && at + take < stop &&
+               (((unsigned char)utf8[at + take]) & 0xC0) == 0x80)
+            take--;
+        size_t n = fdk_font_shape(cur, utf8 + at, take, gs, 256, 0);
+        if (*total + n > max)
+            return false;
+        for (size_t k = 0; k < n; k++) {
+            out[*total + k] = gs[k];
+            out[*total + k].cluster += (uint32_t)at;
+            font_of[*total + k] = cur;
+        }
+        *total += n;
+        at += take;
+    }
+    return true;
+}
+
+int fdk__shape_run(const fdk_font *font, const char *utf8, int len, fdk_shaped_glyph *out,
+                   const fdk_font **font_of, size_t max)
+{
+    if (!font || !utf8 || len <= 0 || !out || !font_of)
+        return 0;
+    fdk_font *f = (fdk_font *)font;
+    fdk_shaped_glyph gs[256];
+    bool fallback = f->n_fallback > 0 || f->system_fallback;
+    size_t total = 0;
+    /* shape [start, stop) with one font and append the glyphs; -1 when
+     * out is too small */
+    int at = 0;
+    while (at < len) {
+        int end = chunk_end(utf8, at, len);
+        int start = at;
+        fdk_font *cur = f;
+        for (int p = at; p < end;) {
+            const char *q = utf8 + p;
+            uint32_t cp = utf8_next(&q, utf8 + end);
+            int next = (int)(q - utf8);
+            if (next <= p)
+                break;
+            int flush_at = -1;
+            fdk_font *next_font = cur;
+            if (fallback) {
+                if (fb_ignorable(cp) && !font_maps(cur, cp) && !font_maps(f, cp)) {
+                    flush_at = p; /* dropped: the text before it is complete */
+                } else {
+                    fdk_font *nf = font_for_cp(f, cp, cur, presentation_after(utf8, next, end));
+                    if (nf != cur) {
+                        flush_at = p;
+                        next_font = nf;
+                    }
+                }
+            }
+            if (flush_at >= 0) {
+                /* the text before the change shapes with the font in use
+                 * up to here */
+                if (flush_at > start && !shape_append(cur, utf8, start, flush_at, gs, out,
+                                                      font_of, max, &total))
+                    return -1;
+                start = flush_at;
+                cur = next_font;
+            }
+            p = next;
+        }
+        if (end > start && !shape_append(cur, utf8, start, end, gs, out, font_of, max, &total))
+            return -1;
+        at = end;
+    }
+    return (int)total;
+}
+
+/* The vertical writing form of a character (the font's 'vert' or 'vrt2'
+ * substitutions; for instance the full stop of a CJK script moves to
+ * the top right of its box). False when the font has none for it: the
+ * glyph and its advance are then unchanged. */
+bool fdk__font_vertical_form(const fdk_font *font, const char *utf8, int len, uint32_t *gid,
+                             int *advance)
+{
+    if (!font || !utf8 || len <= 0 || !gid || !advance || *gid == 0)
+        return false;
+    const fdk_font *f = font;
+    uint32_t script = script_tag_of(utf8, len);
+    for (int k = 0; k < 2; k++) {
+        fdk_shaped_glyph g;
+        uint32_t tags[1], values[1] = { 1 };
+        int components[1] = { 1 };
+        g.gid = *gid;
+        g.x_advance = 0;
+        g.x_offset = g.y_offset = 0;
+        g.cluster = 0;
+        tags[0] = k == 0 ? FDK_OT_TAG('v', 'e', 'r', 't') : FDK_OT_TAG('v', 'r', 't', '2');
+        size_t n = fdk__otl_substitute(&f->sf, &g, 1, components, script, f->lang_tag, tags,
+                                       values, 1);
+        if (n != 1 || g.gid == *gid || g.gid >= f->sf.num_glyphs)
+            continue;
+        *gid = g.gid;
+        *advance = advance_266(f, g.gid);
+        return true;
+    }
+    return false;
+}
+
 int fdk_canvas_draw_shaped_266(fdk_canvas *cv, const fdk_font *font, int x266,
                                int y, const fdk_shaped_glyph *glyphs,
                                size_t n, fdk_color color)
@@ -2710,6 +2827,39 @@ int fdk_font_descent(const fdk_font *font)
 int fdk_font_line_height(const fdk_font *font)
 {
     return font ? font->lineh : 0;
+}
+
+void fdk_font_get_metrics(const fdk_font *font, fdk_font_metrics *out)
+{
+    if (!out)
+        return;
+    memset(out, 0, sizeof *out);
+    if (!font)
+        return;
+    const fdk_sfnt *t = &font->sf;
+    double k = t->units_per_em ? font->px * 64.0 / t->units_per_em : 0;
+    out->ascent = font->asc266;
+    out->descent = font->desc266;
+    uint32_t len;
+    const uint8_t *os2 = fdk__find_table((fdk_sfnt *)t, 0x4F532F32u /* 'OS/2' */, &len);
+    const uint8_t *post = fdk__find_table((fdk_sfnt *)t, 0x706F7374u /* 'post' */, &len);
+    const uint8_t *hhea = fdk__find_table((fdk_sfnt *)t, 0x68686561u /* 'hhea' */, &len);
+    if (hhea && len >= 10)
+        out->line_gap = (int)(fdk__be_i16(hhea + 8) * k);
+    if (post && len >= 12) {
+        out->underline_position = (int)(-fdk__be_i16(post + 8) * k);
+        out->underline_thickness = (int)(fdk__be_i16(post + 10) * k);
+    }
+    /* the strikeout line is in every version of OS/2; the x and cap
+     * heights came with version 2 */
+    if (os2 && len >= 30) {
+        out->strikeout_thickness = (int)(fdk__be_i16(os2 + 26) * k);
+        out->strikeout_position = (int)(-fdk__be_i16(os2 + 28) * k);
+    }
+    if (os2 && len >= 90 && fdk__be_u16(os2) >= 2) {
+        out->x_height = (int)(fdk__be_i16(os2 + 86) * k);
+        out->cap_height = (int)(fdk__be_i16(os2 + 88) * k);
+    }
 }
 
 int fdk_font_ascent_266(const fdk_font *font)

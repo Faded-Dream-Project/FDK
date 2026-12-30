@@ -2118,6 +2118,19 @@ FDK_API int fdk_font_ascent_266(const fdk_font *font);
 FDK_API int fdk_font_descent_266(const fdk_font *font);
 FDK_API int fdk_font_line_height_266(const fdk_font *font);
 
+/* A font's vertical metrics at its size, 26.6 px: the ascent and
+ * descent (hhea), the line gap, the x and cap heights (OS/2, 0 when the
+ * font does not say), the underline (post) and the strikeout line
+ * (OS/2). The positions are offsets from the baseline, positive down;
+ * a thickness or position the font lacks is 0. */
+typedef struct {
+    int ascent, descent, line_gap;
+    int x_height, cap_height;
+    int underline_position, underline_thickness;
+    int strikeout_position, strikeout_thickness;
+} fdk_font_metrics;
+FDK_API void fdk_font_get_metrics(const fdk_font *font, fdk_font_metrics *out);
+
 /* Draw UTF-8 text with the baseline at (x, y). len < 0 means NUL-
  * terminated. Returns the pen position after the last glyph (rounded
  * to whole pixels; see fdk_canvas_draw_text_266 for the exact pen). */
@@ -2324,6 +2337,143 @@ FDK_API int fdk_utf8_prev_line_break(const char *utf8, int len, int at, int flag
     ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
 FDK_API uint32_t fdk_utf8_script(const char *utf8, int len, int at);
 FDK_API int fdk_utf8_next_script_run(const char *utf8, int len, int at);
+
+/* ---- Rich paragraphs --------------------------------------------------- */
+
+/* A paragraph lays UTF-8 text with runs of attributes out at a wrap
+ * width: lines broken by the Unicode rules, ordered by the bidi
+ * algorithm, aligned or justified, with tab stops and elision. It
+ * answers where the lines, the carets and the selected ranges are,
+ * and draws itself onto a canvas. Fonts are borrowed; the text is
+ * copied. Positions and sizes are 26.6 pixels unless a name says px. */
+typedef struct fdk_paragraph fdk_paragraph;
+
+typedef enum { FDK_TEXT_AUTO, FDK_TEXT_LTR, FDK_TEXT_RTL } fdk_text_direction;
+typedef enum {
+    FDK_TEXT_ALIGN_START,   /* at the base direction's start edge */
+    FDK_TEXT_ALIGN_CENTER,
+    FDK_TEXT_ALIGN_END,
+    FDK_TEXT_ALIGN_JUSTIFY  /* the spaces of every line but the last stretch */
+} fdk_text_align;
+/* Which character a caret at a byte offset sticks to: the one before
+ * the offset (AFTER) or the one after it (BEFORE). The two draw at the
+ * same place except where a line holds runs of opposite direction. */
+typedef enum { FDK_AFFINITY_AFTER = 0, FDK_AFFINITY_BEFORE = 1 } fdk_caret_affinity;
+
+/* Attributes over a byte range; the latest style covering a byte wins
+ * for it. A NULL font is the paragraph's font; a background with no
+ * alpha draws none. */
+typedef struct {
+    int start, end; /* end < 0: to the end of the text */
+    const fdk_font *font;
+    fdk_color foreground, background;
+    bool underline, strike;
+    int rise; /* the baseline shift, 26.6 px */
+} fdk_run_style;
+
+typedef enum { FDK_TAB_LEFT, FDK_TAB_RIGHT, FDK_TAB_CENTER } fdk_tab_align;
+typedef struct {
+    int position; /* from the line's start edge, 26.6 px */
+    fdk_tab_align align;
+} fdk_tab_stop;
+
+/* An integer box in 26.6 px. */
+typedef struct { int x, y, w, h; } fdk_rect_266;
+
+typedef struct {
+    int start, end; /* the line's bytes; end excludes its line break */
+    int x, y;       /* where the line's content starts, in paragraph
+                     * coordinates (the alignment's shift) */
+    int width, height; /* the content's extent along the line and across
+                        * it (a vertical line is a column) */
+    int baseline;   /* the baseline's y (horizontal writing) or x */
+    int ascent;     /* from the line's top edge to the baseline */
+} fdk_line_info;
+
+typedef enum {
+    FDK_MOVE_LEFT,        /* the previous caret position visually */
+    FDK_MOVE_RIGHT,
+    FDK_MOVE_UP,
+    FDK_MOVE_DOWN,
+    FDK_MOVE_LINE_START,  /* the visual start of the line */
+    FDK_MOVE_LINE_END,
+    FDK_MOVE_START,
+    FDK_MOVE_END,
+    FDK_MOVE_CHAR_FORWARD,  /* the next grapheme cluster in logical order */
+    FDK_MOVE_CHAR_BACKWARD,
+    FDK_MOVE_WORD_RIGHT,  /* the next word boundary in logical order */
+    FDK_MOVE_WORD_LEFT
+} fdk_caret_move;
+
+FDK_API fdk_paragraph *fdk_paragraph_create(const char *utf8, int len);
+FDK_API void fdk_paragraph_destroy(fdk_paragraph *p);
+/* Returns the style's index, or -1 for a bad range (nothing is added). */
+FDK_API int fdk_paragraph_add_style(fdk_paragraph *p, const fdk_run_style *style);
+FDK_API void fdk_paragraph_clear_styles(fdk_paragraph *p);
+FDK_API void fdk_paragraph_set_font(fdk_paragraph *p, const fdk_font *font);
+FDK_API const fdk_font *fdk_paragraph_font(const fdk_paragraph *p);
+/* The wrap width; 0 puts a hard line break between every line only. */
+FDK_API void fdk_paragraph_set_width(fdk_paragraph *p, int width266);
+/* The line height of every line (0: the fonts' own). */
+FDK_API void fdk_paragraph_set_line_height(fdk_paragraph *p, int height266);
+/* An indent of the first line. */
+FDK_API void fdk_paragraph_set_indent(fdk_paragraph *p, int indent266);
+/* Keep at most this many lines; a longer paragraph ends in an
+ * ellipsis (fdk_paragraph_ellipsized tells). 0 keeps every line. */
+FDK_API void fdk_paragraph_set_max_lines(fdk_paragraph *p, int lines);
+/* The ellipsis text (a copy; NULL: U+2026). */
+FDK_API void fdk_paragraph_set_ellipsis(fdk_paragraph *p, const char *utf8);
+FDK_API void fdk_paragraph_set_direction(fdk_paragraph *p, fdk_text_direction dir);
+FDK_API void fdk_paragraph_set_align(fdk_paragraph *p, fdk_text_align align);
+/* Vertical writing: the lines become columns from right to left;
+ * ideographs and kana stand upright, the rest turns 90 degrees. */
+FDK_API void fdk_paragraph_set_vertical(fdk_paragraph *p, bool vertical);
+/* The line breaking flags: FDK_LINE_BREAK_CHINESE lets a line start
+ * before the small kana (Japanese text set tightly). */
+FDK_API void fdk_paragraph_set_line_break_flags(fdk_paragraph *p, int flags);
+/* A tab stop at a position from the line's start edge; a tab advances
+ * to the next stop (without stops: a grid of 8 spaces). With a right
+ * or center stop the text after the tab ends at, or centers on, the
+ * stop. Returns the stop's index, or -1 for a duplicate or bad one. */
+FDK_API int fdk_paragraph_add_tab_stop(fdk_paragraph *p, int position266, fdk_tab_align align);
+FDK_API void fdk_paragraph_clear_tabs(fdk_paragraph *p);
+
+FDK_API int fdk_paragraph_line_count(const fdk_paragraph *p);
+/* The extent of the laid-out paragraph. */
+FDK_API int fdk_paragraph_width_266(const fdk_paragraph *p);
+FDK_API int fdk_paragraph_height_266(const fdk_paragraph *p);
+FDK_API bool fdk_paragraph_ellipsized(const fdk_paragraph *p);
+FDK_API bool fdk_paragraph_line(const fdk_paragraph *p, int index, fdk_line_info *out);
+
+/* Draw the paragraph with its top-left corner at (x266, y266). */
+FDK_API void fdk_canvas_draw_paragraph(fdk_canvas *cv, const fdk_paragraph *p, int x266,
+                                       int y266);
+
+/* The byte offset of the caret nearest to a point in paragraph
+ * coordinates (a point above or below every line is the start or the
+ * end); affinity tells which character it sticks to. -1 for a bad
+ * argument. */
+FDK_API int fdk_paragraph_hit_test(const fdk_paragraph *p, int x266, int y266,
+                                   fdk_caret_affinity *affinity);
+/* The caret at an offset in paragraph coordinates: a line one pixel
+ * thick as tall as its line (as wide as its column in vertical
+ * writing). False when the offset is out of range. */
+FDK_API bool fdk_paragraph_caret_rect(const fdk_paragraph *p, int byte,
+                                      fdk_caret_affinity affinity, fdk_rect_266 *out);
+/* The line holding an offset (the offset after a line break is the
+ * next line's). */
+FDK_API int fdk_paragraph_caret_line(const fdk_paragraph *p, int byte);
+/* Boxes in paragraph coordinates covering a logical byte range: one
+ * per visual run piece on each line it touches. Returns how many boxes
+ * the range has; at most cap are written (a caller retries with room
+ * when the count is larger). -1 for a bad range. */
+FDK_API int fdk_paragraph_selection_rects(const fdk_paragraph *p, int start, int end,
+                                          fdk_rect_266 *out, int cap);
+/* The caret offset after a movement; out_affinity (may be NULL) gets
+ * its side. Movement stays within the text. */
+FDK_API int fdk_paragraph_move_caret(const fdk_paragraph *p, int byte,
+                                    fdk_caret_affinity affinity, fdk_caret_move move,
+                                    fdk_caret_affinity *out_affinity);
 /* Small, self-contained SVG icons. Supports viewBox, rect, circle,
  * line and filled paths (every SVG 1.1 command: M L H V C S Q T A Z and
  * their relative forms), with #RRGGBB and currentColor, and a transform

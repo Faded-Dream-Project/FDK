@@ -359,82 +359,21 @@ static size_t emit_cluster(char *out, const char *utf8, const bidi_cl *cl,
  * bytes in visual order, clusters whole, brackets on odd levels drawn
  * as their mirror glyphs (L4). Returns the byte length, 0 on a bad
  * argument or too small a cap. */
-static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
-                        bool display);
-size_t fdk_bidi_reorder_ex(const char *utf8, char *out, size_t cap, int base)
+/* X1-X10, W, N, I and L1 of UAX #9 over the code points of c: their
+ * resolved classes and embedding levels. live gets the indices of the
+ * characters the reorder works on (the ones X9 does not remove), m their
+ * count; the caller frees live. */
+static bool bidi_resolve(bidi_cl *c, int n, int base, int **live_out, int *m_out)
 {
-    return bidi_core(utf8, out, cap, base, false);
-}
-
-/* the display reorder: the same algorithm with the combining marks put
- * back after their base inside each cluster (L3), which is what a
- * renderer needs — the conformance orderings leave that out */
-size_t fdk_bidi_reorder(const char *utf8, char *out, size_t cap)
-{
-    return bidi_core(utf8, out, cap, 0, true);
-}
-
-static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
-                        bool display)
-{
-    if (!utf8 || !out || cap == 0)
-        return 0;
-    size_t len = strlen(utf8);
-    if (len + 1 > cap)
-        return 0;
-    if (base < 0)
-        base = fdk_bidi_paragraph(utf8);
-    if (base != 0 && base != 1)
-        return 0;
-    if (len == 0) {
-        out[0] = '\0';
-        return 0;
-    }
-    bidi_cl *c = malloc(len * sizeof(*c));
-    int *live = malloc(len * sizeof(*live));
-    int *run = malloc(len * sizeof(*run));
-    int *sos = malloc(len * sizeof(*sos));
-    int *eos = malloc(len * sizeof(*eos));
-    int *seq = malloc(len * sizeof(*seq));
-    int *pseq = malloc(len * sizeof(*pseq));
-    int *nseqa = malloc(len * sizeof(*nseqa));
-    if (!c || !live || !run || !sos || !eos || !seq || !pseq || !nseqa) {
-        free(c);
-        free(live);
-        free(run);
-        free(sos);
-        free(eos);
-        free(seq);
-        free(pseq);
-        free(nseqa);
-        return 0;
-    }
-    int n = 0;
-    size_t i = 0;
-    while (utf8[i] && n < (int)len) {
-        /* one entry per CODE POINT: UAX #9 is defined over code
-         * points and the conformance vectors count every combining
-         * mark separately. grp records the cluster each code point
-         * belongs to, so the display reorder can put marks back after
-         * their base (L3) while the spec reorder leaves the pure L2
-         * order (a mark may precede its base there). */
-        int base_cp = n;
-        size_t g = i;
-        uint32_t glead = fdk_utf8_grapheme_next(utf8, &g);
-        (void)glead;
-        while (i < g && n < (int)len) {
-            size_t probe = i;
-            c[n].lead = fdk_utf8_next(utf8, &probe);
-            c[n].start = i;
-            i = probe;
-            c[n].end = i;
-            c[n].grp = base_cp;
-            c[n].cls = c[n].orig = (uint8_t)fdk__bidi_class(c[n].lead);
-            c[n].lvl = base;
-            n++;
-        }
-    }
-
+    int *live = malloc((size_t)n * sizeof(*live));
+    int *run = malloc((size_t)n * sizeof(*run));
+    int *sos = malloc((size_t)n * sizeof(*sos));
+    int *eos = malloc((size_t)n * sizeof(*eos));
+    int *seq = malloc((size_t)n * sizeof(*seq));
+    int *pseq = malloc((size_t)n * sizeof(*pseq));
+    int *nseqa = malloc((size_t)n * sizeof(*nseqa));
+    if (!live || !run || !sos || !eos || !seq || !pseq || !nseqa)
+        goto fail;
     /* X1-X8: explicit levels, overrides and isolates. An isolate
      * initiator rides its enclosing level; the removed controls (X9)
      * keep the level of their position for the L2 moves. */
@@ -476,6 +415,9 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
         } else if (cl == FDK_BC_LRI || cl == FDK_BC_RLI
                    || cl == FDK_BC_FSI) {
             c[k].lvl = level; /* the initiator rides its enclosing level */
+            /* X5a-X5c: an override in force retypes the initiator too */
+            if (ovrd >= 0)
+                c[k].cls = (uint8_t)ovrd;
             int nl = cl == FDK_BC_RLI ? (level + 1) | 1
                                       : (level + 2) & ~1;
             if (cl == FDK_BC_FSI) {
@@ -518,6 +460,8 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
                 ovrd = st[depth].ovrd;
             }
             c[k].lvl = level;
+            if (ovrd >= 0) /* X6a: the enclosing override retypes the PDI */
+                c[k].cls = (uint8_t)ovrd;
         } else if (cl == FDK_BC_BN) {
             c[k].lvl = level; /* removed (X9), still moves in L2 */
         } else {
@@ -541,14 +485,13 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
         if (!bidi_removed(c[k].cls))
             live[m++] = k;
 
-    /* level runs (BD7): same explicit level, cut at every B and S.
-     * run[j] is the live index a run starts at; sos and eos are the
-     * types of the surroundings (even level L, odd R; the paragraph
-     * at the ends). */
+    /* level runs (BD7): the same explicit level over the characters
+     * X9 keeps. run[j] is the live index a run starts at; sos and eos
+     * are the types of the surroundings (even level L, odd R; the
+     * paragraph at the ends). */
     for (int j = 0; j < m; j++) {
         int k = live[j];
-        if (j > 0 && c[live[j - 1]].lvl == c[k].lvl
-            && c[k].orig != FDK_BC_B && c[k].orig != FDK_BC_S)
+        if (j > 0 && c[live[j - 1]].lvl == c[k].lvl)
             run[j] = run[j - 1];
         else
             run[j] = j;
@@ -556,28 +499,20 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
     /* BD13/BD14: the isolating run sequences. A level run extends
      * forward through its trailing isolate initiator to the run with
      * the matching PDI, and backward through a leading PDI to the run
-     * with the matching initiator; every run of one sequence shares a
-     * single sos/eos, read from the last strong character outside the
-     * sequence (the paragraph direction at the ends) — not from the
-     * neighbouring run's embedding parity. */
-    int *match = malloc(len * sizeof(*match));
+     * with the matching initiator. The structure follows the characters'
+     * original classes: an override may have retyped an initiator or
+     * PDI to L or R (X5a-X5c, X6a), which only moves it in N1/N2 and
+     * I1/I2 like any retyped character. */
+    int *match = malloc((size_t)n * sizeof(*match));
     if (!match) {
-        free(c);
-        free(live);
-        free(run);
-        free(sos);
-        free(eos);
-        free(seq);
-        free(pseq);
-        free(nseqa);
-        return 0;
+        goto fail;
     }
     for (int j = 0; j < m; j++)
         match[j] = -1;
     {
         int st2[64], sp = 0;
         for (int j = 0; j < m; j++) {
-            int cl = c[live[j]].cls;
+            int cl = c[live[j]].orig;
             if (cl == FDK_BC_LRI || cl == FDK_BC_RLI || cl == FDK_BC_FSI) {
                 if (sp < 64)
                     st2[sp++] = j;
@@ -604,16 +539,7 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
             free(last);
             free(seqr);
             free(queue);
-            free(match);
-            free(c);
-            free(live);
-            free(run);
-            free(sos);
-            free(eos);
-            free(seq);
-            free(pseq);
-            free(nseqa);
-            return 0;
+            goto fail;
         }
         for (int r = 0; r < nruns; r++) {
             first[r] = last[r] = -1;
@@ -635,7 +561,7 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
             seqr[r] = sid;
             for (int qi = 0; qi < qn; qi++) {
                 int cur = queue[qi];
-                int cl = c[live[last[cur]]].cls;
+                int cl = c[live[last[cur]]].orig;
                 if ((cl == FDK_BC_LRI || cl == FDK_BC_RLI
                      || cl == FDK_BC_FSI)
                     && match[last[cur]] >= 0) {
@@ -645,7 +571,7 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
                         queue[qn++] = r2;
                     }
                 }
-                cl = c[live[first[cur]]].cls;
+                cl = c[live[first[cur]]].orig;
                 if (cl == FDK_BC_PDI && match[first[cur]] >= 0) {
                     int r2 = run[match[first[cur]]];
                     if (seqr[r2] < 0) {
@@ -678,17 +604,17 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
                 }
         }
     }
-    /* sos/eos of a sequence (BD13): the last strong character before
-     * its start / after its end — inside the sequence's OWN text (the
-     * linked runs via isolates count, the rest of the line does not);
-     * at the chain's edge the paragraph direction answers. Strong =
-     * L, R, AL. */
+    /* sos/eos of a sequence (X10): the higher of the levels on either
+     * side of the sequence boundary — the first character's level and
+     * the level of the character before it in the paragraph (not
+     * counting the removed ones), the paragraph level when there is
+     * none; likewise at the end, where an isolate initiator without a
+     * matching PDI takes the paragraph level. Odd: R, even: L. */
     {
         int nseq = 0;
         for (int j = 0; j < m; j++)
             if (seq[j] + 1 > nseq)
                 nseq = seq[j] + 1;
-        int pbase = base == 0 ? FDK_BC_L : FDK_BC_R;
         for (int sid = 0; sid < nseq; sid++) {
             int f = -1, l = -1;
             for (int j = 0; j < m; j++) {
@@ -700,22 +626,26 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
             }
             if (f < 0)
                 continue;
-            int sv = pbase;
-            for (int t = pseq[f]; t >= 0; t = pseq[t]) {
-                int ss = strong_ctx(c[live[t]].cls, 0);
-                if (ss >= 0) {
-                    sv = ss;
+            int first = live[f], last = live[l];
+            int prev_lev = base;
+            for (int k = first - 1; k >= 0; k--)
+                if (!bidi_removed(c[k].cls)) {
+                    prev_lev = c[k].lvl;
                     break;
                 }
+            int lv = c[first].lvl > prev_lev ? c[first].lvl : prev_lev;
+            int sv = lv % 2 ? FDK_BC_R : FDK_BC_L;
+            int cl = c[last].orig;
+            int next_lev = base;
+            if (!(cl == FDK_BC_LRI || cl == FDK_BC_RLI || cl == FDK_BC_FSI) || match[l] >= 0) {
+                for (int k = last + 1; k < n; k++)
+                    if (!bidi_removed(c[k].cls)) {
+                        next_lev = c[k].lvl;
+                        break;
+                    }
             }
-            int ev = pbase;
-            for (int t = nseqa[l]; t >= 0; t = nseqa[t]) {
-                int ss = strong_ctx(c[live[t]].cls, 0);
-                if (ss >= 0) {
-                    ev = ss;
-                    break;
-                }
-            }
+            lv = c[last].lvl > next_lev ? c[last].lvl : next_lev;
+            int ev = lv % 2 ? FDK_BC_R : FDK_BC_L;
             for (int j = 0; j < m; j++) {
                 if (seq[j] != sid)
                     continue;
@@ -732,26 +662,26 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
      * direction, and resolving before N0 would pin it to ON */
 
     /* W2: an EN in an AL context (the last strong since the run
-     * start) is an AN; W3: an AL is an R */
+     * start) is an AN; W3: an AL is an R — W2 runs over every EN before
+     * any AL turns into an R, or the context would be lost */
     for (int j = 0; j < m; j++) {
         int k = live[j];
-        if (c[k].cls != FDK_BC_EN && c[k].cls != FDK_BC_AL)
+        if (c[k].cls != FDK_BC_EN)
             continue;
-        if (c[k].cls == FDK_BC_EN) {
-            int last = sos[j];
-            for (int t = pseq[j]; t >= 0; t = pseq[t]) {
-                int s = strong_ctx(c[live[t]].cls, 0);
-                if (s >= 0) {
-                    last = s;
-                    break;
-                }
+        int last = sos[j];
+        for (int t = pseq[j]; t >= 0; t = pseq[t]) {
+            int cm = c[live[t]].cls;
+            if (cm == FDK_BC_L || cm == FDK_BC_R || cm == FDK_BC_AL) {
+                last = cm;
+                break;
             }
-            if (last == FDK_BC_AL)
-                c[k].cls = FDK_BC_AN;
         }
-        if (c[k].cls == FDK_BC_AL)
-            c[k].cls = FDK_BC_R;
+        if (last == FDK_BC_AL)
+            c[k].cls = FDK_BC_AN;
     }
+    for (int j = 0; j < m; j++)
+        if (c[live[j]].cls == FDK_BC_AL)
+            c[live[j]].cls = FDK_BC_R;
     /* W4: one ES or CS between two of a kind takes that kind */
     for (int j = 1; j < m - 1; j++) {
         int k = live[j];
@@ -803,45 +733,72 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
             c[k].cls = FDK_BC_L;
     }
 
-    /* N0: bracket pairs take their context's direction. BD16 pairs
-     * nest inside one level run and never cross an isolate character;
-     * the deep-nesting caps (32) only drop pathological lines. */
+    /* N0: bracket pairs take their context's direction. BD16: the
+     * characters of each isolating run sequence in logical order, a
+     * stack of 63 openings; a closing bracket pairs with the topmost
+     * matching opening (deeper ones are looked at when the top does not
+     * match), and the stack is popped through it. */
     {
         struct {
-            int j, lvl;
-        } bstack[32];
+            int j;
+            uint32_t lead;
+        } bstack[63];
         struct {
             int open, close, e;
-        } pairs[32];
-        int bd = 0, np = 0;
-        for (int j = 0; j < m; j++) {
-            int k = live[j];
-            uint8_t cl = c[k].cls;
-            if (cl == FDK_BC_LRI || cl == FDK_BC_RLI || cl == FDK_BC_FSI
-                || cl == FDK_BC_PDI) {
-                bd = 0; /* an isolate ends every open bracket */
-                continue;
-            }
-            const ucd_bracket *row =
-                cl == FDK_BC_ON ? bracket_row(c[k].lead) : NULL;
-            if (!row)
-                continue;
-            if (row->type == 'o') {
-                if (bd < 32) {
-                    bstack[bd].j = j;
-                    bstack[bd].lvl = c[k].lvl;
-                    bd++;
+        } *pairs = malloc((size_t)(m / 2 + 1) * sizeof *pairs);
+        int np = 0;
+        int nseq = 0;
+        for (int j = 0; j < m; j++)
+            if (seq[j] + 1 > nseq)
+                nseq = seq[j] + 1;
+        for (int sid = 0; pairs && sid < nseq; sid++) {
+            int bd = 0;
+            bool overflow = false;
+            for (int j = 0; j < m; j++) {
+                if (seq[j] != sid)
+                    continue;
+                int k = live[j];
+                uint8_t cl = c[k].cls;
+                if (overflow)
+                    continue;
+                const ucd_bracket *row = cl == FDK_BC_ON ? bracket_row(c[k].lead) : NULL;
+                if (!row)
+                    continue;
+                if (row->type == 'o') {
+                    if (bd < 63) {
+                        bstack[bd].j = j;
+                        bstack[bd].lead = c[k].lead;
+                        bd++;
+                    } else {
+                        /* no room: no pairs in the rest of the sequence */
+                        overflow = true;
+                        np = 0;
+                        bd = 0;
+                    }
+                } else if (row->type == 'c') {
+                    int e = bd - 1;
+                    while (e >= 0) {
+                        uint32_t open_lead = bstack[e].lead;
+                        bool eq = open_lead == row->partner;
+                        /* U+3008/U+2329 and U+3009/U+232A are canonical
+                         * equivalents and pair across */
+                        if (!eq && (open_lead == 0x3008 || open_lead == 0x2329) &&
+                            (row->partner == 0x3008 || row->partner == 0x2329))
+                            eq = true;
+                        if (eq) {
+                            if (np < m / 2 + 1) {
+                                pairs[np].open = bstack[e].j;
+                                pairs[np].close = j;
+                                pairs[np].e = c[live[bstack[e].j]].lvl % 2 == 0 ? FDK_BC_L
+                                                                                   : FDK_BC_R;
+                                np++;
+                            }
+                            bd = e;
+                            break;
+                        }
+                        e--;
+                    }
                 }
-            } else if (row->type == 'c' && bd > 0
-                       && bstack[bd - 1].lvl == c[k].lvl
-                       && c[live[bstack[bd - 1].j]].lead == row->partner
-                       && np < 32) {
-                pairs[np].open = bstack[bd - 1].j;
-                pairs[np].close = j;
-                pairs[np].e = bstack[bd - 1].lvl % 2 == 0 ? FDK_BC_L
-                                                           : FDK_BC_R;
-                np++;
-                bd--;
             }
         }
 #ifdef FDK_BIDI_DEBUG
@@ -870,6 +827,9 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
             int inside_other = -1; /* L is 0: -1 means "none" */
             bool inside_e = false;
             for (int t = o + 1; t < q; t++) {
+                if (seq[t] != seq[o])
+                    continue; /* the content of an isolate inside the
+                               * pair is another sequence */
                 int s = strong_ctx(c[live[t]].cls, 1);
                 if (s == e) {
                     inside_e = true;
@@ -903,6 +863,7 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
                 c[live[q]].cls = (uint8_t)e;
             }
         }
+        free(pairs);
     }
 
     /* W1 (deferred): every mark takes the class of the nearest
@@ -944,8 +905,8 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
         }
 #ifdef FDK_BIDI_DEBUG
         if (bidi_ni(c[k].cls))
-            fprintf(stderr, "N j=%d cp=%04X cls=%d lvl=%d before=%d after=%d iso=%d\n",
-                    j, c[k].lead, c[k].cls, c[k].lvl, before, after, isolate);
+            fprintf(stderr, "N j=%d cp=%04X cls=%d lvl=%d before=%d after=%d\n",
+                    j, c[k].lead, c[k].cls, c[k].lvl, before, after);
 #endif
         if (before == after)
             c[k].cls = (uint8_t)before; /* N1 */
@@ -953,7 +914,9 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
             c[k].cls = c[k].lvl % 2 == 0 ? FDK_BC_L : FDK_BC_R; /* N2 */
     }
 
-    /* I1/I2: the implicit levels of the resolved classes */
+    /* I1/I2: the implicit levels of the resolved classes (an isolate
+     * initiator or PDI retyped by an override or by N1/N2 moves like any
+     * other character of that type) */
     for (int j = 0; j < m; j++) {
         int k = live[j];
         int cl = c[k].cls;
@@ -991,6 +954,145 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
             break;
         c[k].lvl = base;
     }
+    free(run);
+    free(sos);
+    free(eos);
+    free(seq);
+    free(pseq);
+    free(nseqa);
+    *live_out = live;
+    *m_out = m;
+    return true;
+fail:
+    free(live);
+    free(run);
+    free(sos);
+    free(eos);
+    free(seq);
+    free(pseq);
+    free(nseqa);
+    return false;
+}
+
+/* The resolved embedding level (UAX #9) of every code point of a
+ * paragraph: base 0 or 1, or -1 for the paragraph's own level (the
+ * first strong character). A level is odd for right-to-left text. */
+/* The paragraph embedding level (P2, P3) of n code points: the first
+ * strong character outside isolates decides, LTR without one. */
+int fdk__bidi_base(const uint32_t *cps, int n)
+{
+    int isolates = 0;
+    for (int k = 0; cps && k < n; k++) {
+        int cl = fdk__bidi_class(cps[k]);
+        if (isolates > 0) {
+            if (cl == FDK_BC_LRI || cl == FDK_BC_RLI || cl == FDK_BC_FSI)
+                isolates++;
+            else if (cl == FDK_BC_PDI)
+                isolates--;
+            continue;
+        }
+        if (cl == FDK_BC_L)
+            return 0;
+        if (cl == FDK_BC_R || cl == FDK_BC_AL)
+            return 1;
+        if (cl == FDK_BC_LRI || cl == FDK_BC_RLI || cl == FDK_BC_FSI)
+            isolates++;
+    }
+    return 0;
+}
+
+bool fdk__bidi_levels(const uint32_t *cps, int n, int base, uint8_t *levels)
+{
+    if (!cps || !levels || n <= 0)
+        return n == 0;
+    if (base < 0)
+        base = fdk__bidi_base(cps, n);
+    bidi_cl *c = malloc((size_t)n * sizeof(*c));
+    if (!c)
+        return false;
+    for (int k = 0; k < n; k++) {
+        c[k].lead = cps[k];
+        c[k].start = c[k].end = 0;
+        c[k].grp = k;
+        c[k].cls = c[k].orig = (uint8_t)fdk__bidi_class(cps[k]);
+        c[k].lvl = base;
+    }
+    int *live = NULL, m = 0;
+    bool ok = bidi_resolve(c, n, base, &live, &m);
+    free(live);
+    for (int k = 0; ok && k < n; k++)
+        levels[k] = (uint8_t)c[k].lvl;
+    free(c);
+    return ok;
+}
+
+static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
+                        bool display);
+size_t fdk_bidi_reorder_ex(const char *utf8, char *out, size_t cap, int base)
+{
+    return bidi_core(utf8, out, cap, base, false);
+}
+
+/* the display reorder: the same algorithm with the combining marks put
+ * back after their base inside each cluster (L3), which is what a
+ * renderer needs — the conformance orderings leave that out */
+size_t fdk_bidi_reorder(const char *utf8, char *out, size_t cap)
+{
+    return bidi_core(utf8, out, cap, 0, true);
+}
+
+static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
+                        bool display)
+{
+    if (!utf8 || !out || cap == 0)
+        return 0;
+    size_t len = strlen(utf8);
+    if (len + 1 > cap)
+        return 0;
+    if (base < 0)
+        base = fdk_bidi_paragraph(utf8);
+    if (base != 0 && base != 1)
+        return 0;
+    if (len == 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    bidi_cl *c = malloc(len * sizeof(*c));
+    if (!c)
+        return 0;
+    int n = 0;
+    size_t i = 0;
+    while (utf8[i] && n < (int)len) {
+        /* one entry per CODE POINT: UAX #9 is defined over code
+         * points and the conformance vectors count every combining
+         * mark separately. grp records the cluster each code point
+         * belongs to, so the display reorder can put marks back after
+         * their base (L3) while the spec reorder leaves the pure L2
+         * order (a mark may precede its base there). */
+        int base_cp = n;
+        size_t g = i;
+        uint32_t glead = fdk_utf8_grapheme_next(utf8, &g);
+        (void)glead;
+        while (i < g && n < (int)len) {
+            size_t probe = i;
+            c[n].lead = fdk_utf8_next(utf8, &probe);
+            c[n].start = i;
+            i = probe;
+            c[n].end = i;
+            c[n].grp = base_cp;
+            c[n].cls = c[n].orig = (uint8_t)fdk__bidi_class(c[n].lead);
+            c[n].lvl = base;
+            n++;
+        }
+    }
+
+    int *live = NULL;
+    int m = 0;
+    if (!bidi_resolve(c, n, base, &live, &m)) {
+        free(c);
+        return 0;
+    }
+
 
     /* L2: from the highest level down to the lowest odd one, reverse
      * every contiguous run at that level or higher. The runs are over
@@ -1011,9 +1113,6 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
         free(rnext);
         free(c);
         free(live);
-        free(run);
-        free(sos);
-        free(eos);
         return 0;
     }
     for (int j = 0; j < m; j++) {
@@ -1126,12 +1225,6 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
                 free(rnext);
                 free(c);
                 free(live);
-                free(run);
-                free(sos);
-                free(eos);
-                free(seq);
-                free(pseq);
-                free(nseqa);
                 return 0;
             }
             olen += emit_cluster(out + olen, utf8, &c[live[j]], true);
@@ -1146,12 +1239,6 @@ static size_t bidi_core(const char *utf8, char *out, size_t cap, int base,
     free(rnext);
     free(c);
     free(live);
-    free(run);
-    free(sos);
-    free(eos);
-    free(seq);
-    free(pseq);
-    free(nseqa);
     return olen;
 }
 

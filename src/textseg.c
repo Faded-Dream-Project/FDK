@@ -227,7 +227,7 @@ static bool lb_east_asian(const fdk_seg_char *c)
 }
 
 /* Is a break allowed before record i? (LB 2: never at the start.) */
-static bool lb_break_before(const fdk_seg_char *ch, int n, int i)
+bool fdk__lb_break_before(const fdk_seg_char *ch, int n, int i)
 {
     if (i <= 0)
         return false;
@@ -491,7 +491,7 @@ static bool gcb_ri_pair(const fdk_seg_char *ch, int i)
 }
 
 /* Is there a grapheme cluster boundary before record i? */
-static bool gcb_break_before(const fdk_seg_char *ch, int n, int i)
+bool fdk__gcb_break_before(const fdk_seg_char *ch, int n, int i)
 {
     (void)n;
     if (i <= 0)
@@ -564,7 +564,7 @@ static int wb_class(const fdk_seg_char *ch, int n, int i)
 }
 
 /* Is there a word boundary before record i? */
-static bool wb_break_before(const fdk_seg_char *ch, int n, int i)
+bool fdk__wb_break_before(const fdk_seg_char *ch, int n, int i)
 {
     if (i <= 0)
         return false;
@@ -685,7 +685,7 @@ bool fdk_utf8_grapheme_boundary(const char *utf8, int len, int at)
     if (!ch)
         return false;
     int i = record_at(ch, n, at);
-    bool r = i > 0 ? gcb_break_before(ch, n, i) : false;
+    bool r = i > 0 ? fdk__gcb_break_before(ch, n, i) : false;
     free(ch);
     return r;
 }
@@ -721,7 +721,7 @@ bool fdk_utf8_word_boundary(const char *utf8, int len, int at)
     if (!ch)
         return false;
     int i = record_at(ch, n, at);
-    bool r = i > 0 ? wb_break_before(ch, n, i) : false;
+    bool r = i > 0 ? fdk__wb_break_before(ch, n, i) : false;
     free(ch);
     return r;
 }
@@ -739,7 +739,7 @@ bool fdk_utf8_line_break_boundary(const char *utf8, int len, int at, int flags)
     if (!ch)
         return false;
     int i = record_at(ch, n, at);
-    bool r = i > 0 ? lb_break_before(ch, n, i) : false;
+    bool r = i > 0 ? fdk__lb_break_before(ch, n, i) : false;
     free(ch);
     return r;
 }
@@ -748,7 +748,7 @@ int fdk_utf8_next_grapheme(const char *utf8, int len, int at)
 {
     if (!utf8 || len < 0 || at < 0 || at >= len)
         return -1;
-    return step(utf8, len, at, 0, gcb_break_before);
+    return step(utf8, len, at, 0, fdk__gcb_break_before);
 }
 
 int fdk_utf8_prev_grapheme(const char *utf8, int len, int at)
@@ -763,7 +763,7 @@ int fdk_utf8_prev_grapheme(const char *utf8, int len, int at)
     int r = -1;
     if (i >= 0)
         for (int j = i - 1; j >= 0; j--)
-            if (j == 0 || gcb_break_before(ch, n, j)) {
+            if (j == 0 || fdk__gcb_break_before(ch, n, j)) {
                 r = ch[j].off;
                 break;
             }
@@ -775,7 +775,7 @@ int fdk_utf8_next_word(const char *utf8, int len, int at)
 {
     if (!utf8 || len < 0 || at < 0 || at >= len)
         return -1;
-    return step(utf8, len, at, 0, wb_break_before);
+    return step(utf8, len, at, 0, fdk__wb_break_before);
 }
 
 int fdk_utf8_prev_word(const char *utf8, int len, int at)
@@ -790,7 +790,7 @@ int fdk_utf8_prev_word(const char *utf8, int len, int at)
     int r = -1;
     if (i >= 0)
         for (int j = i - 1; j >= 0; j--)
-            if (j == 0 || wb_break_before(ch, n, j)) {
+            if (j == 0 || fdk__wb_break_before(ch, n, j)) {
                 r = ch[j].off;
                 break;
             }
@@ -802,7 +802,7 @@ int fdk_utf8_next_line_break(const char *utf8, int len, int at, int flags)
 {
     if (!utf8 || len < 0 || at < 0 || at >= len)
         return -1;
-    return step(utf8, len, at, flags, lb_break_before);
+    return step(utf8, len, at, flags, fdk__lb_break_before);
 }
 
 int fdk_utf8_prev_line_break(const char *utf8, int len, int at, int flags)
@@ -818,7 +818,7 @@ int fdk_utf8_prev_line_break(const char *utf8, int len, int at, int flags)
     if (i >= 0) {
         r = 0; /* the start of the text */
         for (int j = i - 1; j > 0; j--)
-            if (lb_break_before(ch, n, j)) {
+            if (fdk__lb_break_before(ch, n, j)) {
                 r = ch[j].off;
                 break;
             }
@@ -894,6 +894,12 @@ int fdk_utf8_next_script_run(const char *utf8, int len, int at)
     return r;
 }
 
+/* The ISO 15924 code (four letters, NUL-terminated) of a script index. */
+const char *fdk__script_code(int script)
+{
+    return script >= 0 && script < FDK_SCRIPT_COUNT ? fdk_script_codes[script] : "Zyyy";
+}
+
 /* ---- Internal: the breaks of a whole string ----------------------------- */
 
 bool fdk__line_breaks(const char *utf8, int len, int flags, uint8_t *brk)
@@ -905,7 +911,7 @@ bool fdk__line_breaks(const char *utf8, int len, int flags, uint8_t *brk)
     for (int i = 0; i < len; i++)
         brk[i] = 0;
     for (int i = 1; i < n; i++)
-        if (lb_break_before(ch, n, i))
+        if (fdk__lb_break_before(ch, n, i))
             brk[ch[i].off] = 1;
     free(ch);
     return true;

@@ -93,7 +93,10 @@ the library and Windows-capable examples.
   (CJK and colour emoji inside Latin text, from the system's fonts), and
   variable fonts (axes, named instances, `gvar` outlines, `HVAR` advances), Unicode text
   segmentation (grapheme clusters, word boundaries, UAX #14 line breaks and
-  script runs against the Unicode 16.0 conformance files)
+  script runs against the Unicode 16.0 conformance files), and rich
+  paragraphs (per-run attributes, Unicode line breaking, justification,
+  alignment, tab stops, elision, bidi caret affinity, hit testing,
+  selection rectangles and vertical writing)
 - **The widget layer**: retained tree, stacks/boxes/grids, themes, buttons,
   entries, checkboxes, radios, lists, scrollbars, tabs, the multi-line
   TEXTEDIT editor (undo/redo, selection, clipboard), menus composed from

@@ -1101,6 +1101,119 @@ pass with every boundary as expected
 strings); `tests/textseg_regression.c` keeps a selection of them and
 the API contract in `make regressions`.
 
+## Rich paragraphs
+
+`fdk_paragraph` lays UTF-8 text out at a wrap width: lines broken by
+the Unicode rules, ordered by the bidi algorithm, aligned or justified,
+with tab stops, elision and vertical writing, and a style over every
+run. Fonts are borrowed and the text is copied; the layout is made the
+first time it is asked for and again after any setting changes. All
+positions and sizes are 26.6 pixels. See
+[paragraph.c](../examples/paragraph.c).
+
+**Model.** The text is analyzed once (grapheme clusters, scripts, line
+break classes) and its embedding levels resolved for the whole
+paragraph (the base direction comes from the first strong character, or
+from `fdk_paragraph_set_direction`). It is then itemized into runs of
+one font, one style, one script and one level, and every item is shaped
+with its font's fallbacks. The lines are broken greedily at the UAX #14
+opportunities (`fdk_paragraph_set_line_break_flags` passes the flags
+on): each line takes the last opportunity whose content fits the wrap
+width (the trimmed spaces at its end do not count); a stretch with no
+opportunity that fits — a word wider than the line — is cut at the
+character where it stops fitting. A newline, a carriage return and line
+feed pair, U+2028 or U+2029 ends a line (the break characters belong to
+no line) and a text ending in a break has an empty last line. The
+spaces before a break belong to no line's content (`fdk_line_info.end`
+is after the last other character) and are not drawn.
+
+**Line boxes.** A line is as tall as the tallest font on it
+(`fdk_paragraph_set_line_height` fixes the height instead, the leading
+going half above and half below), with an optional indent on the first
+line. `fdk_paragraph_line` gives a line's bytes, where its content
+starts (the alignment's shift and the indent), its extent along the
+line, its height and its baseline. `fdk_paragraph_width_266` and
+`fdk_paragraph_height_266` give the whole layout's extent.
+
+**Alignment.** Start, center and end place a line in the wrap width;
+start is the left edge in a left-to-right paragraph and the right edge
+in a right-to-left one. `FDK_TEXT_ALIGN_JUSTIFY` gives the slack of
+every line but the last to its untrimmed spaces, so that they fill the
+width exactly; the last line (and every line of a paragraph without a
+width) keeps its natural spaces.
+
+**Tab stops.** A tab advances the pen to the next stop
+(`fdk_paragraph_add_tab_stop`: left, right or center stops from the
+line's start edge; a grid of 8 spaces when there are none). With a
+right stop the text after the tab ends on the stop, with a center stop
+it is centered on it; a stop whose text would start before the pen is
+passed over for the next one, and the last stop is then taken as a left
+stop so nothing overlaps.
+
+**Elision.** `fdk_paragraph_set_max_lines` keeps that many lines and
+ends the last of them in an ellipsis (`fdk_paragraph_set_ellipsis`,
+U+2026 by default) at the last break opportunity that fits with it;
+`fdk_paragraph_ellipsized` tells whether that happened.
+
+**Attributes.** `fdk_paragraph_add_style` adds a style over a byte
+range (a negative end means the text's end): a font (NULL keeps the
+paragraph's), a foreground and a background colour (no alpha draws
+none), an underline, a strikeout and a baseline rise. The latest style
+covering a byte wins for that byte. The decorations are placed by the
+font's metrics (`fdk_font_get_metrics`: the underline from the `post`
+table, the strikeout from `OS/2`, both as offsets from the baseline,
+positive down). A rise shifts the glyphs up without changing the line
+box, so a raised run may reach into the leading above its line.
+
+**Vertical writing.** `fdk_paragraph_set_vertical` turns every line
+into a column, the first line rightmost. The column width is the line
+height; ideographs, kana and the CJK punctuation stand upright in the
+column (in their vertical forms where the font has `vert` or `vrt2`
+substitutions), centered by their advance, and everything else turns 90
+degrees clockwise (the glyphs' tops to the right) with its line box
+centered in the column. Line boxes, carets, hit tests and selection
+boxes follow the columns.
+
+**Carets and selections.** Every glyph has two caret positions, at its
+leading and trailing edge, and an offset between two glyphs of opposite
+directions has one caret place with two possible sides — the
+affinity says which character the caret sticks to (`FDK_AFFINITY_AFTER`
+the character before the offset, `FDK_AFFINITY_BEFORE` the one after).
+`fdk_paragraph_caret_rect` gives the caret's line (one pixel thick, as
+tall as its line, or as wide as its column), `fdk_paragraph_caret_line`
+the line an offset is on (the offset after a line break is the next
+line's) and `fdk_paragraph_selection_rects` the boxes covering a byte
+range: one per visual run piece on each line the range touches, at most
+`cap` of them written and the count returned.
+
+`fdk_paragraph_hit_test` gives the offset whose caret is nearest to a
+point and the side it sticks to; where two offsets share a place, the
+line's own offsets come first, then the base direction's side (a
+character typed there lands where the caret is drawn), then the
+point's side. A point above every line (or right of every column) is
+the start and one past them the end.
+
+**Movement.** `fdk_paragraph_move_caret` moves an offset and reports
+the new affinity. Left and right go to the next caret place visually:
+moving right completes the glyph on the left (its trailing edge),
+moving left enters the glyph on the right (its leading edge), so a
+right-to-left word is walked backwards going right and forwards going
+left, and the two directions pick different offsets where runs meet.
+A trimmed space has no extent and is stepped over; moving off a line
+goes to the neighbouring line's near end. Up and down hit-test the
+caret's position on the neighbouring line; line start and end, start
+and end, graphemes (`FDK_MOVE_CHAR_FORWARD` and `_BACKWARD`) and words
+(`FDK_MOVE_WORD_RIGHT` and `_LEFT` stop at the start of a word or of a
+punctuation segment, skipping spaces) move logically.
+
+`tests/paragraph_regression.c` checks the model: lines and widths
+against `fdk_text_width_266`, alignment and justification, the bidi
+caret order and affinities, hit tests, selection boxes, movement, tab
+stops, elision, line breaks, attributes and decorations as ink on a
+canvas, the font metrics and vertical writing (with a CJK font when one
+is installed). Hyphenation is not implemented: no hyphenation patterns
+ship with the toolkit.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,
