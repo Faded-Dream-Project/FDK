@@ -1047,7 +1047,10 @@ def suite_x11():
                 want = str(os.path.getsize(big))
                 for n in all_names:
                     nr = subprocess.run([probe2, n, want], capture_output=True, text=True, timeout=30)
-                    if nr.returncode != 0 or nr.stdout.splitlines()[:1] != [n + " " + want]:
+                    # a name may itself hold line breaks: as many output
+                    # lines as the expected text has
+                    want_lines = (n + " " + want).splitlines()
+                    if nr.returncode != 0 or nr.stdout.splitlines()[:len(want_lines)] != want_lines:
                         ok_names = False
                         detail = n + ": " + nr.stdout + nr.stderr
                         break
@@ -4476,7 +4479,7 @@ def main():
 def run_all(private):
     global BUILD
     for target in ("libfdk.a", "libfdk.so", "examples", "clients",
-                   "x11_helper", "x11_cursor_helper", "fdkres"):
+                   "x11_helper", "x11_cursor_helper", "fdkres", "fdkres_test"):
         os.symlink(os.path.join(BUILD, target), os.path.join(private, target))
     BUILD = tempfile.tempdir = private
     fonts = os.path.join(private, "ui")
