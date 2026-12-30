@@ -2153,6 +2153,39 @@ typedef struct {
 FDK_API size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
                       fdk_shaped_glyph *out, size_t max, int flags);
 
+/* OpenType features of the built-in shaper (see fdk_set_shaper). It
+ * applies the font's default features — ccmp, locl, rlig, liga, clig,
+ * calt, and for Arabic scripts isol, fina, medi, init; kern and dist in
+ * GPOS — and the features set here. A value of 0 switches a default
+ * feature off, 1 switches one on, a value above 1 selects that
+ * alternate of an alternate substitution (the first by default). A
+ * feature the font lacks changes nothing. */
+#define FDK_OT_TAG(a, b, c, d)                                                  \
+    ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
+FDK_API bool fdk_font_set_feature(fdk_font *font, uint32_t tag, uint32_t value);
+/* The feature tags a script's language systems define in the font's
+ * GSUB and GPOS tables (script: an FDK_OT_TAG; a font without it answers
+ * for DFLT): at most `cap` into `tags`; the number found, -1 on error. */
+FDK_API int fdk_font_features(const fdk_font *font, uint32_t script, uint32_t *tags,
+                              int cap);
+/* The shaper behind fdk_font_shape and the text drawing. AUTO uses
+ * libharfbuzz when its library loads at run time and the built-in
+ * engine otherwise; BUILTIN never loads it; HARFBUZZ insists on it and
+ * falls back to the built-in engine when it cannot load. The built-in
+ * engine applies the font's own GSUB and GPOS (ligatures, contextual and
+ * alternate substitutions, pair and single adjustments), the legacy
+ * kern table when GPOS positions nothing, and the Arabic and Indic
+ * shaping of the text pipeline. Returns 0, -1 on an unknown shaper. */
+typedef enum {
+    FDK_SHAPER_AUTO = 0,
+    FDK_SHAPER_BUILTIN,
+    FDK_SHAPER_HARFBUZZ
+} fdk_shaper;
+FDK_API int fdk_set_shaper(fdk_shaper shaper);
+FDK_API fdk_shaper fdk_get_shaper(void);
+/* the shaper that shaped the last run: BUILTIN or HARFBUZZ */
+FDK_API fdk_shaper fdk_shaper_last(void);
+
 /* Draw a shaped run (the baseline at x, y). Returns the new pen. */
 FDK_API int fdk_canvas_draw_shaped(fdk_canvas *cv, const fdk_font *font, int x,
                            int y, const fdk_shaped_glyph *glyphs,

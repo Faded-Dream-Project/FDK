@@ -884,6 +884,19 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   - [ ] HDR output with highlights above diffuse white (needs an HDR
     display and protocol to verify)
 - [ ] High-performance canvas comparable to Qt Canvas Painter
+  - [x] reproducible benchmark and optimisation of the measured
+    bottlenecks — [perf_canvas](tests/clients/perf_canvas.c) measures
+    fourteen workloads (small rectangles opaque, translucent and at half
+    opacity, a blend mode, clipping, full-canvas fills, a 2,000-point path
+    fill, a stroke, repeated boxes, a text run, a scaled image, a gradient,
+    a shadow, a layer at half opacity); drawing inside a layer takes the
+    direct path under its integer translation (247 → 20 ms for twenty
+    layers of fifty rectangles), blend modes over an opaque backdrop skip
+    the general formula (25 → 12 ms), scaled images compute their sampling
+    footprints once per draw and row (151 → 75 ms); pixels unchanged, see
+    [canvas performance](docs/rendering.md#canvas-performance)
+  - [ ] comparison with Qt Canvas Painter (Qt is not installed in the
+    sandbox; parity is unverified)
 
 **Text**
 - [x] TrueType/CFF, system font discovery, bidi, Arabic shaping, basic Indic, optional HarfBuzz
@@ -897,6 +910,18 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   - [ ] colour emoji beyond CBLC index 1 and CBDT format 17
   - [ ] variable fonts (named instances and axis interpolation)
   - [ ] OpenType features (kern, liga, ssXX, locl...)
+    - [x] the layout tables and a feature API: `fdk_font_set_feature`,
+      `fdk_font_features`, `fdk_set_shaper`; the built-in engine applies
+      GSUB single, alternate, ligature, context and chaining-context
+      lookups (formats 1–3) and GPOS single and pair adjustments, the
+      default features and user features by tag (`liga`, `kern`, `salt`,
+      `ssXX`…), with every offset checked and glyph ids bounded —
+      [otlayout_regression](tests/otlayout_regression.c): identical
+      glyphs and clusters to libharfbuzz on DejaVu Sans/Serif and
+      Liberation Sans/Serif, advances within 1/64 px; see
+      [text shaping](docs/rendering.md#text-shaping-and-opentype-features)
+    - [ ] mark attachment (GPOS 4, 5, 6) and language systems (`locl`
+      by language tag)
 - [ ] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
   - [ ] rich paragraphs with per-run attributes
   - [ ] Unicode line breaking (UAX #14)

@@ -844,6 +844,120 @@ diffuse white (0.5806) and of 100 cd/m² (sRGB 186), round trips within a
 quantisation step, image conversion with alpha preserved, and the
 refused arguments.
 
+## Canvas performance
+
+`tests/clients/perf_canvas.c` measures the immediate-mode canvas under
+fourteen workloads: 20,000 small opaque, translucent and half-opacity
+rectangles, 20,000 rectangles under a multiply blend, 20,000 rectangles
+behind a clip, 200 full-canvas rectangles, a 2,000-point star polygon
+fill, a 500-segment stroke of width 3, 2,000 rounded boxes, a 200-character
+text run drawn 100 times (glyph cache warm), a 256×256 image scaled to
+400×400 twenty times, a full-canvas gradient in a rounded box twenty
+times, five blurred shadows, twenty layers of fifty rectangles popped at
+half opacity, and the damage bookkeeping that all of them feed. Every
+workload draws on a fresh 800×600 canvas from a fixed seed, with one
+warm-up pass and five measured passes; the self-test runs it and logs the
+medians.
+
+Measured in the sandbox (GCC 14.2, `-O2`, the AVX2 fill kernels selected
+by `fdk_init`, Xvfb; the canvas is drawn by the CPU, so the display's
+software rendering does not enter). "Before" is the library at
+`0545780` built from a clean export; "after" the tree of this change; each
+value is the best median of three runs.
+
+| Workload | Before (ms) | After (ms) | Speed-up |
+|---|---|---|---|
+| `rects_opaque` | 0.90 | 0.91 | 0.98x |
+| `rects_alpha` | 5.95 | 7.06 | 0.84x |
+| `rects_blend_multiply` | 24.88 | 11.92 | 2.09x |
+| `rects_clipped` | 0.26 | 0.28 | 0.91x |
+| `big_rects` | 11.60 | 11.94 | 0.97x |
+| `path_fill_2000pts` | 24.62 | 24.55 | 1.00x |
+| `stroke_500segs` | 16.84 | 16.87 | 1.00x |
+| `repeated_round_boxes` | 4.45 | 4.63 | 0.96x |
+| `text_100runs` | 1.90 | 1.97 | 0.97x |
+| `image_scaled` | 151.09 | 75.47 | 2.00x |
+| `gradient_round_box` | 141.19 | 135.78 | 1.04x |
+| `shadow_blur16` | 23.38 | 22.57 | 1.04x |
+| `layer_opacity` | 246.97 | 19.88 | 12.43x |
+| `rects_opacity_half` | 20.32 | 19.38 | 1.05x |
+
+What changed, with the pixels unchanged (the compositing, transform, art,
+scene, path, desktop and animation regressions pass):
+
+* **Drawing inside a layer.** A layer installs an integer translation as
+  the canvas transform, so every primitive drawn into a layer went through
+  the general transformed path, which samples coverage at sixteen points
+  per pixel. Under an integer translation (a layer, or a translate by whole
+  pixels) the axis-aligned primitives — rectangles, lines, pixel lines,
+  boxes, circles, gradients, shadows and images — now shift their
+  coordinates and take their direct path, as text already did. This is the
+  twelve-fold gain of the layer workload.
+* **Blend modes over an opaque backdrop.** An opaque source at full
+  opacity over an opaque backdrop is the blend function alone (the
+  Porter-Duff factors and the result alpha are exactly 0 or 1), so the
+  general formula's three divisions per pixel are skipped; the value is
+  the same.
+* **Scaled images.** The horizontal sampling footprint of each column and
+  the row weights of each row are computed once per draw instead of once
+  per pixel.
+* **A layer popped at a constant opacity.** For opaque layer pixels over
+  an opaque backdrop the source and backdrop factors are the same for
+  every pixel of the pop; their products with every channel value are
+  computed once per pop and looked up.
+
+Not changed: the path fill and stroke (scanline-based already), the
+gradient (linear-light blending through tables; its cost is inherent to
+that quality), the translucent rectangle blend (integer, per pixel) and
+the text run (glyph cache). A comparison with Qt Canvas Painter was not
+possible: Qt is not installed in the sandbox, and the roadmap keeps that
+comparison open.
+
+## Text shaping and OpenType features
+
+Text is drawn through a shaper. `fdk_font_shape` and the text drawing
+calls use libharfbuzz when its library loads at run time (the default,
+`FDK_SHAPER_AUTO`) and otherwise — or when a font carries features of
+its own, or `fdk_set_shaper(FDK_SHAPER_BUILTIN)` asks for it — the
+built-in engine in `src/otlayout.c`: one glyph per code point through
+the cmap, then the font's own `GSUB` substitutions and `GPOS`
+adjustments, then the legacy `kern` table when GPOS positions nothing.
+The Arabic and Indic pre-shaping and the bidi reordering of the text
+pipeline run before either shaper.
+
+The built-in engine applies the font's default features — `ccmp`,
+`locl`, `rlig`, `liga`, `clig`, `calt`, and `isol`, `fina`, `medi`,
+`init` for Arabic scripts; `kern` and `dist` in GPOS — and the features
+set with `fdk_font_set_feature`: a value of 0 switches a default off, 1
+switches a feature on (`salt`, `ss01`…), a value above 1 picks that
+alternate of an alternate substitution. `fdk_font_features` lists what
+the font defines for a script. Features resolve through the script of
+the run (from its letters: `latn`, `arab`, `deva`, `cyrl`, `grek`, `hebr`,
+the Indic scripts, `thai`, `lao`, `kana`, `hang`, `hani`), the font's
+default language system, and the feature's lookups in order.
+
+Implemented: GSUB types 1 (single), 3 (alternate), 4 (ligature), 5
+(context) and 6 (chaining context) in formats 1, 2 and 3, and 7
+(extension); GPOS types 1 (single adjustment), 2 (pair adjustment, both
+formats) and 9 (extension). Every offset is checked against its table;
+a substituted glyph id must exist in the font; a malformed table shapes
+as if absent. Not implemented: mark attachment (GPOS 4, 5, 6), so
+combining marks are positioned by their advances alone, and language
+systems other than the default (`locl` resolves, but no language tag can
+be chosen yet); device tables are read for their size only.
+
+Verification: `tests/otlayout_regression.c` compares the built-in
+engine with libharfbuzz on DejaVu Sans, DejaVu Serif, Liberation Sans
+and Liberation Serif (ligatures `fi`, `fl`, `ffi`; kerning pairs; a
+sentence): the glyph ids and clusters are identical and the advances
+agree within 1/64 px (the built-in engine rounds the advance and the
+adjustment separately). It also checks `liga` and `kern` switched off
+and on again, the feature list, `salt` changing glyphs, the shaper
+switch, and that a `GSUB` or `GPOS` table overwritten with four
+patterns of garbage (all ones, zeros, pseudo-random, a counter) still
+shapes glyphs inside the font. Reference comparisons with Arabic and
+Indic fonts, and mark positioning, are open.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

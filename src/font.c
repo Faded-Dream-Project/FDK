@@ -348,7 +348,140 @@ struct fdk_font {
     bool grid_fit;
     unsigned epoch; /* the subpixel mode the cache was built under */
     fdk_cached_glyph *cache;
+    uint32_t feat_tag[16]; /* OpenType features asked for */
+    uint32_t feat_val[16];
+    int n_feat;
 };
+
+#define FDK_FONT_MAX_FEATURES ((int)(sizeof ((fdk_font *)0)->feat_tag / sizeof(uint32_t)))
+
+/* the shaper in use (fdk_set_shaper) and the one that shaped last */
+static int g_shaper = FDK_SHAPER_AUTO;
+static fdk_shaper g_last_shaper = FDK_SHAPER_BUILTIN;
+
+int fdk_set_shaper(fdk_shaper shaper)
+{
+    if (shaper < FDK_SHAPER_AUTO || shaper > FDK_SHAPER_HARFBUZZ)
+        return -1;
+    g_shaper = (int)shaper;
+    return 0;
+}
+
+fdk_shaper fdk_get_shaper(void)
+{
+    return (fdk_shaper)g_shaper;
+}
+
+fdk_shaper fdk_shaper_last(void)
+{
+    return g_last_shaper;
+}
+
+bool fdk_font_set_feature(fdk_font *font, uint32_t tag, uint32_t value)
+{
+    if (!font || !tag)
+        return false;
+    for (int i = 0; i < font->n_feat; i++) {
+        if (font->feat_tag[i] == tag) {
+            font->feat_val[i] = value;
+            return true;
+        }
+    }
+    if (font->n_feat >= FDK_FONT_MAX_FEATURES)
+        return false;
+    font->feat_tag[font->n_feat] = tag;
+    font->feat_val[font->n_feat] = value;
+    font->n_feat++;
+    return true;
+}
+
+/* the tags the built-in engine applies by default: an entry that only
+ * switches one of them on changes nothing */
+static bool default_feature(uint32_t tag)
+{
+    static const uint32_t defaults[] = {
+        FDK_OT_TAG('c', 'c', 'm', 'p'), FDK_OT_TAG('l', 'o', 'c', 'l'),
+        FDK_OT_TAG('r', 'l', 'i', 'g'), FDK_OT_TAG('i', 's', 'o', 'l'),
+        FDK_OT_TAG('f', 'i', 'n', 'a'), FDK_OT_TAG('m', 'e', 'd', 'i'),
+        FDK_OT_TAG('i', 'n', 'i', 't'), FDK_OT_TAG('l', 'i', 'g', 'a'),
+        FDK_OT_TAG('c', 'l', 'i', 'g'), FDK_OT_TAG('c', 'a', 'l', 't'),
+        FDK_OT_TAG('k', 'e', 'r', 'n'), FDK_OT_TAG('d', 'i', 's', 't')
+    };
+    for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; i++)
+        if (defaults[i] == tag)
+            return true;
+    return false;
+}
+
+static bool font_changes_features(const fdk_font *f)
+{
+    for (int i = 0; i < f->n_feat; i++)
+        if (f->feat_val[i] != 1 || !default_feature(f->feat_tag[i]))
+            return true;
+    return false;
+}
+
+int fdk_font_features(const fdk_font *font, uint32_t script, uint32_t *tags, int cap)
+{
+    if (!font || cap < 0 || (cap && !tags))
+        return -1;
+    return fdk__otl_features(&font->sf, script, tags, cap);
+}
+
+static uint32_t utf8_next(const char **p, const char *end);
+
+/* the OpenType script tag of a run, from its letters: the first script
+ * other than Latin and Common decides */
+static uint32_t script_tag_of(const char *utf8, int len)
+{
+    const char *p = utf8, *end = utf8 + len;
+    while (p < end) {
+        uint32_t cp = utf8_next(&p, end);
+        if (cp == 0)
+            break;
+        if ((cp >= 0x0600 && cp <= 0x06ff) || (cp >= 0x0750 && cp <= 0x077f) ||
+            (cp >= 0x08a0 && cp <= 0x08ff) || (cp >= 0xfb50 && cp <= 0xfdff) ||
+            (cp >= 0xfe70 && cp <= 0xfeff))
+            return FDK_OT_TAG('a', 'r', 'a', 'b');
+        if (cp >= 0x0900 && cp <= 0x097f)
+            return FDK_OT_TAG('d', 'e', 'v', 'a');
+        if (cp >= 0x0980 && cp <= 0x09ff)
+            return FDK_OT_TAG('b', 'e', 'n', 'g');
+        if (cp >= 0x0a00 && cp <= 0x0a7f)
+            return FDK_OT_TAG('g', 'u', 'r', 'u');
+        if (cp >= 0x0a80 && cp <= 0x0aff)
+            return FDK_OT_TAG('g', 'u', 'j', 'r');
+        if (cp >= 0x0b00 && cp <= 0x0b7f)
+            return FDK_OT_TAG('o', 'r', 'y', 'a');
+        if (cp >= 0x0b80 && cp <= 0x0bff)
+            return FDK_OT_TAG('t', 'a', 'm', 'l');
+        if (cp >= 0x0c00 && cp <= 0x0c7f)
+            return FDK_OT_TAG('t', 'e', 'l', 'u');
+        if (cp >= 0x0c80 && cp <= 0x0cff)
+            return FDK_OT_TAG('k', 'n', 'd', 'a');
+        if (cp >= 0x0d00 && cp <= 0x0d7f)
+            return FDK_OT_TAG('m', 'l', 'y', 'm');
+        if (cp >= 0x0e00 && cp <= 0x0e7f)
+            return FDK_OT_TAG('t', 'h', 'a', 'i');
+        if (cp >= 0x0e80 && cp <= 0x0eff)
+            return FDK_OT_TAG('l', 'a', 'o', ' ');
+        if (cp >= 0x0590 && cp <= 0x05ff)
+            return FDK_OT_TAG('h', 'e', 'b', 'r');
+        if (cp >= 0x0370 && cp <= 0x03ff)
+            return FDK_OT_TAG('g', 'r', 'e', 'k');
+        if (cp >= 0x0400 && cp <= 0x04ff)
+            return FDK_OT_TAG('c', 'y', 'r', 'l');
+        if ((cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0x1100 && cp <= 0x11ff))
+            return FDK_OT_TAG('h', 'a', 'n', 'g');
+        if ((cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x31f0 && cp <= 0x31ff))
+            return FDK_OT_TAG('k', 'a', 'n', 'a');
+        if (cp >= 0x2e80 && cp <= 0x9fff)
+            return FDK_OT_TAG('h', 'a', 'n', 'i');
+        if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a))
+            return FDK_OT_TAG('l', 'a', 't', 'n');
+    }
+    return FDK_OT_TAG('l', 'a', 't', 'n');
+}
 
 static void font_clear_cache(fdk_font *f)
 {
@@ -763,16 +896,24 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
     if (len < 0)
         len = (int)strlen(utf8);
     const fdk_font *f = font;
-    int n = fdk__hb_shape(f->sf.data, f->sf.size, f->face, f->px, utf8,
-                          len, (flags & FDK_SHAPE_VISUAL) != 0, out, max);
-    if (n >= 0)
-        return (size_t)n;
-    if (n == -2)
-        return 0; /* max too small: an error, never a silent fallback */
-    /* fallback: one glyph per code point, kern format-0 applied to
-     * the predecessor's advance */
+    /* libharfbuzz shapes when it is the shaper asked for and the font
+     * carries no features of its own (the features are the built-in
+     * engine's) */
+    if (g_shaper != FDK_SHAPER_BUILTIN && !font_changes_features(f)) {
+        int n = fdk__hb_shape(f->sf.data, f->sf.size, f->face, f->px, utf8,
+                              len, (flags & FDK_SHAPE_VISUAL) != 0, out, max);
+        if (n >= 0) {
+            g_last_shaper = FDK_SHAPER_HARFBUZZ;
+            return (size_t)n;
+        }
+        if (n == -2)
+            return 0; /* max too small: an error, never a silent fallback */
+    }
+    g_last_shaper = FDK_SHAPER_BUILTIN;
+    /* the built-in engine: one glyph per code point through the cmap,
+     * then the font's GSUB substitutions and GPOS adjustments (the
+     * legacy kern table when GPOS positions nothing) */
     size_t count = 0;
-    uint32_t prev = 0xFFFFFFFFu;
     const char *p = utf8;
     const char *end = utf8 + len;
     while (count < max) {
@@ -783,15 +924,36 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
         uint32_t gid = fdk__cmap_lookup(&f->sf, cp);
         if (gid >= f->sf.num_glyphs)
             gid = 0;
-        if (prev != 0xFFFFFFFFu && count > 0)
-            out[count - 1].x_advance += font_kern(f, prev, gid);
         out[count].gid = gid;
         out[count].x_advance = advance_266(f, gid);
         out[count].x_offset = 0;
         out[count].y_offset = 0;
         out[count].cluster = (uint32_t)(cluster - utf8);
-        prev = gid;
         count++;
+    }
+    if (count > 1) {
+        uint32_t script = script_tag_of(utf8, len);
+        int *components = malloc(count * sizeof *components);
+        if (components) {
+            for (size_t i = 0; i < count; i++)
+                components[i] = 1;
+            count = fdk__otl_substitute(&f->sf, out, count, components, script, 0,
+                                        f->feat_tag, f->feat_val, f->n_feat);
+            free(components);
+            /* a substituted glyph has its own advance */
+            for (size_t i = 0; i < count; i++)
+                out[i].x_advance = advance_266(f, out[i].gid);
+        }
+        bool kern_off = false;
+        for (int i = 0; i < f->n_feat; i++)
+            kern_off |= f->feat_tag[i] == FDK_OT_TAG('k', 'e', 'r', 'n') && f->feat_val[i] == 0;
+        if (!fdk__otl_position(&f->sf, out, count, script, 0, f->feat_tag, f->feat_val,
+                               f->n_feat, f->scale * 64.0) &&
+            !kern_off) {
+            /* the legacy kern table when GPOS positions nothing */
+            for (size_t i = 1; i < count; i++)
+                out[i - 1].x_advance += font_kern(f, out[i - 1].gid, out[i].gid);
+        }
     }
     return count;
 }
