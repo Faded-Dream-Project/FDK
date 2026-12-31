@@ -53,15 +53,18 @@ does and infers the deltas of unnamed points.
 
 Next, in order:
 
-1. Phase 3 item 7 (fonts): the remaining variable font opens — CFF2,
-   VVAR/MVAR, avar version 2. Done since the notes above: the colour
-   bitmap formats of CBLC/CBDT, the interpolation of unnamed points
-   (`tests/varfix_regression.c`) and hyphenation (`src/hyphen.c`,
-   `tests/hyphen_regression.c`, the pyphen comparison in the self
-   test, `examples/hyphen.c`) and the `hmtx` left side bearing of
-   TrueType glyphs (a check in `varfix_regression`), `MVAR`
-   (`tests/mvar_regression.c`) and `avar` version 2
-   (`tests/avar2_regression.c`).
+1. Phase 3 item 7 (fonts): the remaining variable font open is VVAR
+   (vertical metrics are not read at all; nothing can exercise it).
+   Done since the notes above: the colour bitmap formats of CBLC/CBDT,
+   the interpolation of unnamed points (`tests/varfix_regression.c`),
+   hyphenation (`src/hyphen.c`, `tests/hyphen_regression.c`, the
+   pyphen comparison in the self test, `examples/hyphen.c`), `MVAR`
+   (`tests/mvar_regression.c`), CFF2 outlines
+   (`tests/cff2_regression.c`; fontTools' instancer ignores a private
+   DICT's `vsindex`, so the fontTools comparison of the fixture runs on
+   an equivalent copy with the subtables swapped), `avar` version 2
+   (`tests/avar2_regression.c`) and the `hmtx` left side bearing of
+   TrueType glyphs (a check in `varfix_regression`).
 2. Phase 3 item 8 (reference comparisons): libharfbuzz is done
    (`tests/hbref.h`, the layout regression, `tests/clients/otl_compare.c`).
    Pango, Qt and Qt Canvas Painter are not installed in the sandbox

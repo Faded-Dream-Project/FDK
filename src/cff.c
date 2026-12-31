@@ -6,6 +6,13 @@
  * operators, CID-keyed fonts (FDArray/FDSelect) and the legacy seac
  * accents of endchar. Hinting operators are parsed and skipped — FDK
  * renders CFF unhinted and grid-fits the scaled outline (glyph.c).
+ *
+ * CFF2 ('CFF2' table) is read the same way: a top DICT of a known
+ * length, no names, no charset, the private DICT of each font DICT at an
+ * offset from that DICT, charstrings without a width and without
+ * endchar, and the blend operator, whose deltas the variation store's
+ * regions scale at the font's coordinates (vsindex picks the store's
+ * data subtable).
  */
 #include "fdk_font.h"
 
@@ -22,7 +29,8 @@ static uint32_t read_off(const uint8_t *p, int n)
     return v;
 }
 
-/* an INDEX: count entries, offsets are 1-based from the byte before data */
+/* an INDEX: count entries, offsets are 1-based from the byte before data
+ * (a CFF2 INDEX counts in 32 bits) */
 typedef struct {
     const uint8_t *offs;
     int off_size;
@@ -31,15 +39,25 @@ typedef struct {
     const uint8_t *end;
 } cff_index;
 
-static bool cff_index_parse(const uint8_t *p, uint32_t len, uint32_t off,
+static bool cff_index_parse(const uint8_t *p, uint32_t len, uint32_t off, bool cff2,
                             cff_index *ix)
 {
     memset(ix, 0, sizeof(*ix));
     ix->end = p + off;
     if (off > len || len - off < 2)
         return false;
-    int count = fdk__be_u16(p + off);
-    off += 2;
+    uint32_t count;
+    if (cff2) {
+        if (len - off < 4)
+            return false;
+        count = fdk__be_u32(p + off);
+        off += 4;
+        if (count > 0xFFFF)
+            return false;
+    } else {
+        count = fdk__be_u16(p + off);
+        off += 2;
+    }
     ix->end = p + off;
     if (count == 0)
         return true;
@@ -93,8 +111,9 @@ static bool dict_get(const uint8_t *p, uint32_t len, int op, cff_args *out)
     uint32_t i = 0;
     while (i < len) {
         uint8_t b = p[i++];
-        if (b <= 21 && b != 28) {
-            /* operator */
+        if (b <= 21 || b == 22 || b == 24) {
+            /* an operator (CFF2 adds a private DICT's vsindex, 22, and the
+             * top DICT's vstore, 24) */
             bool hit;
             if (b == 12) {
                 if (i >= len)
@@ -176,6 +195,8 @@ enum {
     OP_CharStrings = 17,
     OP_Private = 18,
     OP_Subrs = 19,
+    OP_vsindex = 22, /* CFF2: the private DICT's default data subtable */
+    OP_vstore = 24,
     OP_FDArray = 1200 + 36,
     OP_FDSelect = 1200 + 37,
 };
@@ -189,20 +210,27 @@ typedef struct {
      * CID-keyed fonts */
     cff_index *lsubrs;
     int nfds;
+    int *fd_ivs; /* CFF2: the private DICT's vsindex per font DICT */
     const uint8_t *fdselect;
     uint32_t fdselect_len;
     const uint8_t *charset;
     uint32_t charset_len;
     int charset_predef;
     double unit; /* charstring unit in font units (head.unitsPerEm based) */
+    bool cff2;    /* a CFF2 table: no widths, blend reads the store */
+    const uint8_t *vstore; /* CFF2: the item variation store, NULL when none */
+    uint32_t vstore_len;
+    const struct fdk_var *var; /* the coordinates of the variation store */
 } cff_t;
 
-/* the Subrs INDEX of a private DICT at [size, offset]; the Subrs offset
+/* the Subrs INDEX of a private DICT at [size, offset] (the offset is
+ * from the start of the table, in a font DICT too); the Subrs offset
  * itself is relative to the private DICT start */
-static bool parse_private(const cff_t *cff, const cff_args *priv,
-                          cff_index *lsubrs)
+static bool parse_private(const cff_t *cff, const cff_args *priv, cff_index *lsubrs, int *ivs)
 {
     memset(lsubrs, 0, sizeof(*lsubrs));
+    if (ivs)
+        *ivs = 0;
     if (priv->n < 2)
         return true;
     double size = priv->v[0], off = priv->v[1];
@@ -211,13 +239,16 @@ static bool parse_private(const cff_t *cff, const cff_args *priv,
     const uint8_t *pd = cff->data + (uint32_t)off;
     uint32_t plen = (uint32_t)size;
     cff_args subs;
+    if (cff->cff2 && ivs && dict_get(pd, plen, OP_vsindex, &subs) && subs.n >= 1 &&
+        subs.v[0] >= 0 && subs.v[0] <= 65535)
+        *ivs = (int)subs.v[0];
     if (dict_get(pd, plen, OP_Subrs, &subs) && subs.n >= 1) {
         double so = subs.v[0];
         if (so < 0 || so > plen)
             return false;
-        uint32_t abs = (uint32_t)off + (uint32_t)so;
+        uint32_t abs = (uint32_t)(pd - cff->data) + (uint32_t)so;
         if (abs > cff->size ||
-            !cff_index_parse(cff->data, cff->size, abs, lsubrs))
+            !cff_index_parse(cff->data, cff->size, abs, cff->cff2, lsubrs))
             return false;
     }
     return true;
@@ -228,6 +259,7 @@ void fdk__cff_done(fdk_sfnt *sf)
     cff_t *cff = sf->cff_ctx;
     if (cff) {
         free(cff->lsubrs);
+        free(cff->fd_ivs);
         free(cff);
     }
     sf->cff_ctx = NULL;
@@ -241,29 +273,45 @@ static cff_t *cff_bind(const fdk_sfnt *sf)
         return NULL;
     cff->data = sf->cff;
     cff->size = sf->cff_len;
+    cff->cff2 = sf->cff2;
+    cff->var = sf->var;
     if (cff->size < 4)
         goto bad;
     uint32_t hdr = cff->data[2];
     if (hdr < 4 || hdr > cff->size)
         goto bad;
     cff_index names, top, strings;
-    if (!cff_index_parse(cff->data, cff->size, hdr, &names) ||
-        !cff_index_parse(cff->data, cff->size,
-                         (uint32_t)(names.end - cff->data), &top) ||
-        !cff_index_parse(cff->data, cff->size,
-                         (uint32_t)(top.end - cff->data), &strings) ||
-        !cff_index_parse(cff->data, cff->size,
-                         (uint32_t)(strings.end - cff->data), &cff->gsubrs))
-        goto bad;
     const uint8_t *topd;
     uint32_t toplen;
-    if (!cff_index_entry(&top, 0, &topd, &toplen))
-        goto bad;
+    if (cff->cff2) {
+        /* the top DICT's length is in the header; the global subrs
+         * INDEX follows it */
+        if (cff->data[0] != 2 || hdr < 5 || cff->size < 5)
+            goto bad;
+        uint32_t top_len = fdk__be_u16(cff->data + 3);
+        if (hdr + top_len > cff->size)
+            goto bad;
+        topd = cff->data + hdr;
+        toplen = top_len;
+        if (!cff_index_parse(cff->data, cff->size, hdr + top_len, true, &cff->gsubrs))
+            goto bad;
+    } else {
+        if (!cff_index_parse(cff->data, cff->size, hdr, false, &names) ||
+            !cff_index_parse(cff->data, cff->size,
+                             (uint32_t)(names.end - cff->data), false, &top) ||
+            !cff_index_parse(cff->data, cff->size,
+                             (uint32_t)(top.end - cff->data), false, &strings) ||
+            !cff_index_parse(cff->data, cff->size,
+                             (uint32_t)(strings.end - cff->data), false, &cff->gsubrs))
+            goto bad;
+        if (!cff_index_entry(&top, 0, &topd, &toplen))
+            goto bad;
+    }
 
     cff_args a;
     if (!dict_get(topd, toplen, OP_CharStrings, &a) || a.n < 1 ||
         a.v[0] < 0 || a.v[0] > cff->size ||
-        !cff_index_parse(cff->data, cff->size, (uint32_t)a.v[0],
+        !cff_index_parse(cff->data, cff->size, (uint32_t)a.v[0], cff->cff2,
                          &cff->charstrings) ||
         cff->charstrings.count < 1)
         goto bad;
@@ -275,6 +323,18 @@ static cff_t *cff_bind(const fdk_sfnt *sf)
         m00 = a.v[0];
     cff->unit = m00 * sf->units_per_em;
 
+    if (cff->cff2) {
+        a.n = 0;
+        if (dict_get(topd, toplen, OP_vstore, &a) && a.n >= 1 && a.v[0] > 0 &&
+            a.v[0] + 2 <= cff->size) {
+            /* the offset names a uint16 length; the store follows it */
+            uint32_t at = (uint32_t)a.v[0] + 2, rest = cff->size - at;
+            uint32_t len = fdk__be_u16(cff->data + (uint32_t)a.v[0]);
+            cff->vstore = cff->data + at;
+            cff->vstore_len = len < rest ? len : rest;
+        }
+    }
+    if (!cff->cff2) {
     a.n = 0;
     if (dict_get(topd, toplen, OP_charset, &a) && a.n >= 1 && a.v[0] > 0 &&
         a.v[0] <= cff->size) {
@@ -284,17 +344,19 @@ static cff_t *cff_bind(const fdk_sfnt *sf)
     } else if (a.n >= 1) {
         cff->charset_predef = (int)a.v[0];
     }
+    }
 
     a.n = 0;
     if (dict_get(topd, toplen, OP_FDArray, &a) && a.n >= 1 && a.v[0] > 0 &&
         a.v[0] <= cff->size) {
-        /* CID-keyed: one private DICT per font DICT */
+        /* CID-keyed and CFF2: one private DICT per font DICT */
         cff_index fda;
-        if (!cff_index_parse(cff->data, cff->size, (uint32_t)a.v[0], &fda) ||
+        if (!cff_index_parse(cff->data, cff->size, (uint32_t)a.v[0], cff->cff2, &fda) ||
             fda.count < 1)
             goto bad;
         cff->lsubrs = calloc((size_t)fda.count, sizeof(*cff->lsubrs));
-        if (!cff->lsubrs)
+        cff->fd_ivs = calloc((size_t)fda.count, sizeof(*cff->fd_ivs));
+        if (!cff->lsubrs || !cff->fd_ivs)
             goto bad;
         cff->nfds = fda.count;
         for (int i = 0; i < fda.count; i++) {
@@ -305,7 +367,7 @@ static cff_t *cff_bind(const fdk_sfnt *sf)
                 goto bad;
             if (!dict_get(fd, fdlen, OP_Private, &priv))
                 priv.n = 0;
-            if (!parse_private(cff, &priv, &cff->lsubrs[i]))
+            if (!parse_private(cff, &priv, &cff->lsubrs[i], &cff->fd_ivs[i]))
                 goto bad;
         }
         a.n = 0;
@@ -316,14 +378,16 @@ static cff_t *cff_bind(const fdk_sfnt *sf)
         }
     } else {
         cff->lsubrs = calloc(1, sizeof(*cff->lsubrs));
-        if (!cff->lsubrs)
+        cff->fd_ivs = calloc(1, sizeof(*cff->fd_ivs));
+        if (!cff->lsubrs || !cff->fd_ivs)
             goto bad;
         cff->nfds = 1;
         cff_args priv;
         if (!dict_get(topd, toplen, OP_Private, &priv))
             priv.n = 0;
-        if (!parse_private(cff, &priv, &cff->lsubrs[0]))
-            goto bad;
+        if (parse_private(cff, &priv, &cff->lsubrs[0], &cff->fd_ivs[0]))
+            return cff;
+        goto bad;
     }
     return cff;
 bad:
@@ -332,6 +396,9 @@ bad:
 }
 
 /* ------------------------------------------------------------ charstrings --- */
+
+/* the regions a CFF2 data subtable may address for a blend */
+#define CFF2_REGIONS 64
 
 typedef struct {
     const cff_t *cff;
@@ -346,9 +413,30 @@ typedef struct {
                      * this so a subroutine never re-eats a width
                      * operand (the allowance belongs to the top-level
                      * charstring alone) */
+    bool cff2;       /* a CFF2 charstring: blend and vsindex, no width */
+    double scalars[CFF2_REGIONS]; /* the region scalars of the blend's data subtable */
+    int n_scalars;
+    bool blended; /* CFF2: a blend ran (vsindex comes before the first) */
 } cs_ctx;
 
-#define CS_STACK 96
+/* the stack of a charstring: CFF2's limit is 513 operands */
+#define CS_STACK 513
+
+/* the region scalars of the variation store's data subtable `outer` for
+ * a blend; false when there are too many regions or the store is bad.
+ * Without a store a blend has no deltas. */
+static bool cff2_scalars(cs_ctx *c, int outer)
+{
+    c->n_scalars = 0;
+    if (!c->cff->vstore || outer < 0)
+        return !c->cff->vstore;
+    int n = fdk__var_store_scalars(c->cff->var, c->cff->vstore, c->cff->vstore_len,
+                                   (uint32_t)outer, c->scalars, CFF2_REGIONS);
+    if (n < 0)
+        return false;
+    c->n_scalars = n;
+    return true;
+}
 
 static void emit_move(cs_ctx *c, double x, double y)
 {
@@ -736,6 +824,32 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len,
         if (b == 11) { /* return */
             CS_RET(true);
         }
+        if (c->cff2 && b == 16) { /* blend: the operands, their deltas per
+                                   * region, their count */
+            if (n < 1)
+                CS_RET(false);
+            c->blended = true;
+            int nb = (int)st[n - 1], k = c->n_scalars;
+            if (nb < 1 || n - 1 < nb * (k + 1))
+                CS_RET(false);
+            int base = n - 1 - nb * (k + 1), delta = base + nb;
+            for (int i = 0; i < nb; i++) {
+                double v = st[base + i];
+                for (int r = 0; r < k; r++)
+                    v += st[delta + i * k + r] * c->scalars[r];
+                st[base + i] = v;
+            }
+            n = base + nb;
+            continue;
+        }
+        if (c->cff2 && b == 15) { /* vsindex: the data subtable of the blends,
+                                   * before the first blend */
+            if (n != 1 || c->blended || st[0] < 0 || st[0] > 65535 ||
+                !cff2_scalars(c, (int)st[0]))
+                CS_RET(false);
+            n = 0;
+            continue;
+        }
         if (b == 14) { /* endchar */
             if (n >= 5) { /* width adx ady bchar achar */
                 memmove(st, st + 1, (size_t)(n - 1) * sizeof(*st));
@@ -975,11 +1089,18 @@ bool fdk__cff_outline(const fdk_sfnt *sf, uint16_t gid, fdk_outline *o)
     c.cff = cff;
     c.o = o;
     c.unit = cff->unit;
-    c.lsubrs = cff->lsubrs[glyph_fd(cff, gid)];
+    int fd = glyph_fd(cff, gid);
+    c.lsubrs = cff->lsubrs[fd];
     /* ok gates the run loop — it must start TRUE; the memset above
      * leaves it false and the charstring never executes (the bug
      * behind every CFF glyph coming out empty) */
     c.ok = true;
+    c.cff2 = cff->cff2;
+    c.width_seen = cff->cff2; /* CFF2 charstrings carry no width */
+    /* the blends start at the font DICT's data subtable (its private
+     * DICT's vsindex, 0 by default) */
+    if (cff->cff2 && !cff2_scalars(&c, cff->fd_ivs[fd]))
+        return false;
     double st[CS_STACK];
     int n = 0;
     run_charstring(&c, cs, len, st, &n);

@@ -140,6 +140,8 @@ int fdk__sfnt_parse(fdk_sfnt *t, uint8_t *data, size_t size, int face)
         goto bad;
     if (cff) {
         t->cff = fdk__find_table(t, 0x43464620u, &t->cff_len); /* 'CFF ' */
+        if (!t->cff)
+            t->cff = fdk__find_table(t, 0x43464632u, &t->cff_len), t->cff2 = true; /* 'CFF2' */
         if (!t->cff || t->cff_len < 4)
             goto bad;
         t->is_cff = true;

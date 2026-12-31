@@ -1120,6 +1120,29 @@ delta sets). A varied outline is rendered without hinting (the hinting
 zones are the default instance's). The coordinates are also handed to
 libharfbuzz.
 
+The font-wide metrics follow `MVAR`: a record maps a tag to a delta set
+of an item variation store, whose regions scale the delta at the
+normalized coordinates. The ascent, descent and line gap (`hasc`, `hdsc`
+and `hlgp`) apply to the hhea values in the line metrics; the x and cap
+heights (`xhgt`, `cpht`), the underline (`undo`, `unds`) and the
+strikeout line (`strs`, `stro`) apply in `fdk_font_get_metrics`, as
+libharfbuzz and FreeType apply them. A corrupt table leaves the static
+values.
+
+OpenType fonts with CFF2 outlines (the `CFF2` table) vary the same way.
+A charstring's `blend` operator carries each operand's default followed
+by its delta per region of the variation store's data subtable; the
+deltas are scaled by the region scalars and summed onto the defaults.
+The data subtable is the one the font DICT's private DICT names with
+`vsindex` (0 by default), or the one the charstring's own `vsindex`
+names before its first blend. The table is read like CFF — a top DICT
+of a known length, no names and no charset, INDEX counts in 32 bits,
+the private DICT of a font DICT at an offset from the table's start,
+charstrings without a width and without `endchar`, a stack of 513
+operands. A blend whose count does not match its operands, or a
+`vsindex` naming no data subtable, leaves the glyph empty and the font
+usable.
+
 A version 2 `avar` table adds a delta per axis after the version 1
 maps: an index map names the delta set of each axis in a variation
 store (the axis's own index without a map), the store's delta is
@@ -1134,10 +1157,9 @@ points move by the difference (in a variable font together with the
 delta of the first phantom point), as FreeType and HarfBuzz place it.
 CFF outlines are not shifted.
 
-Not implemented: `CFF2` outlines; `VVAR` and `MVAR` (vertical metrics,
-the font's ascent and descent). A point list with more entries than
-the glyph has points repeats a point and skips its tuple (a zero count
-means every point).
+Not implemented: `VVAR` (vertical metrics are not read at all). A point
+list with more entries than the glyph has points repeats a point and
+skips its tuple (a zero count means every point).
 
 Verification: `tests/avar2_regression.c` draws the sparse-gvar fixture
 with an `avar` version 2 table ([generator](tests/gen_varfont_fixture.py),
@@ -1146,7 +1168,21 @@ to the default: the ink at four weights matches the plain fixture at
 the equivalent weight and hand-computed edges, and libharfbuzz's
 extents at the same coordinates; the named instance and four damaged
 copies of the table (no store, a zero delta, a missing delta set, a
-wrong axis count) complete it.
+wrong axis count) complete it. The left side bearing is checked by
+`varfix_regression` with a copy whose bearing differs from its box,
+against libharfbuzz's placement of the same glyph.
+
+Verification: `tests/cff2_regression.c` draws a generated CFF2 font
+([generator](tests/gen_cff2_fixture.py)) whose store has two regions on
+one axis in two data subtables — a rectangle with a moving edge, a
+triangle whose apex moves in both directions, and the same triangle on
+the region the charstring's `vsindex` names, rising no more — at the
+default, half way, at four fifths and at the peak, pixel by pixel
+against the design's values (fontTools' instancer gives the same
+outlines) and against libharfbuzz's glyph extents at the same
+coordinates; the named instance, a static copy (the blends collapse to
+their operands) and a blend with a wrong count (the glyph is not drawn,
+the next one is) complete it.
 
 Verification: `tests/varfont_regression.c` sets Noto Serif SC Variable
 (`wght` 200–900, eight named instances) to its extreme weight and

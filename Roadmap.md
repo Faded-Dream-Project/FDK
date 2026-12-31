@@ -975,16 +975,30 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     hand-computed numbers and every one against libharfbuzz at the same
     coordinates, with corrupt tables leaving the static values (which
     also found and fixed the x and cap heights never being reported).
-    TrueType glyphs are placed by their `hmtx` left side bearing when it
-    differs from the glyph's box, as every renderer places them (found
-    by a libharfbuzz comparison; a check in `varfix_regression`).
-    The version 2 `avar` table adds a store's delta to each mapped
-    coordinate (the data subtable an index map names), as HarfBuzz
-    applies it: [avar2_regression](tests/avar2_regression.c) checks the
-    ink against the plain fixture at the equivalent weight,
-    hand-computed edges and libharfbuzz's extents, with damaged tables
-    falling back to the version 1 maps.
-    Open: CFF2, VVAR (vertical metrics are not read at all).
+    CFF2 outlines (the `CFF2` table) vary through the `blend` operator:
+    the operands' deltas per region of the variation store's data
+    subtable, scaled at the coordinates — the subtable the font DICT's
+    private DICT names with `vsindex`, or the one the charstring names
+    before its first blend; the 32-bit INDEX counts and the private
+    DICT's offset from the table's start are read as HarfBuzz, FreeType
+    and fontTools read them. [cff2_regression](tests/cff2_regression.c)
+    draws a generated font ([generator](tests/gen_cff2_fixture.py)) — a
+    rectangle with a moving edge, a triangle whose apex moves in both
+    directions and the same triangle on one region — pixel by pixel
+    against the design's values (fontTools' instancer agrees) and
+    against libharfbuzz's extents, through the named instance, a static
+    copy and a blend with a wrong count. The version 2 `avar` table
+    adds a store's delta to each mapped coordinate (the data subtable
+    an index map names), as HarfBuzz applies it:
+    [avar2_regression](tests/avar2_regression.c) checks the ink against
+    the plain fixture at the equivalent weight, hand-computed edges and
+    libharfbuzz's extents, with damaged tables falling back to the
+    version 1 maps. TrueType glyphs are placed by their `hmtx` left side
+    bearing when it differs from the glyph's box, as every renderer
+    places them (found by the libharfbuzz comparison; a check in
+    `varfix_regression`).
+    Open: VVAR (vertical metrics are not read at all, so nothing can
+    exercise it).
   - [ ] OpenType features (kern, liga, ssXX, locl...)
     - [x] the layout tables and a feature API: `fdk_font_set_feature`,
       `fdk_font_features`, `fdk_set_shaper`; the built-in engine applies
