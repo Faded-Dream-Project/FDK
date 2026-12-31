@@ -1384,13 +1384,13 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 | | Toggle, menu button, split button, button box | ✅ [test](tests/clients/buttons_test.c), [example](examples/button_family.c) |
 | | Colour, font, file picker buttons | ✅ the modal dialogs; on_change after a choice |
 | Input | Entry with password and placeholder, spin, slider, combo | ✅ |
-| | Search field, completion, validators, input masks | ❌ |
-| | Date, time and date-time editors | ❌ |
-| | Dial, range slider, key sequence editor | ❌ |
+| | Search field, completion, validators, input masks | ✅ [test](tests/clients/entry_features_test.c), [example](examples/input_widgets.c) |
+| | Date, time and date-time editors | ✅ masked entries with validators (a date-time is a date and a time entry in a row); no calendar dropdown |
+| | Dial, range slider, key sequence editor | ✅ [test](tests/clients/input_widgets_test.c) |
 | | Calendar month navigation | ✅ [data probe](tests/clients/data_probe.c) |
 | Text | Plain editor with selection, wrap and keyboard undo/redo | ✅ |
-| | Public undo and redo commands | ❌ |
-| | Large-file buffer, tags, marks, line numbers, find and replace | 🟡 find and replace in the example editor |
+| | Public undo and redo commands | ✅ [test](tests/clients/textedit_commands_test.c) |
+| | Large-file buffer, tags, marks, line numbers, find and replace | 🟡 marks, line numbers, public find/replace/replace_all done ([test](tests/clients/textedit_commands_test.c)); a 440 KB file loads; open: styled tags and a buffer beyond one contiguous document |
 | | Rich editor: lists, tables, images, Markdown and HTML subset | ❌ |
 | | Syntax highlighting, spell checking | ❌ |
 | Lists | String list, sortable string table, expandable tree | ✅ |
@@ -1438,6 +1438,29 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   watchdog answers with Return and Escape — in the
   [buttons test](tests/clients/buttons_test.c) (X11 events through
   Xlib) and [examples/button_family.c](examples/button_family.c).
+- [x] The input family — the entry's input mask (typing, Backspace,
+  Delete and set_text fill and empty the slots, literals are stepped
+  over or jumped to), the validator (the error border, the verdict
+  after every edit) and the completions (a popup list under the entry
+  with Down, Up, Enter, Escape and a click; it follows the focus), the
+  search field and the date and time entries in the
+  [entry features test](tests/clients/entry_features_test.c); the dial
+  (a drag of 150 px sweeps the range; arrows, Shift, Home and End), the
+  range slider (the nearest handle follows; the handles meet but do
+  not cross; arrows and Shift+arrows) and the key sequence editor
+  (recording, Escape) in the [input widgets
+  test](tests/clients/input_widgets_test.c). The flow now measures a
+  fixed-size child at its fixed size, so a row of a fixed-width entry
+  and a button no longer overlaps.
+- [x] The editor's commands — public undo and redo over the editor's own
+  stacks, the line number gutter (the wrapped parts of a line share its
+  number; the caret hit test knows the gutter), find with wrapping,
+  replace_range as one undoable edit, replace_all as one undo step that
+  is not re-scanned into its own replacements, and 64 marks that
+  insertion, replacement and deletion keep in place (clamped when a
+  text is loaded) — in the [editor commands
+  test](tests/clients/textedit_commands_test.c); the example editor
+  finds through the public call.
 - [x] Change and remove sorted table rows, rename and remove tree branches,
   and clear both models in the [model regression](tests/model_regression.c).
 - [x] Read an entire 440,000-byte file, save it and exercise find and

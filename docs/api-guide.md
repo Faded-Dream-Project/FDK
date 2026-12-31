@@ -63,9 +63,10 @@ fdk_widget_frame(win);
 Types: LABEL, BUTTON, ENTRY, TEXTVIEW, LIST, TREE, TABLE, CONTAINER,
 CHECK, RADIO, SLIDER, PROGRESS, SPIN, COMBO, MENU, SPLIT, STATUSBAR,
 TOOLBAR, GROUPBOX, EXPANDER, LINK, IMAGE, SCROLLED, CALENDAR, the
-display widgets LEVELBAR, LCD, INFOBAR and RICHTEXT, and the button
+display widgets LEVELBAR, LCD, INFOBAR and RICHTEXT, the button
 family TOGGLE, MENUBUTTON, SPLITBUTTON, BUTTONBOX, COLORBUTTON,
-FONTBUTTON and FILEBUTTON.
+FONTBUTTON and FILEBUTTON, and the input widgets DIAL, RANGESLIDER
+and KEYSEQ.
 
 ```c
 /* a picture that keeps its aspect ratio inside its rect */
@@ -109,14 +110,42 @@ fdk_widget_color_button_set_color(colour, FDK_RGB(0x53, 0xE0, 0xD3));
 /* a click opens the colour dialog; a choice fires on_change */
 ```
 
+```c
+/* the input widgets and the entry features */
+fdk_widget *search = fdk_widget_search_field_new(root, "Search...");
+fdk_widget_entry_set_completions(search, words, n_words);  /* a dropdown of matches */
+fdk_widget_entry_set_validator(search, my_validator, NULL); /* an error border */
+fdk_widget_entry_set_mask(search, "####-##-##");            /* a fixed shape */
+fdk_widget *date = fdk_widget_date_entry_new(root);          /* the same, validated */
+fdk_widget *dial = fdk_widget_add(root, FDK_W_DIAL);
+fdk_widget_dial_set_value(dial, 0.4);
+fdk_widget *range = fdk_widget_add(root, FDK_W_RANGESLIDER);
+fdk_widget_range_set(range, 0.2, 0.6);
+fdk_widget *shortcut = fdk_widget_add(root, FDK_W_KEYSEQ);
+fdk_widget_keyseq_set(shortcut, FDK_MOD_CTRL, FDK_KEY_NONE, 'S');
+```
+
+```c
+/* the editor's commands */
+fdk_widget_textedit_set_line_numbers(edit, true);
+int end;
+int at = fdk_widget_textedit_find(edit, "colour", 0, &end, true);
+if (at >= 0)
+    fdk_widget_textedit_select(edit, at, end);
+fdk_widget_textedit_replace_all(edit, "colour", "color"); /* one undo step */
+fdk_widget_textedit_mark_set(edit, 1, at);  /* kept in place by later edits */
+fdk_widget_textedit_undo(edit);
+```
+
 A spinner (`fdk_widget_add(root, FDK_W_SPINNER)` with
 `fdk_widget_set_indeterminate(w, true)`) and an indeterminate progress
 bar animate on the window's frame clock by themselves: the event loop
 presents their frames while it waits, and reduced motion leaves the
 spinner at rest. [examples/display_widgets.c](../examples/display_widgets.c)
-shows every display widget and [examples/button_family.c](../examples/button_family.c)
-the button family; the markup subset of the rich text label is listed
-in [fdk.h](../include/fdk/fdk.h).
+shows every display widget, [examples/button_family.c](../examples/button_family.c)
+the button family and [examples/input_widgets.c](../examples/input_widgets.c)
+the input widgets and the entry features; the details are in
+[fdk.h](../include/fdk/fdk.h).
 
 ## 4. Layout
 

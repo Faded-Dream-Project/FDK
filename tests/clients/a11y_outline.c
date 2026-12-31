@@ -54,6 +54,9 @@ static const char *role_name(fdk_widget_type t)
     case FDK_W_COLORBUTTON: return "colorbutton";
     case FDK_W_FONTBUTTON: return "fontbutton";
     case FDK_W_FILEBUTTON: return "filebutton";
+    case FDK_W_DIAL: return "dial";
+    case FDK_W_RANGESLIDER: return "rangeslider";
+    case FDK_W_KEYSEQ: return "keyseq";
     case FDK_W_CUSTOM: return "custom";
     }
     return "widget";

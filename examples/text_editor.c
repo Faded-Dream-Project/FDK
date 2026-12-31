@@ -159,17 +159,16 @@ static void find_next(fdk_widget *button,void *user)
     int sel=fdk_widget_tabs_selected(ed.tabs);
     if (sel<0) return;
     fdk_widget *edit=ed.edit[sel];
-    const char *text=fdk_widget_textedit_text(edit);
     const char *needle=fdk_widget_text(query);
     if (!needle || !*needle) { fdk_widget_set_text(search_status,"Enter text"); return; }
     int start,end;
     fdk_widget_textedit_selection(edit,&start,&end);
-    const char *match=strstr(text+end,needle);
-    bool wrapped=!match;
-    if (!match) match=strstr(text,needle);
-    if (!match) { fdk_widget_set_text(search_status,"No match"); return; }
-    int offset=(int)(match-text);
-    fdk_widget_textedit_select(edit,offset,offset+(int)strlen(needle));
+    /* the editor's own search: from the end of the selection, wrapping */
+    int match_end=0;
+    int offset=fdk_widget_textedit_find(edit,needle,end,&match_end,true);
+    bool wrapped=offset>=0 && offset<end;
+    if (offset<0) { fdk_widget_set_text(search_status,"No match"); return; }
+    fdk_widget_textedit_select(edit,offset,match_end);
     fdk_widget_set_text(search_status,wrapped ? "Wrapped" : "");
 }
 

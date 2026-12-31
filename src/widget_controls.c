@@ -16,7 +16,8 @@
 
 void fdk_widget_slider_set_range(fdk_widget *w, double min, double max)
 {
-    if (!w || w->type != FDK_W_SLIDER || max <= min)
+    if (!w || (w->type != FDK_W_SLIDER && w->type != FDK_W_DIAL
+               && w->type != FDK_W_RANGESLIDER) || !(max > min))
         return;
     w->min_v = min;
     w->max_v = max;

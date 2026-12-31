@@ -128,6 +128,14 @@ struct fdk_widget {
     char *eredo[64];
     int eredo_caret[64];
     int eredo_n;
+    /* entry features of the second batch (widget_entry.c) */
+    char *mask;             /* the input mask (NULL: free text) */
+    bool valid;             /* the validator's verdict (true without one) */
+    bool (*validator)(fdk_widget *, const char *, void *);
+    void *validator_user;
+    struct fdk_entry_completion *completion;
+    bool line_numbers;       /* textedit: a gutter with line numbers */
+    int marks[64];           /* textedit marks 1..64: byte offsets (-1: unset) */
     int esel_anchor;         /* selection anchor byte offset (-1) */
     char *etext;             /* NUL-terminated UTF-8 document */
     size_t elen, ecap;
@@ -208,6 +216,8 @@ struct fdk_widget {
                                * (widget_display.c) */
     struct fdk_buttons *btn; /* the button family's own state
                               * (widget_buttons.c) */
+    struct fdk_input *inp;  /* the input widgets' own state
+                             * (widget_input.c) */
 };
 
 /* ------------------------------------------------------------- helpers ---
@@ -261,6 +271,21 @@ void fdk__display_assign_children(fdk_widget *w, const fdk_theme *t);
 void fdk__display_destroy(fdk_widget *w);
 void fdk__display_text_changed(fdk_widget *w);
 void fdk__display_animate(fdk_widget *w, bool on);
+/* entry features of the second batch (widget_entry.c) */
+void fdk__entry_mask_type(fdk_widget *e, const char *utf8, size_t n);
+void fdk__entry_mask_delete(fdk_widget *e, bool forward);
+void fdk__entry_mask_fill(fdk_widget *e, const char *utf8);
+void fdk__entry_edited(fdk_widget *e);
+bool fdk__entry_completion_key(fdk_widget *e, const fdk_event *ev);
+void fdk__entry_completion_hide(fdk_widget *e);
+void fdk__entry_completion_free(fdk_widget *e);
+/* the input widgets of the second batch (widget_input.c) */
+void fdk__input_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);
+void fdk__input_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t, fdk_font *font);
+bool fdk__input_dispatch(fdk_window *win, fdk_widget *w, const fdk_event *ev);
+bool fdk__input_key(fdk_widget *w, const fdk_event *ev);
+void fdk__input_release(fdk_window *win, fdk_widget *w);
+void fdk__input_destroy(fdk_widget *w);
 /* the button family (widget_buttons.c) */
 void fdk__buttons_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);
 void fdk__buttons_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t, fdk_font *font);

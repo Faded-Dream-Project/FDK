@@ -288,6 +288,7 @@ static void te_set(fdk_widget *w, const char *utf8);
 
 static void te_delete_range(fdk_widget *w, int from, int to);
 static void te_sel(const fdk_widget *w, int *start, int *end);
+static void te_marks_clamp(fdk_widget *w);
 static int tabs_hit(fdk_widget *w, const fdk_theme *t, fdk_font *font,
                     int px, bool *close_box);
 static void tabs_apply(fdk_widget *w);
@@ -616,6 +617,11 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     case FDK_W_FONTBUTTON:
     case FDK_W_FILEBUTTON:
         fdk__buttons_measure(w, t, mw, mh);
+        break;
+    case FDK_W_DIAL:
+    case FDK_W_RANGESLIDER:
+    case FDK_W_KEYSEQ:
+        fdk__input_measure(w, t, mw, mh);
         break;
     case FDK_W_GROUPBOX:
     case FDK_W_TOOLBAR:
@@ -1382,6 +1388,11 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     case FDK_W_FILEBUTTON:
         fdk__buttons_paint(cv, w, t, font);
         break;
+    case FDK_W_DIAL:
+    case FDK_W_RANGESLIDER:
+    case FDK_W_KEYSEQ:
+        fdk__input_paint(cv, w, t, font);
+        break;
     case FDK_W_SPLIT:
         fdk__split_paint(cv, w, t);
         break;
@@ -1610,6 +1621,11 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     case FDK_W_ENTRY: {
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, bg);
         fdk_color b = (wstate(w->win)->focus == w) ? t->accent : t->border;
+        if (!w->valid) { /* the validator refused the text */
+            fdk_design design;
+            fdk_design_current(&design);
+            b = design.error;
+        }
         /* B1 display text: password bullets; placeholder while empty */
         char ebuf[4096];
         const char *edisp = w->text;
@@ -1977,8 +1993,17 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
         w->min_v = 0;
         w->max_v = 1;
     }
+    w->valid = true; /* no validator: everything is valid */
+    for (int i = 0; i < 64; i++)
+        w->marks[i] = -1; /* no textedit mark is set */
     if (type == FDK_W_FILEBUTTON) /* no file chosen yet */
         text_set(w, "Choose a file\xE2\x80\xA6");
+    if (type == FDK_W_DIAL || type == FDK_W_RANGESLIDER) { /* 0..1 by default */
+        w->min_v = 0;
+        w->max_v = 1;
+    }
+    if (type == FDK_W_KEYSEQ)
+        text_set(w, "No shortcut");
     if (type == FDK_W_CONTAINER) {
         w->dir = FDK_DIR_V;
         w->align = FDK_ALIGN_START;
@@ -2011,6 +2036,10 @@ void fdk_widget_destroy(fdk_widget *w)
         fdk__image_destroy(w);
     fdk__display_destroy(w);
     fdk__buttons_destroy(w);
+    fdk__input_destroy(w);
+    if (w->completion)
+        fdk__entry_completion_free(w);
+    free(w->mask);
     fdk__gl_area_destroy(w); /* a GL area's GL objects go with the widget */
     /* Phase 1: an installed layout manager is owned by the container
      * ("until detached or destroyed") — release it here */
@@ -2146,6 +2175,10 @@ void fdk_widget_set_text(fdk_widget *w, const char *utf8)
     }
     if (w->type==FDK_W_ENTRY) w->esel_anchor=-1;
     w->caret = (int)strlen(utf8); /* caret trails the new text */
+    if (w->type == FDK_W_ENTRY && w->mask) /* the mask's slots take what fits */
+        fdk__entry_mask_fill(w, utf8);
+    if (w->type == FDK_W_ENTRY)
+        fdk__entry_edited(w); /* the validator and the completions */
     fdk__display_text_changed(w); /* a rich text label shows plain text */
     mark_dirty(w);
     layout_root(w->win); /* text changed the content size */
@@ -2217,7 +2250,11 @@ void fdk_widget_focus(fdk_widget *w)
     if (ws->focus == w)
         return;
     if (ime_editor(ws->focus)) fdk_ime_disable(w->win);
-    if (ws->focus) mark_dirty(ws->focus);
+    if (ws->focus) {
+        if (ws->focus->type == FDK_W_ENTRY)
+            fdk__entry_completion_hide(ws->focus); /* the list follows the focus */
+        mark_dirty(ws->focus);
+    }
     ws->focus = w;
     if (ime_editor(w)) {
         fdk_ime_set_surrounding(w->win,"",0,0);
@@ -2678,6 +2715,7 @@ static void visit_focus(fdk_widget *w, focus_walk *walk)
     case FDK_W_LINK: case FDK_W_EXPANDER: case FDK_W_RICHTEXT:
     case FDK_W_TOGGLE: case FDK_W_MENUBUTTON: case FDK_W_SPLITBUTTON:
     case FDK_W_COLORBUTTON: case FDK_W_FONTBUTTON: case FDK_W_FILEBUTTON:
+    case FDK_W_DIAL: case FDK_W_RANGESLIDER: case FDK_W_KEYSEQ:
         if (!walk->first) walk->first=w;
         if (walk->reverse && w==walk->current) walk->next=walk->previous;
         if (!walk->reverse && walk->previous==walk->current) walk->next=w;
@@ -2814,6 +2852,7 @@ static void te_set(fdk_widget *w, const char *utf8)
     w->elen = n;
     w->caret = (int)w->elen;
     w->sel_anchor = -1;
+    te_marks_clamp(w);
     w->modified = false;
     w->undo_n = w->redo_n = 0;
     mark_dirty(w);
@@ -2832,12 +2871,33 @@ static bool te_save(fdk_widget *w)
     return true;
 }
 
+/* the marks after [from, to) was replaced by n bytes */
+static void te_marks_replaced(fdk_widget *w, int from, int to, int n)
+{
+    for (int i = 0; i < 64; i++) {
+        int m = w->marks[i];
+        if (m < 0 || m <= from)
+            continue;
+        /* inside the range: its start; at its end: after the replacement;
+         * beyond: it moves with the text */
+        w->marks[i] = m < to ? from : m == to ? from + n : m - (to - from) + n;
+    }
+}
+
+static void te_marks_clamp(fdk_widget *w)
+{
+    for (int i = 0; i < 64; i++)
+        if (w->marks[i] > (int)w->elen)
+            w->marks[i] = (int)w->elen;
+}
+
 static void te_restore(fdk_widget *w, char *text, size_t len, int caret)
 {
     if (len>w->elen && !te_reserve(w,len-w->elen))
         return;
     memcpy(w->etext, text, len + 1);
     w->elen = len;
+    te_marks_clamp(w);
     if (w->caret > (int)len)
         w->caret = (int)len;
     w->sel_anchor=-1;
@@ -2919,6 +2979,7 @@ static bool te_replace(fdk_widget *w,const char *utf8,size_t n)
     w->caret=start+(int)n;
     w->sel_anchor=-1;
     w->modified=true;
+    te_marks_replaced(w, start, end, (int)n);
     mark_dirty(w);
     layout_root(w->win);
     if (w->handlers.on_edit) w->handlers.on_edit(w,w->user);
@@ -2956,6 +3017,7 @@ static void te_delete_range(fdk_widget *w, int from, int to)
     w->caret = from;
     w->sel_anchor = -1;
     w->modified = true;
+    te_marks_replaced(w, from, to, 0);
     mark_dirty(w);
     layout_root(w->win);
     if (w->handlers.on_edit)
@@ -3101,6 +3163,20 @@ static int te_line_of(const te_vline *lines, int n, int b)
     return n > 0 ? n - 1 : 0;
 }
 
+/* the gutter's width: the room for the largest line number and a
+ * gap (0 without line numbers) */
+static int te_gutter(const fdk_widget *w, fdk_font *font)
+{
+    if (!w->line_numbers || !font)
+        return 0;
+    int lines = 1;
+    for (size_t i = 0; i < w->elen; i++)
+        lines += w->etext[i] == '\n';
+    char number[16];
+    snprintf(number, sizeof number, "%d", lines);
+    return fdk_text_width(font, number, -1) + 8;
+}
+
 static int te_wrap_width(const fdk_widget *w, int pad)
 {
     if (!w->wrap) return 1 << 20;
@@ -3118,11 +3194,13 @@ static void te_paint(fdk_widget *w, fdk_canvas *cv, const fdk_theme *t,
     fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h,
                          wstate(w->win)->focus == w ? t->accent
                                                     : t->border);
-    int max_w = te_wrap_width(w, pad);
+    int gutter = te_gutter(w, font);
+    int max_w = te_wrap_width(w, pad + gutter);
     int nlines = 0;
     te_vline *lines = te_lines(w, font, max_w, &nlines);
     if (!lines)
         return;
+    int text_x = w->x + pad + gutter; /* where the text starts */
 
     w->content_h = nlines * lh + pad * 2;
     int limit = fdk_widget_scroll_max(w);
@@ -3134,12 +3212,24 @@ static void te_paint(fdk_widget *w, fdk_canvas *cv, const fdk_theme *t,
     int sel_s, sel_e;
     te_sel(w, &sel_s, &sel_e);
     int base_y = w->y + pad;
+    int line_no = 1, counted = 0;
     for (int i = 0; i < nlines; i++) {
         int ly = base_y + i * lh - w->scroll;
         if (ly + lh < w->y || ly > w->y + w->h)
             continue;
         te_vline *vl = &lines[i];
         int seg_len = vl->end - vl->start;
+        /* the logical line number: each byte is counted once, in order;
+         * a line after a newline is the first visual line of its line */
+        for (int b = counted; b < vl->start; b++)
+            line_no += w->etext[b] == '\n';
+        counted = vl->start;
+        if (gutter && (i == 0 || (vl->start > 0 && w->etext[vl->start - 1] == '\n'))) {
+            char number[16];
+            snprintf(number, sizeof number, "%d", line_no);
+            fdk_canvas_draw_text(cv, font, w->x + pad, ly + fdk_font_ascent(font),
+                                 number, -1, t->text_dim);
+        }
         /* selection highlight under this line's intersection */
         int hs = sel_s > vl->start ? sel_s : vl->start;
         int he = sel_e < vl->end ? sel_e : vl->end;
@@ -3148,28 +3238,28 @@ static void te_paint(fdk_widget *w, fdk_canvas *cv, const fdk_theme *t,
                                     hs - vl->start);
             int x1 = fdk_text_width(font, w->etext + vl->start,
                                     he - vl->start);
-            fdk_canvas_fill_rect(cv, w->x + pad + x0, ly, x1 - x0, lh,
+            fdk_canvas_fill_rect(cv, text_x + x0, ly, x1 - x0, lh,
                                  t->accent);
         }
         if (seg_len > 0) {
             fdk_widget *dummy;
             (void)dummy;
             /* segments are short (one visual line); draw directly */
-            fdk_canvas_draw_text(cv, font, w->x + pad, ly + fdk_font_ascent(font),
+            fdk_canvas_draw_text(cv, font, text_x, ly + fdk_font_ascent(font),
                                  w->etext + vl->start, seg_len, t->text);
         }
         if (wstate(w->win)->focus == w && w->caret >= vl->start &&
             w->caret <= vl->end) {
             int cx = fdk_text_width(font, w->etext + vl->start,
                                     w->caret - vl->start);
-            fdk_ime_set_cursor_rect(w->win,w->x+pad+cx,ly,2,lh);
+            fdk_ime_set_cursor_rect(w->win,text_x+cx,ly,2,lh);
             if (w->preedit[0]) {
                 int px = w->x + pad + cx + 2;
                 int width = fdk_text_width(font, w->preedit, -1);
                 fdk_canvas_draw_text(cv, font, px, ly + fdk_font_ascent(font), w->preedit, -1, t->accent);
                 fdk_canvas_fill_rect(cv, px, ly + lh - 1, width, 1, t->accent);
             }
-            fdk_canvas_fill_rect(cv, w->x + pad + cx, ly, 2, lh,
+            fdk_canvas_fill_rect(cv, text_x + cx, ly, 2, lh,
                                  t->text);
         }
     }
@@ -3184,7 +3274,7 @@ static void te_caret_at(fdk_widget *w, const fdk_theme *t, fdk_font *font,
 {
     int lh = fdk_font_ascent(font) + fdk_font_descent(font);
     int pad = t->pad;
-    int max_w = te_wrap_width(w, pad);
+    int max_w = te_wrap_width(w, pad + te_gutter(w, font)); /* as painted */
     int nlines = 0;
     te_vline *lines = te_lines(w, font, max_w, &nlines);
     if (!lines)
@@ -3195,7 +3285,7 @@ static void te_caret_at(fdk_widget *w, const fdk_theme *t, fdk_font *font,
     if (row >= nlines)
         row = nlines - 1;
     te_vline *vl = &lines[row];
-    int x = px - (w->x + pad);
+    int x = px - (w->x + pad + te_gutter(w, font));
     int best = vl->start;
     for (int b = vl->start; b <= vl->end;) {
         int wpx = fdk_text_width(font, w->etext + vl->start, b - vl->start);
@@ -3276,6 +3366,116 @@ void fdk_widget_textedit_caret(fdk_widget *edit, int *byte_pos, int *line,
     }
     *line = ln;
     *column = edit->caret - ls;
+}
+
+bool fdk_widget_textedit_undo(fdk_widget *edit)
+{
+    return edit && edit->type == FDK_W_TEXTEDIT ? te_undo(edit) : false;
+}
+
+bool fdk_widget_textedit_redo(fdk_widget *edit)
+{
+    return edit && edit->type == FDK_W_TEXTEDIT ? te_redo(edit) : false;
+}
+
+bool fdk_widget_textedit_can_undo(const fdk_widget *edit)
+{
+    return edit && edit->type == FDK_W_TEXTEDIT && edit->undo_n > 0;
+}
+
+bool fdk_widget_textedit_can_redo(const fdk_widget *edit)
+{
+    return edit && edit->type == FDK_W_TEXTEDIT && edit->redo_n > 0;
+}
+
+void fdk_widget_textedit_set_line_numbers(fdk_widget *edit, bool on)
+{
+    if (!edit || edit->type != FDK_W_TEXTEDIT)
+        return;
+    edit->line_numbers = on;
+    mark_dirty(edit);
+}
+
+bool fdk_widget_textedit_line_numbers(const fdk_widget *edit)
+{
+    return edit && edit->type == FDK_W_TEXTEDIT && edit->line_numbers;
+}
+
+int fdk_widget_textedit_find(const fdk_widget *edit, const char *needle, int from,
+                             int *end, bool wrap)
+{
+    if (end)
+        *end = 0;
+    if (!edit || edit->type != FDK_W_TEXTEDIT || !needle || !*needle
+        || from < 0 || from > (int)edit->elen)
+        return -1;
+    size_t n = strlen(needle);
+    /* the last byte a match can start at */
+    int limit = (int)edit->elen - (int)n;
+    for (int pass = 0; pass < 2; pass++) {
+        int start = pass ? 0 : from, stop = pass ? (from < limit + 1 ? from : limit + 1) : limit + 1;
+        for (int i = start; i < stop; i++)
+            if (edit->etext[i] == needle[0] && !memcmp(edit->etext + i, needle, n)) {
+                if (end)
+                    *end = i + (int)n;
+                return i;
+            }
+        if (!wrap || from == 0)
+            break;
+    }
+    return -1;
+}
+
+bool fdk_widget_textedit_replace_range(fdk_widget *edit, int start, int end,
+                                       const char *utf8)
+{
+    if (!edit || edit->type != FDK_W_TEXTEDIT || !utf8 || start < 0 || end < start
+        || end > (int)edit->elen)
+        return false;
+    /* through the selection path: one undoable edit */
+    edit->caret = start;
+    edit->sel_anchor = end;
+    return te_replace(edit, utf8, strlen(utf8));
+}
+
+int fdk_widget_textedit_replace_all(fdk_widget *edit, const char *needle,
+                                    const char *replacement)
+{
+    if (!edit || edit->type != FDK_W_TEXTEDIT || !needle || !*needle || !replacement)
+        return 0;
+    size_t n = strlen(needle);
+    int count = 0;
+    int undo_before = edit->undo_n; /* the replacements become one step */
+    for (int at = fdk_widget_textedit_find(edit, needle, 0, NULL, false); at >= 0;
+         at = fdk_widget_textedit_find(edit, needle, at, NULL, false)) {
+        if (!fdk_widget_textedit_replace_range(edit, at, at + (int)n, replacement))
+            break;
+        at += (int)strlen(replacement); /* past the replacement */
+        count++;
+    }
+    /* every replace_range kept the state before it; only the first of
+     * those is the state before the whole replacement */
+    for (int i = undo_before + 1; i < edit->undo_n; i++)
+        free(edit->undo[i]);
+    if (edit->undo_n > undo_before + 1)
+        edit->undo_n = undo_before + 1;
+    return count;
+}
+
+bool fdk_widget_textedit_mark_set(fdk_widget *edit, int id, int byte)
+{
+    if (!edit || edit->type != FDK_W_TEXTEDIT || id < 1 || id > 64 || byte < 0
+        || byte > (int)edit->elen)
+        return false;
+    edit->marks[id - 1] = byte;
+    return true;
+}
+
+int fdk_widget_textedit_mark(const fdk_widget *edit, int id)
+{
+    if (!edit || edit->type != FDK_W_TEXTEDIT || id < 1 || id > 64)
+        return -1;
+    return edit->marks[id - 1];
 }
 
 void fdk_widget_textedit_set_modified(fdk_widget *edit, bool modified)
@@ -3634,6 +3834,11 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
         if (ws->grab && ws->grab->type == FDK_W_SLIDER
             && fdk__controls_dispatch(win, ws->grab, ev))
             return true;
+        /* the grabbed dial and range slider follow it too */
+        if (ws->grab && (ws->grab->type == FDK_W_DIAL
+                         || ws->grab->type == FDK_W_RANGESLIDER)
+            && fdk__input_dispatch(win, ws->grab, ev))
+            return true;
         /* C: the pressed split divider follows the pointer */
         if (ws->press && ws->press->type == FDK_W_SPLIT
             && fdk__split_dispatch(ws->press, ev))
@@ -3807,6 +4012,9 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
                 }
             } else if (fdk__buttons_release(win, p, ev)) {
                 /* the toggle, split and picker buttons */
+            } else if (p->type == FDK_W_DIAL || p->type == FDK_W_RANGESLIDER) {
+                fdk__input_release(win, p); /* the drag ends */
+                ws->grab = NULL;
             } else if (fdk__display_dispatch(win, p, ev)) {
                 /* a rich text link or an info bar's close box */
             }
@@ -3850,6 +4058,11 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             return true;
         if (fdk__buttons_dispatch(win, hit, ev))
             return true;
+        if (fdk__input_dispatch(win, hit, ev)) {
+            hit->pressed = true;
+            ws->grab = hit; /* the dial and the range slider drag */
+            return true;
+        }
         if (fdk__display_dispatch(win, hit, ev))
             return true;
         if (hit->type == FDK_W_ENTRY) {
@@ -4093,6 +4306,9 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             return true;
         /* the toggle button works with Enter and Space like a click */
         if (ws->focus && fdk__buttons_key(ws->focus, ev))
+            return true;
+        /* the dial, the range slider and the key sequence editor */
+        if (ws->focus && fdk__input_key(ws->focus, ev))
             return true;
         /* B2: the focused list takes arrows/Page/Home/End/Enter for
          * row navigation and activation (on_activate on Enter) */

@@ -2711,6 +2711,10 @@ typedef enum {
     FDK_W_COLORBUTTON, /* a swatch that opens the colour dialog     */
     FDK_W_FONTBUTTON, /* a font name that opens the font dialog     */
     FDK_W_FILEBUTTON, /* a file name that opens the file dialog     */
+    /* the input widgets of the second batch (docs/rendering.md) */
+    FDK_W_DIAL,      /* a rotary knob dragged up and down            */
+    FDK_W_RANGESLIDER, /* a track with two handles (a low and a high value) */
+    FDK_W_KEYSEQ,    /* a keyboard shortcut shown and recorded       */
 } fdk_widget_type;
 
 /* theme: the default is a clean flat theme; a .fdktheme file is
@@ -3079,6 +3083,77 @@ FDK_API void fdk_widget_set_scrolled(fdk_widget *container, bool scrolled);
 FDK_API void fdk_widget_set_placeholder(fdk_widget *entry, const char *text);
 FDK_API void fdk_widget_set_password_mode(fdk_widget *entry, bool password);
 FDK_API void fdk_widget_set_max_length(fdk_widget *entry, int bytes);
+/* Entry features of the second batch. An input mask fixes the text's
+ * shape: '#' takes a digit, 'A' a letter, '*' any printable character
+ * and every other character is a literal that typing fills in by
+ * itself; an unfilled slot holds a space. Typing fills the slot at
+ * the caret (literals are stepped over; typing a literal jumps over
+ * the literals up to it), Backspace and Delete empty a slot, a paste
+ * fills slot after slot, and fdk_widget_set_text fills the slots from
+ * the characters that fit (the text's own literals step over the
+ * mask's). The text always has the mask's length;
+ * fdk_widget_entry_mask_complete tells whether every slot is filled.
+ * set_mask returns 0 or -1 (a bad argument); NULL removes the mask.
+ *
+ * A validator runs after every edit and after set_text: the entry
+ * draws its border in the error colour while the text is not valid,
+ * and fdk_widget_entry_valid reports it (true without a validator).
+ *
+ * Completions: fdk_widget_entry_set_completions copies a list of
+ * candidate strings; while the entry has the keyboard focus, the
+ * candidates that start with the typed text (either case) drop down
+ * under the entry, Down and Up move through them, Enter takes the
+ * one selected (or closes an empty choice), Escape closes the list,
+ * and a click on a row takes it. The list is a popup of the entry's
+ * window; fdk_widget_entry_completing tells whether it is showing.
+ *
+ * A search field is an entry with a placeholder and a clear button
+ * in a flow row (the function adds the row to the parent and returns
+ * the entry; the button empties it and gives it the focus). A date
+ * entry is an entry with the mask "####-##-##" and a validator of
+ * the month and day; a time entry one with "##:##:##" and a validator
+ * of the hours, minutes and seconds. */
+typedef bool (*fdk_entry_validator)(fdk_widget *entry, const char *text, void *user);
+FDK_API int fdk_widget_entry_set_mask(fdk_widget *entry, const char *mask);
+FDK_API const char *fdk_widget_entry_mask(const fdk_widget *entry);
+FDK_API bool fdk_widget_entry_mask_complete(const fdk_widget *entry);
+FDK_API void fdk_widget_entry_set_validator(fdk_widget *entry, fdk_entry_validator validate,
+                                            void *user);
+FDK_API bool fdk_widget_entry_valid(const fdk_widget *entry);
+FDK_API int fdk_widget_entry_set_completions(fdk_widget *entry, const char *const *items,
+                                             int count);
+FDK_API bool fdk_widget_entry_completing(const fdk_widget *entry);
+FDK_API fdk_widget *fdk_widget_search_field_new(fdk_widget *parent, const char *placeholder);
+FDK_API fdk_widget *fdk_widget_date_entry_new(fdk_widget *parent);
+FDK_API fdk_widget *fdk_widget_time_entry_new(fdk_widget *parent);
+
+/* The input widgets of the second batch. Dial (FDK_W_DIAL): a knob
+ * over [min, max] (0..1 by default; fdk_widget_slider_set_range
+ * sets it) swept over 270 degrees; drag it up and down to turn it,
+ * the arrow keys step by a twentieth of the range (Shift: a
+ * hundredth). dial_set_value/dial_value.
+ *
+ * Range slider (FDK_W_RANGESLIDER): a track with two handles over
+ * [min, max] (0..1 by default); the handle a press lands nearest
+ * follows the pointer. range_set/range_get give the low and the high
+ * value; the arrow keys move the low handle and Shift plus an arrow
+ * the high one.
+ *
+ * Key sequence editor (FDK_W_KEYSEQ): shows a shortcut as
+ * "Ctrl+Shift+S"; a click starts recording ("New shortcut..."), the
+ * next key press with its modifiers becomes the shortcut and fires
+ * on_change (Escape cancels). keyseq_set/keyseq_get give the
+ * modifiers and the key (a printable key is its codepoint). */
+FDK_API void fdk_widget_dial_set_value(fdk_widget *w, double value);
+FDK_API double fdk_widget_dial_value(const fdk_widget *w);
+FDK_API void fdk_widget_range_set(fdk_widget *w, double low, double high);
+FDK_API void fdk_widget_range_get(const fdk_widget *w, double *low, double *high);
+FDK_API void fdk_widget_keyseq_set(fdk_widget *w, uint32_t mods, fdk_key key,
+                                   uint32_t codepoint);
+FDK_API void fdk_widget_keyseq_get(const fdk_widget *w, uint32_t *mods, fdk_key *key,
+                                   uint32_t *codepoint);
+FDK_API bool fdk_widget_keyseq_recording(const fdk_widget *w);
+
 FDK_API void fdk_widget_entry_select(fdk_widget *entry, int from, int to);
 /* Borrowed until the next selection query on this entry or its destruction. */
 FDK_API const char *fdk_widget_entry_selected_text(fdk_widget *entry);
@@ -4949,6 +5024,44 @@ FDK_API void fdk_widget_textedit_caret(fdk_widget *edit, int *byte_pos, int *lin
 /* whether the text changed since the last save mark */
 FDK_API void fdk_widget_textedit_set_modified(fdk_widget *edit, bool modified);
 FDK_API bool fdk_widget_textedit_modified(const fdk_widget *edit);
+
+/* The editor commands of the second batch. undo/redo run the
+ * editor's own stacks (the same steps Ctrl+Z and Ctrl+Y take) and
+ * return false when there is nothing to undo or redo; can_undo and
+ * can_redo tell without changing anything.
+ *
+ * Line numbers: set_line_numbers draws a gutter with the logical
+ * line numbers at the left of the text (the wrapped parts of a line
+ * share its number); the text area narrows by the gutter.
+ *
+ * find searches the byte range from `from` for `needle` and returns
+ * the match's start (end receives the byte after it); with `wrap` the
+ * search continues from the start of the text. replace_range replaces
+ * a byte range with one undoable edit (the caret lands after the new
+ * text); replace_all replaces every match of a needle, as one undo
+ * step, and returns how many (0 when the needle is empty or absent).
+ *
+ * Marks: 64 named positions (ids 1..64) that edits keep in place: a
+ * mark before an edit stays, one inside a replaced or deleted range
+ * moves to its start, one at the end of a replaced range stays after
+ * the replacement and one after it moves with the text. mark_set
+ * returns false for a bad id or offset; mark reads a mark's byte (-1
+ * when it was never set). Loading a text and undoing clamp the marks
+ * to its length. */
+FDK_API bool fdk_widget_textedit_undo(fdk_widget *edit);
+FDK_API bool fdk_widget_textedit_redo(fdk_widget *edit);
+FDK_API bool fdk_widget_textedit_can_undo(const fdk_widget *edit);
+FDK_API bool fdk_widget_textedit_can_redo(const fdk_widget *edit);
+FDK_API void fdk_widget_textedit_set_line_numbers(fdk_widget *edit, bool on);
+FDK_API bool fdk_widget_textedit_line_numbers(const fdk_widget *edit);
+FDK_API int fdk_widget_textedit_find(const fdk_widget *edit, const char *needle, int from,
+                                     int *end, bool wrap);
+FDK_API bool fdk_widget_textedit_replace_range(fdk_widget *edit, int start, int end,
+                                               const char *utf8);
+FDK_API int fdk_widget_textedit_replace_all(fdk_widget *edit, const char *needle,
+                                            const char *replacement);
+FDK_API bool fdk_widget_textedit_mark_set(fdk_widget *edit, int id, int byte);
+FDK_API int fdk_widget_textedit_mark(const fdk_widget *edit, int id);
 
 #ifdef __cplusplus
 }

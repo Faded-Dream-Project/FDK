@@ -87,10 +87,15 @@ Next, in order:
    (`src/widget_display.c`, `tests/clients/display_widgets_test.c` run
    by `tests/display_check.py`, `examples/display_widgets.c`), and the
    Buttons family (`src/widget_buttons.c`, `tests/clients/buttons_test.c`,
-   `examples/button_family.c`). Next: Input (search field, completion,
-   validators, masks; date and time editors; dial, range slider, key
-   sequence editor), then Text, Lists, Containers, Menus and bars,
-   Dialogs, Other.
+   `examples/button_family.c`), and the Input family (`src/widget_input.c`,
+   the entry features at the end of `src/widget_entry.c`,
+   `tests/clients/entry_features_test.c`, `tests/clients/input_widgets_test.c`,
+   `examples/input_widgets.c`), and the Text family's commands
+   (`tests/clients/textedit_commands_test.c`: public undo/redo, line
+   numbers, find/replace_all, marks; open under the row: styled tags and
+   a buffer beyond one contiguous document). Next: Lists (virtualized
+   list, grid and column views, in-place editing, column resize and
+   reorder), Containers, Menus and bars, Dialogs, Other.
 
 Open problems:
 

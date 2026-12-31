@@ -93,12 +93,17 @@ void fdk__flow_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     /* natural: one row of everything (the wrap point is the assigned
      * width; the height then wraps at assign time) */
     int total = 0, tallest = 0;
+    widget_win *ws = fdk__w_wstate(w->win);
     for (int i = 0; i < w->n_children; i++) {
         fdk_widget *c = w->children[i];
         if (c->abs || !c->visible)
             continue;
         int cw = 0, ch = 0;
         fdk__w_widget_measure(c, t, &cw, &ch);
+        if (c->fixed_w > 0) /* the assign honours them too */
+            cw = fdk__w_fix_px(c->fixed_w, ws ? ws->scale : 1.0);
+        if (c->fixed_h > 0)
+            ch = fdk__w_fix_px(c->fixed_h, ws ? ws->scale : 1.0);
         total += cw + w->spacing;
         if (ch > tallest)
             tallest = ch;
@@ -129,6 +134,13 @@ void fdk__flow_assign(fdk_widget *w)
             continue;
         int cw = 0, ch = 0;
         fdk__w_widget_measure(c, &t, &cw, &ch);
+        /* a fixed size wins over the measured one, as in the assign
+         * below (otherwise the next child would sit over it) */
+        double sc = fdk__w_wstate(w->win) ? fdk__w_wstate(w->win)->scale : 1.0;
+        if (c->fixed_w > 0)
+            cw = fdk__w_fix_px(c->fixed_w, sc);
+        if (c->fixed_h > 0)
+            ch = fdk__w_fix_px(c->fixed_h, sc);
         if (x > w->x + w->pad && x + cw > w->x + w->pad + avail) {
             x = w->x + w->pad;      /* wrap to the next row */
             y += row_h + w->spacing;
