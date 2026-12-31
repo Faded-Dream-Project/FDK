@@ -110,7 +110,9 @@ def build():
             + b"\0" * 16 + struct.pack(">hhhh", 10, 10, 160, 120) + be16(0) + be16(8) + be16(2)
             + be16(0) + be16(0))
     hhea = be32(0x00010000) + struct.pack(">hhh", 900, -100, 0) + be16(300) + b"\0" * 22 + be16(N_GLYPHS)
-    hmtx = b"".join(be16(200) + be16(0) for _ in range(N_GLYPHS))
+    # the advances are 200 and the left side bearings the x of the glyphs'
+    # boxes (10), as a consistent font carries them
+    hmtx = b"".join(be16(200) + be16(10 if i else 0) for i in range(N_GLYPHS))
     maxp = be32(0x00010000) + be16(N_GLYPHS) + b"\0" * 26
     # fvar: one axis, one named instance at 900
     axis = b"wght" + be32(400 * 65536) + be32(400 * 65536) + be32(900 * 65536) + be16(0) + be16(256)

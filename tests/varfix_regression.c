@@ -5,9 +5,13 @@
  * original coordinates. A midpoint on a moving edge moves with the
  * edge (no notch), and an apex between two named base points moves to
  * where its x lies between theirs. Checked at the default, the
- * extreme and an intermediate weight, pixel by pixel.
+ * extreme and an intermediate weight, pixel by pixel. A copy whose
+ * rectangle carries a left side bearing that differs from its box
+ * draws from the bearing, as libharfbuzz places it.
  */
 #include <fdk/fdk.h>
+
+#include "hbref.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,6 +86,54 @@ static ink draw(fdk_font *f, const char *text)
     return k;
 }
 
+/* the offset of a table of the fixture's file */
+static uint32_t table_at(const uint8_t *data, size_t size, const char *tag)
+{
+    if (size < 12)
+        return 0;
+    uint32_t n = (uint32_t)data[4] << 8 | data[5];
+    for (uint32_t i = 0; i < n && 12 + 16 * i + 16 <= size; i++) {
+        const uint8_t *e = data + 12 + 16 * i;
+        if (!memcmp(e, tag, 4))
+            return (uint32_t)e[8] << 24 | (uint32_t)e[9] << 16 | (uint32_t)e[10] << 8 | e[11];
+    }
+    return 0;
+}
+
+/* a glyph is placed by its left side bearing: a copy of the fixture whose
+ * rectangle has the bearing 20 (its box starts at 10) draws the ink from
+ * 20 units, as libharfbuzz does */
+static void check_bearing(void)
+{
+    size_t size = 0;
+    uint8_t *data = hbref_read(FDK_VARFIX_FIXTURE, &size);
+    CHECK(data, "the fixture reads");
+    uint32_t hmtx = table_at(data, size, "hmtx");
+    CHECK(hmtx && hmtx + 8 <= size, "the hmtx table is found at %u", hmtx);
+    if (!hmtx)
+        return;
+    data[hmtx + 7] = 20; /* the bearing of gid 1 (the high byte stays 0) */
+    fdk_font *b = fdk_font_load_mem(data, size, 0, 200);
+    CHECK(b, "the font with the bearing 20 loads: %s", fdk_last_error());
+    if (b) {
+        ink e = draw(b, "\xEE\x84\x80");
+        CHECK(e.any && abs(e.l - 4) <= 1 && abs(e.r - 24) <= 1,
+              "with the bearing 20 the rectangle spans %d..%d px (4..24 expected)", e.l, e.r);
+        fdk_font_destroy(b);
+    }
+    /* libharfbuzz's extents of the same glyph (26.6 px) */
+    static double wght = 400;
+    int32_t ext[4];
+    if (!hbref_glyph_extents(FDK_VARFIX_FIXTURE, 0, 200, &wght, 1, 1, ext)) {
+        free(data);
+        return;
+    }
+    CHECK(FDK_26_6_ROUND(ext[0]) == 2 && abs(FDK_26_6_ROUND(ext[0] + ext[2]) - 22) <= 1,
+          "libharfbuzz places the fixture's rectangle at %d..%d px (2..22 expected)",
+          FDK_26_6_ROUND(ext[0]), FDK_26_6_ROUND(ext[0] + ext[2]));
+    free(data);
+}
+
 int main(void)
 {
     fdk_font *f = fdk_font_load_px(FDK_VARFIX_FIXTURE, 0, 200); /* 0.2 px per unit */
@@ -125,6 +177,7 @@ int main(void)
     CHECK(e.any && abs(e.r - 32) <= 1 && p.any && abs(p.top_centre - 17) <= 1,
           "the named instance draws like wght 900 (right %d, apex %d)", e.r, p.top_centre);
     fdk_font_destroy(f);
+    check_bearing();
     printf(fails ? "varfix_regression: %d failure(s)\n" : "varfix_regression: all checks passed\n",
            fails);
     return fails ? 1 : 0;

@@ -58,7 +58,8 @@ Next, in order:
    bitmap formats of CBLC/CBDT, the interpolation of unnamed points
    (`tests/varfix_regression.c`) and hyphenation (`src/hyphen.c`,
    `tests/hyphen_regression.c`, the pyphen comparison in the self
-   test, `examples/hyphen.c`).
+   test, `examples/hyphen.c`) and the `hmtx` left side bearing of
+   TrueType glyphs (a check in `varfix_regression`).
 2. Phase 3 item 8 (reference comparisons): libharfbuzz is done
    (`tests/hbref.h`, the layout regression, `tests/clients/otl_compare.c`).
    Pango, Qt and Qt Canvas Painter are not installed in the sandbox

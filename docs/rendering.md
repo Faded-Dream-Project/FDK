@@ -1120,6 +1120,12 @@ delta sets). A varied outline is rendered without hinting (the hinting
 zones are the default instance's). The coordinates are also handed to
 libharfbuzz.
 
+A TrueType glyph is placed by its left side bearing: when the `hmtx`
+bearing differs from the x of the glyph header's box, the glyph's
+points move by the difference (in a variable font together with the
+delta of the first phantom point), as FreeType and HarfBuzz place it.
+CFF outlines are not shifted.
+
 Not implemented: `CFF2` outlines; `VVAR` and `MVAR` (vertical metrics,
 the font's ascent and descent). A point list with more entries than
 the glyph has points repeats a point and skips its tuple (a zero count

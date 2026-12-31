@@ -65,7 +65,9 @@ GPU presentation uses optional GL drivers.
   (cff.c) with the SHARED operand stack (subrs see the caller's
   stack; the width allowance is consumed once, top-level only) and
   the ok-flag that gates the run loop; verified on all 35
-  urw-base35 faces in the suite
+  urw-base35 faces in the suite; TrueType glyphs are placed by their
+  hmtx left side bearing when it differs from the glyph's box, as
+  FreeType and HarfBuzz place them
 - Images: PNG (all colour types/depths, interlace, dynamic Huffman
   blocks; corrupt inputs rejected cleanly — the generator emits five
   corrupt fixtures and the suite asserts all five rejections), BMP,

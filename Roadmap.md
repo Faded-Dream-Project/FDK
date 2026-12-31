@@ -975,6 +975,9 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     hand-computed numbers and every one against libharfbuzz at the same
     coordinates, with corrupt tables leaving the static values (which
     also found and fixed the x and cap heights never being reported).
+    TrueType glyphs are placed by their `hmtx` left side bearing when it
+    differs from the glyph's box, as every renderer places them (found
+    by a libharfbuzz comparison; a check in `varfix_regression`).
     Open: CFF2, VVAR (vertical metrics are not read at all), the version
     2 `avar` table (its version 1 part is applied).
   - [ ] OpenType features (kern, liga, ssXX, locl...)

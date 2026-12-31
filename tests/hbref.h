@@ -55,6 +55,7 @@ typedef struct {
     void (*blob_destroy)(void *);
     int (*font_h_extents)(void *, int32_t *);
     int (*ot_metrics_position)(void *, uint32_t, int32_t *);
+    int (*glyph_extents)(void *, uint32_t, int32_t *);
 } hbref_api;
 
 typedef struct {
@@ -125,6 +126,7 @@ static inline bool hbref_load(void)
     HBREF_TRY(blob_destroy, "hb_blob_destroy");
     HBREF_TRY(font_h_extents, "hb_font_get_h_extents");
     HBREF_TRY(ot_metrics_position, "hb_ot_metrics_get_position");
+    HBREF_TRY(glyph_extents, "hb_font_get_glyph_extents");
 #undef HBREF_TRY
     if (!api->shape || !api->buffer_create || !api->blob_create || !api->face_create ||
         !api->font_create) {
@@ -225,6 +227,19 @@ static inline bool hbref_metrics(const char *path, int face, double px, const do
             out->strikeout_position = -pos;
     }
     return true;
+}
+
+/* The extents of a glyph (by id) of the face at `px` pixels and the
+ * coordinates, as HarfBuzz reports them (26.6 px): x_bearing, y_bearing,
+ * width and height (y up). False when the library is absent, the font
+ * does not load or the glyph has no extents. */
+static inline bool hbref_glyph_extents(const char *path, int face, double px, const double *coords,
+                                       int n_coords, uint32_t gid, int32_t out[4])
+{
+    void *font = hbref_font(path, face, px, coords, n_coords);
+    if (!font || !hbref_state.api.glyph_extents)
+        return false;
+    return hbref_state.api.glyph_extents(font, gid, out) != 0;
 }
 
 /* Shape `utf8` with the face `face` of the font file `path` at `px`

@@ -136,8 +136,15 @@ static bool outline_point(const fdk_outline *o, int c0, int c1, int index,
 }
 
 /* one glyph (simple or composite) appended to o as font-unit contours */
-static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
-                             fdk_outline *o, int depth)
+/* the left side bearing shift of the top-level glyph: the delta of its
+ * first phantom point (the point that carries the shift's variation) */
+typedef struct {
+    double pp1_dx;
+    bool has_pp1;
+} bearing_t;
+
+static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m, fdk_outline *o,
+                             int depth, bearing_t *bearing)
 {
     if (depth > 16 || (uint32_t)gid + 1 > t->num_glyphs)
         return false;
@@ -247,7 +254,7 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
             }
             int c0 = o->n;
             n_comp++;
-            if (!glyf_outline_rec(t, comp, affine_mul(local, m), o, depth + 1))
+            if (!glyf_outline_rec(t, comp, affine_mul(local, m), o, depth + 1, NULL))
                 return false;
             if (!xy) {
                 /* point matching: argument1 numbers a point of the parent
@@ -265,6 +272,11 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
                 }
             }
         } while (flags & 0x0020u); /* MORE_COMPONENTS */
+        /* the phantom points follow the component offsets */
+        if (depth == 0 && has_comp_deltas) {
+            bearing->pp1_dx = cdx[n_comp];
+            bearing->has_pp1 = true;
+        }
         return true;
     }
 
@@ -346,6 +358,10 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
         double *d = malloc(sizeof(double) * 2 * ((size_t)npts + 4));
         if (d) {
             if (fdk__var_gvar(t->var, gid, d, d + npts + 4, npts + 4, xs, ys, end_pt, ncont)) {
+                if (depth == 0) {
+                    bearing->pp1_dx = d[npts];
+                    bearing->has_pp1 = true;
+                }
                 px = malloc(sizeof(double) * 2 * (size_t)npts);
                 if (px) {
                     py = px + npts;
@@ -394,11 +410,67 @@ fail:
     return false;
 }
 
+/* the left side bearing of a glyph: the hmtx table holds
+ * leftSideBearing entries next to the advances of its first
+ * numberOfHMetrics glyphs and, for the rest, as bare entries after
+ * them (their advance repeats the last one); false when out of range */
+static bool hmtx_lsb(const fdk_sfnt *t, uint16_t gid, int16_t *lsb)
+{
+    uint32_t nh = (uint32_t)t->num_hmetrics, at;
+    if (t->num_hmetrics <= 0 || !t->hmtx)
+        return false;
+    at = gid < nh ? (uint32_t)gid * 4 + 2 : nh * 4 + ((uint32_t)gid - nh) * 2;
+    if (at + 2 > t->hmtx_len)
+        return false;
+    *lsb = fdk__be_i16(t->hmtx + at);
+    return true;
+}
+
+/* the x of the glyph header's box, 0 for an empty or bad glyph */
+static int glyf_xmin(const fdk_sfnt *t, uint16_t gid)
+{
+    uint32_t off, end;
+    if (t->loca_long) {
+        if ((size_t)gid * 4 + 8 > t->loca_len)
+            return 0;
+        off = fdk__be_u32(t->loca + (size_t)gid * 4);
+        end = fdk__be_u32(t->loca + (size_t)gid * 4 + 4);
+    } else {
+        if ((size_t)gid * 2 + 4 > t->loca_len)
+            return 0;
+        off = (uint32_t)fdk__be_u16(t->loca + (size_t)gid * 2) * 2u;
+        end = (uint32_t)fdk__be_u16(t->loca + (size_t)gid * 2 + 2) * 2u;
+    }
+    if (end < off || end > t->glyf_len || end == off || t->glyf_len - off < 10)
+        return 0;
+    return fdk__be_i16(t->glyf + off + 2);
+}
+
 bool fdk__glyf_outline(const fdk_sfnt *t, uint16_t gid, fdk_outline *o)
 {
     if (!t->glyf || !t->loca)
         return false;
-    return glyf_outline_rec(t, gid, AFFINE_ID, o, 0);
+    bearing_t bearing = { 0, false };
+    if (!glyf_outline_rec(t, gid, AFFINE_ID, o, 0, &bearing))
+        return false;
+    /* Every renderer places a TrueType glyph by its left side bearing: the
+     * points move by the hmtx bearing minus the x of the glyph header's box
+     * (the "undocumented rasterizer behaviour" FreeType and HarfBuzz
+     * follow), so the ink starts at the bearing whatever the header says.
+     * In a variable font the first phantom point carries that shift's own
+     * deltas. The shift is applied once, to the whole glyph. */
+    if (o->n > 0 && t->hmtx && t->num_hmetrics > 0) {
+        int16_t lsb;
+        if (hmtx_lsb(t, gid, &lsb)) {
+            double shift = (double)glyf_xmin(t, gid) - lsb +
+                           (bearing.has_pp1 ? bearing.pp1_dx : 0.0);
+            if (shift != 0)
+                for (int c = 0; c < o->n; c++)
+                    for (int i = 0; i < o->c[c].n; i++)
+                        o->c[c].pts[i].x -= shift;
+        }
+    }
+    return true;
 }
 
 bool fdk__outline_load(const fdk_sfnt *t, uint16_t gid, fdk_outline *o)
