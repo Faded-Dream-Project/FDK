@@ -60,10 +60,13 @@ def run(*args, **extra):
                           timeout=15, stdout=subprocess.PIPE, text=True).stdout
 
 
-def capture(title, name):
+def capture(title, name, proc=None):
+    """What the server shows for the window, once the client has painted
+    it: a window is mapped before its first frame, so the first captures
+    can be blank. Waits up to about ten seconds for the content."""
     path = OUTPUT / (name + ".ppm")
-    for _ in range(20):
-        time.sleep(0.1)
+    for attempt in range(60):
+        time.sleep(0.15)
         run(HELPER, "--capture", title, path)
         magic, size, depth, pixels = path.read_bytes().split(b"\n", 3)
         w, h = map(int, size.split())
@@ -74,8 +77,16 @@ def capture(title, name):
                         for y in range(40, h-10, 3))
         if body and body != body[:3] * (len(body)//3):
             return pixels
-    raise RuntimeError(f"No content rendered by {name}: {w}x{h}, body colour "
-                       f"#{body[:3].hex() if body else 'empty'}")
+    state = ""
+    if proc is not None:
+        # where the client is: its scheduler state and kernel wait channel
+        try:
+            fields = Path(f"/proc/{proc.pid}/stat").read_text().rsplit(")", 1)[1].split()
+            state = f", client state {fields[0]}, waiting in {Path(f'/proc/{proc.pid}/wchan').read_text().strip()}"
+        except OSError:
+            state = ", client gone"
+    raise RuntimeError(f"No content rendered by {name} after {attempt + 1} captures: "
+                       f"{w}x{h}, body colour #{body[:3].hex() if body else 'empty'}{state}")
 
 
 def rect(output, name):
@@ -110,7 +121,7 @@ def window(name, title, *args):
         try:
             geom = run(HELPER, "--geom", title).split()
             width, height = geom[-2:]
-            first = capture(title, name)
+            first = capture(title, name, proc)
             if name in ("text_editor", "file_manager"):
                 run(POINTER, title, "150", "180", X11_WHEEL="3")
                 after = capture(title, name + "-wheel")
