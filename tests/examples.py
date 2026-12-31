@@ -53,6 +53,7 @@ TITLES = {
     "transform_gallery": "FDK transform gallery",
     "transition": "Transitions",
     "widget_gallery": "FDK widget gallery",
+    "display_widgets": "FDK display widgets",
 }
 
 

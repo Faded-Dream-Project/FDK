@@ -1375,11 +1375,11 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 | Family | Capability | FDK |
 | --- | --- | --- |
 | Display | Label, image, separator, progress, status bar | ✅ |
-| | Spinner | 🟡 implemented, dedicated example and animation check pending |
-| | Rich text label with links | ❌ |
-| | Picture with content fit | 🟡 natural size or stretch to widget bounds |
-| | Level bar, LCD-style number | ❌ |
-| | Info bar / banner | ❌ |
+| | Spinner | ✅ frame-clock animation, [example](examples/display_widgets.c), [animation check](tests/clients/display_widgets_test.c) |
+| | Rich text label with links | ✅ markup subset (b, i, u, s, big, small, span, a), pointer and keyboard |
+| | Picture with content fit | ✅ fill, contain, cover, scale-down, centre ([test](tests/clients/display_widgets_test.c)) |
+| | Level bar, LCD-style number | ✅ continuous or blocks, inverted, vertical; seven-segment cells with decimals and a minus |
+| | Info bar / banner | ✅ five kinds, buttons with responses, close box, revealed; a banner is an info bar over the content (overlay) |
 | Buttons | Button, checkbox, radio, switch, link | ✅ |
 | | Toggle, menu button, split button, button box | ❌ |
 | | Colour, font, file picker buttons | ❌ |
@@ -1415,6 +1415,21 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 | | Video and media controls | ❌ |
 | | Emoji chooser | ❌ |
 
+- [x] The display widgets of the second batch — the picture's fit modes,
+  the level bar, the seven-segment number, the info bar and the rich
+  text label with links — in the [display widgets
+  test](tests/clients/display_widgets_test.c) under Xvfb (pixels read
+  back for every fit mode, the bar's blocks and inversion, the number's
+  segments, the info bar's colours, buttons and close box, the label's
+  link range, click, keyboard and hover, malformed markup refused) and
+  in [examples/display_widgets.c](examples/display_widgets.c); the
+  spinner's animation is checked through the frame clock (the pixels
+  change over half a second of events and rest under
+  FDK_REDUCE_MOTION=1). Bold and italic runs use the faces of the
+  default font's family when the system has them; the test supplies a
+  Bold and an Italic face of its family for that. Open: the AT-SPI
+  bridge gives the new widgets the default role (the a11y outline lists
+  them by type); a rich text label is not selectable.
 - [x] Change and remove sorted table rows, rename and remove tree branches,
   and clear both models in the [model regression](tests/model_regression.c).
 - [x] Read an entire 440,000-byte file, save it and exercise find and

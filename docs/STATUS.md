@@ -79,7 +79,16 @@ Next, in order:
    incremental decoding, vector export), 10 (scene graph and GPU —
    no GPU here; the CPU paths and the GL fallbacks are testable, a
    hardware run is not), 11 (wide gamut and HDR on the platform side).
-4. Phase 4 items 13–26 (widgets), batch by batch.
+4. Phase 4 items 13–26 (widgets), batch by batch. Done since the notes
+   above: the Display family — the picture's fit modes (fill, contain,
+   cover, scale-down, centre), the spinner on the frame clock with an
+   example and an animation check, the level bar, the seven-segment
+   number, the info bar and the rich text label with links
+   (`src/widget_display.c`, `tests/clients/display_widgets_test.c` run
+   by `tests/display_check.py`, `examples/display_widgets.c`). Next:
+   the Buttons family (toggle, menu and split buttons, button box,
+   colour, font and file picker buttons), then Input, Text, Lists,
+   Containers, Menus and bars, Dialogs, Other.
 
 Open problems:
 

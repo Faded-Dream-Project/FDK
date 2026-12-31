@@ -46,6 +46,9 @@ void fdk__image_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     *mh = img ? img->h : 0;
 }
 
+static bool fit_rect(const fdk_image *img, const fdk_widget *w, double *x, double *y,
+                     double *dw, double *dh);
+
 void fdk__image_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
                       fdk_font *f);
 void fdk__image_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
@@ -56,13 +59,53 @@ void fdk__image_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     fdk_image *img = img_of(w);
     if (!img || !img->pixels)
         return;
-    if (w->content_h > 0 || w->value > 0.5) { /* scaled flag via value */
-        fdk_canvas_draw_image_scaled(cv, img, w->x, w->y, w->w, w->h);
-    } else if (img->w == w->w && img->h == w->h) {
-        fdk_canvas_draw_image(cv, img, w->x, w->y);
-    } else {
-        fdk_canvas_draw_image_scaled(cv, img, w->x, w->y, w->w, w->h);
+    double dx, dy, dw, dh;
+    bool clip = fit_rect(img, w, &dx, &dy, &dw, &dh);
+    bool pushed = false;
+    if (clip) {
+        fdk_round_box box = { .x = w->x, .y = w->y, .w = w->w, .h = w->h,
+                              .radius = { 0, 0, 0, 0 } };
+        pushed = fdk_canvas_push_clip(cv, box);
+        if (!pushed)
+            return; /* the overflow must not leak: nothing is drawn */
     }
+    if (dw == img->w && dh == img->h && dx == (int)dx && dy == (int)dy)
+        fdk_canvas_draw_image(cv, img, (int)dx, (int)dy);
+    else
+        fdk_canvas_draw_image_at(cv, img, dx, dy, dw, dh);
+    if (pushed)
+        fdk_canvas_pop_clip(cv);
+}
+
+/* the picture's place in the widget's rect under its fit; true when
+ * the draw must be clipped to the rect (COVER and a larger CENTER) */
+static bool fit_rect(const fdk_image *img, const fdk_widget *w, double *x,
+                     double *y, double *dw, double *dh)
+{
+    fdk_image_fit fit = w->img_fit < 0 ? FDK_IMAGE_FIT_FILL
+                                       : (fdk_image_fit)w->img_fit;
+    *x = w->x;
+    *y = w->y;
+    *dw = w->w;
+    *dh = w->h;
+    if (fit == FDK_IMAGE_FIT_FILL || img->w <= 0 || img->h <= 0 || w->w <= 0
+        || w->h <= 0)
+        return false;
+    if (fit == FDK_IMAGE_FIT_SCALE_DOWN && img->w <= w->w && img->h <= w->h)
+        fit = FDK_IMAGE_FIT_CENTER;
+    if (fit == FDK_IMAGE_FIT_CENTER) {
+        *dw = img->w;
+        *dh = img->h;
+    } else {
+        double sx = (double)w->w / img->w, sy = (double)w->h / img->h;
+        double s = fit == FDK_IMAGE_FIT_COVER ? (sx > sy ? sx : sy)
+                                              : (sx < sy ? sx : sy);
+        *dw = img->w * s;
+        *dh = img->h * s;
+    }
+    *x = w->x + (w->w - *dw) / 2;
+    *y = w->y + (w->h - *dh) / 2;
+    return fit == FDK_IMAGE_FIT_COVER || fit == FDK_IMAGE_FIT_CENTER;
 }
 
 void fdk__image_destroy(fdk_widget *w);
@@ -120,8 +163,30 @@ void fdk_widget_set_image_scaled(fdk_widget *w, bool scaled)
 {
     if (!w || w->type != FDK_W_IMAGE)
         return;
-    w->value = scaled ? 1.0 : 0.0; /* reuse the scrollbar field */
+    w->img_fit = scaled ? FDK_IMAGE_FIT_FILL : FDK_IMAGE_FIT_CENTER;
     fdk__w_mark_dirty(w);
+}
+
+int fdk_widget_image_set_fit(fdk_widget *w, fdk_image_fit fit)
+{
+    if (!w || w->type != FDK_W_IMAGE) {
+        fdk__set_error("image widget: not an image widget");
+        return -1;
+    }
+    if (fit < FDK_IMAGE_FIT_FILL || fit > FDK_IMAGE_FIT_CENTER) {
+        fdk__set_error("image widget: unknown fit mode");
+        return -1;
+    }
+    w->img_fit = (int)fit;
+    fdk__w_mark_dirty(w);
+    return 0;
+}
+
+fdk_image_fit fdk_widget_image_fit(const fdk_widget *w)
+{
+    if (!w || w->type != FDK_W_IMAGE)
+        return FDK_IMAGE_FIT_FILL;
+    return w->img_fit < 0 ? FDK_IMAGE_FIT_FILL : (fdk_image_fit)w->img_fit;
 }
 
 const fdk_image *fdk_widget_image(const fdk_widget *w)

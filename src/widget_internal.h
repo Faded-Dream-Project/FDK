@@ -202,6 +202,10 @@ struct fdk_widget {
                                         * widget (freed with it) */
     struct fdk_anim_playback *anim;  /* FDK_W_IMAGE: an animated picture
                                        * being played (widget_image.c) */
+    int img_fit;             /* FDK_W_IMAGE: fdk_image_fit; -1 until a
+                              * fit is set (the default, FILL) */
+    struct fdk_display *disp; /* the display widgets' own state
+                               * (widget_display.c) */
 };
 
 /* ------------------------------------------------------------- helpers ---
@@ -246,5 +250,14 @@ void fdk__lm_assign(fdk_widget *w);
  * (widget.c defines the hooks; the default path and
  * fdk_layout_builtin_new share it) */
 extern const fdk_layout_vtable fdk__builtin_layout_vt;
+
+/* the display widgets (widget_display.c) */
+void fdk__display_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);
+void fdk__display_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t, fdk_font *font);
+bool fdk__display_dispatch(fdk_window *win, fdk_widget *w, const fdk_event *ev);
+void fdk__display_assign_children(fdk_widget *w, const fdk_theme *t);
+void fdk__display_destroy(fdk_widget *w);
+void fdk__display_text_changed(fdk_widget *w);
+void fdk__display_animate(fdk_widget *w, bool on);
 
 #endif /* FDK_WIDGET_INTERNAL_H */

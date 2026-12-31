@@ -2698,6 +2698,11 @@ typedef enum {
     FDK_W_CALENDAR, /* month grid + navigation (C)                  */
     FDK_W_TABS,      /* a row of tabs (fdk_widget_tabs_add)       */
     FDK_W_CUSTOM,
+    /* display widgets of the second batch (docs/rendering.md) */
+    FDK_W_LEVELBAR,  /* a value in a range, continuous or in blocks   */
+    FDK_W_LCD,       /* a number on seven-segment cells              */
+    FDK_W_INFOBAR,   /* a message strip with buttons and a close box */
+    FDK_W_RICHTEXT,  /* styled text with clickable links             */
 } fdk_widget_type;
 
 /* theme: the default is a clean flat theme; a .fdktheme file is
@@ -4716,11 +4721,33 @@ FDK_API void fdk_tray_icon_destroy(fdk_tray_icon *tray);
  * Menus, tabs and the multi-line editor the example applications are
  * built from. */
 
+/* How a picture is placed in the rect of an image widget
+ * (fdk_widget_image_set_fit). The widget's natural size is the
+ * picture's own in every mode, so a container that honours it shows
+ * the picture unscaled; the fit decides what happens when the assigned
+ * rect differs from the picture (a fixed size, an expanding or
+ * cross-axis-filling child, a pane of a split view). */
+typedef enum fdk_image_fit {
+    FDK_IMAGE_FIT_FILL,       /* stretch to the rect, aspect ratio ignored
+                               * (the default) */
+    FDK_IMAGE_FIT_CONTAIN,    /* the whole picture inside the rect, aspect
+                               * ratio kept, centred */
+    FDK_IMAGE_FIT_COVER,      /* the rect covered, aspect ratio kept, centred,
+                               * the overflow clipped */
+    FDK_IMAGE_FIT_SCALE_DOWN, /* the natural size, or CONTAIN when the
+                               * picture is larger than the rect */
+    FDK_IMAGE_FIT_CENTER      /* the natural size, centred; clipped when it
+                               * is larger than the rect */
+} fdk_image_fit;
+
 /* Image widget (FDK_W_IMAGE): shows an image loaded with fdk_image_load.
  * The widget keeps its own copy (fdk_widget_set_image copies; the
- * caller's fdk_image may be freed right after). set_image_scaled
- * stretches it to the widget's assigned rect; by default the natural
- * size is used. Returns 0, or -1 on a copy failure. */
+ * caller's fdk_image may be freed right after). set_image_scaled(true)
+ * stretches it to the widget's assigned rect (the default fit,
+ * FDK_IMAGE_FIT_FILL); set_image_scaled(false) shows it at its natural
+ * size, centred (FDK_IMAGE_FIT_CENTER). fdk_widget_image_set_fit
+ * selects any fit. Returns 0, or -1 on a copy failure, a wrong widget
+ * or an unknown fit. */
 FDK_API int fdk_widget_set_image(fdk_widget *w, const fdk_image *img);
 /* An animated picture: the widget copies it and plays its frames with
  * their durations until the loop count is used up (then it rests on the
@@ -4728,7 +4755,79 @@ FDK_API int fdk_widget_set_image(fdk_widget *w, const fdk_image *img);
  * or fdk_widget_set_image stops the playback. */
 FDK_API int fdk_widget_set_anim_image(fdk_widget *w, const fdk_anim_image *a);
 FDK_API void fdk_widget_set_image_scaled(fdk_widget *w, bool scaled);
+FDK_API int fdk_widget_image_set_fit(fdk_widget *w, fdk_image_fit fit);
+FDK_API fdk_image_fit fdk_widget_image_fit(const fdk_widget *w);
 FDK_API const fdk_image *fdk_widget_image(const fdk_widget *w);
+
+/* Display widgets of the second batch. Level bar (FDK_W_LEVELBAR): a
+ * trough filled to a value of [min, max] (0..1 by default), either
+ * continuously or in blocks (fdk_widget_level_set_blocks; a block is
+ * lit once the value has reached its end). fdk_widget_set_vertical
+ * turns it upright; an inverted bar fills from the other end. */
+FDK_API void fdk_widget_level_set_value(fdk_widget *w, double value);
+FDK_API double fdk_widget_level_value(const fdk_widget *w);
+FDK_API void fdk_widget_level_set_range(fdk_widget *w, double min, double max);
+FDK_API void fdk_widget_level_set_blocks(fdk_widget *w, int blocks);
+FDK_API int fdk_widget_level_blocks(const fdk_widget *w);
+FDK_API void fdk_widget_level_set_inverted(fdk_widget *w, bool inverted);
+FDK_API bool fdk_widget_level_inverted(const fdk_widget *w);
+
+/* Seven-segment number (FDK_W_LCD): the value right-aligns into
+ * `digits` cells with `decimals` of them after the point (1..16 cells,
+ * fewer decimals than cells; 4 and 0 by default); a negative number
+ * lights a minus cell. Lit segments take the accent colour over a dark
+ * glass; a disabled number is dimmer. set_digits returns 0 or -1. */
+FDK_API void fdk_widget_lcd_set_value(fdk_widget *w, double value);
+FDK_API double fdk_widget_lcd_value(const fdk_widget *w);
+FDK_API int fdk_widget_lcd_set_digits(fdk_widget *w, int digits, int decimals);
+FDK_API int fdk_widget_lcd_digits(const fdk_widget *w, int *decimals);
+
+typedef enum {
+    FDK_INFOBAR_INFO,     /* an accent edge and an i in a circle */
+    FDK_INFOBAR_WARNING,  /* the warning colour, a triangle with ! */
+    FDK_INFOBAR_ERROR,    /* the error colour, a circle with an x */
+    FDK_INFOBAR_QUESTION, /* an accent edge, a circle with ? */
+    FDK_INFOBAR_OTHER     /* a plain edge, no icon */
+} fdk_infobar_kind;
+
+/* Info bar (FDK_W_INFOBAR): the message is the widget's text
+ * (fdk_widget_set_text; one line, cut with an ellipsis when the
+ * buttons leave no room). add_button appends a button and returns its
+ * index; choosing one fires the bar's on_menu handler with the
+ * button's response. The close box (show_close_button) fires on_close
+ * with 0. set_revealed(false) hides the bar; the layout animation of
+ * the window moves the other widgets when one is set. */
+FDK_API void fdk_widget_infobar_set_kind(fdk_widget *w, fdk_infobar_kind kind);
+FDK_API fdk_infobar_kind fdk_widget_infobar_kind(const fdk_widget *w);
+FDK_API int fdk_widget_infobar_add_button(fdk_widget *w, const char *label, int response);
+FDK_API int fdk_widget_infobar_response(fdk_widget *w, int button);
+FDK_API void fdk_widget_infobar_set_show_close_button(fdk_widget *w, bool show);
+FDK_API bool fdk_widget_infobar_show_close_button(const fdk_widget *w);
+FDK_API void fdk_widget_infobar_set_revealed(fdk_widget *w, bool revealed);
+FDK_API bool fdk_widget_infobar_revealed(const fdk_widget *w);
+
+/* Rich text label (FDK_W_RICHTEXT): the text of a label with styles
+ * and links from a markup string, a subset of Pango's:
+ *   <b> <i> <u> <s>          bold, italic, underline, strikethrough
+ *   <big> <small>            20% larger, 17% smaller
+ *   <span foreground="#rrggbb" background="#rrggbb">
+ *   <a href="uri">           a link (the accent colour, underlined)
+ *   &amp; &lt; &gt; &quot; &apos;
+ * Bold and italic use the faces of the default font's family when the
+ * system has them, otherwise its regular face. Unknown tags and
+ * attributes, mismatched closing tags and entities make set_markup
+ * fail with -1 and leave the label as it was. fdk_widget_set_text
+ * shows plain text without markup. The label wraps at its fixed width
+ * when fdk_widget_set_label_wrap is on; fdk_widget_set_label_align
+ * places the lines. A link under the pointer takes the hand cursor and
+ * a click fires on_menu with the link's index (link_count, link_uri,
+ * link_range describe the links); with the keyboard focus, Left and
+ * Right move between the links and Enter activates one. */
+FDK_API int fdk_widget_richtext_set_markup(fdk_widget *w, const char *markup);
+FDK_API int fdk_widget_richtext_link_count(fdk_widget *w);
+FDK_API const char *fdk_widget_richtext_link_uri(fdk_widget *w, int index);
+FDK_API bool fdk_widget_richtext_link_range(fdk_widget *w, int index, int *start,
+                                            int *end);
 
 /* Menu bar: a horizontal bar of menus. fdk_widget_menu_add(bar, "File")
  * adds one and returns it; fdk_widget_menu_item(menu, "&Open…", "Ctrl+O")

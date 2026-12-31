@@ -4951,6 +4951,19 @@ def suite_design():
                    result.returncode == 0, result.stderr)
 
 
+def suite_display_widgets():
+    exe = os.path.join(BUILD, "clients", "display_widgets_test")
+    if not os.path.exists(exe):
+        blocked("display widgets test binary", "make clients")
+    with scenario("display widgets"):
+        result = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "tests", "display_check.py"), exe],
+            capture_output=True, text=True, timeout=240)
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        report("display widgets " + " | ".join(lines[-2:]), result.returncode == 0,
+               result.stdout + result.stderr)
+
+
 def main():
     if not os.path.exists(os.path.join(BUILD, "libfdk.a")):
         print("selftest: run `make` first", file=sys.stderr)
@@ -4984,7 +4997,8 @@ def run_all(private):
     suites = (suite_fuzz_build, suite_canvas, suite_foundation, suite_object,
               suite_property, suite_openuri,
               suite_wl_clash, suite_exports, suite_drag, suite_keymap, suite_cursor,
-              suite_glyph, suite_bidi, suite_design, suite_effects, suite_x11, suite_x11_csd, live_resize_check,
+              suite_glyph, suite_bidi, suite_design, suite_effects, suite_display_widgets,
+              suite_x11, suite_x11_csd, live_resize_check,
               suite_unicode, suite_shaping, suite_hyphen_reference,
               suite_layout_reference, suite_qt_canvas_reference,
               suite_exif_reference, suite_i18n,

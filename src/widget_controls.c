@@ -7,6 +7,7 @@
  */
 #include "widget_internal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,8 @@ void fdk_widget_spin_set_range(fdk_widget *w, double min, double max)
 
 void fdk_widget_set_vertical(fdk_widget *w, bool vertical)
 {
-    if (!w || (w->type != FDK_W_SLIDER && w->type != FDK_W_SEPARATOR))
+    if (!w || (w->type != FDK_W_SLIDER && w->type != FDK_W_SEPARATOR
+               && w->type != FDK_W_LEVELBAR))
         return;
     w->vertical = vertical;
     fdk__w_mark_dirty(w);
@@ -59,6 +61,8 @@ void fdk_widget_set_indeterminate(fdk_widget *w, bool indeterminate)
     if (!w || (w->type != FDK_W_PROGRESS && w->type != FDK_W_SPINNER))
         return;
     w->indeterminate = indeterminate;
+    if (!indeterminate && w->disp)
+        fdk__display_animate(w, false); /* the frame clock rests */
     fdk__w_mark_dirty(w);
 }
 
@@ -224,16 +228,24 @@ void fdk__controls_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->widget_bg);
         fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
         if (w->indeterminate) {
-            /* a moving 30% block (frame-count animation via val) */
+            /* a moving 30% block: the frame clock drives the phase
+             * (w->val, one sweep in 1.2 s); with reduced motion or no
+             * clock it rests in the middle */
+            fdk__display_animate(w, true);
+            /* the block slides in from the left edge and out at the right */
             double phase = w->val;
-            phase += 0.02;
-            if (phase > 1.3)
-                phase = -0.3;
-            w->val = phase;
-            int bx = (int)((double)(w->w - w->w * 0.3) * phase);
-            fdk_canvas_fill_rect(cv, w->x + bx, w->y + 2,
-                                 (int)(w->w * 0.3), w->h - 4, t->accent);
+            int bw = (int)(w->w * 0.3);
+            if (bw > 0) {
+                int bx = (int)((double)(w->w + bw) * phase) - bw;
+                int cx, cy, cw, ch;
+                fdk_canvas_get_clip(cv, &cx, &cy, &cw, &ch);
+                fdk_canvas_set_clip(cv, w->x + 1, w->y + 2, w->w - 2, w->h - 4);
+                fdk_canvas_fill_rect(cv, w->x + bx, w->y + 2, bw, w->h - 4, t->accent);
+                fdk_canvas_set_clip(cv, cx, cy, cw, ch);
+            }
         } else {
+            if (w->disp)
+                fdk__display_animate(w, false);
             int fw = (int)((double)w->w * w->val);
             if (fw > 0)
                 fdk_canvas_fill_rect(cv, w->x + 1, w->y + 1, fw,
@@ -289,15 +301,44 @@ void fdk__controls_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     case FDK_W_SPINNER: {
         if (!w->indeterminate)
             break;
-        /* a rotating dash (the frame count drives the phase) */
-        double phase = w->val;
-        w->val = phase + 0.1;
-        int cx2 = w->x + w->w / 2, cy2 = w->y + w->h / 2;
-        int r = w->h / 2 - 2;
-        int bx = (int)((double)r * phase);
-        fdk_canvas_fill_rect(cv, cx2 - w->w / 3 + bx, cy2 - 2,
-                             w->w / 4, 4, t->accent);
-        fdk_canvas_draw_rect(cv, w->x, w->y, w->w, w->h, t->border);
+        /* a ring whose bright head turns once a second with a fading
+         * tail; the frame clock drives the phase (w->val), reduced
+         * motion shows the ring at rest */
+        fdk__display_animate(w, true);
+        double cx2 = w->x + w->w / 2.0, cy2 = w->y + w->h / 2.0;
+        double r = (w->h < w->w ? w->h : w->w) / 2.0 - 2;
+        if (r < 4)
+            break;
+        double thick = r / 3.0;
+        if (thick < 2)
+            thick = 2;
+        for (int k = 0; k < 12; k++) {
+            /* the segment behind the head by d segments fades over 6 */
+            double d = fmod(w->val * 12 - k + 12, 12);
+            double a = d < 6 ? 1 - d / 6 : 0.08;
+            fdk_path *p = fdk_path_create();
+            if (!p)
+                break;
+            double a0 = k * M_PI / 6, a1 = a0 + M_PI / 6;
+            for (int i = 0; i <= 4; i++) {
+                double ang = a0 + (a1 - a0) * i / 4;
+                double px = cx2 + r * cos(ang), py = cy2 + r * sin(ang);
+                if (i == 0)
+                    fdk_path_move_to(p, px, py);
+                else
+                    fdk_path_line_to(p, px, py);
+            }
+            for (int i = 4; i >= 0; i--) {
+                double ang = a0 + (a1 - a0) * i / 4;
+                fdk_path_line_to(p, cx2 + (r - thick) * cos(ang),
+                                 cy2 + (r - thick) * sin(ang));
+            }
+            fdk_path_close(p);
+            fdk_canvas_fill_path(cv, p, FDK_FILL_NONZERO,
+                                 FDK_RGBA(fdk_color_r(t->accent), fdk_color_g(t->accent),
+                                          fdk_color_b(t->accent), (unsigned)(a * 255)));
+            fdk_path_destroy(p);
+        }
         break;
     }
     case FDK_W_SEPARATOR:

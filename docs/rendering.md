@@ -1548,6 +1548,20 @@ release stays as it was (a callback every 16 ms from the core timers, the
 end value at once with reduced motion). [examples/animation.c](../examples/animation.c)
 shows the three layers on one window.
 
+The busy indicators of the widget set run on the frame clock by
+themselves: a spinner (FDK_W_SPINNER, a ring whose bright head turns
+once a second with a fading tail) and an indeterminate progress bar
+(whose block slides through the trough in 1.2 s) register a frame
+callback while they are on screen and give it up when they stop being
+indeterminate or are destroyed; the callback sets the phase from the
+clock and marks the widget dirty, so the event loop presents their
+frames while it waits. Reduced motion rests the spinner; the progress
+bar keeps its block moving, as GTK does. The
+[display widgets test](../tests/clients/display_widgets_test.c) pumps
+half a second of events under Xvfb and checks that the spinner's and
+the bar's pixels change, and that the spinner's do not under
+FDK_REDUCE_MOTION=1.
+
 **The frame clock** (`fdk_window_add_frame_callback`) runs a callback once
 per frame of a window, before the frame is drawn. Under Wayland the clock
 waits for the compositor's frame callback of the frame before: the next

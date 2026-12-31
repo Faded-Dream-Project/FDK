@@ -43,6 +43,10 @@ static const char *role_name(fdk_widget_type t)
     case FDK_W_TABLE: return "table";
     case FDK_W_CALENDAR: return "calendar";
     case FDK_W_TABS: return "tabs";
+    case FDK_W_LEVELBAR: return "levelbar";
+    case FDK_W_LCD: return "lcd";
+    case FDK_W_INFOBAR: return "infobar";
+    case FDK_W_RICHTEXT: return "richtext";
     case FDK_W_CUSTOM: return "custom";
     }
     return "widget";

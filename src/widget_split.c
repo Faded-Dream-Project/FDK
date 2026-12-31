@@ -181,7 +181,7 @@ bool fdk__split_dispatch(fdk_widget *w, const fdk_event *ev)
 
 void fdk_widget_set_label_wrap(fdk_widget *w, bool wrap)
 {
-    if (!w || w->type != FDK_W_LABEL)
+    if (!w || (w->type != FDK_W_LABEL && w->type != FDK_W_RICHTEXT))
         return;
     w->label_wrap = wrap;
     fdk__w_mark_dirty(w);
@@ -198,7 +198,7 @@ void fdk_widget_set_label_ellipsize(fdk_widget *w, bool ellipsize)
 
 void fdk_widget_set_label_align(fdk_widget *w, fdk_align align)
 {
-    if (!w || w->type != FDK_W_LABEL)
+    if (!w || (w->type != FDK_W_LABEL && w->type != FDK_W_RICHTEXT))
         return;
     w->label_align = align;
     fdk__w_mark_dirty(w);

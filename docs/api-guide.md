@@ -62,7 +62,42 @@ fdk_widget_frame(win);
 
 Types: LABEL, BUTTON, ENTRY, TEXTVIEW, LIST, TREE, TABLE, CONTAINER,
 CHECK, RADIO, SLIDER, PROGRESS, SPIN, COMBO, MENU, SPLIT, STATUSBAR,
-TOOLBAR, GROUPBOX, EXPANDER, LINK, IMAGE, SCROLLED, CALENDAR.
+TOOLBAR, GROUPBOX, EXPANDER, LINK, IMAGE, SCROLLED, CALENDAR, and the
+display widgets LEVELBAR, LCD, INFOBAR and RICHTEXT.
+
+```c
+/* a picture that keeps its aspect ratio inside its rect */
+fdk_widget *pic = fdk_widget_add(root, FDK_W_IMAGE);
+fdk_widget_set_image(pic, image);
+fdk_widget_image_set_fit(pic, FDK_IMAGE_FIT_CONTAIN);
+
+/* a level bar in blocks and a seven-segment number */
+fdk_widget *level = fdk_widget_add(root, FDK_W_LEVELBAR);
+fdk_widget_level_set_blocks(level, 4);
+fdk_widget_level_set_value(level, 0.75);
+fdk_widget *lcd = fdk_widget_add(root, FDK_W_LCD);
+fdk_widget_lcd_set_digits(lcd, 4, 1);
+fdk_widget_lcd_set_value(lcd, 21.5);
+
+/* an info bar whose button and close box fire handlers */
+fdk_widget *bar = fdk_widget_add(root, FDK_W_INFOBAR);
+fdk_widget_set_text(bar, "The battery is low.");
+fdk_widget_infobar_set_kind(bar, FDK_INFOBAR_WARNING);
+fdk_widget_infobar_add_button(bar, "Charge", 1);       /* on_menu(bar, 1) */
+fdk_widget_infobar_set_show_close_button(bar, true);   /* on_close(bar, 0) */
+
+/* rich text with a link: on_menu(rich, link index) */
+fdk_widget *rich = fdk_widget_add(root, FDK_W_RICHTEXT);
+fdk_widget_richtext_set_markup(rich, "See the <a href=\"https://example.org\">guide</a>.");
+```
+
+A spinner (`fdk_widget_add(root, FDK_W_SPINNER)` with
+`fdk_widget_set_indeterminate(w, true)`) and an indeterminate progress
+bar animate on the window's frame clock by themselves: the event loop
+presents their frames while it waits, and reduced motion leaves the
+spinner at rest. [examples/display_widgets.c](../examples/display_widgets.c)
+shows every display widget; the markup subset of the rich text label
+is listed in [fdk.h](../include/fdk/fdk.h).
 
 ## 4. Layout
 
