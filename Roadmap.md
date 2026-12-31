@@ -924,8 +924,10 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 
 **Text**
 - [x] TrueType/CFF, system font discovery, bidi, Arabic shaping, basic Indic
-- [x] Own full shaping engine (HarfBuzz is outside the dependency rule).
-  `src/otlayout.c` reads GSUB (types 1–8) and GPOS (types 1–9) with
+- [ ] Own full shaping engine (HarfBuzz is outside the dependency rule).
+  Ticked only when every complex script of the corpus matches
+  libharfbuzz; until then its sub-items record what matches and what
+  does not. `src/otlayout.c` reads GSUB (types 1–8) and GPOS (types 1–9) with
   GDEF, the lookup flags, the Unicode joining of the cursive scripts
   and the features by language system; the HarfBuzz bridge
   (`src/hbshape.c`, libharfbuzz dlopen'd) is retired — the API keeps
