@@ -74,7 +74,8 @@ def capture(title, name):
                         for y in range(40, h-10, 3))
         if body and body != body[:3] * (len(body)//3):
             return pixels
-    raise RuntimeError(f"No content rendered by {name}")
+    raise RuntimeError(f"No content rendered by {name}: {w}x{h}, body colour "
+                       f"#{body[:3].hex() if body else 'empty'}")
 
 
 def rect(output, name):
