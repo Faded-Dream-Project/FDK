@@ -1399,8 +1399,8 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 | | Set cells, remove rows, rename or remove tree nodes, clear models | ✅ |
 | | Icon view, column browser | ❌ |
 | Containers | Box, grid, flow, split, overlay, tabs, expander, group box, scrolling | ✅ |
-| | Stack with switcher and sidebar, revealer | ❌ |
-| | Form, constraint, aspect-ratio and centre layouts | ❌ |
+| | Stack with switcher and sidebar, revealer | ✅ [test](tests/clients/containers_test.c), [example](examples/containers.c); the switcher is a button box or tabs driving the stack |
+| | Form, constraint, aspect-ratio and centre layouts | 🟡 form rows ([test](tests/clients/containers_test.c)); open: aspect-ratio and centre layouts (the custom layout managers of Phase 1 cover constraint layouts) |
 | | Dock widgets, tool boxes, MDI area | ❌ |
 | Menus and bars | Menu bar shortcuts, mnemonics and submenus | ✅ |
 | | Context menu and toolbar | 🟡 in-window menu and toolbar container |

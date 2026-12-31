@@ -65,8 +65,8 @@ CHECK, RADIO, SLIDER, PROGRESS, SPIN, COMBO, MENU, SPLIT, STATUSBAR,
 TOOLBAR, GROUPBOX, EXPANDER, LINK, IMAGE, SCROLLED, CALENDAR, the
 display widgets LEVELBAR, LCD, INFOBAR and RICHTEXT, the button
 family TOGGLE, MENUBUTTON, SPLITBUTTON, BUTTONBOX, COLORBUTTON,
-FONTBUTTON and FILEBUTTON, and the input widgets DIAL, RANGESLIDER
-and KEYSEQ.
+FONTBUTTON and FILEBUTTON, the input widgets DIAL, RANGESLIDER and
+KEYSEQ, and the containers STACK, REVEALER and FORM.
 
 ```c
 /* a picture that keeps its aspect ratio inside its rect */
@@ -135,6 +135,16 @@ if (at >= 0)
 fdk_widget_textedit_replace_all(edit, "colour", "color"); /* one undo step */
 fdk_widget_textedit_mark_set(edit, 1, at);  /* kept in place by later edits */
 fdk_widget_textedit_undo(edit);
+```
+
+```c
+/* the containers */
+fdk_widget *stack = fdk_widget_add(root, FDK_W_STACK);      /* one page at a time */
+fdk_widget_stack_set_current(stack, 1);                      /* a switcher's choice */
+fdk_widget *revealer = fdk_widget_add(root, FDK_W_REVEALER);
+fdk_widget_revealer_set_reveal_child(revealer, true);        /* the child's size or none */
+fdk_widget *form = fdk_widget_add(root, FDK_W_FORM);
+fdk_widget_form_add(form, "Name", fdk_widget_add(form, FDK_W_ENTRY)); /* a labelled row */
 ```
 
 A spinner (`fdk_widget_add(root, FDK_W_SPINNER)` with

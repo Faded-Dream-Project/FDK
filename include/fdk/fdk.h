@@ -2715,6 +2715,10 @@ typedef enum {
     FDK_W_DIAL,      /* a rotary knob dragged up and down            */
     FDK_W_RANGESLIDER, /* a track with two handles (a low and a high value) */
     FDK_W_KEYSEQ,    /* a keyboard shortcut shown and recorded       */
+    /* the containers of the second batch (docs/rendering.md) */
+    FDK_W_STACK,     /* one of its children at a time                 */
+    FDK_W_REVEALER,  /* shows or hides its child with the layout      */
+    FDK_W_FORM,      /* rows of a label and a field                    */
 } fdk_widget_type;
 
 /* theme: the default is a clean flat theme; a .fdktheme file is
@@ -3153,6 +3157,34 @@ FDK_API void fdk_widget_keyseq_set(fdk_widget *w, uint32_t mods, fdk_key key,
 FDK_API void fdk_widget_keyseq_get(const fdk_widget *w, uint32_t *mods, fdk_key *key,
                                    uint32_t *codepoint);
 FDK_API bool fdk_widget_keyseq_recording(const fdk_widget *w);
+
+/* The containers of the second batch. Stack (FDK_W_STACK): every
+ * child gets the stack's rect and only the current one is shown;
+ * stack_set_current shows child `index` (the others are hidden, as
+ * fdk_widget_set_visible(false) would), stack_current is the index
+ * shown and stack_count the number of children. A switcher is a row of
+ * buttons or tabs whose choice calls stack_set_current.
+ *
+ * Revealer (FDK_W_REVEALER): a container of one child whose size is
+ * its child's while revealed and nothing while not;
+ * revealer_set_reveal_child shows or hides the child (revealer_reveal_child
+ * reads it). With the window's layout animation on, the other widgets
+ * move to their new places.
+ *
+ * Form (FDK_W_FORM): rows of a label and a field. Add the field as
+ * the form's child, then fdk_widget_form_add(form, "Name", field)
+ * puts the label before it and returns the row's index (the label
+ * column is as wide as its widest label, the fields take the rest);
+ * a NULL field appends the label alone, and the child added next
+ * becomes its field. fdk_widget_form_add_row(form, widget) makes the
+ * form's latest child span its row. */
+FDK_API bool fdk_widget_stack_set_current(fdk_widget *stack, int index);
+FDK_API int fdk_widget_stack_current(const fdk_widget *stack);
+FDK_API int fdk_widget_stack_count(const fdk_widget *stack);
+FDK_API void fdk_widget_revealer_set_reveal_child(fdk_widget *revealer, bool reveal);
+FDK_API bool fdk_widget_revealer_reveal_child(const fdk_widget *revealer);
+FDK_API int fdk_widget_form_add(fdk_widget *form, const char *label, fdk_widget *field);
+FDK_API int fdk_widget_form_add_row(fdk_widget *form, fdk_widget *widget);
 
 FDK_API void fdk_widget_entry_select(fdk_widget *entry, int from, int to);
 /* Borrowed until the next selection query on this entry or its destruction. */

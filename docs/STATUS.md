@@ -94,10 +94,16 @@ Next, in order:
    (`tests/clients/textedit_commands_test.c`: public undo/redo, line
    numbers, find/replace_all, marks; open under the row: styled tags and
    a buffer beyond one contiguous document), and the table's column
-   resizing (dragging a header edge; `fdk_widget_table_set_column_width`).
-   Next: Lists (virtualized list, grid and column views, in-place
-   editing, column reordering), Containers, Menus and bars, Dialogs,
-   Other.
+   resizing (dragging a header edge; `fdk_widget_table_set_column_width`),
+   and the Containers family's stack, revealer and form
+   (`src/widget_containers.c`, `tests/clients/containers_test.c`,
+   `examples/containers.c`). Next: Lists (virtualized list, grid and
+   column views, in-place editing, column reordering), the remaining
+   Containers (aspect-ratio and centre layouts, dock widgets), Menus and
+   bars (header bar, action bar, movable toolbars, popovers), Dialogs
+   (folder and multi-file selection, portal chooser, input, progress,
+   wizard, app chooser, shortcuts window, print), Other (graphics view,
+   media controls, emoji chooser).
 
 Open problems:
 

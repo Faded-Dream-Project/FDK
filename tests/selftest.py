@@ -4954,7 +4954,8 @@ def suite_design():
 def suite_display_widgets():
     exes = [os.path.join(BUILD, "clients", name)
             for name in ("display_widgets_test", "buttons_test", "entry_features_test",
-                         "input_widgets_test", "textedit_commands_test")]
+                         "input_widgets_test", "textedit_commands_test",
+                         "containers_test")]
     if not all(os.path.exists(exe) for exe in exes):
         blocked("display widgets test binaries", "make clients")
     with scenario("display widgets"):
@@ -4962,7 +4963,7 @@ def suite_display_widgets():
             [sys.executable, os.path.join(ROOT, "tests", "display_check.py"), *exes],
             capture_output=True, text=True, timeout=400)
         lines = [line for line in result.stdout.splitlines() if line.strip()]
-        report("display widgets " + " | ".join(lines[-6:]), result.returncode == 0,
+        report("display widgets " + " | ".join(lines[-7:]), result.returncode == 0,
                result.stdout + result.stderr)
 
 

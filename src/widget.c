@@ -592,6 +592,11 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     case FDK_W_FLOW:
         fdk__flow_measure(w, t, mw, mh);
         break;
+    case FDK_W_STACK:
+    case FDK_W_REVEALER:
+    case FDK_W_FORM:
+        fdk__containers_measure(w, t, mw, mh);
+        break;
     case FDK_W_SLIDER:
     case FDK_W_PROGRESS:
     case FDK_W_SPIN:
@@ -746,6 +751,11 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
             else
                 fdk__flow_assign(w);
         }
+        return;
+    }
+    if (w->type == FDK_W_STACK || w->type == FDK_W_REVEALER || w->type == FDK_W_FORM) {
+        if (w->n_children > 0)
+            fdk__containers_assign(w);
         return;
     }
     if (w->type == FDK_W_SPLIT) { /* C: the split pane assigns both */
@@ -1356,6 +1366,9 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         break;
     case FDK_W_OVERLAY:
     case FDK_W_FLOW:
+    case FDK_W_STACK:
+    case FDK_W_REVEALER:
+    case FDK_W_FORM:
         /* stack/flow paint the plain window background (children on top) */
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->window_bg);
         break;
@@ -1948,7 +1961,10 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
         && parent->type != FDK_W_STATUSBAR
         && parent->type != FDK_W_SPLIT
         && parent->type != FDK_W_INFOBAR
-        && parent->type != FDK_W_BUTTONBOX) {
+        && parent->type != FDK_W_BUTTONBOX
+        && parent->type != FDK_W_STACK
+        && parent->type != FDK_W_REVEALER
+        && parent->type != FDK_W_FORM) {
         /* containers take children; menubar popups, overlay/flow
          * stacks, lists/textviews (scrollbar attachment) and the C
          * container widgets (groupbox, toolbar, expander, statusbar) */

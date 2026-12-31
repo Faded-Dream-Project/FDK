@@ -56,6 +56,7 @@ TITLES = {
     "display_widgets": "FDK display widgets",
     "button_family": "FDK button family",
     "input_widgets": "FDK input widgets",
+    "containers": "FDK containers",
 }
 
 

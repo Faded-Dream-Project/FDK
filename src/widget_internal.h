@@ -287,6 +287,9 @@ bool fdk__input_key(fdk_widget *w, const fdk_event *ev);
 void fdk__input_release(fdk_window *win, fdk_widget *w);
 void fdk__input_destroy(fdk_widget *w);
 int fdk__table_resize_column(const fdk_widget *w, int x, int y);
+/* the containers of the second batch (widget_containers.c) */
+void fdk__containers_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);
+void fdk__containers_assign(fdk_widget *w);
 void fdk__table_set_column_width(fdk_widget *w, int col, int px);
 /* the button family (widget_buttons.c) */
 void fdk__buttons_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);

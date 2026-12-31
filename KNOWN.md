@@ -74,7 +74,7 @@ GPU presentation uses optional GL drivers.
   corrupt fixtures and the suite asserts all five rejections), BMP,
   PPM, TGA, save (PPM), PNG encoder round-trip exact
 
-### Widgets (widget.c, widget_*.c — 48 kinds, all in the suite)
+### Widgets (widget.c, widget_*.c — 51 kinds, all in the suite)
 container, button, label, entry, textedit, textview, list, table
 (sortable columns), tree, tabs (+overflow scroll), combo, checkbox,
 radio (+groups), switch, slider, spin, progress (+indeterminate),
@@ -84,7 +84,8 @@ overlay, level bar (continuous or in blocks), seven-segment number,
 info bar, rich text label with links, toggle button, menu button, split
 button, button box, colour/font/file picker buttons, dial, range slider,
 key sequence editor; entries take an input mask, a validator and
-completions (a search field and date/time entries are built from them). Layout engine + themes + a11y outline traversal
+completions (a search field and date/time entries are built from them);
+stack, revealer and form containers; the table's columns resize. Layout engine + themes + a11y outline traversal
 (a11y_outline.c). Phase 1 core architecture: the public custom
 layout-manager interface (fdk_layout_custom_new / set_layout_manager /
 layout_child / layout_measure_child, docs/abi.md §5), the custom
