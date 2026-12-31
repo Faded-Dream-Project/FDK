@@ -918,6 +918,43 @@ Not changed: the path fill and stroke (scanline-based already), the
 translucent rectangle blend (integer, per pixel) and the text run (glyph
 cache).
 
+### Against Qt's painter
+
+Qt's painter on a `QImage` is the reference (PyQt5 5.15, test-only:
+[tests/qt_canvas.py](../tests/qt_canvas.py); the toolkit neither links
+nor loads Qt). A fixed scene ([canvas_scene](../tests/clients/canvas_scene.c))
+comes out the same from both: the flat colours of an opaque box, of a
+half-transparent box over white (127, 127, 255) and of a filled star,
+the extents of a one-pixel line, of an anti-aliased diagonal stroke, of
+a 2,000-point star, of a text run (within a pixel) and of a box seen
+through a circular clip. The gradient differs by design: FDK interpolates
+the stops in linear light (the midpoint of red and blue is 187, 0, 188),
+Qt in sRGB (127, 0, 128). The self test compares the scene whenever
+PyQt5 is installed.
+
+The workloads above, timed the same way on both (this sandbox, the
+AVX2 kernels; Qt's calls go through Python, under 10 ms of a workload):
+
+| Workload | FDK (ms) | Qt (ms) | FDK / Qt |
+|---|---|---|---|
+| `rects_opaque` | 0.91 | 41.7 | 46x faster |
+| `rects_alpha` | 6.6 | 44.4 | 6.7x |
+| `rects_blend_multiply` | 12.1 | 51.3 | 4.2x |
+| `rects_clipped` | 0.28 | 37.4 | 134x |
+| `big_rects` | 9.9 | 21.6 | 2.2x |
+| `path_fill_2000pts` | 25.1 | 727 | 29x |
+| `stroke_500segs` | 17.4 | 6.9 | 2.5x slower |
+| `repeated_round_boxes` | 4.8 | 7.2 | 1.5x |
+| `text_100runs` | 2.0 | 4.1 | 2.1x |
+| `image_scaled` | 77.7 | 90.0 | 1.2x |
+| `gradient_round_box` | 67.5 | 5.2 | 13x slower |
+| `layer_opacity` | 20.9 | 6.8 | 3.1x slower |
+| `rects_opacity_half` | 21.1 | 48.7 | 2.3x |
+
+(Qt has no shadow primitive.) The gradient gap led to the fast path
+above; what remains is the per-pixel colour in scalar code where Qt
+fills vectorized spans — the gradient's vector kernel is open.
+
 ## Text shaping and OpenType features
 
 Text is drawn through one shaper, the built-in engine in
@@ -1343,6 +1380,24 @@ stops, elision, line breaks, attributes and decorations as ink on a
 canvas, the font metrics and vertical writing (with a CJK font when one
 is installed) and [hyphen_regression](../tests/hyphen_regression.c)
 checks hyphenation on generated pattern sets.
+
+The lines are also compared with the references when they are installed
+([reference_layout.py](../tests/reference_layout.py), test-only):
+Pango through `ctypes` and Qt's `QTextLayout` through PyQt5 lay the same
+paragraphs out at 16 px DejaVu Sans — Latin, Arabic, Chinese, mixed
+scripts, numbers and punctuation at several widths — and
+[layout_dump](../tests/clients/layout_dump.c) prints FDK's. Pango gives
+the same 42 lines of 10 paragraphs (its defaults wrap at word
+boundaries, as FDK does where words fit); Qt gives the same 86 lines of
+17, words longer than the line included (`WrapAtWordBoundaryOrAnywhere`,
+which cuts a word to fill its line as FDK does; Pango's word-char mode
+cuts such words at other places). Chinese is laid out with Noto Serif SC
+as the font on every side (15 lines of three paragraphs, both
+references): a fallback font for a script the font lacks is chosen by
+each side its own way. Every line starts and ends at the same byte and
+its width is within a pixel. The comparison found a ligature's
+glyph counted twice when a long word was cut, which cut the word short
+of the line's width.
 
 ### Hyphenation
 

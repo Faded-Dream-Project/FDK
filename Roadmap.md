@@ -97,6 +97,13 @@ these moving references using versioned snapshots.
   accessibility trees and failure paths. Add regressions for every mismatch.
   Report counts by release, module and platform. Flag new or unmapped
   symbols, stale evidence and regressions in CI.
+  - [x] results and pixels: libharfbuzz (shaping, glyph extents, font
+    metrics), Pango and Qt (text layout; the canvas painter's colours
+    and extents), each in a regression or the self test when the
+    reference is installed; every mismatch found became a fix with a
+    regression (the left side bearing, the ligature's glyph in a cut)
+  - [ ] signals, accessibility trees and failure paths; the counts by
+    release, module and platform
 
 For example, mapping a persistent model index requires inserting, moving,
 sorting, filtering and deleting rows while a view holds an index. Check
@@ -902,8 +909,18 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     the general formula (25 → 12 ms), scaled images compute their sampling
     footprints once per draw and row (151 → 75 ms); pixels unchanged, see
     [canvas performance](docs/rendering.md#canvas-performance)
-  - [ ] comparison with Qt Canvas Painter (Qt is not installed in the
-    sandbox; parity is unverified)
+  - [x] comparison with Qt Canvas Painter: PyQt5's QPainter on a QImage,
+    test-only ([qt_canvas.py](tests/qt_canvas.py)). A fixed scene
+    ([canvas_scene](tests/clients/canvas_scene.c)) has the same flat
+    colours and extents in both (a half-transparent box over white, a
+    stroke, a 2,000-point star, text within a pixel, a circular clip);
+    the gradient differs by design (linear light against sRGB). The
+    workloads timed on both: FDK is ahead on small rectangles (46x),
+    clipped fills (134x), the star fill (29x) and text (2x), behind on
+    strokes (2.5x), layers (3x), scaled images (1.2x) and gradients
+    (13x, Qt's vectorized spans). The comparison halved the gradient
+    fill (opaque stops need no per-pixel blend; pixels unchanged).
+    Open: the gradient's vector kernel
 
 **Text**
 - [x] TrueType/CFF, system font discovery, bidi, Arabic shaping, basic Indic
@@ -1295,9 +1312,15 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     without. No patterns ship with the toolkit (an application loads
     its language's); the nonstandard hyphenation entries of a few
     dictionaries (`/` alternatives) are skipped.
-  - [ ] the comparison with Pango and Qt's layouts — open (the shaper is
-    compared with libharfbuzz; the layout is checked against its own
-    measuring, the Unicode rules and ink on a canvas).
+  - [x] the comparison with Pango (through ctypes) and Qt's QTextLayout
+    (PyQt5), test-only ([reference_layout.py](tests/reference_layout.py)
+    against [layout_dump](tests/clients/layout_dump.c)): the same lines
+    at the same widths — Pango on 10 paragraphs (42 lines), Qt on 17
+    (86 lines), words longer than the line included (Qt cuts a word to
+    fill its line as FDK does; Pango's word-char mode cuts elsewhere),
+    and Chinese in Noto Serif SC on both (15 lines of 3 paragraphs).
+    The comparison found and fixed a ligature's glyph counted twice
+    when a long word was cut.
 - [x] Support animation groups, timelines, keyframes, interruption, reversal,
   coordinated layout changes, vector animation and frame presentation feedback.
   - [x] timelines and keyframes — `fdk_track_timeline` (keys with the values

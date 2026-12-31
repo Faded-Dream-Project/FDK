@@ -3756,6 +3756,265 @@ def suite_x11_text(env, tmp):
 
 # ------------------------------------------------------------ unicode
 
+# ------------------------------------------------ layout against Pango/Qt
+
+# paragraphs laid out by FDK, Pango and Qt at 16 px DejaVu Sans: the
+# width in pixels (0: one line), the text. Words that fit; the long
+# words below are compared with Qt alone (Pango's default keeps a word
+# longer than the line whole on a line of its own, and its word-char
+# mode cuts such words at other places than FDK and Qt). Text in a
+# script DejaVu Sans lacks would come from a fallback font that each
+# side picks its own way, so Chinese is laid out with a CJK font as the
+# font itself (CJK_SPEC, the first of CJK_FONTS that exists).
+CJK_SPEC = [
+    (200, "中文文本的换行测试，这是一个较长的句子，用来测试自动换行的行为。"),
+    (120, "中文文本的换行测试，这是一个较长的句子，用来测试自动换行的行为。"),
+    (90, "中文文本的换行测试，这是一个较长的句子，用来测试自动换行的行为。"),
+]
+CJK_FONTS = [
+    "/usr/share/fonts/truetype/noto-serif-sc/NotoSerifSC-Regular.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+]
+LAYOUT_SPEC = [
+    (0, "Hello world"),
+    (0, "AVATAR Wafer"),
+    (0, "مقالة عن البرمجة بلغة سي مع مكتبة رسوميات جديدة"),
+    (200, "The quick brown fox jumps over the lazy dog. Pack my box with "
+          "five dozen liquor jugs."),
+    (120, "The quick brown fox jumps over the lazy dog. Pack my box with "
+          "five dozen liquor jugs."),
+    (75, "The quick brown fox jumps over the lazy dog. Pack my box with "
+          "five dozen liquor jugs."),
+    (150, "A state-of-the-art technique, 1234 units and 5678 more, isn't it?"),
+    (60, "a b c d e f g h i j k l m n o p q r s t u v w x y z"),
+    (0, "To be, or not to be, that is the question: Whether 'tis nobler "
+        "in the mind to suffer The slings and arrows of outrageous "
+        "fortune, Or to take arms against a sea of troubles, And by "
+        "opposing end them?"),
+    (45, "Hello world"),
+]
+LONG_WORD_SPEC = [
+    (30, "Hello"), (20, "Hello"), (40, "Hello world"), (12, "Hello"), (8, "Hello"),
+    (100, "Supercalifragilisticexpialidocious antidisestablishmentarianism "
+          "floccinaucinihilipilification"),
+    (50, "Supercalifragilisticexpialidocious antidisestablishmentarianism "
+         "floccinaucinihilipilification"),
+]
+
+
+def parse_layout(text):
+    """the PARA/LINE/END dumps: a list of (start, end, width) lists"""
+    paras = []
+    for line in text.splitlines():
+        f = line.split()
+        if not f:
+            continue
+        if f[0] == "PARA":
+            paras.append([])
+        elif f[0] == "LINE" and paras:
+            paras[-1].append((int(f[1]), int(f[2]), int(f[3])))
+    return paras
+
+
+def compare_layout(spec, fdk, ref, name):
+    """every line of every paragraph starts and ends at the same byte
+    (the references keep the trailing space of a line) and its width is
+    within a pixel (a fifth of a percent of a long line)"""
+    ok, lines, detail = True, 0, ""
+    if len(fdk) != len(spec) or len(ref) != len(spec):
+        return False, 0, f"{name}: {len(fdk)} paragraphs from FDK, {len(ref)} from {name}"
+    for (width, text), mine, theirs in zip(spec, fdk, ref):
+        data = text.encode("utf-8")
+        trimmed = []
+        for s, e, _ in theirs:
+            e = min(e, len(data))
+            while e > s and data[e - 1] == 32:
+                e -= 1
+            trimmed.append((s, e))
+        if [(s, e) for s, e, _ in mine] != trimmed or len(mine) != len(theirs):
+            ok = False
+            detail = (f"{name}: '{text[:40]}' in {width} px: FDK "
+                      f"{[(s, e) for s, e, _ in mine]} against {trimmed}")
+            break
+        for (_, _, w), (_, _, w_ref) in zip(mine, theirs):
+            lines += 1
+            if abs(w - w_ref) > max(64, w // 500):
+                ok = False
+                detail = (f"{name}: '{text[:40]}' a line is {w / 64:.2f} px, "
+                          f"{name} {w_ref / 64:.2f}")
+                break
+        if not ok:
+            break
+    return ok, lines, detail
+
+
+def suite_layout_reference():
+    """The lines of wrapped paragraphs against Pango (ctypes) and Qt
+    (PyQt5), the references when installed: the same lines at the same
+    widths, with Qt also for words longer than the line."""
+    font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    probe = os.path.join(BUILD, "clients", "layout_dump")
+    if not os.path.exists(probe) or not os.path.exists(font):
+        return report("layout (Pango and Qt references when installed)", True,
+                      "no layout_dump or DejaVu Sans: skipped")
+    spec_all = LAYOUT_SPEC + LONG_WORD_SPEC
+    text_all = "".join(f"{w}\t{t}\n" for w, t in spec_all)
+    rc = run_scenario([probe, font, "16"], input=text_all, capture_output=True,
+                      text=True, timeout=120)
+    fdk = parse_layout(rc.stdout)
+    ok = report("layout_dump: FDK's lines", rc.returncode == 0 and len(fdk) == len(spec_all),
+                rc.stderr[-300:] if rc.returncode else "")
+    script = os.path.join(ROOT, "tests", "reference_layout.py")
+    env = dict(os.environ)
+    # Pango through the system's library
+    try:
+        import ctypes
+        import ctypes.util
+        pango = ctypes.util.find_library("pango-1.0")
+        pango_ft2 = ctypes.util.find_library("pangoft2-1.0")
+    except (OSError, ImportError):
+        pango = pango_ft2 = None
+    if pango and pango_ft2:
+        text = "".join(f"{w}\t{t}\n" for w, t in LAYOUT_SPEC)
+        rc = run_scenario([sys.executable, "-I", script, "pango", "DejaVu Sans", "16"],
+                          input=text, capture_output=True, text=True, timeout=120, env=env)
+        ref = parse_layout(rc.stdout)
+        good, lines, detail = compare_layout(LAYOUT_SPEC, fdk[:len(LAYOUT_SPEC)], ref, "Pango")
+        ok &= report(f"layout against Pango: {lines} lines of {len(LAYOUT_SPEC)} paragraphs",
+                     good, detail or rc.stderr[-300:])
+    else:
+        ok &= report("layout against Pango (reference when installed)", True,
+                     "no libpango: skipped")
+    # Qt through PyQt5 (FDK_QT_PATH: where it is installed)
+    has_qt = True
+    rc = run_scenario([sys.executable, "-I", script, "qt", font, "16"], input=text_all,
+                      capture_output=True, text=True, timeout=180, env=env)
+    if "No module named" in rc.stderr:
+        has_qt = False
+        ok &= report("layout against Qt: skipped (no PyQt5)", True,
+                     "FDK_QT_PATH names where PyQt5 is installed")
+    else:
+        ref = parse_layout(rc.stdout)
+        good, lines, detail = compare_layout(spec_all, fdk, ref, "Qt")
+        ok &= report(f"layout against Qt: {lines} lines of {len(spec_all)} paragraphs "
+                     "(words longer than the line included)", good,
+                     detail or rc.stderr[-300:])
+    # Chinese with a CJK font as the font itself
+    cjk = next((f for f in CJK_FONTS if os.path.exists(f)), None)
+    if cjk and pango and pango_ft2:
+        text = "".join(f"{w}\t{t}\n" for w, t in CJK_SPEC)
+        rc = run_scenario([probe, cjk, "16"], input=text, capture_output=True, text=True,
+                          timeout=120)
+        mine = parse_layout(rc.stdout)
+        family = os.path.basename(cjk).split(".")[0].replace("NotoSerifSC-Regular", "Noto Serif SC")
+        rc = run_scenario([sys.executable, "-I", script, "pango", family, "16"], input=text,
+                          capture_output=True, text=True, timeout=120, env=env)
+        ref = parse_layout(rc.stdout)
+        good, lines, detail = compare_layout(CJK_SPEC, mine, ref, "Pango")
+        ok &= report(f"layout of Chinese against Pango: {lines} lines of {len(CJK_SPEC)} "
+                     f"paragraphs in {family}", good, detail or rc.stderr[-300:])
+        if has_qt:
+            rc = run_scenario([sys.executable, "-I", script, "qt", cjk, "16"], input=text,
+                              capture_output=True, text=True, timeout=180, env=env)
+            ref = parse_layout(rc.stdout)
+            good, lines, detail = compare_layout(CJK_SPEC, mine, ref, "Qt")
+            ok &= report(f"layout of Chinese against Qt: {lines} lines of {len(CJK_SPEC)} "
+                         f"paragraphs", good, detail or rc.stderr[-300:])
+    else:
+        ok &= report("layout of Chinese: skipped (no CJK font or no libpango)", True)
+    return ok
+
+
+# ------------------------------------------- canvas against Qt's painter
+
+def suite_qt_canvas_reference():
+    """A fixed scene drawn by FDK's canvas and by Qt's QPainter on a
+    QImage (tests/qt_canvas.py, PyQt5 when installed): the same flat
+    colours, the same extents; the gradient's midpoint differs by
+    design (FDK interpolates in linear light, Qt in sRGB)."""
+    scene = os.path.join(BUILD, "clients", "canvas_scene")
+    font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    if not os.path.exists(scene) or not os.path.exists(font):
+        return report("canvas against Qt's painter (reference when installed)", True,
+                      "no canvas_scene or DejaVu Sans: skipped")
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        fdk_path = os.path.join(tmp, "fdk.rgb")
+        qt_path = os.path.join(tmp, "qt.rgb")
+        rc = run_scenario([scene, fdk_path, font], capture_output=True, text=True, timeout=120)
+        if rc.returncode != 0 or os.path.getsize(fdk_path) != 800 * 600 * 3:
+            return report("canvas_scene: FDK's scene", False, rc.stderr[-300:])
+        ok = report("canvas_scene: FDK's scene", True)
+        rc = run_scenario([sys.executable, "-I", os.path.join(ROOT, "tests", "qt_canvas.py"),
+                           "scene", qt_path, font], capture_output=True, text=True, timeout=180)
+        if "No module named" in rc.stderr:
+            return ok & report("canvas against Qt's painter: skipped (no PyQt5)", True,
+                               "FDK_QT_PATH names where PyQt5 is installed")
+        if rc.returncode != 0 or os.path.getsize(qt_path) != 800 * 600 * 3:
+            return ok & report("canvas against Qt's painter", False, rc.stderr[-300:])
+
+        def load(path):
+            with open(path, "rb") as f:
+                return f.read()
+
+        fdk, qt = load(fdk_path), load(qt_path)
+
+        def px(img, x, y):
+            i = (y * 800 + x) * 3
+            return img[i], img[i + 1], img[i + 2]
+
+        def bbox(img, x0, y0, x1, y1):
+            xs, ys = [], []
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    r, g, b = px(img, x, y)
+                    if abs(r - 255) > 8 or abs(g - 255) > 8 or abs(b - 255) > 8:
+                        xs.append(x)
+                        ys.append(y)
+            return (min(xs), min(ys), max(xs), max(ys)) if xs else None
+
+        # flat colours: identical on both, and what they should be
+        for name, (x, y), want, tol in (("opaque red", (70, 45), (255, 0, 0), 0),
+                                        ("half-transparent blue over white", (190, 45),
+                                         (127, 127, 255), 2),
+                                        ("the star's centre", (400, 300), (0, 192, 0), 0),
+                                        ("the line", (150, 100), (0, 0, 0), 0),
+                                        ("above the line", (150, 99), (255, 255, 255), 0),
+                                        ("the clip's centre", (600, 100), (0, 0, 0), 0),
+                                        ("outside the clip", (600, 170), (255, 255, 255), 0)):
+            a, b = px(fdk, x, y), px(qt, x, y)
+            good = all(abs(p - q) <= tol for p, q in zip(a, b)) and \
+                all(abs(p - w) <= tol for p, w in zip(a, want))
+            ok &= report(f"canvas against Qt: {name} {a} / {b}", good)
+        # extents: within a pixel
+        for name, region in (("the diagonal stroke", (0, 110, 320, 215)),
+                             ("the text", (0, 540, 600, 600)),
+                             ("the circular clip", (520, 20, 680, 180))):
+            a, b = bbox(fdk, *region), bbox(qt, *region)
+            good = a and b and all(abs(p - q) <= 1 for p, q in zip(a, b))
+            ok &= report(f"canvas against Qt: {name} spans {a} / {b}", good)
+        a, b = bbox(fdk, 240, 140, 560, 300), bbox(qt, 240, 140, 560, 300)
+        ok &= report(f"canvas against Qt: the star's spikes {a} / {b}",
+                     a and b and all(abs(p - q) <= 1 for p, q in zip(a, b)))
+        # the gradient: each side follows its model at the ends (FDK in
+        # linear light: 21 levels of blue at the red end, 8 of red at the
+        # blue end; Qt in sRGB: 2 and 1) and at the midpoint (187 / 128)
+        start_fdk, start_qt = px(fdk, 21, 475), px(qt, 21, 475)
+        ok &= report(f"canvas against Qt: the gradient's red end {start_fdk} (linear light) "
+                     f"/ {start_qt} (sRGB)",
+                     15 <= start_fdk[2] <= 25 and 0 <= start_qt[2] <= 5 and start_fdk[0] >= 250)
+        end_fdk, end_qt = px(fdk, 219, 475), px(qt, 219, 475)
+        ok &= report(f"canvas against Qt: the gradient's blue end {end_fdk} (linear light) "
+                     f"/ {end_qt} (sRGB)",
+                     5 <= end_fdk[0] <= 12 and 0 <= end_qt[0] <= 3 and end_fdk[2] >= 250)
+        mid_fdk, mid_qt = px(fdk, 120, 475), px(qt, 120, 475)
+        ok &= report(f"canvas against Qt: the gradient's midpoint {mid_fdk} (linear light) "
+                     f"/ {mid_qt} (sRGB)",
+                     180 <= mid_fdk[0] <= 195 and 120 <= mid_qt[0] <= 135)
+        return ok
+
+
 def suite_unicode():
     """Phase 4: the in-tree Unicode tables + the base-LTR reorder."""
     # a pure unit test: known code points, known visual orders
@@ -4676,7 +4935,8 @@ def run_all(private):
               suite_property, suite_openuri,
               suite_wl_clash, suite_exports, suite_drag, suite_keymap, suite_cursor,
               suite_glyph, suite_bidi, suite_design, suite_effects, suite_x11, suite_x11_csd, live_resize_check,
-              suite_unicode, suite_shaping, suite_hyphen_reference, suite_i18n,
+              suite_unicode, suite_shaping, suite_hyphen_reference,
+              suite_layout_reference, suite_qt_canvas_reference, suite_i18n,
               suite_font_speed, suite_cff_fonts, suite_wayland, suite_async_wayland,
               suite_install)
     for suite in suites:

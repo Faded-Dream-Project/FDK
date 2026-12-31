@@ -66,10 +66,14 @@ Next, in order:
    (`tests/avar2_regression.c`) and the `hmtx` left side bearing of
    TrueType glyphs (a check in `varfix_regression`).
 2. Phase 3 item 8 (reference comparisons): libharfbuzz is done
-   (`tests/hbref.h`, the layout regression, `tests/clients/otl_compare.c`).
-   Pango, Qt and Qt Canvas Painter are not installed in the sandbox
-   and cannot be compared here; the roadmap lines stay open with that
-   reason.
+   (`tests/hbref.h`, the layout regression, `tests/clients/otl_compare.c`);
+   Pango (the system's library through ctypes) and Qt (PyQt5 in a venv,
+   `FDK_QT_PATH`) are compared for layout (`tests/reference_layout.py`,
+   `tests/clients/layout_dump.c`, 42 lines against Pango and 86 against
+   Qt, Chinese in Noto Serif SC against both) and for the canvas painter
+   (`tests/qt_canvas.py`, `tests/clients/canvas_scene.c`), in the self
+   test when installed. Open under the item's general line: signals,
+   accessibility trees and failure paths against reference programs.
 3. Phase 3 items 9 (images and colour), 10 (scene graph and GPU —
    no GPU here; the CPU paths and the GL fallbacks are testable, a
    hardware run is not), 11 (wide gamut and HDR on the platform side).
