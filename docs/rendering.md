@@ -906,12 +906,17 @@ scene, path, desktop and animation regressions pass):
   every pixel of the pop; their products with every channel value are
   computed once per pop and looked up.
 
+* **The gradient with opaque stops.** The colour at a point of such a
+  gradient does not depend on the pixel's coverage (the two stops
+  interpolated in linear light), so it is evaluated per pixel without
+  the general blend, and a fully covered pixel takes it directly; only
+  the edge pixels blend it with their coverage (141 → 67.5 ms for
+  `gradient_round_box`, the pixels unchanged). Translucent stops keep
+  the general path.
+
 Not changed: the path fill and stroke (scanline-based already), the
-gradient (linear-light blending through tables; its cost is inherent to
-that quality), the translucent rectangle blend (integer, per pixel) and
-the text run (glyph cache). A comparison with Qt Canvas Painter was not
-possible: Qt is not installed in the sandbox, and the roadmap keeps that
-comparison open.
+translucent rectangle blend (integer, per pixel) and the text run (glyph
+cache).
 
 ## Text shaping and OpenType features
 

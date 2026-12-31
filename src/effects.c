@@ -520,15 +520,45 @@ void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
         return;
     mask *m = cached(cv,b,0,0);
     int ox = (int)floor(b.x), oy = (int)floor(b.y);
+    /* Opaque stops: the gradient's colour at t does not depend on the
+     * coverage (the interpolation of the two colours in linear light,
+     * encoded per pixel); a fully covered pixel takes it as it is, an
+     * edge pixel blends it with its coverage as the alpha. Translucent
+     * stops keep the general path. */
+    bool opaque = fdk_color_a(g.from) == 255 && fdk_color_a(g.to) == 255;
+    double lf[3], lt[3];
+    if (opaque)
+        for (int k = 0; k < 3; k++) {
+            lf[k] = e->linear[(g.from >> (16 - 8 * k)) & 255];
+            lt[k] = e->linear[(g.to >> (16 - 8 * k)) & 255];
+        }
     for (int y = r.y; y < r.y+r.h; y++) {
         fdk_color *row = cv->pixels+(size_t)y*(cv->stride/4);
         for (int x = r.x; x < r.x+r.w; x++) {
             double u = x+.5-g.x0, v = y+.5-g.y0;
             double t = g.radial ? sqrt((u*u+v*v)/length2) : (u*dx+v*dy)/length2;
+            t = fmin(1, fmax(0, t));
             double amount = m ? m->alpha[(size_t)(y-oy)*m->w+x-ox]/255.
                               : coverage(&b,x,y);
-            row[x] = fdk__gradient_over(cv, row[x], g.from, g.to,
-                                        fmin(1, fmax(0, t)), amount);
+            if (opaque && amount >= 1 && !fdk__compositing(cv)) {
+                fdk_color c = 0xFF000000u;
+                for (int k = 0; k < 3; k++) {
+                    double w = lf[k]*(1-t)+lt[k]*t;
+                    c |= (unsigned)e->srgb[(unsigned)(4096*w+.5)] << (16 - 8 * k);
+                }
+                row[x] = c;
+                continue;
+            }
+            if (opaque && !fdk__compositing(cv)) {
+                fdk_color c = 0xFF000000u;
+                for (int k = 0; k < 3; k++) {
+                    double w = lf[k]*(1-t)+lt[k]*t;
+                    c |= (unsigned)e->srgb[(unsigned)(4096*w+.5)] << (16 - 8 * k);
+                }
+                row[x] = over(e, row[x], c, c, 0, amount);
+                continue;
+            }
+            row[x] = fdk__gradient_over(cv, row[x], g.from, g.to, t, amount);
         }
     }
     fdk__canvas_damage(cv,r.x,r.y,r.w,r.h);
