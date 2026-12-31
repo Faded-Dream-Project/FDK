@@ -262,6 +262,8 @@ int fdk__bidi_class(uint32_t cp);
 /* a combining mark (General_Category Mn, Mc, Me; ucd ranges): zero
  * advance by nature, it belongs to the character before it */
 bool fdk__is_combining(uint32_t cp);
+/* the simple lowercase mapping of a code point (ucd.c) */
+uint32_t fdk_utf8_lower(uint32_t cp);
 /* the system fallback fonts (font.c), released by fdk_shutdown */
 void fdk__font_fallback_shutdown(void);
 
@@ -290,6 +292,9 @@ bool fdk__line_breaks(const char *utf8, int len, int flags, uint8_t *brk);
 #define FDK_SCRIPT_CODE(s) \
     ((uint32_t)(s)[0] << 24 | (uint32_t)(s)[1] << 16 | (uint32_t)(s)[2] << 8 | (uint32_t)(s)[3])
 bool fdk__lb_break_before(const fdk_seg_char *ch, int n, int i);
+/* a record's class is a letter (AL or HL) or a digit (NU) */
+bool fdk__seg_letter(uint8_t lb);
+bool fdk__seg_digit(uint8_t lb);
 bool fdk__gcb_break_before(const fdk_seg_char *ch, int n, int i);
 bool fdk__wb_break_before(const fdk_seg_char *ch, int n, int i);
 

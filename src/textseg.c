@@ -183,6 +183,16 @@ int fdk__seg_analyze(const char *utf8, int len, int flags, fdk_seg_char *out, in
     return n <= cap ? n : -1;
 }
 
+bool fdk__seg_letter(uint8_t lb)
+{
+    return lb == FDK_LB_AL || lb == FDK_LB_HL;
+}
+
+bool fdk__seg_digit(uint8_t lb)
+{
+    return lb == FDK_LB_NU;
+}
+
 /* ---- Line breaks (UAX #14) --------------------------------------------- */
 
 static bool lb_in(int c, int a, int b)

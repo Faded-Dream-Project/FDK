@@ -3790,6 +3790,76 @@ def suite_shaping():
     return True
 
 
+def suite_hyphen_reference():
+    """Hyphenation against pyphen (the reference, when installed) with
+    the English patterns: hyphen_probe's hyphenated words against
+    pyphen's inserted() on a list of words of varied shape."""
+    try:
+        import pyphen
+    except ImportError:
+        return report("hyphenation (pyphen reference when installed)", True,
+                      "no pyphen: skipped")
+    dic = os.path.join(os.path.dirname(pyphen.__file__), "dictionaries", "hyph_en_US.dic")
+    if not os.path.exists(dic):
+        return report("hyphenation (pyphen reference when installed)", True,
+                      "no English patterns: skipped")
+    probe = os.path.join(BUILD, "clients", "hyphen_probe")
+    words = ("hyphenation paragraph example association conscientiousness "
+             "extraordinarily communication understandable internationalization "
+             "Mississippi convention constitution algorithm encoding development "
+             "illustration programming characteristics welcome capitalization "
+             "unbelievable simultaneously responsibility mathematician "
+             "psychology thermometer transcription advertisement abbreviation "
+             "accommodation acknowledge acquaintance alternative anniversary "
+             "appreciate arrangement attractive beautiful beginning behaviour "
+             "biography boundary breakthrough celebration circumstances "
+             "comfortable community comprehensive concentration configuration "
+             "congratulations connection consciousness curiosity decoration "
+             "deliberate desperate difference disappointment discipline "
+             "distinction effective efficiency electricity embarrassed "
+             "environment equilibrium enthusiasm equivalent essentially "
+             "exaggerate excellence experience experiment explanation facility "
+             "familiar fascinating forecast foundation furthermore generation "
+             "generosity geography grateful happiness heritage however identity "
+             "imagination immediately independent individual industry inference "
+             "innovation inspiration intelligence interactive interruption "
+             "introduction invasion knowledge laboratory legislation library "
+             "maintenance manufacturer mathematics mechanism medicine miserable "
+             "mysterious nationality necessary nonsense obligation observation "
+             "occasion opportunity orchestra paragraph particular passenger "
+             "performance permanent personnel photograph picture politics "
+             "position possession possibility practical precious preparation "
+             "president privilege probable procedure process production "
+             "profession progress projection prominent pronouncation proverb "
+             "publication punctuation qualification quantity quotation reaction "
+             "recommendation reduction reference reflection registration "
+             "religion remarkable repetition representative reputation requirement "
+             "reservation resolution resource restaurant retirement secretary "
+             "security signature significance similar society sophistication "
+             "spectacular statement statistics stomach strength structure "
+             "substance succession suggestion sympathy technique temperature "
+             "territory theory tradition translation transportation understand "
+             "university variety vehicle veteran vocabulary volume wisdom").split()
+    try:
+        rc = subprocess.run([probe, dic], input="\n".join(words) + "\n",
+                            capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return report("hyphenation (pyphen reference)", False, "the probe timed out")
+    # pyphen keeps 2 and 2 unless told: the dictionary's own lines say 2 and 3
+    ref = pyphen.Pyphen(lang="en_US", left=2, right=3)
+    got = {}
+    for line in rc.stdout.splitlines():
+        if line.startswith("hyphen_probe:"):
+            continue
+        word, _, hyph = line.partition(" ")
+        got[word] = hyph
+    bad = [w for w in words if got.get(w) != ref.inserted(w)]
+    return report(f"hyphenation (pyphen reference): {len(words)} English words",
+                  rc.returncode == 0 and not bad,
+                  "differ: " + ", ".join(f"{w}: {got.get(w)} against {ref.inserted(w)}"
+                                         for w in bad[:8]))
+
+
 # ------------------------------------------------------------- i18n suite
 
 def suite_i18n():
@@ -4606,8 +4676,9 @@ def run_all(private):
               suite_property, suite_openuri,
               suite_wl_clash, suite_exports, suite_drag, suite_keymap, suite_cursor,
               suite_glyph, suite_bidi, suite_design, suite_effects, suite_x11, suite_x11_csd, live_resize_check,
-              suite_unicode, suite_shaping, suite_i18n, suite_font_speed,
-              suite_cff_fonts, suite_wayland, suite_async_wayland, suite_install)
+              suite_unicode, suite_shaping, suite_hyphen_reference, suite_i18n,
+              suite_font_speed, suite_cff_fonts, suite_wayland, suite_async_wayland,
+              suite_install)
     for suite in suites:
         with scenario(suite.__name__):
             before = len(failed)

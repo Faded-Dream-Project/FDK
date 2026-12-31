@@ -28,6 +28,7 @@ TITLES = {
     "file_manager": "Files",
     "font_browser": "FDK font browser",
     "hello_window": "Hello, FDK",
+    "hyphen": "FDK hyphenation",
     "i18n_sample": "FDK i18n sample",
     "path_gallery": "FDK path gallery",
     "icon_browser": "FDK icon browser",

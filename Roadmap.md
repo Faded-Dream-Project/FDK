@@ -1066,8 +1066,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   under ASan, UBSan and LSan, with both shapers) and shown by
   [paragraph.c](examples/paragraph.c) (click, drag and arrows on a
   styled paragraph). The [guide](docs/rendering.md#rich-paragraphs) has
-  the model. Open: hyphenation (no patterns ship with the toolkit and
-  none are generated) and the Indic reference comparisons of the built-in
+  the model. Open: the Indic reference comparisons of the built-in
   shaper (the Arabic ones are in otlayout_regression and the sweep).
 
 **Images**
@@ -1244,8 +1243,27 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   - [x] precise font metrics — `fdk_font_get_metrics` (hhea ascent,
     descent and line gap, OS/2 x and cap heights, the underline and
     strikeout lines) in 26.6 px; the decorations are placed by them.
-  - [ ] hyphenation — open: no hyphenation patterns ship with the toolkit
-    and none are generated.
+  - [x] hyphenation — `fdk_hyphenator_load` reads hyphenation patterns in
+    TeX's format (the `\patterns{...}` block of a pattern file, the
+    `\hyphenation{...}` exceptions, `\lefthyphenmin` and
+    `\righthyphenmin`) or in the dictionary format of hunspell and
+    libhyphen (both UTF-8), and `fdk_hyphenator_points` applies Liang's
+    algorithm: a word wrapped in dots, the values of every pattern that
+    matches a part of it, a hyphen where the value is odd, as far from
+    both ends as the minima ask (case-insensitive, the letters of any
+    script, combining marks kept with their letter, words with a digit
+    left alone). `fdk_paragraph_set_hyphenator` makes a paragraph cut a
+    word that does not fit its line at the last of its points that fits
+    and draw a hyphen there. [hyphen_regression](tests/hyphen_regression.c)
+    checks generated pattern sets value by value (the end dots, the
+    maximum of two patterns at one gap, the minima, the exceptions, the
+    formats, the errors) and the paragraph's lines and ink; the self
+    test compares the English patterns with pyphen word for word on a
+    word list when pyphen is installed (7072 words of this repository
+    agree), and [hyphen.c](examples/hyphen.c) shows a column with and
+    without. No patterns ship with the toolkit (an application loads
+    its language's); the nonstandard hyphenation entries of a few
+    dictionaries (`/` alternatives) are skipped.
   - [ ] the comparison with Pango and Qt's layouts — open (the shaper is
     compared with libharfbuzz; the layout is checked against its own
     measuring, the Unicode rules and ink on a canvas).

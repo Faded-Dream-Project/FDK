@@ -2348,6 +2348,45 @@ FDK_API int fdk_utf8_prev_line_break(const char *utf8, int len, int at, int flag
 FDK_API uint32_t fdk_utf8_script(const char *utf8, int len, int at);
 FDK_API int fdk_utf8_next_script_run(const char *utf8, int len, int at);
 
+/* ---- Hyphenation ------------------------------------------------------- */
+
+/* A hyphenator holds hyphenation patterns and applies Liang's algorithm:
+ * a word is wrapped in dots, every pattern that matches a part of it
+ * raises the values of the gaps between its letters, and a hyphen may go
+ * into a gap whose value is odd, as far from both ends of the word as
+ * the minima ask. Two file formats are read, both as UTF-8: TeX's — the
+ * \patterns{...} block of a pattern file such as hyph-en-us.tex with
+ * the \hyphenation{...} exceptions, the minima defaulting to TeX's 2
+ * and 3 unless \lefthyphenmin and \righthyphenmin or
+ * fdk_hyphenator_set_minima say otherwise — and the dictionary format
+ * of hunspell and libhyphen (an encoding name on the first line,
+ * LEFTHYPHENMIN and RIGHTHYPHENMIN lines, one pattern per line; the
+ * minima default to libhyphen's 2 and 2). No patterns ship with the
+ * toolkit: an application loads those of its language. The lookup is
+ * case-insensitive; a word is a run of letters (its combining marks
+ * stay with their letter), words with a digit are left alone and a gap
+ * at an apostrophe is never a point. */
+typedef struct fdk_hyphenator fdk_hyphenator;
+
+/* Load the patterns of a file; NULL when the file cannot be read, is
+ * not UTF-8 (a dictionary in another encoding names it in the error),
+ * has no patterns or is too large (fdk_last_error says which). The same
+ * bytes from memory. */
+FDK_API fdk_hyphenator *fdk_hyphenator_load(const char *path);
+FDK_API fdk_hyphenator *fdk_hyphenator_load_mem(const void *data, size_t size);
+FDK_API void fdk_hyphenator_destroy(fdk_hyphenator *h);
+/* The number of patterns and of exceptions loaded. */
+FDK_API bool fdk_hyphenator_stats(const fdk_hyphenator *h, int *patterns, int *exceptions);
+/* The fewest letters before and after a hyphen; both at least 1. */
+FDK_API bool fdk_hyphenator_set_minima(fdk_hyphenator *h, int left, int right);
+FDK_API void fdk_hyphenator_minima(const fdk_hyphenator *h, int *left, int *right);
+/* The byte offsets of the letters a hyphen may go before (where the next
+ * line would start), in increasing order: at most cap of them are stored
+ * in out and the total count is returned, so cap 0 counts the points.
+ * -1 when the text is not UTF-8 (fdk_last_error). */
+FDK_API int fdk_hyphenator_points(const fdk_hyphenator *h, const char *utf8, int len, int *out,
+                                  int cap);
+
 /* ---- Rich paragraphs --------------------------------------------------- */
 
 /* A paragraph lays UTF-8 text with runs of attributes out at a wrap
@@ -2438,6 +2477,12 @@ FDK_API void fdk_paragraph_set_align(fdk_paragraph *p, fdk_text_align align);
 /* Vertical writing: the lines become columns from right to left;
  * ideographs and kana stand upright, the rest turns 90 degrees. */
 FDK_API void fdk_paragraph_set_vertical(fdk_paragraph *p, bool vertical);
+/* Hyphenation: a word that does not fit its line is cut at the last of
+ * its points (fdk_hyphenator_points) that fits, and a hyphen is drawn
+ * after the line. The hyphenator is borrowed, not owned; NULL turns
+ * hyphenation off (the default). Horizontal text only. */
+FDK_API void fdk_paragraph_set_hyphenator(fdk_paragraph *p, const fdk_hyphenator *h);
+FDK_API const fdk_hyphenator *fdk_paragraph_hyphenator(const fdk_paragraph *p);
 /* The line breaking flags: FDK_LINE_BREAK_CHINESE lets a line start
  * before the small kana (Japanese text set tightly). */
 FDK_API void fdk_paragraph_set_line_break_flags(fdk_paragraph *p, int flags);

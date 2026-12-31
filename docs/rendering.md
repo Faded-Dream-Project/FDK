@@ -1277,8 +1277,48 @@ against `fdk_text_width_266`, alignment and justification, the bidi
 caret order and affinities, hit tests, selection boxes, movement, tab
 stops, elision, line breaks, attributes and decorations as ink on a
 canvas, the font metrics and vertical writing (with a CJK font when one
-is installed). Hyphenation is not implemented: no hyphenation patterns
-ship with the toolkit.
+is installed) and [hyphen_regression](../tests/hyphen_regression.c)
+checks hyphenation on generated pattern sets.
+
+### Hyphenation
+
+Hyphenation reads Liang's patterns and cuts a word that does not fit
+its line. `fdk_hyphenator_load` takes a pattern file and
+`fdk_hyphenator_load_mem` its bytes; two formats are read, both as
+UTF-8: TeX's (`\patterns{...}`, the `\hyphenation{...}` exceptions,
+`\lefthyphenmin` and `\righthyphenmin`; the minima default to TeX's 2
+and 3) and the dictionary format of hunspell and libhyphen (an encoding
+name on the first line, `LEFTHYPHENMIN` and `RIGHTHYPHENMIN` lines,
+one pattern per line; the minima default to 2 and 2). No patterns ship
+with the toolkit: an application loads those of its language (the
+`hyph-utf8` files of TeX Live, the `hyph_*.dic` of hunspell, pyphen or
+LibreOffice) and the dictionary's encoding must be UTF-8.
+
+`fdk_hyphenator_points` gives the byte offsets a hyphen may go before:
+a word is a run of letters of any script, lowercased for the lookup,
+with its combining marks kept on their letter; the word is wrapped in
+dots and every pattern that matches a part of it whole raises the
+values of the gaps between its letters (the largest value wins, so a
+pattern's even digit can hold back another's odd one); a gap whose
+value is odd takes a hyphen when at least the left minimum of letters
+precede it and the right minimum follow it (the defaults 2 and 3 give
+`hy-phen-ation`). A `\hyphenation` exception gives its points as
+written, without the minima. Words with a digit are left alone, and a
+word that runs on past an apostrophe (`don't`) keeps the gap at the
+apostrophe closed.
+
+A paragraph with a hyphenator (`fdk_paragraph_set_hyphenator`; the
+hyphenator is borrowed) hyphenates a word only when the word does not
+fit the line: the line ends at the last of the word's points whose
+letters and hyphen fit, a break opportunity that fits further wins,
+and the hyphen (U+2010 when the font has it, else the hyphen-minus,
+shaped with the font of the letter before it) is drawn after the line
+and counted in its width for alignment and justification. The line's
+bytes end where the next line starts; a caret at that byte sits after
+the hyphen. Hyphenation is for horizontal text; a vertical paragraph
+ignores the hyphenator. [hyphen.c](../examples/hyphen.c) shows a narrow
+column with and without (give it a pattern file; without one it uses a
+small built-in set).
 
 ## Path operations, regions and patterns
 

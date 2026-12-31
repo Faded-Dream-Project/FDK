@@ -54,11 +54,11 @@ does and infers the deltas of unnamed points.
 Next, in order:
 
 1. Phase 3 item 7 (fonts): the remaining variable font opens — CFF2,
-   VVAR/MVAR, avar version 2 — and the hyphenation loader (no patterns
-   ship: a loader for TeX-format patterns with a test on a generated
-   pattern set). Done since the notes above: the colour bitmap formats
-   of CBLC/CBDT and the interpolation of unnamed points
-   (`tests/varfix_regression.c`).
+   VVAR/MVAR, avar version 2. Done since the notes above: the colour
+   bitmap formats of CBLC/CBDT, the interpolation of unnamed points
+   (`tests/varfix_regression.c`) and hyphenation (`src/hyphen.c`,
+   `tests/hyphen_regression.c`, the pyphen comparison in the self
+   test, `examples/hyphen.c`).
 2. Phase 3 item 8 (reference comparisons): libharfbuzz is done
    (`tests/hbref.h`, the layout regression, `tests/clients/otl_compare.c`).
    Pango, Qt and Qt Canvas Painter are not installed in the sandbox

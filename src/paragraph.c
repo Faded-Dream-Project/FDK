@@ -54,6 +54,7 @@ typedef struct {
 #define GL_HIDDEN 1   /* a trimmed trailing space: no width, not drawn */
 #define GL_TAB 2      /* a tab: its width comes from the stops */
 #define GL_ELLIPSIS 4 /* the elision of a cut line */
+#define GL_HYPHEN 8   /* the hyphen of a line cut inside a word */
 
 /* a run of one bidi level on a line, in visual order */
 typedef struct {
@@ -84,6 +85,7 @@ typedef struct {
     bool mandatory;
     int indent;
     int cut; /* elision: the content stops at this byte (-1: no cut) */
+    int hyph; /* the glyph of the hyphen at the line's end (-1: none) */
 } pline;
 
 struct fdk_paragraph {
@@ -95,6 +97,7 @@ struct fdk_paragraph {
     int width, line_height, indent, max_lines;
     int break_flags; /* FDK_LINE_BREAK_* for the line breaking */
     char *ellipsis;
+    const fdk_hyphenator *hyph; /* borrowed; hyphenates words that do not fit */
     fdk_text_direction direction;
     fdk_text_align align;
     bool vertical;
@@ -112,6 +115,11 @@ struct fdk_paragraph {
     int n_items, cap_items;
     pglyph *glyphs;
     int n_glyphs, cap_glyphs;
+    int n_shaped;     /* the glyphs of the text; the hyphens follow them */
+    uint8_t *hyph_point; /* per character: a hyphen may go before it */
+    int *hyph_adv;        /* per item: the hyphen's advance, -1 unknown, -2 none */
+    uint32_t *hyph_gid;   /* per item: the hyphen's glyph and its font */
+    const fdk_font **hyph_font;
     pline *lines;
     int n_lines, cap_lines;
     vrun *vruns;
@@ -147,6 +155,15 @@ static void free_layout(fdk_paragraph *p)
     free(p->lines);
     free(p->vruns);
     free(p->edges);
+    free(p->hyph_point);
+    free(p->hyph_adv);
+    free(p->hyph_gid);
+    free(p->hyph_font);
+    p->hyph_point = NULL;
+    p->hyph_adv = NULL;
+    p->hyph_gid = NULL;
+    p->hyph_font = NULL;
+    p->n_shaped = 0;
     p->ch = NULL;
     p->scripts = NULL;
     p->levels = NULL;
@@ -365,11 +382,14 @@ static void glyph_range(fdk_paragraph *p, int i0, int i1, int *g0, int *g1)
 {
     int b0 = p->ch[i0].off;
     int b1 = i1 < p->n_ch ? p->ch[i1].off : p->len;
+    /* the glyphs of the text only: the hyphens of the lines are kept
+     * after them (elision may have cut the array shorter) */
+    int n = p->n_shaped < p->n_glyphs ? p->n_shaped : p->n_glyphs;
     int a = 0, b = 0;
-    while (a < p->n_glyphs && p->glyphs[a].end <= b0)
+    while (a < n && p->glyphs[a].end <= b0)
         a++;
     b = a;
-    while (b < p->n_glyphs && p->glyphs[b].start < b1)
+    while (b < n && p->glyphs[b].start < b1)
         b++;
     *g0 = a;
     *g1 = b;
@@ -416,6 +436,70 @@ static bool add_line(fdk_paragraph *p, int start, int end, int break_end, int g0
     l->g1 = g1;
     l->mandatory = mandatory;
     l->cut = -1;
+    l->hyph = -1;
+    return true;
+}
+
+/* ---- hyphenation -------------------------------------------------------- */
+
+/* the hyphen of an item's font: U+2010 when the font has it, else the
+ * hyphen-minus; shaped once per item (the font that supplies the glyph
+ * may be a fallback) */
+static bool hyphen_of_item(fdk_paragraph *p, int item, const fdk_font **font, uint32_t *gid,
+                           int *adv)
+{
+    if (item < 0 || item >= p->n_items || !p->hyph_adv)
+        return false;
+    if (p->hyph_adv[item] == -1) {
+        const fdk_font *f = p->items[item].font;
+        p->hyph_adv[item] = -2;
+        if (f) {
+            const char *hy = fdk_font_covers(f, 0x2010) ? "\xE2\x80\x90" : "-";
+            fdk_shaped_glyph gs[4];
+            const fdk_font *fonts[4];
+            int n = fdk__shape_run(f, hy, (int)strlen(hy), gs, fonts, 4);
+            if (n >= 1) {
+                p->hyph_font[item] = fonts[0];
+                p->hyph_gid[item] = gs[0].gid;
+                p->hyph_adv[item] = gs[0].x_advance;
+            }
+        }
+    }
+    if (p->hyph_adv[item] < 0)
+        return false;
+    *font = p->hyph_font[item];
+    *gid = p->hyph_gid[item];
+    *adv = p->hyph_adv[item];
+    return true;
+}
+
+/* the characters a hyphen may go before: the hyphenator's points of the
+ * whole text, kept where they cut a left-to-right word at a character
+ * boundary */
+static bool hyphen_points(fdk_paragraph *p)
+{
+    if (!p->hyph || p->vertical || p->n_ch == 0)
+        return true;
+    p->hyph_adv = malloc(sizeof(int) * (size_t)(p->n_items > 0 ? p->n_items : 1));
+    p->hyph_gid = calloc((size_t)(p->n_items > 0 ? p->n_items : 1), sizeof(uint32_t));
+    p->hyph_font = calloc((size_t)(p->n_items > 0 ? p->n_items : 1), sizeof(fdk_font *));
+    p->hyph_point = calloc((size_t)p->n_ch, 1);
+    int *points = malloc(sizeof(int) * (size_t)(p->n_ch + 1));
+    if (!p->hyph_adv || !p->hyph_gid || !p->hyph_font || !p->hyph_point || !points)
+        return false;
+    for (int i = 0; i < p->n_items; i++)
+        p->hyph_adv[i] = -1;
+    int n = fdk_hyphenator_points(p->hyph, p->text, p->len, points, p->n_ch + 1);
+    if (n < 0)
+        n = 0; /* text the hyphenator refuses: no hyphenation */
+    if (n > p->n_ch + 1)
+        n = p->n_ch + 1;
+    for (int k = 0; k < n; k++) {
+        int c = char_index(p, points[k]);
+        if (c > 0 && c < p->n_ch && p->levels[c] == 0 && p->levels[c - 1] == 0 && !p->inside[c])
+            p->hyph_point[c] = 1;
+    }
+    free(points);
     return true;
 }
 
@@ -445,6 +529,9 @@ static bool break_lines(fdk_paragraph *p)
         bool forced = false;
         int g0, g1;
         int fit = i; /* where an unbreakable stretch stops fitting */
+        /* the last hyphen point of a word that does not fit: the line
+         * may end there, with the hyphen after it */
+        int last_hyph = -1;
         for (; j < p->n_ch; j++) {
             if (j > i && can_break(p, j)) {
                 if (is_mandatory(p->ch[j].cp)) {
@@ -465,10 +552,31 @@ static bool break_lines(fdk_paragraph *p)
                 if (limit && w > limit && fit == i)
                     fit = j > i ? j : j + 1;
             }
+            /* a hyphen may go before the next character when the
+             * characters up to here and the hyphen fit the line; a
+             * break opportunity that fits lies further and wins */
+            if (limit && p->hyph_point && j + 1 < p->n_ch && p->hyph_point[j + 1] &&
+                j + 1 > last_break) {
+                /* the item of the letter before the point */
+                int item = g1 > g0 ? p->glyphs[g1 - 1].item : -1;
+                const fdk_font *hf;
+                uint32_t hg;
+                int adv;
+                if (hyphen_of_item(p, item, &hf, &hg, &adv) && w + adv <= limit)
+                    last_hyph = j + 1;
+            }
         }
         int line_end = j;
-        /* the text's end closes the line only when its content fits */
-        if (!forced && last_break > i && (j < p->n_ch || (limit && w_content > limit))) {
+        bool hyphenated = false;
+        bool overflows = j < p->n_ch || (limit && w_content > limit);
+        /* the text's end closes the line only when its content fits; a
+         * hyphen point of the word that does not fit lies further than
+         * the last break opportunity that fits and wins, else that
+         * opportunity ends the line */
+        if (!forced && last_hyph > i && last_hyph > last_break && overflows) {
+            line_end = last_hyph;
+            hyphenated = true;
+        } else if (!forced && last_break > i && overflows) {
             line_end = last_break;
         } else if (!forced && last_break < 0 && fit > i) {
             /* no opportunity fits: the stretch is cut where it stops
@@ -500,6 +608,22 @@ static bool break_lines(fdk_paragraph *p)
         if (!add_line(p, start, content_end, break_end, g0, g1, forced))
             return false;
         p->lines[p->n_lines - 1].indent = p->n_lines == 1 ? p->indent : 0;
+        if (hyphenated) {
+            /* the hyphen: a glyph after the text's, in the style of the
+             * letter before the cut, at the byte the next line starts */
+            int hg0, hg1;
+            glyph_range(p, line_end - 1, line_end, &hg0, &hg1);
+            int item = hg1 > hg0 ? p->glyphs[hg1 - 1].item : -1;
+            const fdk_font *hf;
+            uint32_t gid;
+            int adv;
+            if (!hyphen_of_item(p, item, &hf, &gid, &adv))
+                return false;
+            int hyph = p->n_glyphs;
+            if (!add_glyph(p, item, hf, gid, adv, 0, 0, content_end, content_end, GL_HYPHEN))
+                return false;
+            p->lines[p->n_lines - 1].hyph = hyph;
+        }
         i = forced ? char_index(p, break_end) : line_end;
     }
     /* a text that ends in a line break has an empty line after it */
@@ -729,6 +853,8 @@ static bool place_line(fdk_paragraph *p, int li, int *y)
     int natural = 0, n_spaces = 0, slack = 0;
     for (int k = 0; k < n; k++)
         natural += p->glyphs[l->g0 + k].w;
+    if (l->hyph >= 0)
+        natural += p->glyphs[l->hyph].w;
     int room = p->width ? p->width - l->indent - natural : 0;
     if (p->align == FDK_TEXT_ALIGN_JUSTIFY && !l->mandatory && li + 1 < p->n_lines && room > 0) {
         for (int k = 0; k < n; k++) {
@@ -773,6 +899,12 @@ static bool place_line(fdk_paragraph *p, int li, int *y)
     free(run_level);
     l->first_vrun = first_vrun;
     l->n_vruns = p->n_vruns - first_vrun;
+    /* the hyphen ends the content: the word before it is the line's last
+     * in logical and in visual order */
+    if (l->hyph >= 0) {
+        p->glyphs[l->hyph].x = x;
+        x += p->glyphs[l->hyph].w;
+    }
     l->width = x;
     /* alignment inside the wrap width */
     int shift = 0;
@@ -790,6 +922,8 @@ static bool place_line(fdk_paragraph *p, int li, int *y)
             p->vruns[r].x += shift;
         for (int g = l->g0; g < l->g1; g++)
             p->glyphs[g].x += shift;
+        if (l->hyph >= 0)
+            p->glyphs[l->hyph].x += shift;
         x += shift;
     }
     l->shift = shift;
@@ -817,6 +951,14 @@ static bool place_line(fdk_paragraph *p, int li, int *y)
             }
             pen += adv;
         }
+    }
+    if (l->hyph >= 0) {
+        /* the hyphen's edges: the byte where the next line starts, before
+         * and after it */
+        const pglyph *hg = &p->glyphs[l->hyph];
+        if (!add_edge(p, hg->x, hg->start, FDK_AFFINITY_BEFORE, 0, l->hyph) ||
+            !add_edge(p, hg->x + hg->w, hg->end, FDK_AFFINITY_AFTER, 1, l->hyph))
+            return false;
     }
     l->n_edges = p->n_edges - l->first_edge;
     if (l->n_edges > 1)
@@ -919,6 +1061,7 @@ static bool elide(fdk_paragraph *p)
         cut--; /* the spaces before the cut are no content */
     l->cut = cut;
     l->end = cut;
+    l->hyph = -1; /* the ellipsis takes the hyphen's place */
     int g1 = l->g0;
     while (g1 < g_end && p->glyphs[g1].start < cut)
         g1++;
@@ -993,7 +1136,10 @@ static bool layout(fdk_paragraph *p)
         cps[i] = p->ch[i].cp;
     bool ok = fdk__bidi_levels(cps, p->n_ch, p->base, p->levels);
     free(cps);
-    if (!ok || !itemize(p) || !shape(p) || !break_lines(p) || !elide(p))
+    if (!ok || !itemize(p) || !shape(p))
+        return false;
+    p->n_shaped = p->n_glyphs;
+    if (!hyphen_points(p) || !break_lines(p) || !elide(p))
         return false;
     int y = 0;
     for (int li = 0; li < p->n_lines; li++)
@@ -1222,6 +1368,19 @@ void fdk_paragraph_set_align(fdk_paragraph *p, fdk_text_align align)
 
 /* The line breaking flags (FDK_LINE_BREAK_CHINESE treats the small
  * kana as ideographs, so a line may start before them). */
+void fdk_paragraph_set_hyphenator(fdk_paragraph *p, const fdk_hyphenator *h)
+{
+    if (!p || p->hyph == h)
+        return;
+    p->hyph = h;
+    p->stale = true;
+}
+
+const fdk_hyphenator *fdk_paragraph_hyphenator(const fdk_paragraph *p)
+{
+    return p ? p->hyph : NULL;
+}
+
 void fdk_paragraph_set_line_break_flags(fdk_paragraph *p, int flags)
 {
     if (!p)
@@ -1573,6 +1732,14 @@ static void draw_line(fdk_paragraph *p, fdk_canvas *cv, int li, int x0, int y0)
             }
             t += n;
         }
+    }
+    /* the hyphen of a line cut inside a word, in the style of the word */
+    if (l->hyph >= 0) {
+        const pglyph *hg = &p->glyphs[l->hyph];
+        int style = hg->item >= 0 ? p->items[hg->item].style : -1;
+        int x, y;
+        line_point(p, li, hg->x, l->ascent - style_rise(p, style), &x, &y);
+        draw_glyphs(cv, &hg, 1, x0 + x, FDK_26_6_ROUND(y0 + y), style_fg(p, style));
     }
     /* decorations: a line per style with one, over its bytes */
     for (int s = 0; s < p->n_styles; s++) {
