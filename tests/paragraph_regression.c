@@ -280,6 +280,57 @@ static void test_lines(void)
     CHECK(within, "every cut piece fits the width");
     CHECK(fdk_paragraph_line(q, m - 1, &li) && li.end == 40, "the cut lines cover the word");
     fdk_paragraph_destroy(q);
+    /* a cut fills its line: the fl ligature's glyph is shared by two
+     * letters and counts once (it used to count twice, cutting such words
+     * short). Qt cuts this word at the same letters in a 100 px column */
+    fdk_font *small = fdk_font_load_px(SANS, 0, 16);
+    static const char flocci[] = "floccinaucinihilipilification";
+    fdk_paragraph *lg = fdk_paragraph_create(flocci, -1);
+    fdk_paragraph_set_font(lg, small);
+    fdk_paragraph_set_width(lg, 100 * 64);
+    CHECK(fdk_paragraph_line_count(lg) == 3, "the word with the ligature takes 3 lines (%d)",
+          fdk_paragraph_line_count(lg));
+    static const int pieces[] = { 13, 15, 1 };
+    int piece_at = 0;
+    for (int i = 0; i < 3 && i < fdk_paragraph_line_count(lg); i++) {
+        CHECK(fdk_paragraph_line(lg, i, &li) && li.start == piece_at &&
+                  li.end - li.start == pieces[i],
+              "piece %d is %d letters from %d (%d and %d expected)", i, li.end - li.start,
+              li.start, pieces[i], piece_at);
+        /* the piece fits; one more letter would not */
+        char buf[64];
+        int n = pieces[i];
+        memcpy(buf, flocci + piece_at, (size_t)n);
+        buf[n] = flocci[piece_at + n]; /* 0 after the last piece */
+        buf[n + 1] = 0;
+        CHECK(li.width <= 100 * 64 &&
+                  (i == 2 || fdk_text_width_266(small, buf, -1) > 100 * 64),
+              "piece %d fills its line (%.1f px; with one more letter %.1f)", i, li.width / 64.0,
+              fdk_text_width_266(small, buf, -1) / 64.0);
+        piece_at += pieces[i];
+    }
+    CHECK(piece_at == (int)strlen(flocci), "the pieces cover the word");
+    /* the ellipsis cut of a line with ligatures is as long as fits too */
+    fdk_paragraph_set_max_lines(lg, 1);
+    fdk_paragraph_set_ellipsis(lg, "\xE2\x80\xA6");
+    CHECK(fdk_paragraph_ellipsized(lg) && fdk_paragraph_line(lg, 0, &li) && li.end > 0 &&
+              li.end < (int)strlen(flocci),
+          "the word is ellipsized after %d letters", li.end);
+    {
+        /* the kept letters with the ellipsis fit; one more letter does not */
+        char buf[64];
+        int n = li.end;
+        memcpy(buf, flocci, (size_t)n);
+        strcpy(buf + n, "\xE2\x80\xA6");
+        int fits = fdk_text_width_266(small, buf, -1);
+        buf[n] = flocci[n];
+        strcpy(buf + n + 1, "\xE2\x80\xA6");
+        CHECK(fits <= 100 * 64 && fdk_text_width_266(small, buf, -1) > 100 * 64,
+              "the ellipsis keeps %d letters: %d and %d against %d", n, fits,
+              fdk_text_width_266(small, buf, -1), 100 * 64);
+    }
+    fdk_paragraph_destroy(lg);
+    fdk_font_destroy(small);
     /* the indent of the first line */
     fdk_paragraph_set_width(p, 200 * 64);
     fdk_paragraph_set_indent(p, 30 * 64);

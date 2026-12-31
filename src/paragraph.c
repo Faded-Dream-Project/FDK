@@ -528,6 +528,7 @@ static bool break_lines(fdk_paragraph *p)
             limit = limit > p->indent ? limit - p->indent : 0;
         bool forced = false;
         int g0, g1;
+        int reached = -1; /* the last glyph counted so far */
         int fit = i; /* where an unbreakable stretch stops fitting */
         /* the last hyphen point of a word that does not fit: the line
          * may end there, with the hyphen after it */
@@ -545,8 +546,13 @@ static bool break_lines(fdk_paragraph *p)
                     break; /* beyond the width: the line ends at the last that fit */
                 }
             }
+            /* a glyph shared by the characters of a cluster (a ligature)
+             * is counted with its first character only */
             glyph_range(p, j, j + 1, &g0, &g1);
-            w += range_width(p, g0, g1);
+            if (g1 > reached) {
+                w += range_width(p, reached > g0 ? reached : g0, g1);
+                reached = g1;
+            }
             if (!line_space(p, j)) {
                 w_content = w;
                 if (limit && w > limit && fit == i)
@@ -1041,14 +1047,18 @@ static bool elide(fdk_paragraph *p)
     int ew = range_width(p, eg0, eg0 + en);
     int limit = p->width ? p->width - l->indent : 0;
     /* the last break opportunity that fits with the ellipsis */
-    int cut = -1, w = 0;
+    int cut = -1, w = 0, reached = -1;
     int i0 = char_index(p, l->start);
     for (int i = i0; i < p->n_ch && p->ch[i].off < l->end; i++) {
         if (i > i0 && can_break(p, i) && (!limit || w + ew <= limit))
             cut = p->ch[i].off;
         int gg0, gg1;
+        /* a glyph shared by the characters of a cluster counts once */
         glyph_range(p, i, i + 1, &gg0, &gg1);
-        w += range_width(p, gg0, gg1);
+        if (gg1 > reached) {
+            w += range_width(p, reached > gg0 ? reached : gg0, gg1);
+            reached = gg1;
+        }
         if (limit && w + ew > limit && cut < 0) {
             /* the first text does not fit: cut where it stops fitting */
             cut = p->ch[i].off > l->start ? p->ch[i].off : l->end;
