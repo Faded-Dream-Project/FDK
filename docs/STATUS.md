@@ -106,6 +106,42 @@ Next, in order:
    wizard, app chooser, shortcuts window, print), Other (graphics view,
    media controls).
 
+   The exact next item: the Lists family's in-place editing — a
+   double-click on a table cell (the branch at the end of the TABLE
+   case of `fdk__data_click` in `src/widget_data.c`, which already
+   reports `on_activate`) opens an FDK_W_ENTRY over the cell; the table
+   is not a container, so its absolutely positioned child needs an
+   assign of its own (as `assign_abs_children` does for containers),
+   Enter commits through `fdk_widget_table_set_cell` and Escape
+   closes. Then column reordering (a drag of a header's text moves the
+   column; `col_w`, `cols` and every row's cells move with it), a
+   virtualized list (rows asked for through a callback:
+   `fdk_widget_list_set_model(list, count, fetch, user)`) and a grid
+   view with a widget in a cell (the flow's assign over a column
+   count). After Lists: the remaining Containers (aspect-ratio and
+   centre layouts as two small containers beside the form; dock
+   widgets and tool boxes), Menus and bars (a header bar with titles
+   and window controls, an action bar, movable toolbars, popovers on
+   the menu popup code), Dialogs (a multi-select and a folder mode of
+   the self-drawn chooser, the portal file chooser's request protocol,
+   input, progress, wizard, app chooser and shortcuts windows, print
+   and page setup), Other (a graphics view of interactive items on the
+   retained scene, media controls over the animated picture player).
+   Phase 3 item 9 still has ICC colour profiles, metadata, high bit
+   depths in the canvas, incremental decoding and vector export open;
+   the canvas comparison with Qt has the gradient's vector kernel open;
+   the general reference-program comparison (signals, accessibility
+   trees, failure paths, counts) is open under Phase 3 item 8.
+
+Open problems:
+
+- The emoji chooser's glyphs need an emoji font of the system: the
+  test font has none, so the test checks the panel, the filters, the
+  choices and the keyboard, not the glyph pixels.
+- A rich text label is not selectable, and the AT-SPI bridge gives the
+  new widget kinds its default role (the a11y outline lists them by
+  type).
+
 Open problems:
 
 - `make check` fails three GL scenarios in the sandbox only (no
