@@ -260,14 +260,14 @@ install: $(LIB_A) $(LIB_SO)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
 	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
 
-REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression scene_regression color_regression otlayout_regression fallback_regression varfont_regression textseg_regression paragraph_regression pathops_regression emoji_layouts_regression varfix_regression mvar_regression cff2_regression hyphen_regression avar2_regression
+REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression scene_regression color_regression otlayout_regression fallback_regression varfont_regression textseg_regression paragraph_regression pathops_regression emoji_layouts_regression varfix_regression mvar_regression cff2_regression hyphen_regression avar2_regression exif_regression
 .PHONY: regressions
 # resource_regression needs the generated images and font (its rule below)
 regressions: $(REGRESSIONS:%=$(BUILD)/%) $(BUILD)/resource_regression
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done
 
 # (the paragraph regression has its own rule below: the test font path)
-$(filter-out $(BUILD)/paragraph_regression $(BUILD)/emoji_layouts_regression $(BUILD)/varfix_regression $(BUILD)/mvar_regression $(BUILD)/cff2_regression $(BUILD)/hyphen_regression $(BUILD)/avar2_regression,$(REGRESSIONS:%=$(BUILD)/%)): $(BUILD)/%: tests/%.c $(LIB_A)
+$(filter-out $(BUILD)/paragraph_regression $(BUILD)/emoji_layouts_regression $(BUILD)/varfix_regression $(BUILD)/mvar_regression $(BUILD)/cff2_regression $(BUILD)/hyphen_regression $(BUILD)/avar2_regression $(BUILD)/exif_regression,$(REGRESSIONS:%=$(BUILD)/%)): $(BUILD)/%: tests/%.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # the resource regression compares every loader's memory and file paths
@@ -297,6 +297,13 @@ $(BUILD)/emoji_layouts_regression: tests/emoji_layouts_regression.c $(LIB_A) $(B
 $(BUILD)/hyphen_regression: tests/hyphen_regression.c $(LIB_A) $(BUILD)/examples/fixture.ttf
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc \
 	    -DFDK_PARA_FONT="\"$(abspath $(BUILD)/examples/fixture.ttf)\"" \
+	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+$(BUILD)/exif-fixtures/exif_src.png: tests/gen_test_images.py | $(BUILD)
+	@mkdir -p $(BUILD)/exif-fixtures
+	python3 tests/gen_test_images.py $(BUILD)/exif-fixtures >/dev/null
+$(BUILD)/exif_regression: tests/exif_regression.c $(LIB_A) $(BUILD)/exif-fixtures/exif_src.png
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc \
+	    -DFDK_EXIF_DIR="\"$(abspath $(BUILD)/exif-fixtures)\"" \
 	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 $(BUILD)/avar2_fixture.ttf: tests/gen_varfont_fixture.py | $(BUILD)
 	python3 tests/gen_varfont_fixture.py $@ --avar2 >/dev/null

@@ -1400,6 +1400,9 @@ static int image_decode(unsigned char *buf, size_t n, fdk_image *out, const char
         ok = ppm_decode(buf, n, out);
     else if (n >= 18)
         ok = tga_decode(buf, n, out); /* TGA has no magic; try it last */
+    /* upright, as every image viewer shows it: the EXIF orientation of
+     * the file turns the pixels (the other metadata is not read) */
+    int orientation = ok && out->pixels ? fdk__image_orientation(buf, n) : 0;
     free(buf);
     if (!ok || !out->pixels) {
         if (named) {
@@ -1411,6 +1414,11 @@ static int image_decode(unsigned char *buf, size_t n, fdk_image *out, const char
             fdk__set_error("image: %s is not a supported/valid image "
                            "(PNG, JPEG, GIF, WebP, TIFF, ICO, BMP, TGA, PPM, PGM)", path);
         }
+        fdk_image_free(out);
+        return -1;
+    }
+    if (orientation >= 2 && orientation <= 8 && !fdk__image_orient(out, orientation)) {
+        fdk__set_error("image: %s: out of memory to turn the image upright", path);
         fdk_image_free(out);
         return -1;
     }

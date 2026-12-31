@@ -74,7 +74,9 @@ Next, in order:
    (`tests/qt_canvas.py`, `tests/clients/canvas_scene.c`), in the self
    test when installed. Open under the item's general line: signals,
    accessibility trees and failure paths against reference programs.
-3. Phase 3 items 9 (images and colour), 10 (scene graph and GPU —
+3. Phase 3 items 9 (images and colour: the EXIF orientation is done;
+   open: ICC colour profiles, metadata, high bit depths in the canvas,
+   incremental decoding, vector export), 10 (scene graph and GPU —
    no GPU here; the CPU paths and the GL fallbacks are testable, a
    hardware run is not), 11 (wide gamut and HDR on the platform side).
 4. Phase 4 items 13–26 (widgets), batch by batch.

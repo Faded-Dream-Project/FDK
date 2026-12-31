@@ -1270,6 +1270,21 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 - [ ] Cover colour profiles, linear compositing, transfer functions, alpha
   conventions, high bit depths, orientation, metadata, incremental decoding,
   animation disposal, vector export and image allocation limits.
+  - [x] orientation — the EXIF orientation (JPEG's APP1, PNG's `eXIf`,
+    WebP's `EXIF`, TIFF's own tag) turns a loaded image upright, as
+    image viewers show it (src/exif.c);
+    [exif_regression](tests/exif_regression.c) checks a generated set in
+    all eight orientations against the corners the EXIF descriptions
+    name, and the self test compares the PNG, TIFF and JPEG files with
+    Pillow (24 of 24 identical) when it is installed
+  - [x] image allocation limits — the pixel limits of the decoders
+    (JPEG 2^30 samples, TIFF and WebP 2^26 pixels, the animations' frame
+    and pixel limits), buffers sized from the headers before they are
+    allocated and the 1 GiB limit on an input; the fuzzers and the OOM
+    regressions exercise the paths. Linear compositing is the canvas's
+    blending space
+  - [ ] colour profiles (ICC), metadata beyond the orientation, high bit
+    depths in the canvas, incremental decoding, vector export
 - [ ] Expose grapheme and word boundaries, script runs, glyph clusters,
   font variation axes, language features, bidi caret affinity, selection
   rectangles, hit testing, hyphenation, elision and precise font metrics.

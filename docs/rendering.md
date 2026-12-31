@@ -180,6 +180,32 @@ Reduction averages the source footprint independently along each shrinking
 axis. Enlargement uses bilinear weights. A transparent texel contributes
 no colour.
 
+### Image orientation
+
+A stored image carries an EXIF orientation — the tag 0x0112 of the first
+IFD of a TIFF structure, in an APP1 segment of a JPEG, the `eXIf` chunk
+of a PNG, the `EXIF` chunk of a WebP (after the picture chunk, with or
+without an `Exif\0\0` prefix) or the first IFD of a TIFF file — and
+`fdk_image_load` turns the pixels as it says, as browsers and image
+libraries show them: 1 is as stored, 2 mirrors left to right, 3 turns
+180°, 4 mirrors top to bottom, 5 mirrors and turns 270° clockwise (the
+transpose), 6 turns 90° clockwise, 7 mirrors and turns 90° clockwise, 8
+turns 270° clockwise; the turned image's width and height swap. An
+orientation outside 1..8, a structure that is not a TIFF or a chunk cut
+short leaves the image as stored. No other metadata is read; the
+animated loaders (GIF, WebP) do not turn their frames.
+
+Verification: [exif_regression](../tests/exif_regression.c) loads a
+generated set ([generator](../tests/gen_test_images.py), `exif_*`): the
+same 7×5 picture with every pixel different, as a PNG with an `eXIf`
+chunk, a TIFF with the tag and a two-block JPEG with an APP1 segment, in
+all eight orientations, and a lossless WebP with an `EXIF` chunk in
+four; the corners and every pixel of the lossless files come from the
+corners the EXIF descriptions name. The self test compares the PNG, TIFF
+and JPEG files with Pillow when it is installed (its TIFF reader applies
+the tag itself; `exif_transpose` does it for the others): 24 of 24 files
+identical, the JPEG within four levels.
+
 ### JPEG decoding
 
 `fdk_image_load` decodes JPEG in-tree (ISO/IEC 10918-1): baseline and
@@ -407,8 +433,8 @@ up.
 
 Not read: BigTIFF, fax and the other legacy compressions, floating point
 and signed samples, YCbCr subsampling outside JPEG, packed samples with
-several samples per pixel (a 1-bit grey with a 1-bit alpha), the
-orientation, ICC profiles and other metadata. A strip cut short keeps
+several samples per pixel (a 1-bit grey with a 1-bit alpha), ICC
+profiles and metadata other than the orientation. A strip cut short keeps
 the samples present and leaves the rest of the strip zero; a damaged
 deflate or LZW strip decodes up to the damage.
 

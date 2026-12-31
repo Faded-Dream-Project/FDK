@@ -4,6 +4,9 @@
 PNGs of every colour type and bit depth (gray 1/2/4/8/16, rgb 8/16,
 palette 1/2/4/8 with and without tRNS, gray+alpha, rgba 8/16, one
 Adam7-interlaced rgba, one with a dynamic-Huffman zlib stream), plus
+images with every EXIF orientation (a PNG with an eXIf chunk, a JPEG
+with an APP1 segment and a TIFF with the orientation tag; the picture
+is exif_src.png),
 tiny BMP/PPM/TGA files, hand-written flat-block JPEGs (baseline,
 progressive, 4:2:0, restart markers, plus two broken ones), hand-written
 GIFs (still, two frames with transparency, plus two broken ones),
@@ -302,9 +305,90 @@ def webp(path, w, h, greens, red, blue, alpha):
         f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
+def exif_tiff(orientation):
+    """a TIFF structure holding the orientation tag alone (little endian)"""
+    return (b"II*\0" + struct.pack("<I", 8) + struct.pack("<H", 1)
+            + struct.pack("<HHI", 0x0112, 3, 1) + struct.pack("<HH", orientation, 0)
+            + struct.pack("<I", 0))
+
+
+def tiff_rgb(path, w, h, rows, orientation):
+    """an uncompressed RGB TIFF (one strip) carrying the orientation tag"""
+    pixels = b"".join(rows)
+    bits_at = 8 + len(pixels)
+    ifd_at = bits_at + 6
+    entries = [(256, 3, 1, w), (257, 3, 1, h), (258, 3, 3, bits_at),
+               (262, 3, 1, 2), (273, 4, 1, 8), (274, 3, 1, orientation),
+               (277, 3, 1, 3), (278, 3, 1, h), (279, 4, 1, len(pixels)),
+               (284, 3, 1, 1)]
+    out = b"II*\0" + struct.pack("<I", ifd_at) + pixels + struct.pack("<HHH", 8, 8, 8)
+    out += struct.pack("<H", len(entries))
+    for tag, typ, count, value in entries:
+        out += struct.pack("<HHI", tag, typ, count)
+        out += struct.pack("<I", value) if typ == 4 else struct.pack("<HH", value, 0)
+    out += struct.pack("<I", 0)
+    with open(path, "wb") as f:
+        f.write(out)
+
+
+def exif_images(d):
+    """The 7x5 picture of exif_src.png (every pixel different) in three
+    files for each orientation 1..8: a PNG with an eXIf chunk, a JPEG of
+    two flat blocks (dark on the left, light on the right) with an APP1
+    segment, and a TIFF whose first IFD has the orientation tag."""
+    w, h = 7, 5
+    rows = [bytes(v for x in range(w)
+                  for v in (20 + x * 30, 10 + y * 45, 200 - x * 20 - y * 5))
+            for y in range(h)]
+    png(d + "/exif_src.png", w, h, 8, 2, rows)
+    with open(d + "/exif_src.png", "rb") as f:
+        plain = f.read()
+    for o in range(1, 9):
+        with open(f"{d}/exif_{o}.png", "wb") as f:
+            # the chunk goes before IEND (the last twelve bytes)
+            f.write(plain[:-12] + chunk(b"eXIf", exif_tiff(o)) + plain[-12:])
+        jpeg_flat(f"{d}/exif_{o}.jpg", 16, 8, [(0, 0, 40), (8, 0, 220)])
+        with open(f"{d}/exif_{o}.jpg", "rb") as f:
+            jpg = f.read()
+        app1 = seg(0xE1, b"Exif\0\0" + exif_tiff(o))
+        with open(f"{d}/exif_{o}.jpg", "wb") as f:
+            f.write(jpg[:2] + app1 + jpg[2:])
+        tiff_rgb(f"{d}/exif_{o}.tif", w, h, rows, o)
+    # a damaged orientation (0) and a big-endian structure (3)
+    with open(f"{d}/exif_bad.png", "wb") as f:
+        f.write(plain[:-12] + chunk(b"eXIf", exif_tiff(0)) + plain[-12:])
+    big = (b"MM\0*" + struct.pack(">I", 8) + struct.pack(">H", 1)
+           + struct.pack(">HHI", 0x0112, 3, 1) + struct.pack(">HH", 3, 0)
+           + struct.pack(">I", 0))
+    with open(f"{d}/exif_mm.png", "wb") as f:
+        f.write(plain[:-12] + chunk(b"eXIf", big) + plain[-12:])
+    # a lossless WebP (dark green on the left, light on the right) with
+    # an EXIF chunk, without the Exif prefix (the spec's form)
+    greens = [40 if x < 3 else 220 for y in range(5) for x in range(7)]
+    tmp = f"{d}/exif_src.webp"
+    webp(tmp, 7, 5, greens, 0x12, 0x34, 255)
+    with open(tmp, "rb") as f:
+        whole = f.read()
+    os.remove(tmp)
+    for o in (1, 2, 6, 8):
+        exif = exif_tiff(o)
+        # the metadata chunk follows the picture chunk, as the container
+        # requires
+        body = b"WEBP" + whole[12:] + b"EXIF" + struct.pack("<I", len(exif)) + exif
+        if len(exif) & 1:
+            body += b"\x00"
+        with open(f"{d}/exif_{o}.webp", "wb") as f:
+            f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
+    # a structure that is not a TIFF (the magic 7): no orientation
+    bogus = b"II" + struct.pack("<HI", 7, 8) + exif_tiff(6)[8:]
+    with open(f"{d}/exif_bogus.png", "wb") as f:
+        f.write(plain[:-12] + chunk(b"eXIf", bogus) + plain[-12:])
+
+
 def main():
     d = sys.argv[1] if len(sys.argv) > 1 else "."
     os.makedirs(d, exist_ok=True)
+    exif_images(d)
 
     png(d + "/g8.png", 4, 2, 8, 0,
         [bytes([10, 20, 30, 40]), bytes([50, 60, 70, 80])])

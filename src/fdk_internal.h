@@ -533,6 +533,10 @@ void fdk__fill_span(fdk_color *dst, fdk_color c, int n);
 /* ------------------------------------------------------------------ events */
 
 bool fdk__png_decode(const unsigned char *, size_t, fdk_image *);
+/* The EXIF orientation of an image file (1..8, 0 when it has none;
+ * src/exif.c) and the turn that makes a loaded image upright. */
+int fdk__image_orientation(const uint8_t *p, size_t n);
+bool fdk__image_orient(fdk_image *img, int orientation);
 bool fdk__jpeg_decode(const uint8_t *p, size_t n, fdk_image *out);
 
 /* Animated pictures (src/anim_image.c): frames of straight ARGB pixels

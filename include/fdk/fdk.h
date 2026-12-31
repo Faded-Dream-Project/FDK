@@ -4247,7 +4247,9 @@ struct fdk_image {
  * and subsampled YCbCr outside JPEG are refused, and a strip cut short
  * decodes the samples present. An icon or cursor file loads its largest
  * image (a PNG entry or a BMP entry with its AND mask as the alpha
- * channel). */
+ * channel). A JPEG, PNG, WebP or TIFF with an EXIF orientation loads
+ * upright: its pixels are turned as the orientation says (1 to 8, as
+ * image viewers show them); other metadata is not read. */
 FDK_API int fdk_image_load(const char *path, fdk_image *out);
 FDK_API void fdk_image_free(fdk_image *img);
 /* The same decoders on a buffer (an embedded resource, a downloaded

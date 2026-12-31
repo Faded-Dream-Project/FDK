@@ -4015,6 +4015,56 @@ def suite_qt_canvas_reference():
         return ok
 
 
+# ------------------------------------------------- EXIF against Pillow
+
+def suite_exif_reference():
+    """The EXIF orientation of PNG, TIFF and JPEG files against Pillow
+    (the reference, when installed): the pixels FDK loads are the pixels
+    Pillow shows upright — exif_transpose of a PNG or a JPEG, a TIFF as
+    Pillow loads it (its reader applies the tag itself). The JPEG
+    decoders differ by a few levels."""
+    try:
+        import io
+        from PIL import Image, ImageOps
+    except ImportError:
+        return report("EXIF orientation (Pillow reference when installed)", True,
+                      "no Pillow: skipped")
+    dump = os.path.join(BUILD, "clients", "exif_dump")
+    fixtures = os.path.join(BUILD, "exif-fixtures")
+    if not os.path.exists(dump) or not os.path.isdir(fixtures):
+        return report("EXIF orientation (Pillow reference when installed)", True,
+                      "no exif_dump or fixtures: skipped")
+    ok, count = True, 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for o in range(1, 9):
+            for ext in ("png", "tif", "jpg"):
+                name = f"exif_{o}.{ext}"
+                src = os.path.join(fixtures, name)
+                raw = os.path.join(tmp, name + ".rgb")
+                rc = run_scenario([dump, src, raw], capture_output=True, text=True, timeout=60)
+                if rc.returncode != 0:
+                    ok &= report(f"EXIF against Pillow: {name}", False, rc.stderr[-200:])
+                    continue
+                with open(raw, "rb") as f:
+                    head = [int(v) for v in f.readline().split()]
+                    mine = f.read()
+                im = Image.open(src)
+                if ext != "tif":
+                    im = ImageOps.exif_transpose(im)
+                im = im.convert("RGB")
+                theirs = im.tobytes()
+                good = head == list(im.size) and len(mine) == len(theirs)
+                tol = 4 if ext == "jpg" else 0
+                if good:
+                    good = all(abs(a - b) <= tol for a, b in zip(mine, theirs))
+                count += good
+                ok &= report(f"EXIF against Pillow: {name} {head[0]}x{head[1]} against "
+                             f"{im.size[0]}x{im.size[1]}", good)
+    ok &= report(f"EXIF against Pillow: {count} of 24 files identical (JPEG within 4 levels)",
+                 count == 24)
+    return ok
+
+
 def suite_unicode():
     """Phase 4: the in-tree Unicode tables + the base-LTR reorder."""
     # a pure unit test: known code points, known visual orders
@@ -4936,7 +4986,8 @@ def run_all(private):
               suite_wl_clash, suite_exports, suite_drag, suite_keymap, suite_cursor,
               suite_glyph, suite_bidi, suite_design, suite_effects, suite_x11, suite_x11_csd, live_resize_check,
               suite_unicode, suite_shaping, suite_hyphen_reference,
-              suite_layout_reference, suite_qt_canvas_reference, suite_i18n,
+              suite_layout_reference, suite_qt_canvas_reference,
+              suite_exif_reference, suite_i18n,
               suite_font_speed, suite_cff_fonts, suite_wayland, suite_async_wayland,
               suite_install)
     for suite in suites:
