@@ -251,13 +251,64 @@ static void test_keyseq(fdk_window *win)
     fdk_widget_destroy(ks);
 }
 
+static void test_table_resize(fdk_window *win)
+{
+    fdk_widget *table = fdk_widget_add(root, FDK_W_TABLE);
+    CHECK(table, "the table");
+    if (!table)
+        return;
+    fdk_widget_set_pos(table, 10, 100);
+    fdk_widget_set_size(table, 400, 120);
+    int a = fdk_widget_table_add_column(table, "Name");
+    int b = fdk_widget_table_add_column(table, "Size");
+    CHECK(a == 0 && b == 1, "two columns");
+    fdk_widget_table_add_row(table, "one", "1", (char *)NULL);
+    CHECK(fdk_widget_table_column_width(table, 0) == 90, "a column starts 90 wide");
+    CHECK(fdk_widget_table_set_column_width(table, 0, 10) == 0
+              && fdk_widget_table_column_width(table, 0) == 24,
+          "the least width is 24");
+    CHECK(fdk_widget_table_set_column_width(table, 5, 50) == -1
+              && fdk_widget_table_column_width(table, 5) == 0, "a bad column is refused");
+    fdk_widget_table_set_column_width(table, 0, 90);
+    frame(win);
+    int x, y, w, h;
+    fdk_widget_rect(table, &x, &y, &w, &h);
+    /* the first column's right edge in the header: the width plus the
+     * share of the leftover width */
+    int edge = x + 1 + 90 + (w - 2 - 180) / 2;
+    int ty = y + 6;
+    int change_before = change_count;
+    fdk_widget_handlers hs = { 0 };
+    hs.on_change = on_change;
+    fdk_widget_set_handlers(table, &hs, NULL);
+    change_count = 0;
+    button(win, edge, ty, true);
+    motion(win, edge + 40, ty);
+    button(win, edge + 40, ty, false);
+    CHECK(fdk_widget_table_column_width(table, 0) == 130, "dragging the edge widens the column (%d)",
+          fdk_widget_table_column_width(table, 0));
+    CHECK(change_count == 0, "a drag on an edge does not sort (changes %d, before %d)",
+          change_count, change_before);
+    int edge2 = x + 1 + 130 + (w - 2 - 220) / 2; /* the edge moved with the width */
+    button(win, edge2, ty, true);
+    motion(win, edge2 - 200, ty);
+    button(win, edge2 - 200, ty, false);
+    CHECK(fdk_widget_table_column_width(table, 0) == 24, "dragging back stops at 24 (%d)",
+          fdk_widget_table_column_width(table, 0));
+    /* a click in the header's text sorts as before */
+    button(win, x + 20, ty, true);
+    button(win, x + 20, ty, false);
+    CHECK(change_count == 1, "a click on the title sorts (%d)", change_count);
+    fdk_widget_destroy(table);
+}
+
 int main(void)
 {
     if (fdk_init(FDK_PLATFORM_X11) != 0) {
         printf("input_widgets_test: FDK did not start: %s\n", fdk_last_error());
         return 2;
     }
-    fdk_window_desc desc = { .title = "Input widgets", .width = 420, .height = 160,
+    fdk_window_desc desc = { .title = "Input widgets", .width = 420, .height = 260,
                              .csd = FDK_CSD_OFF };
     fdk_window *win = fdk_window_create(&desc);
     CHECK(win, "the window");
@@ -269,6 +320,7 @@ int main(void)
     test_dial(win);
     test_range(win);
     test_keyseq(win);
+    test_table_resize(win);
     fdk_window_destroy(win);
     fdk_shutdown();
     printf(fails ? "input_widgets_test: %d failure(s)\n"

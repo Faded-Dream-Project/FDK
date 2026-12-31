@@ -3326,6 +3326,11 @@ FDK_API bool fdk_widget_tree_rename(fdk_widget *, int row, const char *);
 FDK_API bool fdk_widget_tree_remove(fdk_widget *, int row);
 FDK_API void fdk_widget_tree_clear(fdk_widget *);
 FDK_API int fdk_widget_table_add_column(fdk_widget *table, const char *title);
+/* Column widths: dragging a header's edge resizes its column (24 px at
+ * the least); set_column_width does the same from code (0, or -1 on a
+ * bad column) and column_width reads one. */
+FDK_API int fdk_widget_table_set_column_width(fdk_widget *table, int col, int px);
+FDK_API int fdk_widget_table_column_width(const fdk_widget *table, int col);
 FDK_API int fdk_widget_table_add_row(fdk_widget *table, ...);
 FDK_API const char *fdk_widget_table_cell(fdk_widget *table, int row, int col);
 FDK_API void fdk_widget_table_get_sort(fdk_widget *table, int *column,

@@ -583,6 +583,54 @@ bool fdk__data_dispatch(fdk_widget *w, const fdk_event *ev, fdk_font *f)
 
 /* clicks: tree row select/double-click expand; table header sort and
  * row select; calendar day pick. Called from widget.c's release path. */
+/* the column whose header edge (its right side, 4 px either way) is at
+ * x in the header row; -1 when none */
+int fdk__table_resize_column(const fdk_widget *w, int x, int y);
+int fdk__table_resize_column(const fdk_widget *w, int x, int y)
+{
+    if (w->type != FDK_W_TABLE || !w->n_cols || !w->col_w)
+        return -1;
+    widget_win *ws = fdk__w_wstate(w->win);
+    fdk_theme t = fdk__w_theme_of(ws);
+    fdk_font *f = fdk__w_default_font(t.font_size);
+    int lh = f ? fdk_font_ascent(f) + fdk_font_descent(f) : 16;
+    int row_h = lh + 2 * t.pad;
+    if (y - w->y >= row_h + 1)
+        return -1;
+    int cx = w->x + 1;
+    int extra = column_extra(w);
+    for (int c = 0; c < w->n_cols; c++) {
+        int edge = cx + w->col_w[c] + extra;
+        if (x >= edge - 4 && x <= edge + 4)
+            return c;
+        cx = edge;
+    }
+    return -1;
+}
+
+void fdk__table_set_column_width(fdk_widget *w, int col, int px)
+{
+    if (w->type != FDK_W_TABLE || col < 0 || col >= w->n_cols)
+        return;
+    w->col_w[col] = px < 24 ? 24 : px;
+    fdk__w_mark_dirty(w);
+}
+
+int fdk_widget_table_set_column_width(fdk_widget *table, int col, int px)
+{
+    if (!table || table->type != FDK_W_TABLE || col < 0 || col >= table->n_cols)
+        return -1;
+    fdk__table_set_column_width(table, col, px);
+    return 0;
+}
+
+int fdk_widget_table_column_width(const fdk_widget *table, int col)
+{
+    if (!table || table->type != FDK_W_TABLE || col < 0 || col >= table->n_cols)
+        return 0;
+    return table->col_w[col];
+}
+
 void fdk__data_click(fdk_widget *w, int x, int y, int click_count);
 void fdk__data_click(fdk_widget *w, int x, int y, int click_count)
 {
@@ -614,6 +662,8 @@ void fdk__data_click(fdk_widget *w, int x, int y, int click_count)
     }
     case FDK_W_TABLE: {
         if (y - w->y < row_h + 1) { /* the header: sort by column */
+            if (fdk__table_resize_column(w, x, y) >= 0)
+                return; /* an edge: the drag resizes, no sort */
             int cx = w->x + 1;
             int extra = column_extra(w);
             for (int c = 0; c < w->n_cols; c++) {

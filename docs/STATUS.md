@@ -93,9 +93,11 @@ Next, in order:
    `examples/input_widgets.c`), and the Text family's commands
    (`tests/clients/textedit_commands_test.c`: public undo/redo, line
    numbers, find/replace_all, marks; open under the row: styled tags and
-   a buffer beyond one contiguous document). Next: Lists (virtualized
-   list, grid and column views, in-place editing, column resize and
-   reorder), Containers, Menus and bars, Dialogs, Other.
+   a buffer beyond one contiguous document), and the table's column
+   resizing (dragging a header edge; `fdk_widget_table_set_column_width`).
+   Next: Lists (virtualized list, grid and column views, in-place
+   editing, column reordering), Containers, Menus and bars, Dialogs,
+   Other.
 
 Open problems:
 

@@ -25,6 +25,7 @@ typedef struct fdk_input {
     fdk_key key;
     uint32_t codepoint;
     bool recording;     /* key sequence: waiting for a key */
+    int drag_x;         /* table: where a column resize started */
 } fdk_input;
 
 static fdk_input *inp_of(const fdk_widget *w)
@@ -402,6 +403,25 @@ bool fdk__input_dispatch(fdk_window *win, fdk_widget *w, const fdk_event *ev)
             return true;
         }
         return false;
+    case FDK_W_TABLE: /* a header edge drags its column's width */
+        if (ev->type == FDK_EVENT_POINTER_BUTTON && ev->as.button.down
+            && ev->as.button.button == 1) {
+            int col = fdk__table_resize_column(w, ev->as.button.x, ev->as.button.y);
+            if (col < 0)
+                return false;
+            in->handle = col;
+            in->drag_x = ev->as.button.x;
+            w->pressed = true;
+            return true;
+        }
+        if (ev->type == FDK_EVENT_POINTER_MOTION && w->pressed) {
+            fdk__table_set_column_width(w, in->handle,
+                                        fdk_widget_table_column_width(w, in->handle)
+                                            + ev->as.motion.x - in->drag_x);
+            in->drag_x = ev->as.motion.x;
+            return true;
+        }
+        return false;
     case FDK_W_KEYSEQ:
         if (ev->type == FDK_EVENT_POINTER_BUTTON && ev->as.button.down
             && ev->as.button.button == 1) {
@@ -422,7 +442,7 @@ bool fdk__input_dispatch(fdk_window *win, fdk_widget *w, const fdk_event *ev)
 void fdk__input_release(fdk_window *win, fdk_widget *w)
 {
     (void)win;
-    if (w->type == FDK_W_DIAL || w->type == FDK_W_RANGESLIDER) {
+    if (w->type == FDK_W_DIAL || w->type == FDK_W_RANGESLIDER || w->type == FDK_W_TABLE) {
         w->pressed = false;
         fdk__w_mark_dirty(w);
     }

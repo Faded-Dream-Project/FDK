@@ -1395,7 +1395,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 | | Syntax highlighting, spell checking | ❌ |
 | Lists | String list, sortable string table, expandable tree | ✅ |
 | | Virtualized list, grid and column views with any widget in a cell | ❌ |
-| | In-place editing, delegates, column resize and reorder, lazy loading | ❌ table header clicks sort. Column resizing has no implementation in the input handler |
+| | In-place editing, delegates, column resize and reorder, lazy loading | 🟡 column resizing by dragging a header edge and from code ([test](tests/clients/input_widgets_test.c)); open: in-place editing, delegates, column reordering, lazy loading |
 | | Set cells, remove rows, rename or remove tree nodes, clear models | ✅ |
 | | Icon view, column browser | ❌ |
 | Containers | Box, grid, flow, split, overlay, tabs, expander, group box, scrolling | ✅ |

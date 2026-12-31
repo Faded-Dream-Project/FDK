@@ -3835,8 +3835,8 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             && fdk__controls_dispatch(win, ws->grab, ev))
             return true;
         /* the grabbed dial and range slider follow it too */
-        if (ws->grab && (ws->grab->type == FDK_W_DIAL
-                         || ws->grab->type == FDK_W_RANGESLIDER)
+        if (ws->grab && (ws->grab->type == FDK_W_DIAL || ws->grab->type == FDK_W_RANGESLIDER
+                         || ws->grab->type == FDK_W_TABLE)
             && fdk__input_dispatch(win, ws->grab, ev))
             return true;
         /* C: the pressed split divider follows the pointer */
@@ -3996,6 +3996,9 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
                 p->pressed = false;
                 ws->grab = NULL;
                 mark_dirty(p);
+            } else if (p->type == FDK_W_TABLE && p->pressed) {
+                fdk__input_release(win, p); /* a column drag ends here */
+                ws->grab = NULL;
             } else if ((p->type == FDK_W_TREE || p->type == FDK_W_TABLE
                         || p->type == FDK_W_CALENDAR)
                        && hit == p && p->enabled) {
@@ -4012,7 +4015,8 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
                 }
             } else if (fdk__buttons_release(win, p, ev)) {
                 /* the toggle, split and picker buttons */
-            } else if (p->type == FDK_W_DIAL || p->type == FDK_W_RANGESLIDER) {
+            } else if (p->type == FDK_W_DIAL || p->type == FDK_W_RANGESLIDER
+                       || p->type == FDK_W_TABLE) {
                 fdk__input_release(win, p); /* the drag ends */
                 ws->grab = NULL;
             } else if (fdk__display_dispatch(win, p, ev)) {
