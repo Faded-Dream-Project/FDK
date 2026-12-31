@@ -33,3 +33,51 @@ from release gates. See the [desktop report](desktop-report.md) for scope and re
 Windows cross-linking, Xvfb, the Wayland mock and nested Weston cover
 different paths. Native Windows and macOS, physical GPU drivers, mixed-DPI
 monitors and a screen reader still need testing.
+
+## Session notes (2026-12-31)
+
+Where the Phase 3 and Phase 4 work stands, for the session that
+continues it. Commit ranges: `f74e515` (CI fixes), `a5ca37a` (item 4,
+animation), `4046b5e` (item 5, drawing primitives), `5c3aff0` (GDEF,
+lookup flags, Arabic joining), `3faf694` (the HarfBuzz bridge retired;
+`9acad66` in between carries the bridge's deletion without the caller's
+change and does not link — use `3faf694` or later).
+
+Done and ticked: Phase 3 items 4 (animation) and 5 (drawing
+primitives), item 6 (the own shaping engine: GDEF, the lookup flags,
+the Unicode joining of the cursive scripts, GSUB 1–8, GPOS 1–9,
+libharfbuzz as the test suite's reference only, `tests/hbref.h`),
+item 12 (Vulkan optional, reason recorded). The variable font code
+applies `avar` (version 1 part) and rounds the HVAR delta as
+libharfbuzz does.
+
+Next, in order:
+
+1. Phase 3 item 7 (fonts): colour emoji beyond CBLC index 1 and CBDT
+   format 17 (index formats 2–5, the small metrics formats 1, 3 and the
+   big metrics 2, 4, 5); the remaining variable font opens —
+   interpolation of unnamed points (IUP), CFF2, VVAR/MVAR, avar version
+   2; the hyphenation loader (no patterns ship: a loader for
+   TeX-format patterns with a test on a generated pattern set).
+2. Phase 3 item 8 (reference comparisons): libharfbuzz is done
+   (`tests/hbref.h`, the layout regression, `tests/clients/otl_compare.c`).
+   Pango, Qt and Qt Canvas Painter are not installed in the sandbox
+   and cannot be compared here; the roadmap lines stay open with that
+   reason.
+3. Phase 3 items 9 (images and colour), 10 (scene graph and GPU —
+   no GPU here; the CPU paths and the GL fallbacks are testable, a
+   hardware run is not), 11 (wide gamut and HDR on the platform side).
+4. Phase 4 items 13–26 (widgets), batch by batch.
+
+Open problems:
+
+- `make check` fails three GL scenarios in the sandbox only (no
+  libGL/libEGL here); they pass on the runner.
+- The examples check's capture of `icon_browser` stayed black for 2.5 s
+  on the runner twice (`4046b5e`, `ee18f91`) and passed other times;
+  the check now waits up to ten seconds and reports the client's state
+  (`9acad66`). If it fails again, the message names the wait channel.
+- The Indic and other complex-script shapers are not implemented
+  (55 of the 119 installed fonts differ from libharfbuzz in the
+  Devanagari string only); fonts without mark positioning keep the
+  marks where their advances put them.
