@@ -936,7 +936,16 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 - [x] Draw styled spans on one baseline with background and decoration
   support. See [typography](examples/typography.c) and the art regression.
 - [ ] Extend colour emoji beyond CBLC index 1 and CBDT format 17. Add variable fonts and OpenType features
-  - [ ] colour emoji beyond CBLC index 1 and CBDT format 17
+  - [x] colour emoji beyond CBLC index 1 and CBDT format 17: the index
+      subtable formats 1 to 5 (7 reads like 1) and the image formats 17,
+      18 and 19, with the strike nearest the font's pixel size chosen
+      (the larger on a tie); a generated fixture
+      ([tests/gen_emoji_font.py](tests/gen_emoji_font.py), every
+      format combination, two strikes) is checked pixel by pixel by
+      [emoji_layouts_regression](tests/emoji_layouts_regression.c) in
+      `make check`, under the sanitizers too, with corrupt index and
+      data tables drawn without harm. Open: the bitmapped (EBDT)
+      image formats 1–8, which are not colour.
   - [x] variable fonts (named instances and axis interpolation):
     `fdk_font_variation_axes`, `fdk_font_set_variation`,
     `fdk_font_named_instances`, `fdk_font_set_named_instance`; `gvar`

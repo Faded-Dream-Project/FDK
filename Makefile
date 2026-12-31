@@ -260,14 +260,14 @@ install: $(LIB_A) $(LIB_SO)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
 	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
 
-REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression scene_regression color_regression otlayout_regression fallback_regression varfont_regression textseg_regression paragraph_regression pathops_regression
+REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression scene_regression color_regression otlayout_regression fallback_regression varfont_regression textseg_regression paragraph_regression pathops_regression emoji_layouts_regression
 .PHONY: regressions
 # resource_regression needs the generated images and font (its rule below)
 regressions: $(REGRESSIONS:%=$(BUILD)/%) $(BUILD)/resource_regression
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done
 
 # (the paragraph regression has its own rule below: the test font path)
-$(filter-out $(BUILD)/paragraph_regression,$(REGRESSIONS:%=$(BUILD)/%)): $(BUILD)/%: tests/%.c $(LIB_A)
+$(filter-out $(BUILD)/paragraph_regression $(BUILD)/emoji_layouts_regression,$(REGRESSIONS:%=$(BUILD)/%)): $(BUILD)/%: tests/%.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # the resource regression compares every loader's memory and file paths
@@ -288,6 +288,12 @@ $(BUILD)/menu_regression: tests/menu_regression.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # the paragraph regression lays the generated test font (a line gap) out
+$(BUILD)/emoji_layouts.ttf: tests/gen_emoji_font.py | $(BUILD)
+	python3 tests/gen_emoji_font.py $@ >/dev/null
+$(BUILD)/emoji_layouts_regression: tests/emoji_layouts_regression.c $(LIB_A) $(BUILD)/emoji_layouts.ttf
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc \
+	    -DFDK_EMOJI_FIXTURE="\"$(abspath $(BUILD)/emoji_layouts.ttf)\"" \
+	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 $(BUILD)/paragraph_regression: tests/paragraph_regression.c $(LIB_A) $(BUILD)/examples/fixture.ttf
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc \
 	    -DFDK_FIXTURE_FONT="\"$(abspath $(BUILD)/examples/fixture.ttf)\"" \

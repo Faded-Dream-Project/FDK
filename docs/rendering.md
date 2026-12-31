@@ -1064,6 +1064,23 @@ loaded fonts (`tests/clients/fallback_timing`).
 `fdk_font_covers` tells whether a glyph other than `.notdef` exists for
 a code point; `fdk_font_for` names the font that draws it.
 
+Colour bitmap glyphs come from the font's `CBLC` (the index) and `CBDT`
+(the PNG data): the strike whose pixel size is nearest the font's (the
+larger one on a tie) is chosen, the index subtable covering the glyph
+is read in its format — 1 and 7 (32-bit offsets), 2 (one size and one
+set of big metrics for every glyph), 3 (16-bit offsets), 4 (sparse
+glyphs with a 19-bit offset and a 13-bit length) or 5 (one size, big
+metrics and a scaled offset per glyph) — and the image in its format:
+17 (small metrics then a length-prefixed PNG), 18 (the PNG alone, the
+metrics from the index subtable) or 19 (big metrics then the PNG). The
+metrics place the bitmap relative to the pen and the baseline and the
+PNG is decoded once per glyph and strike and kept (64 images). A glyph
+the font has no bitmap for draws its outline. The bitmapped `EBDT`
+image formats (1 to 8) are not drawn. `emoji_layouts_regression` checks
+every format combination pixel by pixel on a generated fixture in
+`make check`; `tests/emoji_test.c` (with Noto Color Emoji installed)
+checks a real one.
+
 Verification: `tests/fallback_regression.c` finds a CJK font and a
 colour emoji font through the system enumeration (skipping what is not
 installed) and checks, with DejaVu Sans as the font: the font chosen for

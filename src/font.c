@@ -369,6 +369,7 @@ struct fdk_font {
      * decoded, replaced in turn) */
     struct {
         uint32_t gid[FDK_COLOR_CACHE];
+        uint8_t ppem[FDK_COLOR_CACHE]; /* the strike the image came from */
         fdk_image img[FDK_COLOR_CACHE];
     } *ccache;
     int ccache_next;
@@ -760,78 +761,199 @@ static uint32_t utf8_next(const char **p, const char *end)
     return cp;
 }
 
-/* CBLC index subtable format 1, CBDT image format 17 (small metrics
- * followed by a length-prefixed PNG). Offsets are relative to the table,
- * the strike's index array, or the image data base, respectively. */
-static bool color_glyph(fdk_canvas *cv, fdk_font *f, uint32_t gid, double x, double y)
+/* CBLC (the index) and CBDT (the PNG data) of a colour glyph: the
+ * strike whose pixel size is nearest the font's, the index subtable
+ * that covers the glyph (formats 1 to 5; 7 reads like 1) and its image
+ * data — format 17 (small metrics then a length-prefixed PNG), 18 (the
+ * PNG alone, the metrics in the index subtable) and 19 (big metrics
+ * then the PNG). Offsets are relative to the table, the strike's index
+ * array, the index subtable's image data base, and the image record. */
+typedef struct {
+    const uint8_t *png;
+    uint32_t len;
+    int w, h, bx, by, adv, ppem;
+} cbmp;
+
+static bool cblc_glyph(const fdk_sfnt *sf, uint32_t gid, int px, cbmp *out)
 {
-    const fdk_sfnt *sf = &f->sf;
     const uint8_t *loc = sf->cblc;
-    if (!loc || !sf->cbdt || sf->cblc_len < 8) return false;
-    uint32_t count = fdk__be_u32(loc+4);
-    if (count > (sf->cblc_len-8)/48) return false;
+    if (!loc || !sf->cbdt || sf->cblc_len < 8)
+        return false;
+    uint32_t count = fdk__be_u32(loc + 4);
+    if (count > (sf->cblc_len - 8) / 48)
+        return false;
+    /* the strike nearest the font's pixel size (the larger one on a tie) */
+    int best = -1;
+    long best_dist = 0;
     for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *strike = loc+8+i*48;
-        if (gid < fdk__be_u16(strike+40) || gid > fdk__be_u16(strike+42) ||
-            !strike[45]) continue;
-        uint32_t array = fdk__be_u32(strike);
-        uint32_t tables = fdk__be_u32(strike+8);
-        if (array > sf->cblc_len || tables > (sf->cblc_len-array)/8) return false;
-        for (uint32_t j = 0; j < tables; j++) {
-            const uint8_t *entry = loc+array+j*8;
-            uint32_t first = fdk__be_u16(entry);
-            if (gid < first || gid > fdk__be_u16(entry+2)) continue;
-            uint32_t off = fdk__be_u32(entry+4);
-            if (off > sf->cblc_len-array ||
-                sf->cblc_len-array-off < 16+4*(gid-first)) return false;
-            const uint8_t *sub = loc+array+off;
-            if (fdk__be_u16(sub)!=1 || fdk__be_u16(sub+2)!=17) continue;
-            uint32_t base = fdk__be_u32(sub+4);
-            uint32_t start = fdk__be_u32(sub+8+4*(gid-first));
-            uint32_t end = fdk__be_u32(sub+12+4*(gid-first));
-            if (base > sf->cbdt_len || end > sf->cbdt_len-base ||
-                start > end || end-start < 9) return false;
-            const uint8_t *record = sf->cbdt+base+start;
-            uint32_t n = fdk__be_u32(record+5);
-            if (n > end-start-9 || n < 24 ||
-                fdk__be_u32(record+25) != record[1] ||
-                fdk__be_u32(record+29) != record[0]) return false;
-            /* decoded once and kept: a run of text repeats a glyph many
-             * times, and each decode is a PNG */
-            fdk_image *img = NULL;
-            if (!f->ccache)
-                f->ccache = calloc(1, sizeof(*f->ccache));
-            if (f->ccache) {
-                for (int k = 0; k < FDK_COLOR_CACHE; k++)
-                    if (f->ccache->gid[k] == gid + 1) { img = &f->ccache->img[k]; break; }
-                if (!img) {
-                    int k = f->ccache_next++ % FDK_COLOR_CACHE;
-                    fdk_image_free(&f->ccache->img[k]);
-                    if (fdk__png_decode(record+9,n,&f->ccache->img[k])) {
-                        f->ccache->gid[k] = gid + 1;
-                        img = &f->ccache->img[k];
-                    } else
-                        f->ccache->gid[k] = 0;
-                }
-            }
-            if (!img) {
-                /* no cache (out of memory): decode for this draw alone */
-                fdk_image tmp = {0};
-                if (!fdk__png_decode(record+9, n, &tmp))
-                    return false;
-                double s0 = f->px / strike[45];
-                fdk_canvas_draw_image_at(cv, &tmp, x + s0 * (int8_t)record[2],
-                                         y - s0 * (int8_t)record[3], s0 * tmp.w, s0 * tmp.h);
-                fdk_image_free(&tmp);
-                return true;
-            }
-            double s = f->px/strike[45];
-            fdk_canvas_draw_image_at(cv,img,x+s*(int8_t)record[2],y-s*(int8_t)record[3],
-                                     s*img->w,s*img->h);
-            return true;
+        const uint8_t *strike = loc + 8 + i * 48;
+        if (gid < fdk__be_u16(strike + 40) || gid > fdk__be_u16(strike + 42) || !strike[45])
+            continue;
+        long dist = (long)strike[45] - px;
+        if (dist < 0)
+            dist = -dist;
+        if (best < 0 || dist < best_dist ||
+            (dist == best_dist && strike[45] > loc[8 + (uint32_t)best * 48 + 45]))
+            best = (int)i, best_dist = dist;
+    }
+    if (best < 0)
+        return false;
+    const uint8_t *strike = loc + 8 + (uint32_t)best * 48;
+    out->ppem = strike[45];
+    uint32_t array = fdk__be_u32(strike);
+    uint32_t tables = fdk__be_u32(strike + 8); /* numberOfIndexTables */
+    if (array > sf->cblc_len || tables > (sf->cblc_len - array) / 8)
+        return false;
+    for (uint32_t j = 0; j < tables; j++) {
+        const uint8_t *entry = loc + array + j * 8;
+        uint32_t first = fdk__be_u16(entry);
+        if (gid < first || gid > fdk__be_u16(entry + 2))
+            continue;
+        uint32_t off = fdk__be_u32(entry + 4);
+        if (off > sf->cblc_len - array || sf->cblc_len - array - off < 8)
+            return false;
+        const uint8_t *sub = loc + array + off;
+        uint32_t sub_len = sf->cblc_len - array - off;
+        uint32_t fmt = fdk__be_u16(sub);
+        uint32_t base = fdk__be_u32(sub + 4);
+        uint32_t start = 0, len = 0;
+        bool metrics = false;
+        int w = 0, h = 0, bx = 0, by = 0, adv = 0;
+        uint32_t at = (uint32_t)(gid - first);
+        if (fmt == 1 || fmt == 7) {
+            /* offsetArray: uint32 per glyph and one more */
+            if (sub_len < 12 + 4 * at + 4)
+                return false;
+            start = fdk__be_u32(sub + 8 + 4 * at);
+            len = fdk__be_u32(sub + 12 + 4 * at) - start;
+        } else if (fmt == 2) {
+            /* one size and one set of big metrics for every glyph */
+            if (sub_len < 20)
+                return false;
+            len = fdk__be_u32(sub + 8);
+            start = len * at;
+            h = sub[12], w = sub[13];
+            bx = (int8_t)sub[14], by = (int8_t)sub[15], adv = sub[16];
+            metrics = true;
+        } else if (fmt == 3) {
+            /* offsetArray: uint16 per glyph and one more */
+            if (sub_len < 12 + 2 * at + 2)
+                return false;
+            start = fdk__be_u16(sub + 8 + 2 * at);
+            len = fdk__be_u16(sub + 10 + 2 * at) - start;
+        } else if (fmt == 4) {
+            /* sparse glyphs: glyphArray, then an offset (upper 19 bits)
+             * and a length (lower 13 bits) per glyph */
+            uint32_t n = fdk__be_u32(sub + 8);
+            if (sub_len < 12 || n > (sub_len - 12) / 6)
+                return false;
+            uint32_t k = 0;
+            while (k < n && fdk__be_u16(sub + 12 + 2 * k) != gid)
+                k++;
+            if (k == n)
+                return false;
+            uint32_t e = fdk__be_u32(sub + 12 + 2 * n + 4 * k);
+            start = e >> 13;
+            len = e & 0x1FFFu;
+        } else if (fmt == 5) {
+            /* one size and big metrics, with a scaled offset per glyph */
+            uint32_t n = fdk__be_u32(sub + 20);
+            if (sub_len < 24 || at >= n || n > (sub_len - 24) / 2)
+                return false;
+            len = fdk__be_u32(sub + 8);
+            start = len * at;
+            h = sub[12], w = sub[13];
+            bx = (int8_t)sub[14], by = (int8_t)sub[15], adv = sub[16];
+            bx += (int8_t)sub[24 + at];
+            by += (int8_t)sub[24 + n + at];
+            metrics = true;
+        } else {
+            continue;
         }
+        if (base > sf->cbdt_len || start > sf->cbdt_len - base || len > sf->cbdt_len - base - start)
+            return false;
+        const uint8_t *record = sf->cbdt + base + start;
+        const uint8_t *png = NULL;
+        uint32_t png_len = 0, head = 0;
+        if (fdk__be_u16(sub + 2) == 17) {
+            /* small metrics, then the PNG's length */
+            if (len < 9)
+                return false;
+            h = record[0], w = record[1];
+            bx = (int8_t)record[2], by = (int8_t)record[3], adv = record[4];
+            png_len = fdk__be_u32(record + 5);
+            head = 9;
+            png = record + 9;
+        } else if (fdk__be_u16(sub + 2) == 18) {
+            /* the PNG alone: the index subtable carries the metrics */
+            if (len < 4 || !metrics)
+                return false;
+            png_len = fdk__be_u32(record);
+            head = 4;
+            png = record + 4;
+        } else if (fdk__be_u16(sub + 2) == 19) {
+            /* big metrics, then the PNG's length */
+            if (len < 12)
+                return false;
+            h = record[0], w = record[1];
+            bx = (int8_t)record[2], by = (int8_t)record[3], adv = record[4];
+            png_len = fdk__be_u32(record + 8);
+            head = 12;
+            png = record + 12;
+        } else {
+            continue; /* a bitmapped format, not a colour one */
+        }
+        if (png_len > len - head || png_len < 24 ||
+            fdk__be_u32(png + 16) != (uint32_t)w || fdk__be_u32(png + 20) != (uint32_t)h)
+            return false;
+        out->png = png;
+        out->len = png_len;
+        out->w = w, out->h = h, out->bx = bx, out->by = by, out->adv = adv;
+        return true;
     }
     return false;
+}
+
+static bool color_glyph(fdk_canvas *cv, fdk_font *f, uint32_t gid, double x, double y)
+{
+    cbmp bm;
+    if (!cblc_glyph(&f->sf, gid, (int)(f->px + 0.5), &bm))
+        return false;
+    /* decoded once and kept: a run of text repeats a glyph many
+     * times, and each decode is a PNG */
+    fdk_image *img = NULL;
+    if (!f->ccache)
+        f->ccache = calloc(1, sizeof(*f->ccache));
+    if (f->ccache) {
+        for (int k = 0; k < FDK_COLOR_CACHE; k++)
+            if (f->ccache->gid[k] == gid + 1 && f->ccache->ppem[k] == bm.ppem) {
+                img = &f->ccache->img[k];
+                break;
+            }
+        if (!img) {
+            int k = f->ccache_next++ % FDK_COLOR_CACHE;
+            fdk_image_free(&f->ccache->img[k]);
+            if (fdk__png_decode(bm.png, bm.len, &f->ccache->img[k])) {
+                f->ccache->gid[k] = gid + 1;
+                f->ccache->ppem[k] = bm.ppem;
+                img = &f->ccache->img[k];
+            } else {
+                f->ccache->gid[k] = 0;
+            }
+        }
+    }
+    double s = f->px / bm.ppem;
+    if (!img) {
+        /* no cache (out of memory): decode for this draw alone */
+        fdk_image tmp = {0};
+        if (!fdk__png_decode(bm.png, bm.len, &tmp))
+            return false;
+        fdk_canvas_draw_image_at(cv, &tmp, x + s * bm.bx, y - s * bm.by, s * tmp.w, s * tmp.h);
+        fdk_image_free(&tmp);
+        return true;
+    }
+    fdk_canvas_draw_image_at(cv, img, x + s * bm.bx, y - s * bm.by, s * img->w, s * img->h);
+    return true;
 }
 
 /* a glyph under a general transform: its outline is mapped to device
