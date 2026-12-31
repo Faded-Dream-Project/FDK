@@ -8,7 +8,9 @@
  * text (one line of one font measures the same both ways); ink is
  * checked on a canvas. A CJK font found through the system enumeration
  * exercises vertical writing; without one those checks are skipped
- * (said so), never counted as a pass.
+ * (said so), never counted as a pass. The generated test font (a line
+ * gap of a fifth of its em) checks that a line is the font's own line
+ * height tall on every machine, whatever its fonts say.
  */
 #include <fdk/fdk.h>
 
@@ -37,6 +39,11 @@ static int fails, skips;
     } while (0)
 
 #define SANS "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+/* the generated test font (tests/gen_test_font.py: a line gap of 20
+ * units at 100 units per em); the Makefile passes the built path */
+#ifndef FDK_FIXTURE_FONT
+#define FDK_FIXTURE_FONT "build/examples/fixture.ttf"
+#endif
 #define SANS_BOLD "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 #define RED 0xFFFF0000u
 #define GREEN 0xFF00FF00u
@@ -828,6 +835,100 @@ static void test_breaks(void)
     fdk_paragraph_destroy(p);
 }
 
+/* ---- the line gap ------------------------------------------------------ */
+
+/* A line is as tall as the fonts' own line height: ascent, descent and
+ * the hhea line gap (fdk_font_line_height_266), the gap split half
+ * above and half below the ink; a vertical column is as wide. The
+ * generated test font has a gap of a fifth of its em, so this holds on
+ * every machine whatever its system fonts say (WenQuanYi Zen Hei and
+ * Sarasa Mono SC are installed fonts with a gap; DejaVu Sans has none).
+ * A second font on the line never shortens the line below its own ink
+ * box, and a line height of the paragraph's own keeps the split. */
+static void test_line_gap(void)
+{
+    fdk_font *gap = fdk_font_load_px(FDK_FIXTURE_FONT, 0, 100);
+    CHECK(gap != NULL, "the generated font with a line gap loads: %s", fdk_last_error());
+    if (!gap)
+        return;
+    fdk_font_set_system_fallback(gap, false);
+    int asc = fdk_font_ascent_266(gap), desc = fdk_font_descent_266(gap);
+    int lh = fdk_font_line_height_266(gap);
+    CHECK(asc == 80 * 64 && desc == 20 * 64 && lh == 120 * 64,
+          "ascent 80, descent 20 and line height 120 px at 100 px: %d %d %d", asc / 64,
+          desc / 64, lh / 64);
+    fdk_paragraph *p = fdk_paragraph_create("A B", -1);
+    fdk_paragraph_set_font(p, gap);
+    fdk_line_info li;
+    CHECK(fdk_paragraph_line_count(p) == 1 && fdk_paragraph_line(p, 0, &li) &&
+              li.height == lh && fdk_paragraph_height_266(p) == lh,
+          "the line is the font's line height tall: %d", li.height / 64);
+    CHECK(li.ascent == asc + (lh - asc - desc) / 2 && li.baseline == li.ascent,
+          "half the gap above the ink: ascent %d", li.ascent / 64);
+    /* two lines: the second one line height lower */
+    fdk_paragraph *q = fdk_paragraph_create("A\nB", -1);
+    fdk_paragraph_set_font(q, gap);
+    fdk_line_info l0, l1;
+    CHECK(fdk_paragraph_line_count(q) == 2 && fdk_paragraph_line(q, 0, &l0) &&
+              fdk_paragraph_line(q, 1, &l1) && l0.height == lh && l1.y == lh &&
+              l1.baseline - l0.baseline == lh && fdk_paragraph_height_266(q) == 2 * lh,
+          "every line of the font is its line height tall");
+    fdk_paragraph_destroy(q);
+    /* an empty paragraph is as tall as a line of its font */
+    q = fdk_paragraph_create("", 0);
+    fdk_paragraph_set_font(q, gap);
+    fdk_line_info le;
+    CHECK(fdk_paragraph_line(q, 0, &le) && le.height == lh && le.ascent == li.ascent,
+          "an empty line of the font has the same box");
+    fdk_paragraph_destroy(q);
+    /* the column of vertical writing is as wide */
+    fdk_paragraph_set_vertical(p, true);
+    fdk_line_info lv;
+    CHECK(fdk_paragraph_line(p, 0, &lv) && lv.width == lh && lv.height > 0 &&
+              fdk_paragraph_width_266(p) == lh,
+          "the column is the font's line height wide: %d", lv.width / 64);
+    fdk_rect_266 c;
+    CHECK(fdk_paragraph_caret_rect(p, 0, FDK_AFFINITY_AFTER, &c) && c.x == 0 && c.w == lh,
+          "a caret spans the column");
+    fdk_paragraph_destroy(p);
+    /* the line height of the paragraph's own: the leading is split too */
+    p = fdk_paragraph_create("A", -1);
+    fdk_paragraph_set_font(p, gap);
+    fdk_paragraph_set_line_height(p, 160 * 64);
+    CHECK(fdk_paragraph_line(p, 0, &li) && li.height == 160 * 64 &&
+              li.ascent == asc + (160 * 64 - asc - desc) / 2,
+          "a fixed line height splits its leading: %d", li.ascent / 64);
+    fdk_paragraph_destroy(p);
+    /* a taller font next to the gap font: the line keeps the taller ink
+     * box when that is taller than either line height, and the ascent
+     * measured to the baseline follows from both */
+    int sa = fdk_font_ascent_266(sans), sd = fdk_font_descent_266(sans);
+    int slh = fdk_font_line_height_266(sans);
+    fdk_font *big = fdk_font_load_px(SANS, 0, 100);
+    if (big) {
+        fdk_font_set_system_fallback(big, false);
+        sa = fdk_font_ascent_266(big);
+        sd = fdk_font_descent_266(big);
+        slh = fdk_font_line_height_266(big);
+    }
+    fdk_font *tall = big ? big : sans;
+    CHECK(sa + sd > asc + desc, "the second font's ink box is taller: %d", (sa + sd) / 64);
+    p = fdk_paragraph_create("AB", -1);
+    fdk_paragraph_set_font(p, gap);
+    fdk_run_style st = { 1, 2, tall, 0, 0, false, false, 0 };
+    CHECK(fdk_paragraph_add_style(p, &st) == 0, "the second font over the second letter");
+    int ma = asc > sa ? asc : sa, md = desc > sd ? desc : sd;
+    int mh = lh > slh ? lh : slh;
+    int want = ma + md > mh ? ma + md : mh;
+    CHECK(fdk_paragraph_line(p, 0, &li) && li.height == want &&
+              li.ascent == ma + (want - ma - md) / 2,
+          "the taller ink box wins when it is taller: height %d (want %d)", li.height / 64,
+          want / 64);
+    fdk_paragraph_destroy(p);
+    fdk_font_destroy(big);
+    fdk_font_destroy(gap);
+}
+
 /* ---- vertical writing -------------------------------------------------- */
 
 static void test_vertical(fdk_font *cjk)
@@ -1089,6 +1190,7 @@ int main(void)
     test_breaks();
     test_styles();
     test_metrics();
+    test_line_gap();
     /* a CJK font for vertical writing, through the system enumeration */
     fdk_font *cjk = NULL;
     fdk_font_info infos[512];

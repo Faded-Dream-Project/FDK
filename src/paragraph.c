@@ -821,24 +821,35 @@ static bool place_line(fdk_paragraph *p, int li, int *y)
     l->n_edges = p->n_edges - l->first_edge;
     if (l->n_edges > 1)
         qsort(p->edges + l->first_edge, (size_t)l->n_edges, sizeof(edge), cmp_edge);
-    /* the line box: the tallest fonts on the line */
-    int ascent = 0, descent = 0;
+    /* the line box: the tallest fonts on the line. A line is as tall as
+     * the fonts' own line height (ascent + descent + the hhea line gap,
+     * fdk_font_line_height_266) and never shorter than the tallest
+     * ascent over the deepest descent, so two fonts with different
+     * gaps still keep their ink apart */
+    int ascent = 0, descent = 0, own = 0;
     for (int k = l->g0; k < l->g1; k++) {
         const pglyph *gl = &p->glyphs[k];
         if (!gl->font || (gl->flags & GL_HIDDEN))
             continue;
         int a = fdk_font_ascent_266(gl->font);
         int d = fdk_font_descent_266(gl->font);
+        int h = fdk_font_line_height_266(gl->font);
         if (a > ascent)
             ascent = a;
         if (d > descent)
             descent = d;
+        if (h > own)
+            own = h;
     }
     if (!ascent && !descent && p->font) {
         ascent = fdk_font_ascent_266(p->font);
         descent = fdk_font_descent_266(p->font);
+        own = fdk_font_line_height_266(p->font);
     }
-    int lh = p->line_height ? p->line_height : ascent + descent;
+    int ink_box = ascent + descent;
+    if (own > ink_box)
+        ink_box = own;
+    int lh = p->line_height ? p->line_height : ink_box;
     if (lh <= 0)
         lh = 64 * 16;
     l->height = lh;
@@ -967,7 +978,10 @@ static bool layout(fdk_paragraph *p)
             return false;
         pline *l = &p->lines[0];
         l->height = lh;
-        l->ascent = p->font ? fdk_font_ascent_266(p->font) : lh * 3 / 4;
+        l->ascent = p->font ? fdk_font_ascent_266(p->font) +
+                                 (lh - fdk_font_ascent_266(p->font) -
+                                  fdk_font_descent_266(p->font)) / 2
+                            : lh * 3 / 4;
         l->baseline = l->ascent;
         p->extent_v = lh;
         return true;

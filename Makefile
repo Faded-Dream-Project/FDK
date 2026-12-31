@@ -72,6 +72,9 @@ endif
 
 # what linking an archive consumer must add (the suite reads this, so
 # there is exactly one list of libfdk.a's link needs)
+# a bare `make` builds the library and the examples (the first rule
+# below is a query, not the build)
+.DEFAULT_GOAL := all
 print-archive-libs:
 	@echo $(BACKEND_LIBS)
 # The async jobs (src/async.c) use C11 threads: in libc since glibc 2.34,
@@ -263,7 +266,8 @@ REGRESSIONS := desktop_regression keyboard_regression input_regression model_reg
 regressions: $(REGRESSIONS:%=$(BUILD)/%) $(BUILD)/resource_regression
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done
 
-$(REGRESSIONS:%=$(BUILD)/%): $(BUILD)/%: tests/%.c $(LIB_A)
+# (the paragraph regression has its own rule below: the test font path)
+$(filter-out $(BUILD)/paragraph_regression,$(REGRESSIONS:%=$(BUILD)/%)): $(BUILD)/%: tests/%.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # the resource regression compares every loader's memory and file paths
@@ -282,6 +286,12 @@ $(BUILD)/editor_regression: tests/editor_regression.c examples/text_editor.c $(L
 
 $(BUILD)/menu_regression: tests/menu_regression.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+
+# the paragraph regression lays the generated test font (a line gap) out
+$(BUILD)/paragraph_regression: tests/paragraph_regression.c $(LIB_A) $(BUILD)/examples/fixture.ttf
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc \
+	    -DFDK_FIXTURE_FONT="\"$(abspath $(BUILD)/examples/fixture.ttf)\"" \
+	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # Additional tests require a compositor, XTEST driver, external keymap
 # compiler and color font. These are never linked into libfdk.

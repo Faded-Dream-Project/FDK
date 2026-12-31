@@ -1127,10 +1127,15 @@ no line) and a text ending in a break has an empty last line. The
 spaces before a break belong to no line's content (`fdk_line_info.end`
 is after the last other character) and are not drawn.
 
-**Line boxes.** A line is as tall as the tallest font on it
-(`fdk_paragraph_set_line_height` fixes the height instead, the leading
-going half above and half below), with an optional indent on the first
-line. `fdk_paragraph_line` gives a line's bytes, where its content
+**Line boxes.** A line is as tall as the tallest font on it — the
+font's own line height, ascent and descent with the hhea line gap
+(`fdk_font_line_height_266`; WenQuanYi Zen Hei and Sarasa Mono SC are
+installed fonts with a gap), never shorter than the tallest ascent over
+the deepest descent — and the gap is leading, half above and half below
+the ink (`fdk_paragraph_set_line_height` fixes the height instead and
+splits its leading the same way), with an optional indent on the first
+line. An empty paragraph is one line box of its font. The generated test
+font (a gap of a fifth of its em) checks this on every machine. `fdk_paragraph_line` gives a line's bytes, where its content
 starts (the alignment's shift and the indent), its extent along the
 line, its height and its baseline. `fdk_paragraph_width_266` and
 `fdk_paragraph_height_266` give the whole layout's extent.

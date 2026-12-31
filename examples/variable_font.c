@@ -66,7 +66,9 @@ int main(int argc, char **argv)
     fdk_variation_axis axis = { 0 };
     fdk_font *var = find_variable(40, &axis);
     if (!var) {
-        fdk_canvas_draw_text(cv, label, 16, 30, "No variable font with a weight axis is installed.", -1,
+        /* below the window's own title bar, where the first row of
+         * weights would be (a message under the bar is not seen) */
+        fdk_canvas_draw_text(cv, label, 16, 76, "No variable font with a weight axis is installed.", -1,
                              FDK_RGB(0xf0, 0xf0, 0xf0));
     } else {
         char line[256];
@@ -76,9 +78,9 @@ int main(int argc, char **argv)
                  (fdk_font_get_info(var, &info), info.family),
                  axis.tag >> 24, axis.tag >> 16 & 255, axis.tag >> 8 & 255, axis.tag & 255,
                  axis.minimum, axis.maximum, ni ? inst[0].name : "-", ni ? inst[ni - 1].name : "-");
-        fdk_canvas_draw_text(cv, label, 16, 24, line, -1, FDK_RGB(0xa0, 0xa0, 0xb0));
+        fdk_canvas_draw_text(cv, label, 16, 64, line, -1, FDK_RGB(0xa0, 0xa0, 0xb0));
         printf("%s\n", line);
-        int y = 70;
+        int y = 110;
         for (double w = axis.minimum; w <= axis.maximum + 0.5; w += (axis.maximum - axis.minimum) / 4) {
             fdk_font_set_variation(var, axis.tag, w);
             snprintf(line, sizeof line, "%.0f", w);

@@ -24,7 +24,6 @@
 #include <unistd.h>
 
 #include "fdk/fdk.h"
-#include "probe_path.h"
 
 extern unsigned fdk__image_async_decoding(void);
 
@@ -113,13 +112,21 @@ int main(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    /* probe_path reuses one buffer: every path gets its own copy */
-    char png[4096], ppm[4096], fifo[4096], missing[4096];
-    snprintf(png, sizeof png, "%s", probe_path("fdk-async-lifecycle.png"));
-    snprintf(ppm, sizeof ppm, "%s", probe_path("fdk-async-lifecycle.ppm"));
-    snprintf(fifo, sizeof fifo, "%s", probe_path("fdk-async-lifecycle.pipe"));
-    snprintf(missing, sizeof missing, "%s", probe_path("fdk-async-lifecycle-missing.png"));
-    unlink(missing);
+    /* a directory of this run's own: the files are never shared with a
+     * probe of another user (a picture or pipe left in /tmp by another
+     * account would be refused or reused) */
+    const char *tmp = getenv("TMPDIR");
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s/fdk-async-lifecycle-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    if (!mkdtemp(dir)) {
+        printf("RESULT: FAIL: mkdtemp %s: %s\n", dir, strerror(errno));
+        return 1;
+    }
+    char png[4128], ppm[4128], fifo[4128], missing[4128];
+    snprintf(png, sizeof png, "%s/picture.png", dir);
+    snprintf(ppm, sizeof ppm, "%s/picture.ppm", dir);
+    snprintf(fifo, sizeof fifo, "%s/blocked.pipe", dir);
+    snprintf(missing, sizeof missing, "%s/missing.png", dir);
     write_pictures(png, ppm);
 
     /* ---- a delivery queued through a shutdown, then a new session ---- */
@@ -277,6 +284,7 @@ int main(int argc, char **argv)
     unlink(png);
     unlink(ppm);
     unlink(fifo);
+    rmdir(dir);
     printf("RESULT: %s (%d failure(s))\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }
