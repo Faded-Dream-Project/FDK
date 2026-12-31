@@ -1,21 +1,37 @@
 /* otlayout.c — OpenType layout (GSUB and GPOS) for the built-in
  * shaper: script and language systems, features and their lookups,
- * coverage and class definitions, and the lookup types the common
- * scripts need. Every offset is bounds-checked against the table it
- * lives in; a malformed table shapes as if it were absent.
+ * coverage and class definitions, GDEF (glyph classes, mark attachment
+ * classes, mark filtering sets), the lookup flags that rest on them
+ * (ignore base glyphs, ligatures or marks; a mark attachment type; a
+ * mark filtering set) and the lookup types the common scripts need.
+ * Every offset is bounds-checked against the table it lives in; a
+ * malformed table shapes as if it were absent.
  *
- * GSUB: type 1 (single), 3 (alternate), 4 (ligature), 5 (context) and
- * 6 (chaining context), formats 1, 2 and 3, and 7 (extension).
- * GPOS: type 1 (single adjustment), 2 (pair adjustment, both formats)
- * and 9 (extension). Device tables are read for their size only:
- * adjustments apply at the font's design metrics. Mark attachment
- * (GPOS 4, 5, 6) is a separate step (otl_attach). */
+ * GSUB: type 1 (single), 2 (multiple), 3 (alternate), 4 (ligature), 5
+ * (context) and 6 (chaining context), formats 1, 2 and 3, 7 (extension)
+ * and 8 (reverse chaining single).
+ * GPOS: type 1 (single adjustment), 2 (pair adjustment, both formats),
+ * 3 (cursive), 4 (mark to base), 5 (mark to ligature), 6 (mark to mark),
+ * 7 (context) and 8 (chaining context), and 9 (extension). Device
+ * tables are read for their size only: adjustments apply at the font's
+ * design metrics.
+ *
+ * The glyph classes decide what a lookup skips, as in HarfBuzz: a mark
+ * attaches to the nearest preceding glyph that is not a mark, a mark to
+ * mark lookup joins marks that belong to one base or one ligature
+ * component, and a lookup's input, backtrack and lookahead sequences
+ * run over the glyphs the lookup does not ignore. Without GDEF classes
+ * a glyph is a mark when its character is a combining mark or when it
+ * has no advance.
+ */
 
 #include "fdk_internal.h"
 #include "fdk_font.h"
 
 #include <stdlib.h>
 #include <string.h>
+
+#include "arabic_joining.inc"
 
 typedef struct {
     const uint8_t *base;
@@ -128,30 +144,260 @@ static uint16_t class_of(tab d, uint32_t gid)
     return 0;
 }
 
-/* ---------------------------------------------------- the shaping buffer --- */
+/* --------------------------------------------------------------- GDEF ---
+ * GlyphClassDef (1 base, 2 ligature, 3 mark, 4 component),
+ * MarkAttachClassDef (a class per mark, read through a lookup's mark
+ * attachment type) and, from version 1.2 on, MarkGlyphSetsDef (sets of
+ * marks a lookup names through its mark filtering set). */
+#define GDEF_BASE 1
+#define GDEF_LIGATURE 2
+#define GDEF_MARK 3
+#define GDEF_COMPONENT 4
 
 typedef struct {
+    tab classes, attach, sets;
+    uint16_t n_sets;
+    bool has_classes;
+} gdef;
+
+static void gdef_open(gdef *g, const fdk_sfnt *sf)
+{
+    uint32_t len;
+    const uint8_t *base = fdk__find_table((fdk_sfnt *)sf, 0x47444546u, &len);
+    memset(g, 0, sizeof *g);
+    if (!base || len < 12)
+        return;
+    tab t = { base, len };
+    g->classes = sub(t, rd16(t, 4));
+    g->attach = sub(t, rd16(t, 10));
+    g->has_classes = valid(g->classes);
+    if (rd32(t, 0) < 0x00010002u)
+        return;
+    tab sets = sub(t, rd16(t, 12));
+    uint16_t n = rd16(sets, 0);
+    if (valid(sets) && 2u + 2u * n <= sets.len) {
+        g->sets = sets;
+        g->n_sets = n;
+    }
+}
+
+static uint8_t gdef_class(const gdef *g, uint32_t gid)
+{
+    return g->has_classes ? (uint8_t)class_of(g->classes, gid) : 0;
+}
+
+static bool gdef_mark_in_set(const gdef *g, int set, uint32_t gid)
+{
+    if (set < 0 || set >= g->n_sets)
+        return false;
+    return cov_index(sub(g->sets, rd16(g->sets, 2 + 2 * set)), gid) >= 0;
+}
+
+/* ------------------------------------------------------------ the buffer ---
+ * The glyphs with what the lookups need beside them: the GDEF class
+ * (refreshed from the glyph ids after every substitution), whether the
+ * glyph's own character is a combining mark (the class without GDEF),
+ * and for a mark the ligature and component it belongs to (a ligature
+ * id in the high half, the component number in the low; both 0 for a
+ * mark of a plain base). `lig` may be NULL when the caller does not
+ * keep the ligature information. */
+typedef struct {
     fdk_shaped_glyph *g;
-    size_t n;
-    int *components;  /* characters each glyph came from (a ligature: several) */
+    size_t n, cap;
+    int *components;  /* the characters a glyph came from (a ligature: the sum) */
     uint8_t *done;    /* the glyph was substituted by the lookup running */
+    uint8_t *cls;     /* GDEF_BASE, GDEF_LIGATURE, GDEF_MARK, ... or 0 */
+    uint8_t *guess;   /* the glyph's character is a combining mark */
+    uint8_t *joining; /* the glyph's character's Unicode joining type */
+    uint8_t *form;    /* the contextual form it takes: 1 isol, 2 fina, 3 init, 4 medi */
+    uint32_t *lig;    /* (ligature id << 16) | component */
+    gdef *gd;
+    uint16_t next_lig_id;
 } buf;
 
-static void buf_remove(buf *b, size_t at, size_t count)
+/* The contextual forms of the cursive scripts (Arabic, Syriac, ...):
+ * a letter joins to the nearest non-transparent character on either
+ * side when that character has a joining edge there — a dual-joining
+ * or join-causing one on both, a right-joining one on its right (it
+ * joins the character before it) and a left-joining one on its left.
+ * A dual-joining letter is isolated, final, initial or medial; a
+ * right-joining one isolated or final; a left-joining one isolated or
+ * initial. The form decides which of the font's isol, fina, init and
+ * medi features apply to the glyph. */
+#define FORM_NONE 0
+#define FORM_ISOL 1
+#define FORM_FINA 2
+#define FORM_INIT 3
+#define FORM_MEDI 4
+
+static bool joins_left(char type)  /* a joining edge towards the following character */
+{
+    return type == 'D' || type == 'C' || type == 'L';
+}
+
+static bool joins_right(char type) /* a joining edge towards the preceding character */
+{
+    return type == 'D' || type == 'C' || type == 'R';
+}
+
+static void buf_joining(buf *b)
+{
+    if (!b->joining || !b->form)
+        return;
+    for (size_t i = 0; i < b->n; i++) {
+        char type = (char)b->joining[i];
+        uint8_t form = FORM_NONE;
+        if (type == 'D' || type == 'C' || type == 'R' || type == 'L') {
+            bool prev = false, next = false;
+            for (size_t q = i; q-- > 0;) {
+                if (b->joining[q] == 'T')
+                    continue;
+                prev = joins_left((char)b->joining[q]);
+                break;
+            }
+            for (size_t q = i + 1; q < b->n; q++) {
+                if (b->joining[q] == 'T')
+                    continue;
+                next = joins_right((char)b->joining[q]);
+                break;
+            }
+            if (type == 'R')
+                form = prev ? FORM_FINA : FORM_ISOL;
+            else if (type == 'L')
+                form = next ? FORM_INIT : FORM_ISOL;
+            else
+                form = prev ? (next ? FORM_MEDI : FORM_FINA) : (next ? FORM_INIT : FORM_ISOL);
+        }
+        b->form[i] = form;
+    }
+}
+
+static bool buf_is_mark(const buf *b, size_t i)
+{
+    if (b->cls[i] == GDEF_MARK)
+        return true;
+    return !b->gd->has_classes && ((b->guess && b->guess[i]) || b->g[i].x_advance == 0);
+}
+
+/* the glyph classes of the buffer from GDEF */
+static void buf_reclass(buf *b)
+{
+    for (size_t i = 0; i < b->n; i++)
+        b->cls[i] = gdef_class(b->gd, b->g[i].gid);
+}
+
+/* remove [at, at + count) */
+static void buf_erase(buf *b, size_t at, size_t count)
 {
     if (at + count > b->n)
         count = b->n - at;
-    memmove(b->g + at, b->g + at + count, (b->n - at - count) * sizeof *b->g);
-    memmove(b->components + at, b->components + at + count,
-            (b->n - at - count) * sizeof *b->components);
-    memmove(b->done + at, b->done + at + count, (b->n - at - count) * sizeof *b->done);
+    if (!count)
+        return;
+    size_t tail = b->n - at - count;
+    memmove(b->g + at, b->g + at + count, tail * sizeof *b->g);
+    memmove(b->components + at, b->components + at + count, tail * sizeof *b->components);
+    memmove(b->done + at, b->done + at + count, tail * sizeof *b->done);
+    memmove(b->cls + at, b->cls + at + count, tail * sizeof *b->cls);
+    memmove(b->guess + at, b->guess + at + count, tail * sizeof *b->guess);
+    memmove(b->form + at, b->form + at + count, tail * sizeof *b->form);
+    if (b->lig)
+        memmove(b->lig + at, b->lig + at + count, tail * sizeof *b->lig);
     b->n -= count;
+}
+
+/* open `count` empty slots at `at` (false when they do not fit) */
+static bool buf_room(buf *b, size_t at, size_t count)
+{
+    if (b->n + count > b->cap)
+        return false;
+    size_t tail = b->n - at;
+    memmove(b->g + at + count, b->g + at, tail * sizeof *b->g);
+    memmove(b->components + at + count, b->components + at, tail * sizeof *b->components);
+    memmove(b->done + at + count, b->done + at, tail * sizeof *b->done);
+    memmove(b->cls + at + count, b->cls + at, tail * sizeof *b->cls);
+    memmove(b->guess + at + count, b->guess + at, tail * sizeof *b->guess);
+    memmove(b->form + at + count, b->form + at, tail * sizeof *b->form);
+    if (b->lig)
+        memmove(b->lig + at + count, b->lig + at, tail * sizeof *b->lig);
+    b->n += count;
+    return true;
+}
+
+/* ------------------------------------------------------ the lookup flags ---
+ * RightToLeft (bit 0) is informational. IgnoreBaseGlyphs (0x02),
+ * IgnoreLigatures (0x04) and IgnoreMarks (0x08) leave a class out of
+ * every sequence the lookup matches; MarkAttachmentType (bits 8–15,
+ * a GDEF mark attachment class) and UseMarkFilteringSet (0x10, with
+ * the set index after the sub-table offsets) keep only the marks of
+ * one class or set. */
+typedef struct {
+    uint16_t flag;
+    int mark_set;
+} props;
+
+/* does the lookup pass over the glyph at i? */
+static bool buf_skipped(const buf *b, size_t i, const props *p)
+{
+    uint16_t flag = p->flag;
+    uint8_t cls = b->cls[i];
+    if ((cls == GDEF_BASE && (flag & 0x0002u)) || (cls == GDEF_LIGATURE && (flag & 0x0004u)) ||
+        (cls == GDEF_MARK && (flag & 0x0008u)))
+        return true;
+    if (cls == GDEF_MARK) {
+        if (flag & 0x0010u)
+            return !gdef_mark_in_set(b->gd, p->mark_set, b->g[i].gid);
+        if (flag & 0xFF00u)
+            return (flag >> 8) != class_of(b->gd->attach, b->g[i].gid);
+    }
+    return false;
+}
+
+static void lookup_props(tab lk, props *p)
+{
+    p->flag = lk.len >= 4 ? rd16(lk, 2) : 0;
+    p->mark_set = -1;
+    if ((p->flag & 0x0010u) && 6u + 2u * rd16(lk, 4) + 2u <= lk.len)
+        p->mark_set = rd16(lk, 6 + 2 * rd16(lk, 4));
+}
+
+/* the next position from `from` on that the lookup sees; b->n at the end */
+static size_t buf_next(const buf *b, size_t from, const props *p)
+{
+    for (size_t i = from; i < b->n; i++)
+        if (!buf_skipped(b, i, p))
+            return i;
+    return b->n;
+}
+
+/* the position before *at that the lookup sees; false at the start */
+static bool buf_prev(const buf *b, size_t *at, const props *p)
+{
+    while (*at > 0) {
+        (*at)--;
+        if (!buf_skipped(b, *at, p))
+            return true;
+    }
+    return false;
+}
+
+/* the positions of an input sequence of `count` glyphs from i (the
+ * glyphs the lookup sees); false when the buffer ends first */
+static bool input_positions(const buf *b, size_t i, int count, const props *p, size_t *pos)
+{
+    pos[0] = i;
+    for (int k = 1; k < count; k++) {
+        pos[k] = buf_next(b, pos[k - 1] + 1, p);
+        if (pos[k] >= b->n)
+            return false;
+    }
+    return true;
 }
 
 /* ------------------------------------------------------------ the layout --- */
 
 #define OTL_MAX_LOOKUPS 96
 #define OTL_MAX_DEPTH 4
+#define OTL_MAX_COMPONENTS 32
 
 typedef struct {
     tab table; /* GSUB or GPOS */
@@ -159,6 +405,7 @@ typedef struct {
     uint16_t n_features, n_lookups, num_glyphs;
     uint16_t lookup[OTL_MAX_LOOKUPS]; /* the lookups to apply, in order */
     uint32_t lookup_alt[OTL_MAX_LOOKUPS]; /* the alternate each chooses */
+    uint32_t lookup_tag[OTL_MAX_LOOKUPS]; /* the feature each comes from */
     int n_lookup;
 } layout;
 
@@ -258,6 +505,7 @@ static bool layout_collect(layout *l, uint32_t script, uint32_t lang,
             if (li < l->n_lookups && l->n_lookup < OTL_MAX_LOOKUPS) {
                 l->lookup[l->n_lookup] = li;
                 l->lookup_alt[l->n_lookup] = alternate ? alternate[w] : 1;
+                l->lookup_tag[l->n_lookup] = want[w];
                 l->n_lookup++;
             }
         }
@@ -300,26 +548,114 @@ static uint16_t lookup_count(tab lk)
     return rd16(lk, 4);
 }
 
-/* ------------------------------------------------------- match records ---
- * SequenceLookupRecord: sequenceIndex, lookupListIndex. Applied at
- * position i + sequenceIndex (which must still exist). */
+/* the features to apply: the user's (a user feature replaces the
+ * default of the same tag; value 0 switches it off) then the defaults
+ * the font has, in the order shapers apply them */
+static int collect_features(layout *l, uint32_t script, uint32_t lang, const uint32_t *defaults,
+                            int n_defaults, const uint32_t *tags, const uint32_t *values,
+                            int n_tags)
+{
+    uint32_t want[32], alts[32];
+    int nw = 0;
+    for (int u = 0; u < n_tags && nw < 32; u++) {
+        if (values && !values[u])
+            continue;
+        want[nw] = tags[u];
+        alts[nw] = values ? values[u] : 1;
+        nw++;
+    }
+    for (int d = 0; d < n_defaults && nw < 32; d++) {
+        bool skip = false;
+        for (int u = 0; u < n_tags; u++)
+            skip |= tags[u] == defaults[d];
+        if (!skip) {
+            want[nw] = defaults[d];
+            alts[nw] = 1;
+            nw++;
+        }
+    }
+    return layout_collect(l, script, lang, want, alts, nw) ? l->n_lookup : 0;
+}
 
 typedef struct {
     layout *l;
+    buf *b;
     int depth;
     uint32_t alternate; /* the alternate value of the lookup being applied */
+    props p;            /* its flags */
+    bool pos;           /* GPOS (positioning) when set, GSUB otherwise */
+    double k;           /* font units to 26.6 px (GPOS) */
+    int *chain;         /* cursive links of the lookup running (GPOS) */
 } ctx;
 
-/* ------------------------------------------------------------ GSUB ----- */
+/* --------------------------------------------------------------- GSUB ----- */
 
-static bool gsub_apply(ctx *c, uint16_t index, buf *b);
+static bool gsub_at(ctx *outer, uint16_t index, size_t i, bool whole, uint32_t tag);
+static bool gpos_at(ctx *outer, uint16_t index, size_t i);
+
+/* a lookup a context rule names, at the glyph the record points to
+ * (GPOS lookups when the context positions) */
+static bool nested(ctx *c, uint16_t index, size_t i)
+{
+    return c->pos ? gpos_at(c, index, i) : gsub_at(c, index, i, false, 0);
+}
+
+/* format 3 of context (type 5) and chaining (type 6): coverage
+ * sequences and lookup records, over the glyphs the lookup sees */
+static bool apply_coverage_chain(ctx *c, tab st, size_t i, bool chaining)
+{
+    buf *b = c->b;
+    uint32_t at = 2;
+    if (chaining) {
+        uint16_t nb = rd16(st, at);
+        at += 2;
+        size_t pos = i;
+        for (int k = 0; k < nb; k++, at += 2) {
+            tab cv = sub(st, rd16(st, at));
+            if (!buf_prev(b, &pos, &c->p) || cov_index(cv, b->g[pos].gid) < 0)
+                return false;
+        }
+    }
+    uint16_t glyph_count = rd16(st, at);
+    at += 2;
+    if (glyph_count == 0 || glyph_count > OTL_MAX_COMPONENTS)
+        return false;
+    size_t pos[OTL_MAX_COMPONENTS];
+    if (!input_positions(b, i, glyph_count, &c->p, pos))
+        return false;
+    for (int k = 0; k < glyph_count; k++, at += 2) {
+        tab cv = sub(st, rd16(st, at));
+        if (cov_index(cv, b->g[pos[k]].gid) < 0)
+            return false;
+    }
+    if (chaining) {
+        uint16_t nl = rd16(st, at);
+        at += 2;
+        size_t lp = pos[glyph_count - 1];
+        for (int k = 0; k < nl; k++, at += 2) {
+            tab cv = sub(st, rd16(st, at));
+            lp = buf_next(b, lp + 1, &c->p);
+            if (lp >= b->n || cov_index(cv, b->g[lp].gid) < 0)
+                return false;
+        }
+    }
+    uint16_t n_seq = rd16(st, at);
+    at += 2;
+    for (int q = 0; q < n_seq; q++) {
+        uint16_t seq = rd16(st, at + 4 * q), li = rd16(st, at + 4 * q + 2);
+        if (seq < glyph_count)
+            nested(c, li, pos[seq]);
+    }
+    return true;
+}
 
 /* RuleSet-driven formats 1 and 2 of context (type 5) and chaining
- * (type 6): `chaining` selects the record layout with backtrack and
- * lookahead sequences. */
-static bool apply_rules(ctx *c, tab ruleset, buf *b, size_t i, tab back_classes, tab in_classes,
+ * (type 6): the rules of the glyph at i's set, matched over the glyphs
+ * the lookup sees */
+static bool apply_rules(ctx *c, tab ruleset, size_t i, tab back_classes, tab in_classes,
                         tab look_classes, bool chaining)
 {
+    buf *b = c->b;
     uint16_t n_rules = rd16(ruleset, 0);
     if (2u + 2u * n_rules > ruleset.len)
         return false;
@@ -334,12 +670,14 @@ static bool apply_rules(ctx *c, tab ruleset, buf *b, size_t i, tab back_classes,
              * first, then further back, in the backtrack classes */
             uint16_t nb = rd16(rule, at);
             at += 2;
+            if (nb > OTL_MAX_COMPONENTS)
+                continue;
+            size_t pos = i;
             for (int k = 0; k < nb && ok; k++, at += 2) {
                 uint16_t want = rd16(rule, at);
-                ok = i >= (size_t)k + 1 &&
-                     (back_classes.base
-                          ? class_of(back_classes, b->g[i - 1 - (size_t)k].gid) == want
-                          : b->g[i - 1 - (size_t)k].gid == want);
+                ok = buf_prev(b, &pos, &c->p) &&
+                     (back_classes.base ? class_of(back_classes, b->g[pos].gid) == want
+                                        : b->g[pos].gid == want);
             }
             if (!ok)
                 continue;
@@ -348,14 +686,17 @@ static bool apply_rules(ctx *c, tab ruleset, buf *b, size_t i, tab back_classes,
          * the second glyph on; the first glyph was matched already */
         uint16_t glyph_count = rd16(rule, at);
         at += 2;
+        if (glyph_count == 0 || glyph_count > OTL_MAX_COMPONENTS)
+            continue;
         uint32_t input_at = at;
-        at += 2u * (glyph_count ? glyph_count - 1 : 0);
-        if (glyph_count == 0 || i + glyph_count > b->n)
+        at += 2u * (glyph_count - 1);
+        size_t pos[OTL_MAX_COMPONENTS];
+        if (!input_positions(b, i, glyph_count, &c->p, pos))
             continue;
         for (int k = 1; k < glyph_count && ok; k++) {
             uint16_t want = rd16(rule, input_at + 2 * (k - 1));
-            ok = in_classes.base ? class_of(in_classes, b->g[i + k].gid) == want
-                                 : b->g[i + k].gid == want;
+            ok = in_classes.base ? class_of(in_classes, b->g[pos[k]].gid) == want
+                                 : b->g[pos[k]].gid == want;
         }
         if (!ok)
             continue;
@@ -363,12 +704,13 @@ static bool apply_rules(ctx *c, tab ruleset, buf *b, size_t i, tab back_classes,
             uint16_t nl = rd16(rule, at);
             uint32_t look_at = at + 2;
             at += 2 + 2u * nl;
+            size_t lp = pos[glyph_count - 1];
             for (int k = 0; k < nl && ok; k++) {
                 uint16_t want = rd16(rule, look_at + 2 * k);
-                ok = i + glyph_count + (size_t)k < b->n &&
-                     (look_classes.base
-                          ? class_of(look_classes, b->g[i + glyph_count + k].gid) == want
-                          : b->g[i + glyph_count + k].gid == want);
+                lp = buf_next(b, lp + 1, &c->p);
+                ok = lp < b->n &&
+                     (look_classes.base ? class_of(look_classes, b->g[lp].gid) == want
+                                        : b->g[lp].gid == want);
             }
             if (!ok)
                 continue;
@@ -380,8 +722,8 @@ static bool apply_rules(ctx *c, tab ruleset, buf *b, size_t i, tab back_classes,
             continue;
         for (int q = 0; q < n_seq; q++) {
             uint16_t seq = rd16(rule, at + 4 * q), li = rd16(rule, at + 4 * q + 2);
-            if (i + seq < b->n)
-                gsub_apply(c, li, b);
+            if (seq < glyph_count)
+                nested(c, li, pos[seq]);
         }
         return true;
     }
@@ -391,8 +733,9 @@ static bool apply_rules(ctx *c, tab ruleset, buf *b, size_t i, tab back_classes,
 /* formats 1 and 2 of context and chaining: find the rule set of the
  * glyph at i (by coverage index, or by its input class), then apply
  * its rules */
-static bool apply_rule_sets(ctx *c, tab st, buf *b, size_t i, bool chaining)
+static bool apply_rule_sets(ctx *c, tab st, size_t i, bool chaining)
 {
+    buf *b = c->b;
     tab cov = sub(st, rd16(st, 2));
     uint16_t fmt = rd16(st, 0);
     uint16_t n_sets;
@@ -430,219 +773,383 @@ static bool apply_rule_sets(ctx *c, tab st, buf *b, size_t i, bool chaining)
     tab ruleset = sub(st, rd16(st, sets_at + 2 * index));
     if (!valid(ruleset))
         return false;
-    return apply_rules(c, ruleset, b, i, back, in, look, chaining);
+    return apply_rules(c, ruleset, i, back, in, look, chaining);
 }
 
-/* format 3 of context (type 5) and chaining (type 6): coverage
- * sequences and lookup records */
-static bool apply_coverage_chain(ctx *c, tab st, buf *b, size_t i, bool chaining)
+/* form the ligature `lig` over the components at pos[0..n_comp) (the
+ * first is i): the glyphs the lookup skipped between the components
+ * stay, right after the ligature, and belong to the component they
+ * followed */
+static void ligate(ctx *c, size_t i, const size_t *pos, int n_comp, uint16_t lig)
 {
-    uint32_t at = 2;
-    if (chaining) {
-        uint16_t nb = rd16(st, at);
-        at += 2;
-        for (int k = 0; k < nb; k++, at += 2) {
-            size_t pos = i - 1 - (size_t)k;
-            tab cv = sub(st, rd16(st, at));
-            if (i < (size_t)k + 1 || cov_index(cv, b->g[pos].gid) < 0)
-                return false;
-        }
+    buf *b = c->b;
+    size_t last = pos[n_comp - 1];
+    uint32_t cluster = b->g[i].cluster;
+    int chars = 0;
+    for (size_t r = i; r <= last; r++) {
+        if (b->g[r].cluster < cluster)
+            cluster = b->g[r].cluster;
+        chars += b->components[r];
     }
-    uint16_t glyph_count = rd16(st, at);
-    at += 2;
-    if (glyph_count == 0 || i + glyph_count > b->n)
+    uint32_t last_id = b->lig ? b->lig[pos[n_comp - 1]] >> 16 : 0;
+    if (++b->next_lig_id == 0)
+        b->next_lig_id = 1;
+    uint32_t id = (uint32_t)b->next_lig_id << 16;
+    size_t w = i + 1;
+    int comp = 0;
+    for (size_t r = i + 1; r <= last; r++) {
+        if (comp + 1 < n_comp && r == pos[comp + 1]) {
+            comp++; /* a component: it goes into the ligature */
+            continue;
+        }
+        if (b->lig)
+            b->lig[r] = id | (uint32_t)(comp + 1);
+        if (w != r) {
+            b->g[w] = b->g[r];
+            b->components[w] = b->components[r];
+            b->cls[w] = b->cls[r];
+            b->guess[w] = b->guess[r];
+            b->done[w] = b->done[r];
+            b->form[w] = b->form[r];
+            if (b->lig)
+                b->lig[w] = b->lig[r];
+        }
+        b->g[w].cluster = cluster;
+        w++;
+    }
+    /* the tail closes up over the components */
+    buf_erase(b, w, last + 1 - w);
+    b->g[i].gid = lig;
+    b->g[i].cluster = cluster;
+    b->components[i] = chars;
+    b->cls[i] = GDEF_LIGATURE;
+    b->guess[i] = 0;
+    b->done[i] = 1;
+    if (b->lig) {
+        b->lig[i] = id | (uint32_t)n_comp;
+        /* marks after the ligature that followed its last component
+         * (itself a ligature) now follow the whole ligature */
+        if (last_id)
+            for (size_t r = w; r < b->n && buf_is_mark(b, r); r++) {
+                if ((b->lig[r] >> 16) != last_id)
+                    break;
+                b->lig[r] = id | (uint32_t)n_comp;
+            }
+    }
+}
+
+/* type 4: the ligatures whose first component is the glyph at i */
+static bool gsub_ligature(ctx *c, tab st, size_t i)
+{
+    buf *b = c->b;
+    tab cov = sub(st, rd16(st, 2));
+    int ci = cov_index(cov, b->g[i].gid);
+    uint16_t n_sets = rd16(st, 4);
+    if (ci < 0 || ci >= n_sets || 6u + 2u * ci + 2u > st.len)
         return false;
-    for (int k = 0; k < glyph_count; k++, at += 2) {
-        tab cv = sub(st, rd16(st, at));
-        if (cov_index(cv, b->g[i + k].gid) < 0)
-            return false;
+    tab set = sub(st, rd16(st, 6 + 2 * ci));
+    uint16_t n_lig = rd16(set, 0);
+    if (2u + 2u * n_lig > set.len)
+        return false;
+    for (int s = 0; s < n_lig; s++) {
+        tab lig = sub(set, rd16(set, 2 + 2 * s));
+        uint16_t n_comp = rd16(lig, 2);
+        if (n_comp == 0 || n_comp > OTL_MAX_COMPONENTS ||
+            4u + 2u * (uint32_t)(n_comp - 1) > lig.len || rd16(lig, 0) >= c->l->num_glyphs)
+            continue;
+        size_t pos[OTL_MAX_COMPONENTS];
+        bool match = input_positions(b, i, n_comp, &c->p, pos);
+        for (int k = 1; match && k < n_comp; k++)
+            match = rd16(lig, 4 + 2 * (k - 1)) == b->g[pos[k]].gid;
+        if (!match)
+            continue;
+        ligate(c, i, pos, n_comp, rd16(lig, 0));
+        return true;
     }
-    if (chaining) {
-        uint16_t nl = rd16(st, at);
-        at += 2;
-        for (int k = 0; k < nl; k++, at += 2) {
-            tab cv = sub(st, rd16(st, at));
-            if (i + glyph_count + (size_t)k >= b->n ||
-                cov_index(cv, b->g[i + glyph_count + k].gid) < 0)
-                return false;
-        }
-    }
-    uint16_t n_seq = rd16(st, at);
-    at += 2;
-    for (int q = 0; q < n_seq; q++) {
-        uint16_t seq = rd16(st, at + 4 * q), li = rd16(st, at + 4 * q + 2);
-        if (i + seq < b->n)
-            gsub_apply(c, li, b);
+    return false;
+}
+
+/* type 2: the glyph at i becomes a sequence of glyphs (the first takes
+ * its place, the others follow; the sequence is cut at the buffer's
+ * end) */
+static bool gsub_multiple(ctx *c, tab st, size_t i)
+{
+    buf *b = c->b;
+    tab cov = sub(st, rd16(st, 2));
+    int ci = cov_index(cov, b->g[i].gid);
+    uint16_t n_seq = rd16(st, 4);
+    if (ci < 0 || ci >= n_seq || 6u + 2u * ci + 2u > st.len)
+        return false;
+    tab seq = sub(st, rd16(st, 6 + 2 * ci));
+    uint16_t n = rd16(seq, 0);
+    if (n == 0 || 2u + 2u * n > seq.len)
+        return false;
+    if (n > b->cap - i)
+        n = (uint16_t)(b->cap - i);
+    if (n >= 1 && !buf_room(b, i + 1, n - 1))
+        return false;
+    for (int k = 0; k < n; k++) {
+        uint16_t gid = rd16(seq, 2 + 2 * k);
+        if (gid >= c->l->num_glyphs)
+            gid = 0;
+        size_t at = i + (size_t)k;
+        b->g[at].gid = gid;
+        b->g[at].x_offset = 0;
+        b->g[at].y_offset = 0;
+        b->g[at].x_advance = 0;
+        b->g[at].cluster = b->g[i].cluster;
+        b->components[at] = k == 0 ? b->components[i] : 0;
+        b->cls[at] = 0;
+        b->guess[at] = 0;
+        b->form[at] = 0;
+        b->done[at] = 1;
+        if (b->lig)
+            b->lig[at] = 0;
     }
     return true;
 }
 
-static bool gsub_apply(ctx *c, uint16_t index, buf *b)
+/* type 8: a substitution of the glyph at i that depends on the glyphs
+ * before and after it, applied right to left */
+static bool gsub_reverse(ctx *c, tab st, size_t i)
 {
-    if (c->depth >= OTL_MAX_DEPTH)
+    buf *b = c->b;
+    tab cov = sub(st, rd16(st, 2));
+    int ci = cov_index(cov, b->g[i].gid);
+    if (ci < 0)
         return false;
-    layout *l = c->l;
-    tab lk = lookup_table(l, index);
+    uint32_t at = 4;
+    uint16_t nb = rd16(st, at);
+    at += 2;
+    if (at + 2u * nb + 2u > st.len)
+        return false;
+    size_t pos = i;
+    for (int k = 0; k < nb; k++, at += 2) {
+        tab cv = sub(st, rd16(st, at));
+        if (!buf_prev(b, &pos, &c->p) || cov_index(cv, b->g[pos].gid) < 0)
+            return false;
+    }
+    uint16_t nl = rd16(st, at);
+    at += 2;
+    if (at + 2u * nl + 2u > st.len)
+        return false;
+    pos = i;
+    for (int k = 0; k < nl; k++, at += 2) {
+        tab cv = sub(st, rd16(st, at));
+        pos = buf_next(b, pos + 1, &c->p);
+        if (pos >= b->n || cov_index(cv, b->g[pos].gid) < 0)
+            return false;
+    }
+    uint16_t n_sub = rd16(st, at);
+    at += 2;
+    if (ci >= n_sub || at + 2u * ci + 2u > st.len)
+        return false;
+    uint16_t gid = rd16(st, at + 2 * ci);
+    if (gid >= c->l->num_glyphs || gid == b->g[i].gid)
+        return false;
+    b->g[i].gid = gid;
+    b->done[i] = 1;
+    return true;
+}
+
+/* one sub-table of a substitution at i */
+static bool gsub_subtable(ctx *c, tab st, int type, size_t i)
+{
+    buf *b = c->b;
+    if (type == 1 || type == 3) {
+        tab cov = sub(st, rd16(st, 2));
+        int ci = cov_index(cov, b->g[i].gid);
+        if (ci < 0)
+            return false;
+        uint32_t gid = b->g[i].gid;
+        if (type == 1) {
+            uint16_t fmt = rd16(st, 0);
+            /* format 1 adds a signed delta modulo 65536 */
+            gid = fmt == 1 ? (uint16_t)(gid + (uint16_t)rds16(st, 4)) : rd16(st, 6 + 2 * ci);
+            if (fmt == 2 && 6u + 2u * rd16(st, 4) > st.len)
+                gid = b->g[i].gid;
+        } else {
+            tab alt = sub(st, rd16(st, 6 + 2 * ci));
+            uint16_t n_alt = rd16(alt, 0);
+            uint32_t pick = c->alternate ? c->alternate - 1 : 0;
+            gid = n_alt && pick < n_alt && 2u + 2u * n_alt <= alt.len ? rd16(alt, 2 + 2 * pick)
+                                                                       : b->g[i].gid;
+        }
+        if (gid == b->g[i].gid || gid >= c->l->num_glyphs)
+            return false;
+        b->g[i].gid = (uint16_t)gid;
+        b->done[i] = 1;
+        return true;
+    }
+    if (type == 2)
+        return gsub_multiple(c, st, i);
+    if (type == 4)
+        return gsub_ligature(c, st, i);
+    if (type == 5 || type == 6) {
+        uint16_t fmt = rd16(st, 0);
+        if (fmt == 3)
+            return apply_coverage_chain(c, st, i, type == 6);
+        if (fmt == 1 || fmt == 2)
+            return apply_rule_sets(c, st, i, type == 6);
+        return false;
+    }
+    if (type == 8)
+        return gsub_reverse(c, st, i);
+    return false;
+}
+
+/* the lookup `index` at the glyph i (the sub-tables in order until one
+ * applies); `whole` runs it over the buffer, right to left for a
+ * reverse chaining lookup */
+static bool gsub_run(ctx *c, tab lk, size_t i)
+{
+    uint16_t n_subs = lookup_count(lk);
+    bool hit = false;
+    for (int s = 0; s < n_subs && !hit; s++) {
+        int type = 0;
+        tab st = lookup_sub(c->l, lk, s, &type);
+        if (valid(st) && type != 0)
+            hit = gsub_subtable(c, st, type, i);
+    }
+    return hit;
+}
+
+/* the contextual form a feature applies to (FORM_NONE: any glyph): a
+ * joining feature's lookups substitute only the glyphs the joining
+ * algorithm gave that form */
+static uint8_t feature_form(uint32_t tag)
+{
+    switch (tag) {
+    case 0x69736f6cu: return FORM_ISOL; /* isol */
+    case 0x66696e61u: return FORM_FINA; /* fina */
+    case 0x66696e32u: return FORM_FINA; /* fin2 */
+    case 0x696e6974u: return FORM_INIT; /* init */
+    case 0x6d656469u: return FORM_MEDI; /* medi */
+    case 0x6d656432u: return FORM_MEDI; /* med2 */
+    default: return FORM_NONE;
+    }
+}
+
+static bool gsub_at(ctx *outer, uint16_t index, size_t i, bool whole, uint32_t tag)
+{
+    if (outer->depth >= OTL_MAX_DEPTH)
+        return false;
+    tab lk = lookup_table(outer->l, index);
     if (!valid(lk))
         return false;
-    uint16_t n_subs = lookup_count(lk);
-    c->depth++;
+    buf *b = outer->b;
+    ctx c = *outer;
+    c.depth++;
+    lookup_props(lk, &c.p);
     bool any = false;
-    for (size_t i = 0; i < b->n; i++) {
-        if (b->done[i])
-            continue;
-        for (int s = 0; s < n_subs; s++) {
-            int type = 0;
-            tab st = lookup_sub(l, lk, s, &type);
-            if (!valid(st) || type == 0)
-                continue;
-            bool hit = false;
-            if (type == 1) {
-                tab cov = sub(st, rd16(st, 2));
-                int ci = cov_index(cov, b->g[i].gid);
-                if (ci >= 0) {
-                    uint16_t fmt = rd16(st, 0);
-                    /* format 1 adds a signed delta modulo 65536 */
-                    uint32_t gid = fmt == 1 ? (uint16_t)(b->g[i].gid + (uint16_t)rds16(st, 4))
-                                            : rd16(st, 6 + 2 * ci);
-                    if (fmt == 2 && 6u + 2u * rd16(st, 4) > st.len)
-                        gid = b->g[i].gid;
-                    if (gid != b->g[i].gid && gid < c->l->num_glyphs) {
-                        b->g[i].gid = gid;
-                        hit = true;
-                    }
-                }
-            } else if (type == 3) {
-                tab cov = sub(st, rd16(st, 2));
-                int ci = cov_index(cov, b->g[i].gid);
-                if (ci >= 0) {
-                    tab alt = sub(st, rd16(st, 6 + 2 * ci));
-                    uint16_t n_alt = rd16(alt, 0);
-                    uint32_t pick = c->alternate ? c->alternate - 1 : 0;
-                    if (n_alt && pick < n_alt && 2u + 2u * n_alt <= alt.len &&
-                        rd16(alt, 2 + 2 * pick) < c->l->num_glyphs) {
-                        b->g[i].gid = rd16(alt, 2 + 2 * pick);
-                        hit = true;
-                    }
-                }
-            } else if (type == 4) {
-                tab cov = sub(st, rd16(st, 2));
-                int ci = cov_index(cov, b->g[i].gid);
-                uint16_t n_sets = rd16(st, 4);
-                if (ci >= 0 && ci < n_sets) {
-                    tab set = sub(st, rd16(st, 6 + 2 * ci));
-                    uint16_t n_lig = rd16(set, 0);
-                    for (int s2 = 0; s2 < n_lig && !hit; s2++) {
-                        tab lig = sub(set, rd16(set, 2 + 2 * s2));
-                        uint16_t n_comp = rd16(lig, 2);
-                        if (n_comp == 0 || i + n_comp > b->n || 4u + 2u * n_comp > lig.len)
-                            continue;
-                        bool match = true;
-                        for (int k = 1; k < n_comp && match; k++)
-                            match = rd16(lig, 4 + 2 * (k - 1)) == b->g[i + k].gid;
-                        if (!match || rd16(lig, 0) >= c->l->num_glyphs)
-                            continue;
-                        b->g[i].gid = rd16(lig, 0);
-                        b->components[i] += n_comp - 1;
-                        buf_remove(b, i + 1, n_comp - 1);
-                        hit = true;
-                    }
-                }
-            } else if (type == 5 || type == 6) {
-                bool chaining = type == 6;
-                uint16_t fmt = rd16(st, 0);
-                if (fmt == 3)
-                    hit = apply_coverage_chain(c, st, b, i, chaining);
-                else if (fmt == 1 || fmt == 2)
-                    hit = apply_rule_sets(c, st, b, i, chaining);
-            }
-            if (hit) {
-                b->done[i] = 1;
+    uint8_t form = whole ? feature_form(tag) : FORM_NONE;
+    if (!whole) {
+        if (!b->done[i])
+            any = gsub_run(&c, lk, i);
+    } else if (rd16(lk, 0) == 8) {
+        /* reverse chaining runs from the end */
+        for (size_t step = 0; step < b->n; step++) {
+            size_t at = b->n - 1 - step;
+            if (!b->done[at] && (!form || b->form[at] == form) && gsub_run(&c, lk, at)) {
+                b->done[at] = 1;
                 any = true;
-                break;
+            }
+        }
+    } else {
+        for (size_t at = 0; at < b->n; at++) {
+            if (!b->done[at] && (!form || b->form[at] == form) && gsub_run(&c, lk, at)) {
+                b->done[at] = 1;
+                any = true;
             }
         }
     }
-    c->depth--;
+    if (any)
+        buf_reclass(b);
     return any;
 }
 
-/* Apply GSUB to the glyphs: the default features of the script and
- * the user's (a user feature replaces the default of the same tag). */
-size_t fdk__otl_substitute(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, int *components,
-                           uint32_t script, uint32_t lang, const uint32_t *tags,
-                           const uint32_t *values, int n_tags)
+/* Apply GSUB to `n` glyphs in a buffer of `cap` (the glyphs may grow to
+ * the capacity through multiple substitution): the default features of
+ * the script and the user's. `guess` marks the glyphs whose character
+ * is a combining mark and `lig` (when not NULL) receives the ligature
+ * and component each mark belongs to, for GPOS. */
+size_t fdk__otl_substitute(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, size_t cap,
+                           uint8_t *guess, uint8_t *joining, uint32_t *lig, uint32_t script,
+                           uint32_t lang, const uint32_t *tags, const uint32_t *values,
+                           int n_tags)
 {
     uint32_t len;
     const uint8_t *base = fdk__find_table((fdk_sfnt *)sf, 0x47535542u, &len);
     layout l;
-    if (!layout_open(&l, base, len, sf->num_glyphs) || !l.n_lookups)
+    if (!layout_open(&l, base, len, sf->num_glyphs) || !l.n_lookups || n == 0 || cap < n)
         return n;
-    uint32_t want[32];
-    int nw = 0;
     /* the default features, in the order shapers apply them */
+    /* the joining forms before the ligatures they are defined on
+     * (lam-alef ligates in its final forms), as shapers stage them */
     static const uint32_t defaults[] = { 0x63636d70u /* ccmp */, 0x6c6f636cu /* locl */,
-                                         0x726c6967u /* rlig */, 0x69736f6cu /* isol */,
-                                         0x66696e61u /* fina */, 0x6d656469u /* medi */,
-                                         0x696e6974u /* init */, 0x6c696761u /* liga */,
+                                         0x69736f6cu /* isol */, 0x66696e61u /* fina */,
+                                         0x6d656469u /* medi */, 0x696e6974u /* init */,
+                                         0x726c6967u /* rlig */, 0x6c696761u /* liga */,
                                          0x636c6967u /* clig */, 0x63616c74u /* calt */ };
-    /* a feature switched off (value 0) collects no lookups and also
-     * switches the default of the same tag off */
-    for (int u = 0; u < n_tags && nw < 32; u++) {
-        if (!values || values[u])
-            want[nw++] = tags[u];
-    }
-    for (size_t d = 0; d < sizeof defaults / sizeof defaults[0] && nw < 32; d++) {
-        bool skip = false;
-        for (int u = 0; u < n_tags; u++)
-            if (tags[u] == defaults[d])
-                skip = true;
-        if (!skip)
-            want[nw++] = defaults[d];
-    }
-    /* the alternate values follow the collected features: a user's
-     * feature keeps its value, a default takes 1 */
-    uint32_t alts[32];
-    int k = 0;
-    for (int u = 0; u < n_tags && k < nw; u++)
-        if (!values || values[u])
-            alts[k++] = values ? values[u] : 1;
-    for (; k < nw; k++)
-        alts[k] = 1;
-    if (!layout_collect(&l, script, lang, want, alts, nw))
+    int n_lookup = collect_features(&l, script, lang, defaults, 10, tags, values, n_tags);
+    if (n_lookup == 0)
         return n;
-    uint8_t *done = calloc(n, 1);
-    if (!done)
+    buf b;
+    memset(&b, 0, sizeof b);
+    gdef gd;
+    gdef_open(&gd, sf);
+    b.g = g;
+    b.n = n;
+    b.cap = cap;
+    b.gd = &gd;
+    b.guess = guess;
+    b.joining = joining;
+    b.lig = lig;
+    /* the scratch arrays: on allocation failure the font shapes as if
+     * it had no GSUB */
+    b.components = calloc(cap, sizeof *b.components);
+    b.done = calloc(cap, 1);
+    b.cls = calloc(cap, 1);
+    b.form = calloc(cap, 1);
+    if (!b.components || !b.done || !b.cls || !b.form) {
+        free(b.components);
+        free(b.done);
+        free(b.cls);
+        free(b.form);
         return n;
-    buf b = { g, n, components, done };
-    ctx c = { &l, 0, 1 };
-    for (int k = 0; k < l.n_lookup; k++) {
-        memset(done, 0, b.n);
+    }
+    for (size_t i = 0; i < n; i++)
+        b.components[i] = 1;
+    buf_reclass(&b);
+    buf_joining(&b);
+    ctx c = { &l, &b, 0, 1, { 0, -1 }, false, 0, NULL };
+    for (int k = 0; k < n_lookup; k++) {
+        memset(b.done, 0, b.n);
         c.alternate = l.lookup_alt[k];
-        gsub_apply(&c, l.lookup[k], &b);
+        gsub_at(&c, l.lookup[k], 0, true, l.lookup_tag[k]);
     }
-    free(done);
+    free(b.components);
+    free(b.done);
+    free(b.cls);
+    free(b.form);
     return b.n;
 }
 
-/* -------------------------------------------------------------- GPOS ----- */
+/* --------------------------------------------------------------- GPOS ----- */
 
 /* ValueRecord fields: xPlacement, yPlacement, xAdvance, yAdvance and
  * four device offsets; the count of 16-bit words a format needs */
 static int value_words(uint16_t format)
 {
     int n = 0;
-    for (int bit = 0; bit < 4; bit++)
-        if (format & (1u << bit))
-            n++;
-    for (int bit = 4; bit < 8; bit++)
+    for (int bit = 0; bit < 8; bit++)
         if (format & (1u << bit))
             n++;
     return n;
 }
 
 /* add a value record at `off` (format `fmt`) to glyph i: placement to
- * the offset, advance to the advance, in font units scaled by `scale`
+ * the offset, advance to the advance, in font units scaled by `k`
  * into 26.6 px */
 static void apply_value(tab st, uint32_t off, uint16_t fmt, fdk_shaped_glyph *g, double k)
 {
@@ -663,55 +1170,6 @@ static void apply_value(tab st, uint32_t off, uint16_t fmt, fdk_shaped_glyph *g,
     if (fmt & 4u)
         g->x_advance += (int)(v[2] * k + (v[2] * k >= 0 ? .5 : -.5));
     /* yAdvance applies to vertical text, which FDK does not lay out */
-}
-
-static bool gpos_pair(tab st, buf *b, size_t i, double k)
-{
-    uint16_t fmt = rd16(st, 0);
-    tab cov = sub(st, rd16(st, 2));
-    int ci = cov_index(cov, b->g[i].gid);
-    if (ci < 0 || i + 1 >= b->n)
-        return false;
-    uint16_t vf1 = rd16(st, 4), vf2 = rd16(st, 6);
-    if (fmt == 1) {
-        uint16_t n_sets = rd16(st, 8);
-        if (ci >= n_sets)
-            return false;
-        tab set = sub(st, rd16(st, 10 + 2 * ci));
-        uint16_t n_pairs = rd16(set, 0);
-        int w1 = value_words(vf1), w2 = value_words(vf2);
-        /* PairValueRecord: the second glyph, then valueRecord1 and
-         * valueRecord2 (16 bits per field) */
-        for (int p = 0; p < n_pairs; p++) {
-            uint32_t at = 2 + (2u + 2u * (uint32_t)(w1 + w2)) * (uint32_t)p;
-            if (at + 2u + 2u * (uint32_t)(w1 + w2) > set.len)
-                break;
-            if (rd16(set, at) != b->g[i + 1].gid)
-                continue;
-            apply_value(set, at + 2, vf1, &b->g[i], k);
-            apply_value(set, at + 2 + 2 * w1, vf2, &b->g[i + 1], k);
-            return true;
-        }
-        return false;
-    }
-    if (fmt == 2) {
-        tab cd1 = sub(st, rd16(st, 10)), cd2 = sub(st, rd16(st, 12));
-        uint16_t n1 = rd16(st, 14), n2 = rd16(st, 16);
-        uint16_t c1 = class_of(cd1, b->g[i].gid), c2 = class_of(cd2, b->g[i + 1].gid);
-        if (c1 >= n1 || c2 >= n2)
-            return false;
-        /* class1Records: for each class-1 glyph class an array of
-         * class2Count pairs, each a ValueRecord1 followed at once by
-         * its ValueRecord2 (no offsets) */
-        int w1 = value_words(vf1), w2 = value_words(vf2);
-        uint32_t at = 18 + 2u * ((uint32_t)c1 * n2 + c2) * (uint32_t)(w1 + w2);
-        if (at + 2u * (uint32_t)(w1 + w2) > st.len)
-            return false;
-        apply_value(st, at, vf1, &b->g[i], k);
-        apply_value(st, at + 2u * w1, vf2, &b->g[i + 1], k);
-        return true;
-    }
-    return false;
 }
 
 /* an anchor's coordinates, scaled like the value records; false when
@@ -745,43 +1203,194 @@ static bool mark_record(tab marks, int ci, uint16_t class_count, uint16_t *cls,
     return *cls < class_count && *anchor != 0;
 }
 
-/* GPOS 4 (mark to base), 5 (mark to ligature) and 6 (mark to mark): the
- * mark at i moves so that its anchor meets the anchor of the glyph it
- * attaches to — the base before the run of marks (4), the ligature
- * before them (5: its last component, as FDK does not track which
- * component a mark belongs to) or the mark right before it (6). */
-/* GPOS 4 (mark to base), 5 (mark to ligature) and 6 (mark to mark): the
- * mark at i moves so that its anchor meets the anchor of the glyph it
- * attaches to: the base or ligature right before it (over the marks
- * between only when the lookup ignores marks; a ligature's last
- * component stands for the component the mark belongs to, which FDK
- * does not track), or for a mark the mark right before it. */
-static bool gpos_mark(tab st, buf *b, size_t i, double k, int type,
-                      bool skip_marks)
+/* type 1: a single adjustment of the glyph at i */
+static bool gpos_single(ctx *c, tab st, size_t i)
 {
-    if (rd16(st, 0) != 1 || i == 0)
+    buf *b = c->b;
+    tab cov = sub(st, rd16(st, 2));
+    int ci = cov_index(cov, b->g[i].gid);
+    if (ci < 0)
         return false;
+    uint16_t fmt = rd16(st, 0), vf = rd16(st, 4);
+    int w = value_words(vf);
+    uint32_t at;
+    if (fmt == 1) {
+        at = 6;
+    } else if (fmt == 2) {
+        uint16_t n = rd16(st, 6);
+        if (ci >= n)
+            return false;
+        at = 8 + 2u * (uint32_t)ci * (uint32_t)w;
+    } else {
+        return false;
+    }
+    if (at + 2u * (uint32_t)w > st.len)
+        return false;
+    apply_value(st, at, vf, &b->g[i], c->k);
+    return true;
+}
+
+/* type 2: a pair adjustment of the glyph at i and the next one the
+ * lookup sees */
+static bool gpos_pair(ctx *c, tab st, size_t i)
+{
+    buf *b = c->b;
+    uint16_t fmt = rd16(st, 0);
+    tab cov = sub(st, rd16(st, 2));
+    int ci = cov_index(cov, b->g[i].gid);
+    size_t j = buf_next(b, i + 1, &c->p);
+    if (ci < 0 || j >= b->n)
+        return false;
+    uint16_t vf1 = rd16(st, 4), vf2 = rd16(st, 6);
+    if (fmt == 1) {
+        uint16_t n_sets = rd16(st, 8);
+        if (ci >= n_sets)
+            return false;
+        tab set = sub(st, rd16(st, 10 + 2 * ci));
+        uint16_t n_pairs = rd16(set, 0);
+        int w1 = value_words(vf1), w2 = value_words(vf2);
+        /* PairValueRecord: the second glyph, then valueRecord1 and
+         * valueRecord2 (16 bits per field) */
+        for (int p = 0; p < n_pairs; p++) {
+            uint32_t at = 2 + (2u + 2u * (uint32_t)(w1 + w2)) * (uint32_t)p;
+            if (at + 2u + 2u * (uint32_t)(w1 + w2) > set.len)
+                break;
+            if (rd16(set, at) != b->g[j].gid)
+                continue;
+            apply_value(set, at + 2, vf1, &b->g[i], c->k);
+            apply_value(set, at + 2 + 2 * w1, vf2, &b->g[j], c->k);
+            return true;
+        }
+        return false;
+    }
+    if (fmt == 2) {
+        /* PairPosFormat2: format, coverage, the two value formats,
+         * classDef1 and classDef2 offsets, class1Count and
+         * class2Count (16 bytes), then the records */
+        tab cd1 = sub(st, rd16(st, 8)), cd2 = sub(st, rd16(st, 10));
+        uint16_t n1 = rd16(st, 12), n2 = rd16(st, 14);
+        uint16_t c1 = class_of(cd1, b->g[i].gid), c2 = class_of(cd2, b->g[j].gid);
+        if (c1 >= n1 || c2 >= n2)
+            return false;
+        /* class1Records: for each class-1 glyph class an array of
+         * class2Count pairs, each a ValueRecord1 followed at once by
+         * its ValueRecord2 (no offsets) */
+        int w1 = value_words(vf1), w2 = value_words(vf2);
+        uint32_t at = 16 + 2u * ((uint32_t)c1 * n2 + c2) * (uint32_t)(w1 + w2);
+        if (at + 2u * (uint32_t)(w1 + w2) > st.len)
+            return false;
+        apply_value(st, at, vf1, &b->g[i], c->k);
+        apply_value(st, at + 2u * w1, vf2, &b->g[j], c->k);
+        return true;
+    }
+    return false;
+}
+
+/* type 3: cursive attachment. The glyph at i has an entry anchor; the
+ * nearest glyph before it that the lookup sees (j) has an exit anchor,
+ * and the two points meet. A lookup not flagged RightToLeft keeps the
+ * exit glyph where it is and ends its advance at the exit point (the
+ * entry glyph is drawn back to the entry point); a RightToLeft lookup
+ * does the mirror image. Across the writing direction the entry glyph
+ * rides on the exit glyph's offset: `chain` records that link for the
+ * end of the lookup, as the parent may itself still move. */
+static bool gpos_cursive(ctx *c, tab st, size_t i, int *chain)
+{
+    buf *b = c->b;
+    tab cov = sub(st, rd16(st, 2));
+    int cn = cov_index(cov, b->g[i].gid);
+    uint16_t n = rd16(st, 4);
+    if (cn < 0 || cn >= n || 6u + 4u * (uint32_t)n > st.len)
+        return false;
+    /* EntryExitRecord: an entry and an exit anchor, from the sub-table */
+    uint32_t entry = rd16(st, 6 + 4 * cn), exit = 0;
+    size_t j = i;
+    if (!entry || !buf_prev(b, &j, &c->p))
+        return false;
+    int cx = cov_index(cov, b->g[j].gid);
+    if (cx < 0 || cx >= n)
+        return false;
+    exit = rd16(st, 6 + 4 * cx + 2);
+    if (!exit)
+        return false;
+    int ex, ey, nx, ny; /* the exit of j and the entry of i */
+    if (!anchor_xy(st, exit, c->k, &ex, &ey) || !anchor_xy(st, entry, c->k, &nx, &ny))
+        return false;
+    int d;
+    if (!(c->p.flag & 0x0001u)) {
+        b->g[j].x_advance = ex + b->g[j].x_offset;
+        d = nx + b->g[i].x_offset;
+        b->g[i].x_advance -= d;
+        b->g[i].x_offset -= d;
+        chain[i] = (int)j;
+        b->g[i].y_offset = ey - ny;
+    } else {
+        d = ex + b->g[j].x_offset;
+        b->g[j].x_advance -= d;
+        b->g[j].x_offset -= d;
+        b->g[i].x_advance = nx + b->g[i].x_offset;
+        chain[j] = (int)i;
+        b->g[j].y_offset = ny - ey;
+    }
+    return true;
+}
+
+/* the cross-direction offsets of a cursive chain: a linked glyph rides
+ * on the glyph it is linked to (a chain never loops: every link points
+ * away from the position that was linked last) */
+static void cursive_finish(buf *b, const int *chain)
+{
+    for (size_t i = 0; i < b->n; i++) {
+        if (chain[i] < 0)
+            continue;
+        size_t at = i;
+        int depth = 0;
+        while (chain[at] >= 0 && depth++ < OTL_MAX_COMPONENTS)
+            at = (size_t)chain[at];
+        if (at != i)
+            b->g[i].y_offset += b->g[at].y_offset;
+    }
+}
+
+/* GPOS 4 (mark to base), 5 (mark to ligature) and 6 (mark to mark): the
+ * mark at i moves so that its anchor meets the anchor of the glyph it
+ * attaches to: the nearest glyph before it that is not a mark (4 and
+ * 5, whatever the lookup's flags), or for a mark the nearest mark
+ * before it that belongs to the same base or ligature component (6). */
+static bool gpos_mark(ctx *c, tab st, size_t i, int type)
+{
+    buf *b = c->b;
+    if (rd16(st, 0) != 1)
+        return false;
+    /* MarkCoverage / Mark1Coverage (the moving glyph), BaseCoverage /
+     * LigatureCoverage / Mark2Coverage (the one it attaches to) */
     tab mark_cov = sub(st, rd16(st, 2));
     tab base_cov = sub(st, rd16(st, 4));
-    int mi, bi;
-    size_t j;
+    int mi = cov_index(mark_cov, b->g[i].gid);
+    if (mi < 0)
+        return false;
+    size_t j = i;
     if (type == 6) {
-        /* mark to mark: the mark at i is a Mark2 that attaches back to
-         * a Mark1 right before it */
-        mi = cov_index(base_cov, b->g[i].gid);
-        j = i - 1;
-        bi = cov_index(mark_cov, b->g[j].gid);
+        /* the ignore flags do not apply between two marks */
+        props q = c->p;
+        q.flag &= (uint16_t)~0x000eu;
+        if (!buf_prev(b, &j, &q) || !buf_is_mark(b, j))
+            return false;
+        if (b->lig) {
+            uint32_t a = b->lig[i], d = b->lig[j];
+            uint32_t id1 = a >> 16, id2 = d >> 16, c1 = a & 0xffffu, c2 = d & 0xffffu;
+            bool same = id1 == id2 ? (id1 == 0 || c1 == c2)
+                                   : (id1 > 0 && c1 == 0) || (id2 > 0 && c2 == 0);
+            if (!same)
+                return false;
+        }
     } else {
-        mi = cov_index(mark_cov, b->g[i].gid);
-        j = i - 1;
-        /* only a lookup that ignores marks reaches over the marks
-         * between a mark and its base (the lookup flag) */
-        if (skip_marks)
-            while (j > 0 && cov_index(mark_cov, b->g[j].gid) >= 0)
-                j--;
-        bi = cov_index(base_cov, b->g[j].gid);
+        props q = { 0x0008u, -1 }; /* ignore marks: the first non-mark before */
+        if (!buf_prev(b, &j, &q))
+            return false;
     }
-    if (mi < 0 || bi < 0)
+    int bi = cov_index(base_cov, b->g[j].gid);
+    if (bi < 0)
         return false;
     uint16_t n_classes = rd16(st, 6);
     tab marks = sub(st, rd16(st, 8));
@@ -794,7 +1403,10 @@ static bool gpos_mark(tab st, buf *b, size_t i, double k, int type,
     uint32_t banchor;
     if (type == 5) {
         /* LigatureArray: offsets to a LigatureAttach per ligature; a
-         * LigatureAttach holds classCount anchors per component */
+         * LigatureAttach holds classCount anchors per component. A mark
+         * that followed one component attaches to it (when the ligature
+         * is the one the shaper formed and the mark's component lies
+         * in it), any other mark to the last component. */
         uint16_t n_lig = valid(bases) ? rd16(bases, 0) : 0;
         if (bi >= n_lig)
             return false;
@@ -803,7 +1415,13 @@ static bool gpos_mark(tab st, buf *b, size_t i, double k, int type,
         uint16_t n_comp = valid(la) ? rd16(la, 0) : 0;
         if (!la_off || n_comp == 0)
             return false;
-        uint32_t at = 2 + 2u * n_classes * (uint32_t)(n_comp - 1) + 2u * mcls;
+        int comp = n_comp - 1;
+        if (b->lig) {
+            uint32_t mark_lig = b->lig[i], lig_lig = b->lig[j];
+            if ((lig_lig >> 16) && lig_lig >> 16 == mark_lig >> 16 && (mark_lig & 0xffffu))
+                comp = ((int)(mark_lig & 0xffffu) < n_comp ? (int)(mark_lig & 0xffffu) : n_comp) - 1;
+        }
+        uint32_t at = 2 + 2u * n_classes * (uint32_t)comp + 2u * mcls;
         banchor = at + 2 <= la.len ? rd16(la, at) : 0;
         bases = la;
     } else {
@@ -812,26 +1430,65 @@ static bool gpos_mark(tab st, buf *b, size_t i, double k, int type,
         uint32_t at = 2 + 2u * n_classes * (uint32_t)bi + 2u * mcls;
         banchor = valid(bases) && at + 2 <= bases.len ? rd16(bases, at) : 0;
     }
-    if (!banchor || !anchor_xy(bases, banchor, k, &bx, &by) ||
-        !anchor_xy(marks, manchor, k, &mx, &my))
+    if (!banchor || !anchor_xy(bases, banchor, c->k, &bx, &by) ||
+        !anchor_xy(marks, manchor, c->k, &mx, &my))
         return false;
     /* the mark's pen has moved past everything from the attached glyph
      * on; its anchor has to meet the attached glyph's anchor in that
-     * glyph's final position */
+     * glyph's final position. The offsets are set, not added to: a
+     * later attachment replaces an earlier one (as in HarfBuzz) */
     int shift = 0;
     for (size_t q = j; q < i; q++)
         shift += b->g[q].x_advance;
-    b->g[i].x_offset += b->g[j].x_offset + bx - mx - shift;
-    b->g[i].y_offset += b->g[j].y_offset + by - my;
+    b->g[i].x_offset = b->g[j].x_offset + bx - mx - shift;
+    b->g[i].y_offset = b->g[j].y_offset + by - my;
     /* an attached mark belongs to its base's cluster (as HarfBuzz
      * reports it): a caret never stops between a base and its mark */
     b->g[i].cluster = b->g[j].cluster;
     return true;
 }
 
-bool fdk__otl_position(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, uint32_t script,
-                       uint32_t lang, const uint32_t *tags, const uint32_t *values,
-                       int n_tags, double k)
+/* the lookup `index` at the glyph i (the sub-tables in order until one
+ * applies) */
+static bool gpos_at(ctx *outer, uint16_t index, size_t i)
+{
+    if (outer->depth >= OTL_MAX_DEPTH)
+        return false;
+    tab lk = lookup_table(outer->l, index);
+    if (!valid(lk))
+        return false;
+    ctx c = *outer;
+    c.depth++;
+    lookup_props(lk, &c.p);
+    uint16_t n_subs = lookup_count(lk);
+    bool hit = false;
+    for (int s = 0; s < n_subs && !hit; s++) {
+        int type = 0;
+        tab st = lookup_sub(c.l, lk, s, &type);
+        if (!valid(st))
+            continue;
+        if (type == 1)
+            hit = gpos_single(&c, st, i);
+        else if (type == 2)
+            hit = gpos_pair(&c, st, i);
+        else if (type == 3)
+            hit = gpos_cursive(&c, st, i, outer->chain);
+        else if (type >= 4 && type <= 6)
+            hit = gpos_mark(&c, st, i, type);
+        else if (type == 7 || type == 8) {
+            uint16_t fmt = rd16(st, 0);
+            if (fmt == 3)
+                hit = apply_coverage_chain(&c, st, i, type == 8);
+            else if (fmt == 1 || fmt == 2)
+                hit = apply_rule_sets(&c, st, i, type == 8);
+        }
+    }
+    return hit;
+}
+
+bool fdk__otl_position(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, const uint8_t *guess,
+                       const uint32_t *lig, uint32_t script, uint32_t lang, const uint32_t *tags,
+                       const uint32_t *values, int n_tags, double k)
 {
     uint32_t len;
     const uint8_t *base = fdk__find_table((fdk_sfnt *)sf, 0x47504f53u, &len);
@@ -844,70 +1501,60 @@ bool fdk__otl_position(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, uint32
         0x6d61726bu /* mark */, 0x6d6b6d6bu /* mkmk */, 0x6b65726eu /* kern */,
         0x64697374u /* dist */
     };
-    uint32_t want[32];
-    int nw = 0;
-    for (int u = 0; u < n_tags && nw < 32; u++) {
-        if (!values || values[u])
-            want[nw++] = tags[u];
-    }
-    for (size_t d = 0; d < sizeof defaults / sizeof defaults[0] && nw < 32; d++) {
-        bool skip = false;
-        for (int u = 0; u < n_tags; u++)
-            if (tags[u] == defaults[d])
-                skip = true;
-        if (!skip)
-            want[nw++] = defaults[d];
-    }
-    uint32_t alts[32];
-    int ai = 0;
-    for (int u = 0; u < n_tags && ai < nw; u++)
-        if (!values || values[u])
-            alts[ai++] = values ? values[u] : 1;
-    for (; ai < nw; ai++)
-        alts[ai] = 1;
-    if (!layout_collect(&l, script, lang, want, alts, nw))
+    int n_lookup = collect_features(&l, script, lang, defaults, 4, tags, values, n_tags);
+    if (n_lookup == 0)
         return false;
-    int *components = NULL;
-    uint8_t *done = NULL;
-    buf b = { g, n, components, done };
-    bool any = false;
-    for (int li = 0; li < l.n_lookup; li++) {
-        tab lk = lookup_table(&l, l.lookup[li]);
-        if (!valid(lk))
-            continue;
-        for (int s = 0; s < lookup_count(lk); s++) {
-            int type = 0;
-            tab st = lookup_sub(&l, lk, s, &type);
-            if (!valid(st) || type < 1 || type > 6)
-                continue;
-            /* the lookup flag: IgnoreMarks lets a mark reach over the
-             * marks before it; a lookup restricted to a GDEF mark
-             * attachment type (bits 8–15) applies to a mark set FDK
-             * does not read, so it is left out (Liberation Sans keeps
-             * its mark-to-mark lookup for the Hebrew marks that way) */
-            uint16_t flag = lk.len >= 4 ? rd16(lk, 2) : 0;
-            if (flag & 0xFF00u)
-                continue;
-            bool skip_marks = (flag & 0x0008u) != 0;
-            for (size_t i = 0; i < b.n; i++) {
-                if (type >= 4 && type <= 6) {
-                    if (gpos_mark(st, &b, i, k, type, skip_marks))
-                        any = true;
-                } else if (type == 1) {
-                    tab cov = sub(st, rd16(st, 2));
-                    int ci = cov_index(cov, b.g[i].gid);
-                    uint16_t fmt = rd16(st, 0), vf = rd16(st, 4);
-                    if (ci < 0)
-                        continue;
-                    uint32_t at = fmt == 1 ? 6 : 8 + 2 * value_words(vf) * (uint32_t)ci;
-                    apply_value(st, at, vf, &b.g[i], k);
-                    any = true;
-                } else if (gpos_pair(st, &b, i, k)) {
-                    any = true;
-                }
-            }
-        }
+    gdef gd;
+    gdef_open(&gd, sf);
+    buf b;
+    memset(&b, 0, sizeof b);
+    b.g = g;
+    b.n = n;
+    b.cap = n;
+    b.gd = &gd;
+    b.guess = (uint8_t *)guess; /* read only while positioning */
+    b.lig = (uint32_t *)lig;
+    b.cls = calloc(n, 1);
+    int *chain = malloc(n * sizeof *chain);
+    if (!b.cls || !chain) {
+        free(b.cls);
+        free(chain);
+        return false;
     }
+    buf_reclass(&b);
+    /* the marks' advances are zeroed after positioning (HarfBuzz's
+     * rule: fonts nearly always set one, a glyph the font lacks or a
+     * spacing mark has another); a font without mark positioning
+     * keeps the marks where their advances put them */
+    bool mark_positioning = false;
+    for (uint16_t q = 0; q < l.n_lookups && !mark_positioning; q++) {
+        tab lk = lookup_table(&l, q);
+        uint16_t type = rd16(lk, 0);
+        if (valid(lk) && type == 9 && lookup_count(lk)) {
+            int wrapped = 0;
+            lookup_sub(&l, lk, 0, &wrapped);
+            type = (uint16_t)wrapped;
+        }
+        mark_positioning = valid(lk) && type >= 4 && type <= 6;
+    }
+    ctx c = { &l, &b, 0, 1, { 0, -1 }, true, k, chain };
+    bool any = false;
+    for (int li = 0; li < n_lookup; li++) {
+        for (size_t i = 0; i < n; i++)
+            chain[i] = -1;
+        for (size_t i = 0; i < n; i++)
+            any |= gpos_at(&c, l.lookup[li], i);
+        cursive_finish(&b, chain);
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (!buf_is_mark(&b, i))
+            continue;
+        if (!mark_positioning)
+            b.g[i].x_offset += b.g[i].x_advance;
+        b.g[i].x_advance = 0;
+    }
+    free(b.cls);
+    free(chain);
     return any;
 }
 
@@ -967,4 +1614,3 @@ int fdk__otl_features(const fdk_sfnt *sf, uint32_t script, uint32_t *tags, int c
     }
     return any ? n : -1;
 }
-

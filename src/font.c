@@ -970,11 +970,24 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
     const char *p = utf8;
     const char *end = utf8 + len;
     uint32_t prev = 0; /* the code point of the last glyph (0: none) */
+    /* the characters of a decomposition still to lay out, the first on
+     * top (a character the font lacks is drawn through its canonical
+     * decomposition, as HarfBuzz does) */
+    uint32_t pending[8];
+    int n_pending = 0;
+    const char *pending_cluster = NULL; /* where the decomposed character began */
     while (count < max) {
-        const char *cluster = p;
-        uint32_t cp = utf8_next(&p, end);
-        if (cp == 0)
-            break;
+        uint32_t cp;
+        const char *cluster;
+        if (n_pending) {
+            cp = pending[--n_pending];
+            cluster = pending_cluster;
+        } else {
+            cluster = p;
+            cp = utf8_next(&p, end);
+            if (cp == 0)
+                break;
+        }
         /* a combining mark composes with the glyph before it when the
          * character exists and the font has it (á as one glyph), as
          * HarfBuzz does; otherwise it stays a glyph of its own and is
@@ -995,8 +1008,33 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
                 }
             }
         }
-        prev = cp;
         uint32_t gid = fdk__cmap_lookup(&f->sf, cp);
+        if ((gid == 0 || gid >= f->sf.num_glyphs) && n_pending == 0) {
+            /* not in the font: its canonical decomposition, when it has
+             * one (ế as e, circumflex and acute) */
+            char one[8], decomposed[32];
+            size_t n = utf8_put(one, cp);
+            one[n] = 0;
+            if (fdk_utf8_normalize(one, decomposed, sizeof decomposed, FDK_NFD) > 0) {
+                uint32_t parts[8];
+                int n_parts = 0;
+                const char *q = decomposed;
+                while (n_parts < 8) {
+                    uint32_t c = utf8_next(&q, decomposed + strlen(decomposed));
+                    if (c == 0)
+                        break;
+                    parts[n_parts++] = c;
+                }
+                if (n_parts > 1) {
+                    for (int k = 0; k < n_parts; k++)
+                        pending[k] = parts[n_parts - 1 - k];
+                    n_pending = n_parts;
+                    pending_cluster = cluster;
+                    continue;
+                }
+            }
+        }
+        prev = cp;
         if (gid >= f->sf.num_glyphs)
             gid = 0;
         out[count].gid = gid;
@@ -1014,14 +1052,23 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
      * (a localized form, a mark's position) */
     if (count > 0) {
         uint32_t script = script_tag_of(utf8, len);
-        int *components = malloc(count * sizeof *components);
-        if (components) {
-            for (size_t i = 0; i < count; i++)
-                components[i] = 1;
-            count = fdk__otl_substitute(&f->sf, out, count, components, script,
-                                        f->lang_tag, f->feat_tag, f->feat_val,
-                                        f->n_feat);
-            free(components);
+        /* the shaper's scratch: which glyphs came from combining marks
+         * (the mark class without GDEF) and the ligature component
+         * each mark belongs to */
+        uint8_t *guess = calloc(max, 1);
+        uint8_t *joining = calloc(max, 1);
+        uint32_t *lig = calloc(max, sizeof *lig);
+        if (guess && joining && lig) {
+            for (size_t i = 0; i < count; i++) {
+                if (out[i].cluster >= (uint32_t)len)
+                    continue;
+                const char *q = utf8 + out[i].cluster;
+                uint32_t cp = utf8_next(&q, utf8 + len);
+                guess[i] = fdk__is_combining(cp);
+                joining[i] = (uint8_t)fdk__joining_type(cp);
+            }
+            count = fdk__otl_substitute(&f->sf, out, count, max, guess, joining, lig, script,
+                                        f->lang_tag, f->feat_tag, f->feat_val, f->n_feat);
             /* a substituted glyph has its own advance */
             for (size_t i = 0; i < count; i++)
                 out[i].x_advance = advance_266(f, out[i].gid);
@@ -1029,9 +1076,13 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
         bool kern_off = false;
         for (int i = 0; i < f->n_feat; i++)
             kern_off |= f->feat_tag[i] == FDK_OT_TAG('k', 'e', 'r', 'n') && f->feat_val[i] == 0;
-        if (!fdk__otl_position(&f->sf, out, count, script, f->lang_tag, f->feat_tag,
-                               f->feat_val, f->n_feat, f->scale * 64.0) &&
-            !kern_off) {
+        bool positioned = guess && lig &&
+                         fdk__otl_position(&f->sf, out, count, guess, lig, script, f->lang_tag,
+                                           f->feat_tag, f->feat_val, f->n_feat, f->scale * 64.0);
+        free(guess);
+        free(joining);
+        free(lig);
+        if (!positioned && !kern_off) {
             /* the legacy kern table when GPOS positions nothing */
             for (size_t i = 1; i < count; i++)
                 out[i - 1].x_advance += font_kern(f, out[i - 1].gid, out[i].gid);
@@ -1249,14 +1300,13 @@ bool fdk__font_vertical_form(const fdk_font *font, const char *utf8, int len, ui
     for (int k = 0; k < 2; k++) {
         fdk_shaped_glyph g;
         uint32_t tags[1], values[1] = { 1 };
-        int components[1] = { 1 };
         g.gid = *gid;
         g.x_advance = 0;
         g.x_offset = g.y_offset = 0;
         g.cluster = 0;
         tags[0] = k == 0 ? FDK_OT_TAG('v', 'e', 'r', 't') : FDK_OT_TAG('v', 'r', 't', '2');
-        size_t n = fdk__otl_substitute(&f->sf, &g, 1, components, script, f->lang_tag, tags,
-                                       values, 1);
+        size_t n = fdk__otl_substitute(&f->sf, &g, 1, 1, NULL, NULL, NULL, script, f->lang_tag,
+                                       tags, values, 1);
         if (n != 1 || g.gid == *gid || g.gid >= f->sf.num_glyphs)
             continue;
         *gid = g.gid;

@@ -936,25 +936,57 @@ the run (from its letters: `latn`, `arab`, `deva`, `cyrl`, `grek`, `hebr`,
 the Indic scripts, `thai`, `lao`, `kana`, `hang`, `hani`), the font's
 default language system, and the feature's lookups in order.
 
-Implemented: GSUB types 1 (single), 3 (alternate), 4 (ligature), 5
-(context) and 6 (chaining context) in formats 1, 2 and 3, and 7
-(extension); GPOS types 1 (single adjustment), 2 (pair adjustment, both
-formats), 4 (mark to base), 5 (mark to ligature), 6 (mark to mark) and 9
-(extension). Every offset is checked against its table; a substituted
-glyph id must exist in the font; a malformed table shapes as if absent.
+Implemented: GSUB types 1 (single), 2 (multiple), 3 (alternate), 4
+(ligature), 5 (context) and 6 (chaining context) in formats 1, 2 and 3,
+7 (extension) and 8 (reverse chaining single); GPOS types 1 (single
+adjustment), 2 (pair adjustment, both formats), 3 (cursive), 4 (mark to
+base), 5 (mark to ligature), 6 (mark to mark), 7 (context), 8 (chaining
+context) and 9 (extension). Every offset is checked against its table;
+a substituted glyph id must exist in the font; a malformed table shapes
+as if absent.
+
+`GDEF` is read: the glyph classes (base, ligature, mark, component),
+the mark attachment classes and, from version 1.2 on, the mark
+filtering sets. They drive the lookup flags as in HarfBuzz: a lookup
+with IgnoreBaseGlyphs, IgnoreLigatures or IgnoreMarks passes over that
+class in every input, backtrack and lookahead sequence and among the
+components of a ligature (so `f` + mark + `i` still ligates when the
+lookup ignores marks); a lookup with a mark attachment type sees only
+the marks of that GDEF class; a lookup with a mark filtering set only
+the marks of that set. Without GDEF classes a glyph is a mark when its
+character is a combining mark or it has no advance.
+
+The cursive scripts (Arabic, Syriac and the others with Unicode joining
+types, `src/arabic_joining.inc`) take their contextual forms the way
+HarfBuzz's Arabic shaper gives them: the joining types of the
+characters decide whether a letter is isolated, final, initial or
+medial (a dual-joining letter joins the nearest non-transparent
+character on either side when that character has a joining edge
+there; a right-joining one joins only towards the preceding character,
+a left-joining one only towards the following), and the font's `isol`,
+`fina`, `init` and `medi` lookups then apply only to the glyphs with
+that form. The forms come before the ligatures defined on them, so the
+lam-alef ligatures (`rlig`) form: DejaVu Sans shapes سلام عليكم into
+the same glyphs and advances as HarfBuzz.
 
 Marks: a combining mark composes with the glyph before it into one
 glyph when the composed character exists and the font has it (`á`,
-as HarfBuzz composes); otherwise it stays a glyph of its own and the
-font's mark positioning moves it so that its anchor meets the anchor of
-its base (the mark-to-base lookup's; over intervening marks only when
-the lookup ignores them), of a ligature's last component, or of the
-mark before it. An attached mark joins its base's cluster (the
-grapheme's first character), whether or not it attached. A lookup
-restricted to a GDEF mark attachment type applies to a mark set FDK
-does not read, so it is left out (Liberation Sans keeps its mark-to-mark
-lookup for the Hebrew marks that way). Device tables are read for their
-size only.
+as HarfBuzz composes); a character the font lacks is drawn through its
+canonical decomposition when it has one (DejaVu Sans Mono has no ế and
+draws e, circumflex and acute). Otherwise a mark stays a glyph of its
+own and the font's mark positioning moves it so that its anchor meets
+the anchor of the glyph it attaches to: the nearest glyph before it
+that is not a mark (mark to base, and mark to ligature, where a mark
+that followed one component of a ligature the shaper formed attaches
+to that component and any other mark to the last), or for a mark the
+nearest mark before it that belongs to the same base or ligature
+component (mark to mark). The forms and the ligature components are
+tracked through the substitutions. Every mark's advance is zeroed
+after positioning (fonts nearly always set one; a spacing mark or a
+glyph the font lacks has another); a font without mark positioning
+keeps the marks where their advances put them. An attached mark joins
+its base's cluster (the grapheme's first character), whether or not
+it attached. Device tables are read for their size only.
 
 Language systems: `fdk_font_set_language` takes a BCP 47 tag ("mk",
 "tr", "zh-Hant"), maps it to the OpenType language system tags of the
@@ -965,20 +997,25 @@ way under "sr". The language is also given to libharfbuzz.
 
 Verification: `tests/otlayout_regression.c` compares the built-in
 engine with libharfbuzz on DejaVu Sans, DejaVu Serif, Liberation Sans
-and Liberation Serif (ligatures `fi`, `fl`, `ffi`; kerning pairs; a
-sentence): the glyph ids and clusters are identical and the advances
-agree within 1/64 px (the built-in engine rounds the advance and the
+and Liberation Serif: ligatures (`fi`, `fl`, `ffi`), kerning pairs, a
+sentence, and a corpus of stacked marks, marks between ligature
+components, Greek and Cyrillic marks, Vietnamese and Arabic — the glyph
+ids and clusters are identical and the advances and offsets agree
+within 1/64 px (the built-in engine rounds the advance and the
 adjustment separately). It also checks `liga` and `kern` switched off
 and on again, the feature list, `salt` changing glyphs, the shaper
-switch, and that a `GSUB` or `GPOS` table overwritten with four
-patterns of garbage (all ones, zeros, pseudo-random, a counter) still
-shapes glyphs inside the font. Since the mark attachment work it also
-compares the offsets of an attached accent (DejaVu Sans and Liberation
-Sans, `q` + U+0301) within 1/64 px, the composition of a base and a
-mark (`á`, `Å`), and the glyphs under a language (`mk`, `sr`). Open: the
-placement of a second mark on one base differs from libharfbuzz in
-DejaVu Sans, and there are no reference comparisons with Arabic and
-Indic fonts yet.
+switch, the composition of a base and a mark (`á`, `Å`), the glyphs
+under a language (`mk`, `sr`), and that a `GSUB` or `GPOS` table
+overwritten with four patterns of garbage (all ones, zeros,
+pseudo-random, a counter) still shapes glyphs inside the font. The
+probe `tests/clients/otl_compare.c` runs the corpus over every
+installed font and prints the fonts that differ: on this machine's 119
+fonts, 60 agree on the whole corpus, 55 differ only in the Devanagari
+string (the reordering and ligatures of the Indic shaper, which the
+engine does not implement) and 4 are symbol or Thai fonts that lack
+the combining marks. Open: the Indic and other complex-script
+shapers, and the fallback placement of marks in fonts without mark
+positioning.
 
 ## Font fallback
 

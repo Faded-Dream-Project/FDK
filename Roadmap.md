@@ -947,15 +947,25 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       by BCP 47 language, `fdk_font_set_language`): marks attach to
       their base's anchor, a base and a mark compose into one glyph when
       the font has the character, a mark joins its base's cluster, a
-      single-glyph run gets the font's substitutions and adjustments;
-      lookups restricted to a GDEF mark attachment type are left out.
+      single-glyph run gets the font's substitutions and adjustments.
+      `GDEF` is read (glyph classes, mark attachment classes, mark
+      filtering sets) and drives the lookup flags: lookups restricted
+      to a mark attachment type or a mark filtering set apply to those
+      marks, and IgnoreBaseGlyphs, IgnoreLigatures and IgnoreMarks
+      leave a class out of every sequence. A mark attaches to the
+      nearest glyph before it that is not a mark, to the ligature
+      component it followed, or (mark to mark) to a mark of the same
+      base or component, as in HarfBuzz.
       [otlayout_regression](tests/otlayout_regression.c) against
       libharfbuzz: the offsets of an attached accent in DejaVu Sans and
-      Liberation Sans within 1/64 px, composition (`á`, `Å`, `ǻ`), and
-      DejaVu Sans's Macedonian and Serbian б under `mk` and `sr`. Open:
-      the placement of a second mark on one base differs from
-      libharfbuzz in DejaVu Sans (which lists marks as bases of other
-      marks in several lookups); GDEF is not read.
+      Liberation Sans within 1/64 px, composition (`á`, `Å`, `ǻ`),
+      DejaVu Sans's Macedonian and Serbian б under `mk` and `sr`, and a
+      corpus of stacked marks, marks between ligature components,
+      Greek, Cyrillic, Vietnamese and Arabic strings with identical
+      glyphs and positions within 1/64 px. The
+      [sweep](tests/clients/otl_compare.c) over the installed fonts:
+      60 of 119 agree on the whole corpus, 55 differ only in
+      Devanagari (the Indic shaper), 4 lack the mark glyphs.
 - [x] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
   - [x] rich paragraphs with per-run attributes — `fdk_paragraph` lays
     UTF-8 text out at a wrap width (lazily, after any setting changes):

@@ -60,6 +60,27 @@ static void compare(fdk_font *f, const char *text)
     }
 }
 
+/* the corpus comparison: right-to-left strings come back from
+ * HarfBuzz in visual order, the reverse of the built-in engine's */
+static void compare_arabic(fdk_font *f, const char *text)
+{
+    if (!strstr(text, "\xd8") && !strstr(text, "\xd9")) {
+        compare(f, text);
+        return;
+    }
+    fdk_shaped_glyph a[MAX_G], b[MAX_G];
+    size_t na = shape(f, FDK_SHAPER_BUILTIN, text, a), nb = shape(f, FDK_SHAPER_HARFBUZZ, text, b);
+    CHECK(na == nb, "\"%s\": %zu glyphs against HarfBuzz's %zu", text, na, nb);
+    for (size_t i = 0; i < na && i < nb; i++) {
+        size_t r = nb - 1 - i;
+        CHECK(a[i].gid == b[r].gid, "\"%s\": glyph %zu is %u against HarfBuzz's %u", text, i,
+              a[i].gid, b[r].gid);
+        CHECK(abs(a[i].x_advance - b[r].x_advance) <= 1,
+              "\"%s\": glyph %zu advance %d against HarfBuzz's %d", text, i, a[i].x_advance,
+              b[r].x_advance);
+    }
+}
+
 /* what the font ligates: bit 1 a two-letter ligature (fi), bit 2 a
  * three-letter one (ffi); 0 when it has neither */
 static int ligatures_of(fdk_font *f)
@@ -140,6 +161,22 @@ static void test_font(const char *path, int has_liga)
         compare(f, "The quick brown fox jumps over the lazy dog.");
         compare(f, "q\xcc\x81 \xcc\x80 e\xcc\x88 o\xcc\x82 n\xcc\x83");
         compare(f, "fi\xcc\x81 o\xcc\x8a A\xcc\x8a\xcc\x81 \xc3\xa5\xcc\x81");
+        /* the corpus: stacked marks, marks between ligature components,
+         * Greek and Cyrillic marks, Vietnamese (a font without the
+         * composed characters draws them decomposed) and Arabic (the
+         * contextual forms and the lam-alef ligatures; HarfBuzz's
+         * right-to-left order is the reverse of the built-in engine's
+         * logical order) */
+        static const char *const corpus[] = {
+            "a\xcc\x81\xcc\x80 b\xcc\xa3\xcc\x82 c\xcc\xa7\xcc\x81 \xc3\xa9\xcc\x88\xcc\x82",
+            "f\xcc\x81i \xc4\x81\xcc\x84 \xe1\xb8\x83\xcc\x81 \xc3\x85\xcc\x81 \xc3\xa5\xcc\x80",
+            "\xce\xb1\xcc\x81\xcc\x93 \xce\xb1\xcc\x93\xcc\x81 \xce\x91\xcc\x93\xcc\x81 \xce\xb1\xcc\x93\xcc\x80\xcc\x81",
+            "\xd0\xb1 \xd0\xb9 \xd1\x91 \xd0\x95\xcc\x88 \xd0\x98\xcc\x86 \xd1\x83\xcc\x84",
+            "\xe1\xba\xbf \xe1\xbb\x99 \xe1\xbb\xab \xe1\xba\xa1\xcc\x89\xe1\xba\xa1",
+            "\xd8\xb3\xd9\x84\xd8\xa7\xd9\x85 \xd9\x84\xd8\xa7 \xd8\xa7\xd9\x84\xd9\x84\xd9\x87 \xd8\xb9\xd9\x84\xd9\x8a\xd9\x83\xd9\x85"
+        };
+        for (size_t k = 0; k < sizeof corpus / sizeof corpus[0]; k++)
+            compare_arabic(f, corpus[k]);
     }
     fdk_font_destroy(f);
 }
