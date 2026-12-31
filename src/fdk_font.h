@@ -28,9 +28,10 @@ typedef struct {
     const uint8_t *cblc, *cbdt;
     uint32_t cblc_len, cbdt_len;
     const uint8_t *glyf, *loca, *cmap, *hmtx, *kern;
-    const uint8_t *cff; /* 'CFF ' table of an OpenType/CFF ('OTTO') font */
+    const uint8_t *cff; /* 'CFF ' or 'CFF2' table of an OpenType ('OTTO') font */
     uint32_t glyf_len, loca_len, cmap_len, hmtx_len, kern_len, cff_len;
     bool is_cff; /* outlines come from CFF charstrings, not 'glyf' */
+    bool cff2;   /* the charstrings are CFF2: blend, no widths */
     void *cff_ctx; /* cff.c's parse of the CFF table, lazily built */
     const struct fdk_var *var; /* the variable-font state (varfont.c), set by the font */
 } fdk_sfnt;
@@ -52,7 +53,8 @@ typedef struct {
     uint32_t tag;
     int32_t min, def, max; /* 16.16 */
     double value;          /* the coordinate set, in design units */
-    double norm;           /* -1..1, 0 at the default, through the avar map */
+    double norm_raw;       /* -1..1, 0 at the default, before the avar maps */
+    double norm;           /* -1..1, 0 at the default, through the avar maps */
     const uint8_t *avar;   /* the axis's avar segment map (the pairs), or NULL */
     uint16_t avar_pairs;
 } fdk_var_axis;
@@ -64,6 +66,8 @@ typedef struct fdk_var {
     uint16_t n_instances, instance_size;
     const uint8_t *gvar, *hvar, *mvar; /* NULL when the font has no such table */
     uint32_t gvar_len, hvar_len, mvar_len;
+    const uint8_t *avar_map2, *avar_store; /* avar version 2's index map and store */
+    uint32_t avar_map2_len, avar_store_len;
     const uint8_t *shared, *data; /* gvar: shared tuples, glyph data */
     uint16_t shared_count, glyph_count;
     bool short_offsets;
@@ -91,6 +95,10 @@ double fdk__var_hvar(const fdk_var *v, uint16_t gid);
  * its record ('hasc', 'hdsc', 'hlgp', 'xhgt', 'cpht', 'undo', 'unds',
  * 'strs', 'stro'...), 0 when the font has none */
 double fdk__var_metric(const fdk_var *v, uint32_t tag);
+/* the region scalars of an item variation store's data subtable (for
+ * CFF2's blend): into out (at most cap), the count, or -1 */
+int fdk__var_store_scalars(const fdk_var *v, const uint8_t *store, uint32_t store_len,
+                           uint32_t outer, double *out, int cap);
 
 /* Parse the sfnt wrapper of a file (TrueType, OpenType/CFF, collections).
  * Returns 0 on success, -1 with fdk__set_error() filled otherwise. */

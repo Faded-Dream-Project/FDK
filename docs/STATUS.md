@@ -59,7 +59,9 @@ Next, in order:
    (`tests/varfix_regression.c`) and hyphenation (`src/hyphen.c`,
    `tests/hyphen_regression.c`, the pyphen comparison in the self
    test, `examples/hyphen.c`) and the `hmtx` left side bearing of
-   TrueType glyphs (a check in `varfix_regression`).
+   TrueType glyphs (a check in `varfix_regression`), `MVAR`
+   (`tests/mvar_regression.c`) and `avar` version 2
+   (`tests/avar2_regression.c`).
 2. Phase 3 item 8 (reference comparisons): libharfbuzz is done
    (`tests/hbref.h`, the layout regression, `tests/clients/otl_compare.c`).
    Pango, Qt and Qt Canvas Painter are not installed in the sandbox

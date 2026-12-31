@@ -978,8 +978,13 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     TrueType glyphs are placed by their `hmtx` left side bearing when it
     differs from the glyph's box, as every renderer places them (found
     by a libharfbuzz comparison; a check in `varfix_regression`).
-    Open: CFF2, VVAR (vertical metrics are not read at all), the version
-    2 `avar` table (its version 1 part is applied).
+    The version 2 `avar` table adds a store's delta to each mapped
+    coordinate (the data subtable an index map names), as HarfBuzz
+    applies it: [avar2_regression](tests/avar2_regression.c) checks the
+    ink against the plain fixture at the equivalent weight,
+    hand-computed edges and libharfbuzz's extents, with damaged tables
+    falling back to the version 1 maps.
+    Open: CFF2, VVAR (vertical metrics are not read at all).
   - [ ] OpenType features (kern, liga, ssXX, locl...)
     - [x] the layout tables and a feature API: `fdk_font_set_feature`,
       `fdk_font_features`, `fdk_set_shaper`; the built-in engine applies

@@ -1120,6 +1120,14 @@ delta sets). A varied outline is rendered without hinting (the hinting
 zones are the default instance's). The coordinates are also handed to
 libharfbuzz.
 
+A version 2 `avar` table adds a delta per axis after the version 1
+maps: an index map names the delta set of each axis in a variation
+store (the axis's own index without a map), the store's delta is
+evaluated at the mapped coordinates (in 2.14) and added to the
+coordinate, which stays within −1..1 — the rule HarfBuzz applies and
+fontTools' `renormalizeLocation` computes. A damaged store, index map
+or axis count leaves the version 1 maps alone.
+
 A TrueType glyph is placed by its left side bearing: when the `hmtx`
 bearing differs from the x of the glyph header's box, the glyph's
 points move by the difference (in a variable font together with the
@@ -1130,6 +1138,15 @@ Not implemented: `CFF2` outlines; `VVAR` and `MVAR` (vertical metrics,
 the font's ascent and descent). A point list with more entries than
 the glyph has points repeats a point and skips its tuple (a zero count
 means every point).
+
+Verification: `tests/avar2_regression.c` draws the sparse-gvar fixture
+with an `avar` version 2 table ([generator](tests/gen_varfont_fixture.py),
+`--avar2`) whose store pulls the coordinate a quarter of the way back
+to the default: the ink at four weights matches the plain fixture at
+the equivalent weight and hand-computed edges, and libharfbuzz's
+extents at the same coordinates; the named instance and four damaged
+copies of the table (no store, a zero delta, a missing delta set, a
+wrong axis count) complete it.
 
 Verification: `tests/varfont_regression.c` sets Noto Serif SC Variable
 (`wght` 200–900, eight named instances) to its extreme weight and

@@ -26,7 +26,14 @@ one delta set per metric, each delta at full weight:
   xhgt +30   cpht +40            (OS/2 sxHeight 500, sCapHeight 700)
   undo -10   unds +15            (post: position -100, thickness 50)
   stro -8    strs +5             (OS/2: position 250, size 50)
-Usage: python3 tests/gen_varfont_fixture.py OUT.ttf
+
+With --avar2 the font also carries an avar version 2 table (the
+fixture of avar2_regression): an identity segment map (the version 1
+part) and the version 2 data after it — an index map naming delta set
+0 for the axis and a store of one region (wght from the default to the
+peak) whose delta pulls the mapped coordinate a quarter of the way back
+to the default: a coordinate n becomes 0.75 n.
+Usage: python3 tests/gen_varfont_fixture.py OUT.ttf [--avar2]
 """
 import struct
 import sys
@@ -92,7 +99,26 @@ def glyph_variation(named, dx, dy):
     return header + tuple_header + data
 
 
-def build():
+def avar_table():
+    """avar version 2: three identity pairs, then the two offsets of the
+    version 2 data (the index map and the store, from the table's
+    start), the map and the store"""
+    seg = be16(3) + struct.pack(">hhhhhh", -16384, -16384, 0, 0, 16384, 16384)
+    # the index map: format 0, 4-byte entries with 16 inner bits, one
+    # entry (delta set 0 of data subtable 0)
+    index_map = bytes([0, 0x3F]) + be16(1) + be32(0)
+    # the store: one region from the default to the peak, one data
+    # subtable with one 16-bit delta set: -0.25 at the peak (2.14)
+    regions = struct.pack(">HH", 1, 1) + struct.pack(">hhh", 0, 16384, 16384)
+    data = struct.pack(">HHH", 1, 1, 1) + be16(0) + be16(-4096 & 0xFFFF)
+    store = struct.pack(">HIH", 1, 12, 1) + be32(12 + len(regions)) + regions + data
+    map_at = 8 + len(seg) + 8
+    store_at = map_at + len(index_map)
+    return (be16(2) + be16(0) + be16(0) + be16(1) + seg + be32(map_at) + be32(store_at)
+            + index_map + store)
+
+
+def build(avar2=False):
     # .notdef is empty (no bytes between its two loca entries); the two
     # glyphs follow it
     e, q = simple_glyph(EDGE), simple_glyph(PEAK)
@@ -164,6 +190,8 @@ def build():
     tables = {b"cmap": cmap, b"fvar": fvar, b"glyf": glyf, b"gvar": gvar, b"head": head,
               b"hhea": hhea, b"hmtx": hmtx, b"loca": loca, b"maxp": maxp, b"name": name,
               b"OS/2": os2, b"post": post, b"MVAR": mvar}
+    if avar2:
+        tables[b"avar"] = avar_table()
     tags = sorted(tables)
     n = len(tags)
     sr = 16
@@ -184,7 +212,7 @@ def build():
 
 def main():
     out = sys.argv[1]
-    data = build()
+    data = build(avar2="--avar2" in sys.argv[2:])
     with open(out, "wb") as f:
         f.write(data)
     print(f"generated {out} ({len(data)} bytes)")

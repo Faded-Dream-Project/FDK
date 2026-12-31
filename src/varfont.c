@@ -47,6 +47,8 @@ static bool in_table(const uint8_t *t, uint32_t len, uint32_t off, uint32_t need
     return t && off <= len && need <= len - off;
 }
 
+static void var_finish(fdk_var *v);
+
 /* ------------------------------------------------------------ life cycle --- */
 
 bool fdk__var_open(fdk_var *v, fdk_sfnt *sf)
@@ -83,23 +85,41 @@ bool fdk__var_open(fdk_var *v, fdk_sfnt *sf)
         v->n_instances = n_inst;
 
     /* avar: a piecewise-linear map of each normalized coordinate (the
-     * version 1 layout; version 2 keeps it and adds data after it) */
+     * version 1 layout; version 2 keeps it and adds an index map and a
+     * variation store after the maps) */
     uint32_t avar_len = 0;
     const uint8_t *avar = fdk__find_table(sf, 0x61766172u /* 'avar' */, &avar_len);
     if (avar && avar_len >= 8 && be16(avar) >= 1 && be16(avar) <= 2 &&
         be16(avar + 6) == n_axes) {
         uint32_t at = 8;
-        for (int i = 0; i < n_axes && i < FDK_VAR_MAX_AXES; i++) {
+        int i = 0;
+        /* every map is walked, so that the version 2 data after the last
+         * one is found; the maps of the first FDK_VAR_MAX_AXES axes are
+         * kept */
+        for (; i < n_axes; i++) {
             if (!in_table(avar, avar_len, at, 2))
                 break;
             uint16_t pairs = be16(avar + at);
-            if (!in_table(avar, avar_len, at + 2, 4u * pairs) || pairs < 2) {
-                at += 2;
-                continue;
+            if (!in_table(avar, avar_len, at + 2, 4u * pairs))
+                break;
+            if (i < FDK_VAR_MAX_AXES && pairs >= 2) {
+                v->axes[i].avar = avar + at + 2;
+                v->axes[i].avar_pairs = pairs;
             }
-            v->axes[i].avar = avar + at + 2;
-            v->axes[i].avar_pairs = pairs;
             at += 2 + 4u * pairs;
+        }
+        if (be16(avar) >= 2 && i == n_axes && in_table(avar, avar_len, at, 8)) {
+            /* the version 2 tail: the offsets of the index map (the delta
+             * set of each axis) and of the store, from the table's start */
+            uint32_t map_off = be32(avar + at), store_off = be32(avar + at + 4);
+            if (map_off && in_table(avar, avar_len, map_off, 4)) {
+                v->avar_map2 = avar + map_off;
+                v->avar_map2_len = avar_len - map_off;
+            }
+            if (store_off && in_table(avar, avar_len, store_off, 8)) {
+                v->avar_store = avar + store_off;
+                v->avar_store_len = avar_len - store_off;
+            }
         }
     }
 
@@ -127,10 +147,95 @@ bool fdk__var_open(fdk_var *v, fdk_sfnt *sf)
     }
     if (v->hvar && v->hvar_len < 20)
         v->hvar = NULL;
+    /* the default coordinates: zero, unless a version 2 store moves them */
+    var_finish(v);
     return true;
 }
 
 /* --------------------------------------------------------------- axes --- */
+
+static double avar_map(const fdk_var_axis *a, double n);
+static double store_delta(const fdk_var *v, const double *coords, const uint8_t *st,
+                          uint32_t st_len, uint32_t outer, uint32_t inner);
+
+/* an entry of a DeltaSetIndexMap (HVAR's maps, avar version 2's): the
+ * packed index of a delta set, its low inner_bits bits the row and the
+ * rest the data subtable. An index past the map takes its last entry; an
+ * empty map maps an index to itself; false when the map is malformed.
+ * The count is 16-bit in format 0 and 32-bit in format 1; the entries
+ * are 1 to 4 bytes (entryFormat bits 4-5 their size minus one, bits 0-3
+ * the row index's bit count minus one) */
+static bool index_map_entry(const uint8_t *m, uint32_t len, uint32_t index, uint32_t *entry,
+                            uint32_t *inner_bits)
+{
+    if (!m || len < 4)
+        return false;
+    uint32_t size = ((m[1] >> 4) & 3u) + 1, count, at;
+    *inner_bits = (m[1] & 0xFu) + 1;
+    if (m[0] == 0) {
+        count = be16(m + 2);
+        at = 4;
+    } else if (m[0] == 1) {
+        if (len < 8)
+            return false;
+        count = be32(m + 4);
+        at = 8;
+    } else {
+        return false;
+    }
+    if (count == 0) {
+        *entry = index;
+        return true;
+    }
+    if (index >= count)
+        index = count - 1;
+    if (index > (len - at) / size) {
+        *entry = 0;
+        return false;
+    }
+    uint32_t v = 0;
+    for (uint32_t i = 0; i < size; i++)
+        v = (v << 8) | m[at + index * size + i];
+    *entry = v;
+    return true;
+}
+
+/* the version 2 part of avar: a delta set per axis (through the index
+ * map; the axis's own index without one) in a variation store, whose
+ * delta at the mapped coordinates (in 2.14, as HarfBuzz evaluates it)
+ * is added to the coordinate, which stays within -1..1 */
+static void avar2_apply(fdk_var *v)
+{
+    if (!v->avar_store)
+        return;
+    double coords[FDK_VAR_MAX_AXES];
+    for (int i = 0; i < v->n_axes; i++)
+        coords[i] = round(v->axes[i].norm * 16384.0) / 16384.0;
+    for (int i = 0; i < v->n_axes; i++) {
+        uint32_t varidx = (uint32_t)i, inner_bits = 16;
+        if (v->avar_map2)
+            index_map_entry(v->avar_map2, v->avar_map2_len, (uint32_t)i, &varidx,
+                            &inner_bits);
+        double delta = store_delta(v, coords, v->avar_store, v->avar_store_len,
+                                   varidx >> inner_bits,
+                                   varidx & ((1u << inner_bits) - 1));
+        double n = v->axes[i].norm + round(delta * 4.0) / 65536.0;
+        v->axes[i].norm = n < -1 ? -1 : n > 1 ? 1 : n;
+    }
+}
+
+/* the normalized coordinates after the avar maps (the version 1 map of
+ * each axis, then the version 2 deltas), and whether any is away from
+ * the default */
+static void var_finish(fdk_var *v)
+{
+    for (int i = 0; i < v->n_axes; i++)
+        v->axes[i].norm = avar_map(&v->axes[i], v->axes[i].norm_raw);
+    avar2_apply(v);
+    v->active = false;
+    for (int k = 0; k < v->n_axes; k++)
+        v->active |= v->axes[k].norm != 0;
+}
 
 /* the avar mapping of a normalized coordinate: linear between the
  * axis's pairs (F2DOT14 from and to values). Beyond the first and the
@@ -196,15 +301,12 @@ bool fdk__var_set(fdk_var *v, uint32_t tag, double value)
             value = a->def / 65536.0;
         a->value = value < lo ? lo : value > hi ? hi : value;
         /* the range is kept in 16.16, the value in design units */
-        a->norm = normalize(a, a->value * 65536.0);
-        if (a->norm < -1)
-            a->norm = -1;
-        if (a->norm > 1)
-            a->norm = 1;
-        a->norm = avar_map(a, a->norm);
-        v->active = false;
-        for (int k = 0; k < v->n_axes; k++)
-            v->active |= v->axes[k].norm != 0;
+        a->norm_raw = normalize(a, a->value * 65536.0);
+        if (a->norm_raw < -1)
+            a->norm_raw = -1;
+        if (a->norm_raw > 1)
+            a->norm_raw = 1;
+        var_finish(v);
         return true;
     }
     return false;
@@ -638,11 +740,14 @@ bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n
 /* --------------------------------------------------------------- HVAR --- */
 
 /* the scalar of a variation region (axisCount axes, three F2DOT14 each) */
-static double region_scalar(const fdk_var *v, const uint8_t *region, int axis_count)
+static double region_scalar(const fdk_var *v, const double *coords, const uint8_t *region,
+                            int axis_count)
 {
     double scalar = 1;
     for (int i = 0; i < axis_count; i++, region += 6) {
-        double n = i < v->n_axes ? v->axes[i].norm : 0;
+        /* the coordinates: the given ones (avar version 2's store reads
+         * the mapped ones) or the font's */
+        double n = i < v->n_axes ? (coords ? coords[i] : v->axes[i].norm) : 0;
         double s = bes16(region) / 16384.0, p = bes16(region + 2) / 16384.0,
                e = bes16(region + 4) / 16384.0;
         if (p == 0) {
@@ -661,8 +766,8 @@ static double region_scalar(const fdk_var *v, const uint8_t *region, int axis_co
     return scalar;
 }
 
-static double store_delta(const fdk_var *v, const uint8_t *st, uint32_t st_len, uint32_t outer,
-                          uint32_t inner);
+static double store_delta(const fdk_var *v, const double *coords, const uint8_t *st,
+                          uint32_t st_len, uint32_t outer, uint32_t inner);
 
 double fdk__var_hvar(const fdk_var *v, uint16_t gid)
 {
@@ -684,29 +789,20 @@ double fdk__var_hvar(const fdk_var *v, uint16_t gid)
     if (map_off) {
         if (!in_table(h, v->hvar_len, map_off, 4))
             return 0;
-        const uint8_t *m = h + map_off;
-        /* entryFormat: bits 0–3 the inner index's bit count minus one,
-         * bits 4–5 the entry size in bytes minus one */
-        uint8_t fmt = m[1], entry_size = ((fmt >> 4) & 0x03u) + 1;
-        uint16_t count = be16(m + 2);
-        if (gid >= count || !in_table(m, v->hvar_len - map_off, 4 + (uint32_t)gid * entry_size,
-                                      entry_size))
+        if (!index_map_entry(h + map_off, v->hvar_len - map_off, gid, &entry, &inner_bits))
             return 0;
-        uint32_t at = 4 + (uint32_t)gid * entry_size;
-        entry = entry_size == 1 ? m[at] : entry_size == 2 ? be16(m + at) : be32(m + at);
-        inner_bits = (fmt & 0x0Fu) + 1;
     }
     uint32_t outer = entry >> inner_bits, inner = entry & ((1u << inner_bits) - 1);
     if (outer >= n_data)
         return 0;
-    return store_delta(v, st, st_len, outer, inner);
+    return store_delta(v, NULL, st, st_len, outer, inner);
 }
 
 /* the delta of a delta set of an item variation store (font units): the
  * row `inner` of the data subtable `outer`, each delta scaled by its
- * region's scalar at the coordinates */
-static double store_delta(const fdk_var *v, const uint8_t *st, uint32_t st_len, uint32_t outer,
-                          uint32_t inner)
+ * region's scalar at the coordinates (the font's, or `coords`) */
+static double store_delta(const fdk_var *v, const double *coords, const uint8_t *st,
+                          uint32_t st_len, uint32_t outer, uint32_t inner)
 {
     uint32_t region_off = be32(st + 2);
     uint16_t n_data = be16(st + 6);
@@ -736,12 +832,43 @@ static double store_delta(const fdk_var *v, const uint8_t *st, uint32_t st_len, 
             delta = (int8_t)*row++;
         }
         if (ri < region_count && delta) {
-            double scalar = region_scalar(v, regions + 4 + 6u * ri * region_axes, region_axes);
+            double scalar = region_scalar(v, coords, regions + 4 + 6u * ri * region_axes,
+                                          region_axes);
             if (scalar != 0)
                 sum += scalar * delta;
         }
     }
     return sum;
+}
+
+/* the region scalars of an item variation store's data subtable `outer`,
+ * one per region the subtable addresses, into out (at most cap): the
+ * count, or -1 when the store is malformed or has more regions. The
+ * scalars are 0 without a variable font state. Used by CFF2's blend. */
+int fdk__var_store_scalars(const fdk_var *v, const uint8_t *st, uint32_t st_len, uint32_t outer,
+                           double *out, int cap)
+{
+    if (st_len < 8 || !out)
+        return -1;
+    uint32_t region_off = be32(st + 2);
+    uint16_t n_data = be16(st + 6);
+    if (outer >= n_data)
+        return -1;
+    uint32_t data_off = be32(st + 8 + 4 * outer);
+    if (!in_table(st, st_len, data_off, 6) || !in_table(st, st_len, region_off, 4))
+        return -1;
+    const uint8_t *d = st + data_off, *regions = st + region_off;
+    uint16_t n_regions = be16(d + 4), region_axes = be16(regions), region_count = be16(regions + 2);
+    if (!in_table(d, st_len - data_off, 6, 2u * n_regions) || n_regions > cap ||
+        !in_table(regions, st_len - region_off, 4, 6u * region_axes * region_count))
+        return -1;
+    for (uint16_t r = 0; r < n_regions; r++) {
+        uint16_t ri = be16(d + 6 + 2 * r);
+        out[r] = v && ri < region_count
+                     ? region_scalar(v, NULL, regions + 4 + 6u * ri * region_axes, region_axes)
+                     : 0;
+    }
+    return n_regions;
 }
 
 /* --------------------------------------------------------------- MVAR --- */
@@ -783,5 +910,6 @@ double fdk__var_metric(const fdk_var *v, uint32_t tag)
     }
     if (!rec)
         return 0;
-    return store_delta(v, m + store_off, v->mvar_len - store_off, be16(rec + 4), be16(rec + 6));
+    return store_delta(v, NULL, m + store_off, v->mvar_len - store_off, be16(rec + 4),
+                       be16(rec + 6));
 }
