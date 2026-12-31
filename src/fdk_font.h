@@ -62,8 +62,8 @@ typedef struct fdk_var {
     fdk_var_axis axes[FDK_VAR_MAX_AXES];
     const uint8_t *instances; /* fvar's instance records */
     uint16_t n_instances, instance_size;
-    const uint8_t *gvar, *hvar; /* NULL when the font has no such table */
-    uint32_t gvar_len, hvar_len;
+    const uint8_t *gvar, *hvar, *mvar; /* NULL when the font has no such table */
+    uint32_t gvar_len, hvar_len, mvar_len;
     const uint8_t *shared, *data; /* gvar: shared tuples, glyph data */
     uint16_t shared_count, glyph_count;
     bool short_offsets;
@@ -87,6 +87,10 @@ bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n
                    const int32_t *xs, const int32_t *ys, const uint16_t *ends, int n_contours);
 /* the advance delta of a glyph (font units) from HVAR */
 double fdk__var_hvar(const fdk_var *v, uint16_t gid);
+/* the delta of a font-wide metric from MVAR (font units): the tag of
+ * its record ('hasc', 'hdsc', 'hlgp', 'xhgt', 'cpht', 'undo', 'unds',
+ * 'strs', 'stro'...), 0 when the font has none */
+double fdk__var_metric(const fdk_var *v, uint32_t tag);
 
 /* Parse the sfnt wrapper of a file (TrueType, OpenType/CFF, collections).
  * Returns 0 on success, -1 with fdk__set_error() filled otherwise. */

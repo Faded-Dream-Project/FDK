@@ -105,6 +105,9 @@ bool fdk__var_open(fdk_var *v, fdk_sfnt *sf)
 
     v->gvar = fdk__find_table(sf, 0x67766172u /* 'gvar' */, &v->gvar_len);
     v->hvar = fdk__find_table(sf, 0x48564152u /* 'HVAR' */, &v->hvar_len);
+    v->mvar = fdk__find_table(sf, 0x4D564152u /* 'MVAR' */, &v->mvar_len);
+    if (v->mvar && (v->mvar_len < 12 || be16(v->mvar + 6) < 8))
+        v->mvar = NULL;
     if (v->gvar) {
         uint16_t axes = be16(v->gvar + 4), glyphs = be16(v->gvar + 12);
         uint32_t shared_off = be32(v->gvar + 8), data_off = be32(v->gvar + 16);
@@ -658,6 +661,9 @@ static double region_scalar(const fdk_var *v, const uint8_t *region, int axis_co
     return scalar;
 }
 
+static double store_delta(const fdk_var *v, const uint8_t *st, uint32_t st_len, uint32_t outer,
+                          uint32_t inner);
+
 double fdk__var_hvar(const fdk_var *v, uint16_t gid)
 {
     if (!v || !v->hvar || !v->active)
@@ -693,6 +699,19 @@ double fdk__var_hvar(const fdk_var *v, uint16_t gid)
     uint32_t outer = entry >> inner_bits, inner = entry & ((1u << inner_bits) - 1);
     if (outer >= n_data)
         return 0;
+    return store_delta(v, st, st_len, outer, inner);
+}
+
+/* the delta of a delta set of an item variation store (font units): the
+ * row `inner` of the data subtable `outer`, each delta scaled by its
+ * region's scalar at the coordinates */
+static double store_delta(const fdk_var *v, const uint8_t *st, uint32_t st_len, uint32_t outer,
+                          uint32_t inner)
+{
+    uint32_t region_off = be32(st + 2);
+    uint16_t n_data = be16(st + 6);
+    if (outer >= n_data)
+        return 0;
     uint32_t data_off = be32(st + 8 + 4 * outer);
     if (!in_table(st, st_len, data_off, 6))
         return 0;
@@ -723,4 +742,46 @@ double fdk__var_hvar(const fdk_var *v, uint16_t gid)
         }
     }
     return sum;
+}
+
+/* --------------------------------------------------------------- MVAR --- */
+
+/* the delta of a font-wide metric — 'hasc', 'hdsc', 'hlgp', 'xhgt',
+ * 'cpht', 'undo', 'unds', 'strs', 'stro' — at the coordinates (font
+ * units; 0 when the font has no MVAR table or no record for the tag) */
+double fdk__var_metric(const fdk_var *v, uint32_t tag)
+{
+    if (!v || !v->mvar || !v->active)
+        return 0;
+    const uint8_t *m = v->mvar;
+    uint16_t size = be16(m + 6), count = be16(m + 8);
+    uint32_t store_off = be16(m + 10);
+    if (!count || size < 8 || store_off < 12 ||
+        !in_table(m, v->mvar_len, 12, (uint32_t)size * count) ||
+        !in_table(m, v->mvar_len, store_off, 8))
+        return 0;
+    /* the records are in tag order: a binary search, a scan as the
+     * fallback for a file that is not sorted */
+    uint32_t lo = 0, hi = count;
+    const uint8_t *rec = NULL;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        uint32_t t = be32(m + 12 + size * mid);
+        if (t < tag)
+            lo = mid + 1;
+        else if (t > tag)
+            hi = mid;
+        else {
+            rec = m + 12 + size * mid;
+            break;
+        }
+    }
+    if (!rec) {
+        for (uint32_t i = 0; i < count && !rec; i++)
+            if (be32(m + 12 + size * i) == tag)
+                rec = m + 12 + size * i;
+    }
+    if (!rec)
+        return 0;
+    return store_delta(v, m + store_off, v->mvar_len - store_off, be16(rec + 4), be16(rec + 6));
 }

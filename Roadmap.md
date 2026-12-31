@@ -965,9 +965,18 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     zlib-free) whose tuples name only some points and checks the
     inferred ones pixel by pixel (a midpoint on a moving edge, an apex
     between two named base points) at three weights and through the
-    named instance.
-    Open: CFF2, VVAR/MVAR, the version 2 `avar` table (its version 1
-    part is applied).
+    named instance. `MVAR` varies the font-wide metrics with the
+    coordinates — the ascent, descent and line gap (`hasc`, `hdsc`,
+    `hlgp`, applied to the hhea values as libharfbuzz and FreeType do),
+    the x and cap heights, the underline and the strikeout line — in
+    `fdk_font_get_metrics` and the line metrics;
+    [mvar_regression](tests/mvar_regression.c) checks the fixture's
+    values at the default, half way and the peak against
+    hand-computed numbers and every one against libharfbuzz at the same
+    coordinates, with corrupt tables leaving the static values (which
+    also found and fixed the x and cap heights never being reported).
+    Open: CFF2, VVAR (vertical metrics are not read at all), the version
+    2 `avar` table (its version 1 part is applied).
   - [ ] OpenType features (kern, liga, ssXX, locl...)
     - [x] the layout tables and a feature API: `fdk_font_set_feature`,
       `fdk_font_features`, `fdk_set_shaper`; the built-in engine applies

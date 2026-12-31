@@ -53,6 +53,8 @@ typedef struct {
     void (*font_destroy)(void *);
     void (*face_destroy)(void *);
     void (*blob_destroy)(void *);
+    int (*font_h_extents)(void *, int32_t *);
+    int (*ot_metrics_position)(void *, uint32_t, int32_t *);
 } hbref_api;
 
 typedef struct {
@@ -121,6 +123,8 @@ static inline bool hbref_load(void)
     HBREF_TRY(font_destroy, "hb_font_destroy");
     HBREF_TRY(face_destroy, "hb_face_destroy");
     HBREF_TRY(blob_destroy, "hb_blob_destroy");
+    HBREF_TRY(font_h_extents, "hb_font_get_h_extents");
+    HBREF_TRY(ot_metrics_position, "hb_ot_metrics_get_position");
 #undef HBREF_TRY
     if (!api->shape || !api->buffer_create || !api->blob_create || !api->face_create ||
         !api->font_create) {
@@ -131,26 +135,21 @@ static inline bool hbref_load(void)
     return true;
 }
 
-/* Shape `utf8` with the face `face` of the font file `path` at `px`
- * pixels: the glyphs into `out` (at most `max`), their positions exact
- * 26.6 pixels as HarfBuzz reports them. `language` (a BCP 47 tag or
- * NULL) chooses the font's language system, `coords` the variable
- * font's design coordinates. `visual` keeps HarfBuzz from reversing a
- * string the caller already reordered. Returns the glyph count, -1
- * when the library is absent or the font does not load, -2 when `out`
- * is too small. */
-static inline int hbref_shape(const char *path, int face, double px, const char *utf8,
-                       const char *language, const double *coords, int n_coords,
-                       bool visual, fdk_shaped_glyph *out, size_t max)
+/* The face `face` of the font file `path` as a HarfBuzz font at `px`
+ * pixels with the variable coordinates `coords` (design coordinates):
+ * the font stays loaded for the next call. NULL when the library is
+ * absent or the font does not load. */
+static inline void *hbref_font(const char *path, int face, double px, const double *coords,
+                               int n_coords)
 {
     if (!hbref_load())
-        return -1;
+        return NULL;
     hbref *hb = &hbref_state;
     hbref_api *api = &hb->api;
     size_t size = 0;
     uint8_t *data = hbref_read(path, &size);
     if (!data)
-        return -1;
+        return NULL;
     int same = hb->font && hb->size == size && hb->face == face &&
                !memcmp(hb->data, data, size);
     free(data);
@@ -168,15 +167,81 @@ static inline int hbref_shape(const char *path, int face, double px, const char 
         hb->face = -1;
         hb->data = hbref_read(path, &hb->size);
         if (!hb->data)
-            return -1;
+            return NULL;
         hb->blob = api->blob_create(hb->data, (unsigned int)hb->size, HBREF_MEMORY_MODE_READONLY,
                                     NULL, NULL);
         hb->face_obj = hb->blob ? api->face_create(hb->blob, (unsigned int)face) : NULL;
         hb->font = hb->face_obj ? api->font_create(hb->face_obj) : NULL;
         hb->face = face;
         if (!hb->font)
-            return -1;
+            return NULL;
     }
+    if (coords && n_coords > 0 && api->set_var_coords) {
+        float c[32];
+        int n = n_coords < 32 ? n_coords : 32;
+        for (int i = 0; i < n; i++)
+            c[i] = (float)coords[i];
+        api->set_var_coords(hb->font, c, (unsigned int)n);
+    }
+    int scale26 = (int)(px * 64.0 + 0.5);
+    api->font_set_scale(hb->font, scale26, scale26);
+    return hb->font;
+}
+
+/* The font-wide metrics of a face at `px` pixels and the coordinates,
+ * as HarfBuzz reports them (26.6 px, FDK's signs: the descent, the
+ * underline and the strikeout positions positive down): the ascent,
+ * the descent and the line gap (hb_font_get_h_extents), the underline,
+ * the x and cap heights and the strikeout line (hb_ot_metrics_get_position,
+ * 0 when HarfBuzz has no answer). False when the library is absent or
+ * the font does not load. */
+static inline bool hbref_metrics(const char *path, int face, double px, const double *coords,
+                                 int n_coords, fdk_font_metrics *out)
+{
+    void *font = hbref_font(path, face, px, coords, n_coords);
+    if (!font)
+        return false;
+    hbref_api *api = &hbref_state.api;
+    int32_t ext[3] = { 0, 0, 0 };
+    memset(out, 0, sizeof *out);
+    if (api->font_h_extents && api->font_h_extents(font, ext)) {
+        out->ascent = ext[0];
+        out->descent = -ext[1];
+        out->line_gap = ext[2];
+    }
+    int32_t pos = 0;
+    if (api->ot_metrics_position) {
+        if (api->ot_metrics_position(font, UINT32_C(0x756E646F) /* 'undo' */, &pos))
+            out->underline_position = -pos;
+        if (api->ot_metrics_position(font, UINT32_C(0x756E6473) /* 'unds' */, &pos))
+            out->underline_thickness = pos;
+        if (api->ot_metrics_position(font, UINT32_C(0x78686774) /* 'xhgt' */, &pos))
+            out->x_height = pos;
+        if (api->ot_metrics_position(font, UINT32_C(0x63706874) /* 'cpht' */, &pos))
+            out->cap_height = pos;
+        if (api->ot_metrics_position(font, UINT32_C(0x73747273) /* 'strs' */, &pos))
+            out->strikeout_thickness = pos;
+        if (api->ot_metrics_position(font, UINT32_C(0x7374726F) /* 'stro' */, &pos))
+            out->strikeout_position = -pos;
+    }
+    return true;
+}
+
+/* Shape `utf8` with the face `face` of the font file `path` at `px`
+ * pixels: the glyphs into `out` (at most `max`), their positions exact
+ * 26.6 pixels as HarfBuzz reports them. `language` (a BCP 47 tag or
+ * NULL) chooses the font's language system, `coords` the variable
+ * font's design coordinates. `visual` keeps HarfBuzz from reversing a
+ * string the caller already reordered. Returns the glyph count, -1
+ * when the library is absent or the font does not load, -2 when `out`
+ * is too small. */
+static inline int hbref_shape(const char *path, int face, double px, const char *utf8,
+                              const char *language, const double *coords, int n_coords,
+                              bool visual, fdk_shaped_glyph *out, size_t max)
+{
+    if (!hbref_font(path, face, px, coords, n_coords))
+        return -1;
+    hbref_api *api = &hbref_state.api;
     void *buf = api->buffer_create();
     if (!buf)
         return -1;
@@ -191,16 +256,7 @@ static inline int hbref_shape(const char *path, int face, double px, const char 
         if (lang)
             api->set_language(buf, lang);
     }
-    if (coords && n_coords > 0 && api->set_var_coords) {
-        float c[32];
-        int n = n_coords < 32 ? n_coords : 32;
-        for (int i = 0; i < n; i++)
-            c[i] = (float)coords[i];
-        api->set_var_coords(hb->font, c, (unsigned int)n);
-    }
-    int scale26 = (int)(px * 64.0 + 0.5);
-    api->font_set_scale(hb->font, scale26, scale26);
-    api->shape(hb->font, buf, NULL, 0);
+    api->shape(hbref_state.font, buf, NULL, 0);
     unsigned int count = api->get_length(buf);
     unsigned int ni = 0, np = 0;
     const hbref_glyph_info_t *infos = api->get_infos(buf, &ni);

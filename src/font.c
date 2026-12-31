@@ -1873,6 +1873,31 @@ static bool var_active(const fdk_font *f)
     return f->var && f->var->active;
 }
 
+/* the line metrics at the font's size: the hhea values with the MVAR
+ * deltas of the coordinates ('hasc', 'hdsc' and 'hlgp' adjust the
+ * ascent, the descent and the line gap as HarfBuzz and FreeType apply
+ * them, whatever table the values came from) */
+static void font_line_metrics(fdk_font *f)
+{
+    double asc = f->sf.ascender, desc = -f->sf.descender, gap = f->sf.line_gap;
+    if (f->var) {
+        asc += fdk__var_metric(f->var, FDK_OT_TAG('h', 'a', 's', 'c'));
+        desc -= fdk__var_metric(f->var, FDK_OT_TAG('h', 'd', 's', 'c'));
+        gap += fdk__var_metric(f->var, FDK_OT_TAG('h', 'l', 'g', 'p'));
+    }
+    double s64 = f->scale * 64.0;
+    f->asc = (int)(f->scale * asc + 0.5);
+    f->desc = (int)(f->scale * desc + 0.5);
+    f->lineh = f->asc + f->desc + (int)(f->scale * gap + 0.5);
+    if (f->lineh < f->px / 2)
+        f->lineh = (int)(f->px + 0.5); /* fonts with bad metrics */
+    f->asc266 = (int)(s64 * asc + 0.5);
+    f->desc266 = (int)(s64 * desc + 0.5);
+    f->lineh266 = f->asc266 + f->desc266 + (int)(s64 * gap + 0.5);
+    if (f->lineh266 < (int)(f->px * 32.0))
+        f->lineh266 = (int)(f->px * 64.0 + 0.5);
+}
+
 static int font_apply_size(fdk_font *f, double px)
 {
     if (!(px >= 2.0 && px <= 2048.0)) {
@@ -1881,18 +1906,7 @@ static int font_apply_size(fdk_font *f, double px)
     }
     f->px = px;
     f->scale = px / f->sf.units_per_em;
-    double s64 = f->scale * 64.0;
-    f->asc = (int)(f->scale * f->sf.ascender + 0.5);
-    f->desc = (int)(f->scale * -f->sf.descender + 0.5);
-    f->lineh = f->asc + f->desc + (int)(f->scale * f->sf.line_gap + 0.5);
-    if (f->lineh < px / 2)
-        f->lineh = (int)(px + 0.5); /* fonts with bad metrics */
-    f->asc266 = (int)(s64 * f->sf.ascender + 0.5);
-    f->desc266 = (int)(s64 * -f->sf.descender + 0.5);
-    f->lineh266 = f->asc266 + f->desc266 +
-                  (int)(s64 * f->sf.line_gap + 0.5);
-    if (f->lineh266 < (int)(px * 32.0))
-        f->lineh266 = (int)(px * 64.0 + 0.5);
+    font_line_metrics(f);
     font_clear_cache(f);
 
     /* one advance table per size: layout never touches hmtx again */
@@ -2128,6 +2142,7 @@ bool fdk_font_set_variation(fdk_font *font, uint32_t tag, double value)
         fdk__set_error("font: no such axis");
         return false;
     }
+    font_line_metrics(font);
     font_advances(font);
     font_clear_cache(font);
     return true;
@@ -2165,6 +2180,7 @@ bool fdk_font_set_named_instance(fdk_font *font, int index)
         fdk__set_error("font: no such instance");
         return false;
     }
+    font_line_metrics(font);
     font_advances(font);
     font_clear_cache(font);
     return true;
@@ -2965,26 +2981,30 @@ void fdk_font_get_metrics(const fdk_font *font, fdk_font_metrics *out)
     double k = t->units_per_em ? font->px * 64.0 / t->units_per_em : 0;
     out->ascent = font->asc266;
     out->descent = font->desc266;
-    uint32_t len;
-    const uint8_t *os2 = fdk__find_table((fdk_sfnt *)t, 0x4F532F32u /* 'OS/2' */, &len);
-    const uint8_t *post = fdk__find_table((fdk_sfnt *)t, 0x706F7374u /* 'post' */, &len);
-    const uint8_t *hhea = fdk__find_table((fdk_sfnt *)t, 0x68686561u /* 'hhea' */, &len);
-    if (hhea && len >= 10)
-        out->line_gap = (int)(fdk__be_i16(hhea + 8) * k);
-    if (post && len >= 12) {
-        out->underline_position = (int)(-fdk__be_i16(post + 8) * k);
-        out->underline_thickness = (int)(fdk__be_i16(post + 10) * k);
+    uint32_t os2_len = 0, post_len = 0, hhea_len = 0;
+    const uint8_t *os2 = fdk__find_table((fdk_sfnt *)t, 0x4F532F32u /* 'OS/2' */, &os2_len);
+    const uint8_t *post = fdk__find_table((fdk_sfnt *)t, 0x706F7374u /* 'post' */, &post_len);
+    const uint8_t *hhea = fdk__find_table((fdk_sfnt *)t, 0x68686561u /* 'hhea' */, &hhea_len);
+    /* a variable font's MVAR deltas of the coordinates (font units) */
+    const fdk_var *var = font->var;
+#define MDELTA(a, b, c, d) (var ? fdk__var_metric(var, FDK_OT_TAG(a, b, c, d)) : 0.0)
+    if (hhea && hhea_len >= 10)
+        out->line_gap = (int)((fdk__be_i16(hhea + 8) + MDELTA('h', 'l', 'g', 'p')) * k);
+    if (post && post_len >= 12) {
+        out->underline_position = (int)(-(fdk__be_i16(post + 8) + MDELTA('u', 'n', 'd', 'o')) * k);
+        out->underline_thickness = (int)((fdk__be_i16(post + 10) + MDELTA('u', 'n', 'd', 's')) * k);
     }
     /* the strikeout line is in every version of OS/2; the x and cap
      * heights came with version 2 */
-    if (os2 && len >= 30) {
-        out->strikeout_thickness = (int)(fdk__be_i16(os2 + 26) * k);
-        out->strikeout_position = (int)(-fdk__be_i16(os2 + 28) * k);
+    if (os2 && os2_len >= 30) {
+        out->strikeout_thickness = (int)((fdk__be_i16(os2 + 26) + MDELTA('s', 't', 'r', 's')) * k);
+        out->strikeout_position = (int)(-(fdk__be_i16(os2 + 28) + MDELTA('s', 't', 'r', 'o')) * k);
     }
-    if (os2 && len >= 90 && fdk__be_u16(os2) >= 2) {
-        out->x_height = (int)(fdk__be_i16(os2 + 86) * k);
-        out->cap_height = (int)(fdk__be_i16(os2 + 88) * k);
+    if (os2 && os2_len >= 90 && fdk__be_u16(os2) >= 2) {
+        out->x_height = (int)((fdk__be_i16(os2 + 86) + MDELTA('x', 'h', 'g', 't')) * k);
+        out->cap_height = (int)((fdk__be_i16(os2 + 88) + MDELTA('c', 'p', 'h', 't')) * k);
     }
+#undef MDELTA
 }
 
 int fdk_font_ascent_266(const fdk_font *font)

@@ -17,6 +17,15 @@ original coordinates:
 
 One axis, wght 400 (default) to 900; the tuple peaks at +1. Units per
 em 1000. The cmap maps U+E100 and U+E101 to the two glyphs.
+
+The font also carries OS/2, post and MVAR tables: the metrics variations
+of mvar_regression. One region (wght from the default to the peak) and
+one delta set per metric, each delta at full weight:
+
+  hasc +100  hdsc -50  hlgp +20   (the ascent, descent and line gap)
+  xhgt +30   cpht +40            (OS/2 sxHeight 500, sCapHeight 700)
+  undo -10   unds +15            (post: position -100, thickness 50)
+  stro -8    strs +5             (OS/2: position 250, size 50)
 Usage: python3 tests/gen_varfont_fixture.py OUT.ttf
 """
 import struct
@@ -113,6 +122,33 @@ def build():
     style = "Black".encode("utf-16-be")
     name = (be16(0) + be16(1) + be16(6 + 12)  # the strings follow the 12-byte record
             + struct.pack(">HHHHHH", 3, 1, 0x409, 257, len(style), 0) + style)
+    # OS/2 version 2 (96 bytes): the typo and Windows metrics, the strikeout
+    # line and (from version 2) the x and cap heights
+    os2 = (struct.pack(">HhHHH", 2, 200, 400, 5, 0) + struct.pack(">hhhhhhhhhh", 0, 0, 0, 0, 0, 0, 0, 0, 50, 250)
+           + struct.pack(">h", 0) + bytes(10) + bytes(16) + b"FDK "
+           + struct.pack(">HHHhhhHH", 0x40, 0x20, 0xE101, 900, -100, 0, 900, 100)
+           + struct.pack(">IIhhHHH", 0, 0, 500, 700, 0x20, 0x20, 2))
+    assert len(os2) == 96
+    # post version 3 (no glyph names): the underline position and thickness
+    post = be32(0x00030000) + struct.pack(">ihh", 0, -100, 50) + bytes(20)
+    assert len(post) == 32
+    # MVAR: the value records (tag, outer, inner) in tag order, then an
+    # item variation store with one region and one data subtable of one
+    # delta set per record (16-bit deltas)
+    deltas = {b"hasc": 100, b"hdsc": -50, b"hlgp": 20, b"xhgt": 30, b"cpht": 40,
+              b"undo": -10, b"unds": 15, b"stro": -8, b"strs": 5}
+    tags = sorted(deltas)
+    n = len(tags)
+    store_at = 12 + 8 * n
+    mvar = (struct.pack(">HHHHH", 1, 0, 0, 8, n) + be16(store_at)
+            + b"".join(tag + struct.pack(">HH", 0, i) for i, tag in enumerate(tags)))
+    # the region: wght from the default (0) to the peak (1), the peak at 1
+    regions = struct.pack(">HH", 1, 1) + struct.pack(">hhh", 0, 16384, 16384)
+    data = struct.pack(">HHH", n, 1, 1) + be16(0) + b"".join(be16(deltas[t] & 0xFFFF) for t in tags)
+    # the store's header (8 bytes) and the one data offset (4) come first
+    store = struct.pack(">HIH", 1, 12, 1) + be32(12 + len(regions)) + regions + data
+    assert len(store) == 12 + len(regions) + len(data)
+    mvar += store
     # gvar: axis count 1, shared tuple count 0, glyph count, flags 0 (16-bit offsets)
     g1 = glyph_variation([0, 1, 3, 4], [0, 50, 50, 0], [0, 0, 0, 0])
     g2 = glyph_variation([0, 1], [0, 50], [0, 0])
@@ -124,7 +160,8 @@ def build():
     gvar = (be32(0x00010000) + be16(1) + be16(0) + be32(0) + be16(N_GLYPHS) + be16(0)
             + be32(data_at) + b"".join(be16(o // 2) for o in offsets) + g1 + g2)
     tables = {b"cmap": cmap, b"fvar": fvar, b"glyf": glyf, b"gvar": gvar, b"head": head,
-              b"hhea": hhea, b"hmtx": hmtx, b"loca": loca, b"maxp": maxp, b"name": name}
+              b"hhea": hhea, b"hmtx": hmtx, b"loca": loca, b"maxp": maxp, b"name": name,
+              b"OS/2": os2, b"post": post, b"MVAR": mvar}
     tags = sorted(tables)
     n = len(tags)
     sr = 16
