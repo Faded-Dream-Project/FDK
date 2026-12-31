@@ -20,3 +20,4 @@ __pycache__/
 *.pyc
 wl_commit_check*
 build-xcb/
+build-san/
