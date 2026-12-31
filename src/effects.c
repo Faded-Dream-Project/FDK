@@ -334,6 +334,12 @@ void fdk__clip_limit(fdk_canvas *cv)
 
 bool fdk_canvas_push_clip(fdk_canvas *cv, fdk_round_box box)
 {
+    if (cv && cv->rec) {
+        fdk_rec_item it;
+        memset(&it, 0, sizeof it);
+        it.u.box.box = box;
+        (void)fdk__record(cv, FDK_REC_PUSH_CLIP, &it);
+    }
     if (!cv || !normalize(&box))
         return false;
     effects *e = state(cv);
@@ -384,6 +390,7 @@ static fdk_color mask_mix(fdk_color old, fdk_color now, double a)
 
 bool fdk_canvas_pop_clip(fdk_canvas *cv)
 {
+    FDK_REC(cv, FDK_REC_POP_CLIP, i, 0);
     if (!cv || !cv->effects || !cv->effects->depth)
         return false;
     if (cv->effects->stack[cv->effects->depth - 1].layers != cv->layer_n) {
@@ -489,6 +496,13 @@ fdk_color fdk__gradient_over(fdk_canvas *cv, fdk_color dst, fdk_color from,
 
 void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
 {
+    if (cv && cv->rec) {
+        fdk_rec_item it;
+        memset(&it, 0, sizeof it);
+        it.u.box.box = b;
+        it.u.box.grad = g;
+        (void)fdk__record(cv, FDK_REC_GRADIENT, &it);
+    }
     if (!cv || !normalize(&b))
         return;
     if (!fdk__ctm_identity(cv) &&
@@ -523,6 +537,17 @@ void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
 bool fdk_canvas_shadow(fdk_canvas *cv, fdk_round_box b, int dx, int dy,
                        int blur, bool inner, fdk_color color)
 {
+    if (cv && cv->rec) {
+        fdk_rec_item it;
+        memset(&it, 0, sizeof it);
+        it.u.box.box = b;
+        it.u.box.color = color;
+        it.u.box.shadow.dx = dx;
+        it.u.box.shadow.dy = dy;
+        it.u.box.shadow.blur = blur;
+        it.u.box.shadow.inner = inner;
+        (void)fdk__record(cv, FDK_REC_SHADOW, &it);
+    }
     if (!cv || !normalize(&b) || blur < 0 || blur > 128)
         return false;
     if (!fdk__ctm_identity(cv) && !fdk__shift_doubles(cv, &b.x, &b.y))

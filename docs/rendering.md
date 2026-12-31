@@ -1219,6 +1219,80 @@ canvas, the font metrics and vertical writing (with a CJK font when one
 is installed). Hyphenation is not implemented: no hyphenation patterns
 ship with the toolkit.
 
+## Path operations, regions and patterns
+
+The path operations work on the path's flattened geometry — the same
+flattening the fill uses — so their answers agree with what the canvas
+draws ([pathops_regression](../tests/pathops_regression.c),
+[path_ops.c](../examples/path_ops.c)).
+
+**Measurement and hit tests.** `fdk_path_length` is the length of the
+flattened subpaths (a closed one includes its closing edge) and
+`fdk_path_point_at` gives the point at a distance and the direction
+there; `fdk_path_bounds_exact` is the true extent of the ink (the
+curve control points left out, unlike `fdk_path_bounds`).
+`fdk_path_hit_test` applies a fill rule to a point (a point on the
+outline counts as inside) and `fdk_path_stroke_hit_test` does the same
+for a stroke (its width, joins, caps and dashes). `fdk_path_intersect`
+returns the crossings of two paths, each once (the ends of a collinear
+overlap).
+
+**Boolean operations.** `fdk_path_boolean` combines two filled paths
+(union, intersection, difference, xor) under a fill rule and appends
+the result to a path as closed polygons: the curves are flattened, every
+segment is cut at its crossings with the other path (a crossing is one
+pair of coordinates for both, and a vertex of one path inside a segment
+of the other cuts that segment), and each piece is kept when the result
+differs across it — sampled a little off either side, so a piece lying
+on the other path's edge is still decided — and directed with the
+inside on its winding side, so the output fills with the nonzero rule
+whatever the inputs' orientations. The areas of the results match the
+closed forms (two squares, the lens and crescent of two discs, a square
+without a disc). Degenerate inputs (pieces that do not close) fail
+with an error and leave the output unchanged.
+
+**Regions** (`fdk_region`) are unions of rectangles held as horizontal
+bands; the algebra with rectangles and other regions (union,
+intersection, difference, xor) sweeps the y breakpoints of both operands
+and combines their spans per stretch of rows.
+
+**Cosmetic strokes** (`fdk_canvas_stroke_path_cosmetic`) map the path to
+device space and stroke it there with width 1, so a line stays one
+device pixel under any transform.
+
+**Raster operations** (`fdk_canvas_blit`) copy a rectangle of one canvas
+onto another with a bitwise combination of the 32-bit pixels (Win32's
+raster operations); the destination's clip applies, the blend state
+does not.
+
+**Patterns** (`fdk_pattern`) are fill sources — a colour, a linear or
+radial gradient of any number of stops, or an image — painted through
+the path engine's coverage: `fdk_canvas_fill_path_pattern` and
+`fdk_canvas_fill_rect_pattern`. The pattern's matrix maps pattern space
+to user space; beyond 0..1 or the image the extend mode decides
+(nothing, repeat, reflect, pad). Stops interpolate in premultiplied
+linear light like the two-colour gradients; images are sampled nearest.
+
+**Outlines.** `fdk_font_glyph_path` appends a glyph's outline as path
+commands (un-hinted, the baseline at y = 0, y down) and
+`fdk_canvas_text_path` places a text's glyphs at their advances — no
+shaping: shape first and place the glyphs for complex scripts.
+
+**Projective maps** (`fdk_matrix3`) are 3x3 matrices applied with the
+homogeneous division; `fdk_matrix3_from_quad` solves the map of the unit
+square to any quadrilateral, `fdk_canvas_draw_image_projective` draws
+an image through one (bilinear sampling, the edges not anti-aliased)
+and `fdk_path_transform_projective` maps a path by flattening its
+curves. The canvas transform itself stays affine.
+
+**Recording** (`fdk_canvas_attach_record`) copies the drawing commands a
+canvas receives — shapes, paths with stroke styles, images, text, the
+transform, the clip and the compositing state — and
+`fdk_canvas_replay` draws them again on any canvas through the public
+primitives (a replay under another transform draws the same picture
+transformed). A shape helper that draws through the path engine records
+itself once, not its parts.
+
 ## Animation
 
 The animation API has three layers: the frame clock that paces a window's

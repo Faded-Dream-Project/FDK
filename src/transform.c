@@ -144,6 +144,12 @@ static bool ctm_multiply(fdk_canvas *cv, fdk_matrix m)
 
 void fdk_canvas_set_matrix(fdk_canvas *cv, fdk_matrix m)
 {
+    if (cv && cv->rec) {
+        fdk_rec_item it;
+        memset(&it, 0, sizeof it);
+        it.u.matrix = m;
+        (void)fdk__record(cv, FDK_REC_SET_MATRIX, &it);
+    }
     if (!cv)
         return;
     if (!fdk__matrix_finite(&m)) {
@@ -160,27 +166,37 @@ fdk_matrix fdk_canvas_get_matrix(const fdk_canvas *cv)
 
 void fdk_canvas_reset_matrix(fdk_canvas *cv)
 {
+    FDK_REC(cv, FDK_REC_RESET_MATRIX, i, 0);
     if (cv)
         cv->ctm = fdk_matrix_identity();
 }
 
 bool fdk_canvas_translate(fdk_canvas *cv, double tx, double ty)
 {
+    FDK_REC(cv, FDK_REC_TRANSLATE, pt, tx, ty);
     return ctm_multiply(cv, fdk_matrix_translation(tx, ty));
 }
 
 bool fdk_canvas_scale(fdk_canvas *cv, double sx, double sy)
 {
+    FDK_REC(cv, FDK_REC_SCALE, pt, sx, sy);
     return ctm_multiply(cv, fdk_matrix_scaling(sx, sy));
 }
 
 bool fdk_canvas_rotate(fdk_canvas *cv, double radians)
 {
+    FDK_REC(cv, FDK_REC_ROTATE, d, radians);
     return ctm_multiply(cv, fdk_matrix_rotation(radians));
 }
 
 bool fdk_canvas_transform(fdk_canvas *cv, fdk_matrix m)
 {
+    if (cv && cv->rec) {
+        fdk_rec_item it;
+        memset(&it, 0, sizeof it);
+        it.u.matrix = m;
+        (void)fdk__record(cv, FDK_REC_TRANSFORM, &it);
+    }
     return ctm_multiply(cv, m);
 }
 
@@ -215,6 +231,7 @@ bool fdk_canvas_device_to_user(fdk_canvas *cv, double x, double y,
 
 bool fdk_canvas_save(fdk_canvas *cv)
 {
+    FDK_REC(cv, FDK_REC_SAVE, i, 0);
     if (!cv)
         return false;
     if (cv->saved_n >= XFORM_MAX_SAVE) {
@@ -248,6 +265,7 @@ bool fdk_canvas_save(fdk_canvas *cv)
 
 bool fdk_canvas_restore(fdk_canvas *cv)
 {
+    FDK_REC(cv, FDK_REC_RESTORE, i, 0);
     if (!cv || !cv->saved_n) {
         if (cv)
             fdk__set_error("canvas_restore: no saved state");

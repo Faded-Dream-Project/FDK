@@ -423,6 +423,16 @@ Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get
 with the honest fallback). All three are in the DONE inventory above
 and suite-covered.
 
+### Path operations (pathops.c, pathbool.c, record.c)
+- Regions, path measurement, hit tests, intersections, boolean path
+  operations (pieces classified by sampling either side; a crossing is
+  one pair of doubles for both paths and a vertex inside a segment cuts
+  it), cosmetic strokes, raster-operation blits, pattern fills (through
+  `fdk__path_alpha`), glyph/text outlines, 3x3 projective maps and the
+  recording of canvas primitives (`cv->rec`; the shape helpers in
+  render.c and stroke_path record themselves under `rec_guard`, their
+  inner path fills are not recorded again).
+
 ### Animation (animation.c, tween.c, app.c's state machines, widget.c)
 - Tracks, players and groups on a window's frame clock or the core
   timers; a player freed inside its own callback is released when the

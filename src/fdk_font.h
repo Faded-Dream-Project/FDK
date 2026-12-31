@@ -133,6 +133,10 @@ void fdk__outline_free(fdk_outline *o);
 bool fdk__glyf_outline(const fdk_sfnt *t, uint16_t gid, fdk_outline *o);
 bool fdk__cff_outline(const fdk_sfnt *t, uint16_t gid, fdk_outline *o);
 bool fdk__outline_load(const fdk_sfnt *t, uint16_t gid, fdk_outline *o);
+/* an outline as canvas path commands (pathops.c): the font units scaled
+ * by `scale`, y flipped to the canvas's y-down convention, the origin
+ * at (0, 0) on the baseline */
+bool fdk__outline_to_path(const fdk_outline *o, double scale, fdk_path *out);
 void fdk__cff_done(fdk_sfnt *t); /* releases cff_ctx */
 
 /* ------------------------------------------------------------ glyph engine --- */

@@ -419,6 +419,7 @@ void fdk_canvas_damage_rect(const fdk_canvas *cv, int index, int *x, int *y,
 
 void fdk_canvas_clear(fdk_canvas *cv, fdk_color color)
 {
+    FDK_REC(cv, FDK_REC_CLEAR, color, color);
     if (!cv || !cv->pixels)
         return;
     size_t n = cv->stride / 4 * (size_t)cv->h;
@@ -462,7 +463,96 @@ static inline void fill_rect_direct(fdk_canvas *cv, int x, int y, int w, int h,
     fdk__canvas_damage(cv, x0, y0, x1 - x0, y1 - y0);
 }
 
+/* the shape helpers record themselves; their parts (a path fill under a
+ * transform) are not recorded again (record.c) */
+static void fill_rect_body(fdk_canvas *cv, int x, int y, int w, int h, fdk_color color);
+static void draw_rect_body(fdk_canvas *cv, int x, int y, int w, int h, fdk_color color);
+static void draw_line_body(fdk_canvas *cv, int x0, int y0, int x1, int y1, fdk_color color);
+static void draw_circle_body(fdk_canvas *cv, int cx, int cy, int r, fdk_color color);
+static void fill_circle_body(fdk_canvas *cv, int cx, int cy, int r, fdk_color color);
+static void stroke_line_body(fdk_canvas *cv, double x0, double y0, double x1, double y1,
+                             double width, fdk_color color);
+
 void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
+                          fdk_color color)
+{
+    if (cv && cv->rec) {
+        FDK_REC(cv, FDK_REC_FILL_RECT, rect, x, y, w, h, color);
+        cv->rec_guard++;
+    }
+    fill_rect_body(cv, x, y, w, h, color);
+    if (cv && cv->rec)
+        cv->rec_guard--;
+}
+
+
+void fdk_canvas_draw_rect(fdk_canvas *cv, int x, int y, int w, int h,
+                          fdk_color color)
+{
+    if (cv && cv->rec) {
+        FDK_REC(cv, FDK_REC_DRAW_RECT, rect, x, y, w, h, color);
+        cv->rec_guard++;
+    }
+    draw_rect_body(cv, x, y, w, h, color);
+    if (cv && cv->rec)
+        cv->rec_guard--;
+}
+
+
+void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
+                         fdk_color color)
+{
+    if (cv && cv->rec) {
+        FDK_REC(cv, FDK_REC_DRAW_LINE, line, x0, y0, x1, y1, 0.0, color);
+        cv->rec_guard++;
+    }
+    draw_line_body(cv, x0, y0, x1, y1, color);
+    if (cv && cv->rec)
+        cv->rec_guard--;
+}
+
+
+void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
+                            fdk_color color)
+{
+    if (cv && cv->rec) {
+        FDK_REC(cv, FDK_REC_DRAW_CIRCLE, rect, cx, cy, r, 0, color);
+        cv->rec_guard++;
+    }
+    draw_circle_body(cv, cx, cy, r, color);
+    if (cv && cv->rec)
+        cv->rec_guard--;
+}
+
+
+void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
+                            fdk_color color)
+{
+    if (cv && cv->rec) {
+        FDK_REC(cv, FDK_REC_FILL_CIRCLE, rect, cx, cy, r, 0, color);
+        cv->rec_guard++;
+    }
+    fill_circle_body(cv, cx, cy, r, color);
+    if (cv && cv->rec)
+        cv->rec_guard--;
+}
+
+
+void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0,
+                            double x1, double y1, double width,
+                            fdk_color color)
+{
+    if (cv && cv->rec) {
+        FDK_REC(cv, FDK_REC_STROKE_LINE, line, x0, y0, x1, y1, width, color);
+        cv->rec_guard++;
+    }
+    stroke_line_body(cv, x0, y0, x1, y1, width, color);
+    if (cv && cv->rec)
+        cv->rec_guard--;
+}
+
+
+static void fill_rect_body(fdk_canvas *cv, int x, int y, int w, int h,
                           fdk_color color)
 {
     if (!cv || !cv->pixels || w <= 0 || h <= 0)
@@ -510,7 +600,7 @@ static void line_direct(fdk_canvas *cv, int x0, int y0, int x1, int y1,
     fdk__canvas_damage(cv, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
 }
 
-void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
+static void draw_line_body(fdk_canvas *cv, int x0, int y0, int x1, int y1,
                          fdk_color color)
 {
     if (!cv)
@@ -523,7 +613,7 @@ void fdk_canvas_draw_line(fdk_canvas *cv, int x0, int y0, int x1, int y1,
     line_direct(cv, x0, y0, x1, y1, color);
 }
 
-void fdk_canvas_draw_rect(fdk_canvas *cv, int x, int y, int w, int h,
+static void draw_rect_body(fdk_canvas *cv, int x, int y, int w, int h,
                           fdk_color color)
 {
     if (!cv || w <= 0 || h <= 0)
@@ -638,7 +728,7 @@ static void fill_shape(fdk_canvas *cv, const shape_pts *s, fdk_color color)
         fdk__outline_free(&o);
 }
 
-void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0,
+static void stroke_line_body(fdk_canvas *cv, double x0, double y0,
                             double x1, double y1, double width,
                             fdk_color color)
 {
@@ -657,7 +747,7 @@ void fdk_canvas_stroke_line(fdk_canvas *cv, double x0, double y0,
 /* The integer API keeps its meaning: the ring runs through the pixel
  * centres r away from (cx, cy); the disc covers every pixel whose centre
  * is at most r away. */
-void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
+static void draw_circle_body(fdk_canvas *cv, int cx, int cy, int r,
                             fdk_color color)
 {
     if (!cv || r < 0)
@@ -673,7 +763,7 @@ void fdk_canvas_draw_circle(fdk_canvas *cv, int cx, int cy, int r,
     fdk_canvas_draw_ring(cv, cx + 0.5, cy + 0.5, r, 1.0, color);
 }
 
-void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
+static void fill_circle_body(fdk_canvas *cv, int cx, int cy, int r,
                             fdk_color color)
 {
     if (!cv || r < 0)
@@ -693,6 +783,7 @@ void fdk_canvas_fill_circle(fdk_canvas *cv, int cx, int cy, int r,
 
 void fdk_canvas_set_clip(fdk_canvas *cv, int x, int y, int w, int h)
 {
+    FDK_REC(cv, FDK_REC_SET_CLIP, rect, x, y, w, h, 0);
     if (!cv)
         return;
     if (w <= 0 || h <= 0) {

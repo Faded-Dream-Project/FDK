@@ -702,6 +702,7 @@ bool fdk__path_alpha(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
 void fdk_canvas_fill_path(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
                           fdk_color color)
 {
+    (void)fdk__record_path(cv, FDK_REC_FILL_PATH, p, rule, NULL, color);
     if (!cv || !cv->pixels || !p || p->cmd_n == 0 ||
         (rule != FDK_FILL_NONZERO && rule != FDK_FILL_EVEN_ODD))
         return;
@@ -744,6 +745,7 @@ bool fdk_path_transform(fdk_path *p, fdk_matrix m)
 }
 
 /* -------------------------------------------------------------- stroking */
+static bool raw_append(fdk_path *p, uint8_t cmd, const double *pt, int npts);
 
 typedef struct {
     double x, y;
@@ -988,6 +990,49 @@ static bool run_add(run_t *r, double x, double y)
     r->v[r->n].y = y;
     r->n++;
     return true;
+}
+
+bool fdk__path_append(fdk_path *dst, const fdk_path *src)
+{
+    if (!dst || !src)
+        return false;
+    const double *pt = src->pt;
+    static const int npts[] = { 2, 2, 4, 6, 0 };
+    for (int i = 0; i < src->cmd_n; i++) {
+        uint8_t cmd = src->cmd[i];
+        if (cmd > P_CLOSE)
+            return false;
+        if (!raw_append(dst, cmd, pt, npts[cmd]))
+            return false;
+        pt += npts[cmd];
+    }
+    if (src->cmd_n) { /* the current point follows the source */
+        dst->cx = src->cx;
+        dst->cy = src->cy;
+        dst->sx = src->sx;
+        dst->sy = src->sy;
+        dst->has_current = src->has_current;
+        dst->subpath_open = src->subpath_open;
+    }
+    return true;
+}
+
+bool fdk__path_flatten(const fdk_path *p, fdk__polyline_fn fn, void *user)
+{
+    poly_list list = { NULL, 0, 0, false };
+    if (!flatten_polylines(p, &list)) {
+        poly_list_free(&list);
+        fdk__set_error("path: out of memory");
+        return false;
+    }
+    bool ok = true;
+    for (int i = 0; i < list.n && ok; i++) {
+        const polyline *pl = &list.pl[i];
+        if (pl->n > 0 && !fn(user, pl->n, &pl->v[0].x, pl->closed))
+            break;
+    }
+    poly_list_free(&list);
+    return ok;
 }
 
 static void run_list_free(run_list *list)
@@ -1672,8 +1717,23 @@ bool fdk_path_stroke(const fdk_path *p, const fdk_stroke_style *style,
     return true;
 }
 
+static void stroke_path_body(fdk_canvas *cv, const fdk_path *p,
+                             const fdk_stroke_style *style, fdk_color color);
+
 void fdk_canvas_stroke_path(fdk_canvas *cv, const fdk_path *p,
                             const fdk_stroke_style *style, fdk_color color)
+{
+    if (cv && cv->rec) { /* the stroke's fill is not recorded again */
+        (void)fdk__record_path(cv, FDK_REC_STROKE_PATH, p, FDK_FILL_NONZERO, style, color);
+        cv->rec_guard++;
+    }
+    stroke_path_body(cv, p, style, color);
+    if (cv && cv->rec)
+        cv->rec_guard--;
+}
+
+static void stroke_path_body(fdk_canvas *cv, const fdk_path *p,
+                             const fdk_stroke_style *style, fdk_color color)
 {
     if (!cv || !cv->pixels || !p || !style || p->cmd_n == 0)
         return;

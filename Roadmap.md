@@ -1147,9 +1147,29 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 
 ### Rendering and document primitives
 
-- [ ] Add regions, path measurement, intersections and boolean operations,
+- [x] Add regions, path measurement, intersections and boolean operations,
   text outlines, cosmetic strokes, patterns, projective transforms,
   offscreen targets, recording and replay, raster operations and hit tests.
+  — `src/pathops.c`, `src/pathbool.c`, `src/record.c`: `fdk_region` (the
+  algebra of rectangle unions), `fdk_path_length`, `fdk_path_point_at`,
+  `fdk_path_bounds_exact`, `fdk_path_hit_test`,
+  `fdk_path_stroke_hit_test`, `fdk_path_intersect`, `fdk_path_boolean`
+  (union, intersection, difference and xor of filled paths, polygons
+  exact and curves within the flattening tolerance, the areas checked
+  against the closed forms), `fdk_canvas_stroke_path_cosmetic`,
+  `fdk_canvas_blit` with the raster operations, `fdk_pattern` fills
+  (colour, gradients of any number of stops, images; nothing, repeat,
+  reflect or pad beyond), `fdk_font_glyph_path` and
+  `fdk_canvas_text_path`, `fdk_matrix3` with
+  `fdk_canvas_draw_image_projective` and
+  `fdk_path_transform_projective`, and `fdk_canvas_attach_record` /
+  `fdk_canvas_replay`. Offscreen targets are the offscreen canvas
+  (`fdk_canvas_create`, its pixels through `fdk_canvas_pixels`), which
+  every operation above draws to. Checked by
+  [pathops_regression](tests/pathops_regression.c) (pixels, areas and
+  a pixel-for-pixel replay) and shown by
+  [path_ops.c](examples/path_ops.c); see
+  [path operations](docs/rendering.md#path-operations-regions-and-patterns).
 - [ ] Provide retained render nodes, scene invalidation, batching, texture
   atlases, render-thread synchronization, shader resources, offscreen effects,
   shared contexts, texture import/export, DMA-BUF, fences, device loss and

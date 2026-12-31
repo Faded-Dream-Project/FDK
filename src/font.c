@@ -1333,6 +1333,7 @@ int fdk_canvas_draw_text_266(fdk_canvas *cv, const fdk_font *font, int x266,
 int fdk_canvas_draw_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
                          const char *utf8, int len, fdk_color color)
 {
+    (void)fdk__record_text(cv, font, x, y, utf8, len, color);
     int pen = fdk_canvas_draw_text_266(cv, font, FDK_INT_TO_26_6(x), y, utf8,
                                        len, color);
     return FDK_26_6_ROUND(pen);
@@ -2887,4 +2888,60 @@ void fdk_font_get_info(const fdk_font *font, fdk_font_info *out)
     snprintf(out->path, sizeof(out->path), "%s", font->path);
     snprintf(out->family, sizeof(out->family), "%s", font->family);
     snprintf(out->style, sizeof(out->style), "%s", font->style);
+}
+
+/* -------------------------------------------------------- text outlines ---
+ * Glyph outlines as paths: the outline as stored (un-hinted), scaled to
+ * the font's pixel size with y growing down and the baseline at y = 0;
+ * text places the glyphs at their advances. */
+bool fdk_font_glyph_path(const fdk_font *font, uint32_t codepoint, fdk_path *out)
+{
+    if (!font || !out) {
+        fdk__set_error("fdk_font_glyph_path: bad argument");
+        return false;
+    }
+    uint32_t gid = fdk__cmap_lookup(&font->sf, codepoint);
+    fdk_outline o = { NULL, 0, 0, false };
+    bool loaded = fdk__outline_load(&font->sf, (uint16_t)gid, &o);
+    bool ok = loaded ? fdk__outline_to_path(&o, font->scale, out) : false;
+    fdk__outline_free(&o);
+    if (!ok)
+        fdk__set_error("fdk_font_glyph_path: the glyph has no usable outline");
+    return ok;
+}
+
+bool fdk_canvas_text_path(const fdk_font *font, const char *utf8, int len,
+                          double x, double y, fdk_path *out)
+{
+    if (!font || !utf8 || !out || !isfinite(x) || !isfinite(y)) {
+        fdk__set_error("fdk_canvas_text_path: bad argument");
+        return false;
+    }
+    if (len < 0)
+        len = (int)strlen(utf8);
+    fdk_path *glyph = fdk_path_create();
+    if (!glyph)
+        return false;
+    bool ok = true;
+    bool any = false;
+    double pen = x;
+    size_t i = 0;
+    while (ok && i < (size_t)len) {
+        uint32_t cp = fdk_utf8_next(utf8, &i);
+        if (!cp)
+            break;
+        uint32_t gid = fdk__cmap_lookup(&font->sf, cp);
+        fdk_path_reset(glyph);
+        if (fdk_font_glyph_path(font, cp, glyph)) {
+            fdk_matrix m = fdk_matrix_translation(pen, y);
+            ok = fdk_path_transform(glyph, m) && fdk__path_append(out, glyph);
+            any = true;
+        }
+        pen += advance_266(font, gid) / 64.0;
+    }
+    fdk_path_destroy(glyph);
+    (void)any;
+    if (!ok)
+        fdk__set_error("fdk_canvas_text_path: the path could not take the text");
+    return ok;
 }

@@ -43,7 +43,72 @@ struct fdk_canvas {
     bool dmg_all;         /* everything is damaged (alloc, clear...) */
     fdk_rect dmg[64];
     struct fdk_effects *effects;
+    struct fdk_record *rec; /* borrowed: records every primitive (record.c) */
+    int rec_guard;         /* a shape helper is drawing: its parts are not recorded */
 };
+
+/* ---- recording (record.c) ----
+ * One recorded command: the public primitive's arguments. Owned
+ * payloads (a copied path, its dash array, a copied image, copied
+ * text) are released by the record. */
+typedef enum {
+    FDK_REC_CLEAR, FDK_REC_FILL_RECT, FDK_REC_DRAW_RECT, FDK_REC_DRAW_LINE,
+    FDK_REC_DRAW_CIRCLE, FDK_REC_FILL_CIRCLE, FDK_REC_STROKE_LINE, FDK_REC_SET_CLIP,
+    FDK_REC_FILL_PATH, FDK_REC_STROKE_PATH, FDK_REC_DRAW_IMAGE, FDK_REC_SET_MATRIX,
+    FDK_REC_TRANSLATE, FDK_REC_SCALE, FDK_REC_ROTATE, FDK_REC_TRANSFORM,
+    FDK_REC_RESET_MATRIX, FDK_REC_SAVE, FDK_REC_RESTORE, FDK_REC_SET_BLEND,
+    FDK_REC_SET_OPACITY, FDK_REC_PUSH_LAYER, FDK_REC_POP_LAYER, FDK_REC_POP_LAYER_EX,
+    FDK_REC_PUSH_MASK, FDK_REC_POP_MASK, FDK_REC_PUSH_CLIP, FDK_REC_POP_CLIP,
+    FDK_REC_GRADIENT, FDK_REC_SHADOW, FDK_REC_DRAW_TEXT
+} fdk_rec_cmd;
+
+typedef struct {
+    fdk_rec_cmd cmd;
+    union {
+        struct { int x, y, w, h; fdk_color color; } rect;
+        struct { double x0, y0, x1, y1, width; fdk_color color; } line;
+        struct { double x, y, w, h; } box4;
+        struct { double x, y; } pt;
+        struct {
+            fdk_path *path;    /* owned copy */
+            fdk_fill_rule rule;
+            fdk_stroke_style style;
+            double *dash;      /* owned copy of style.dash */
+            fdk_color color;
+        } path;
+        struct { fdk_image img; int x, y, w, h; } image;
+        struct { fdk_round_box box; fdk_color color; fdk_gradient grad;
+                 struct { int dx, dy, blur; bool inner; } shadow; } box;
+        struct { const fdk_font *font; char *text; int len, x, y; fdk_color color; } text;
+        fdk_composite comp;
+        fdk_matrix matrix;
+        fdk_color color;
+        double d;
+        int i;
+    } u;
+} fdk_rec_item;
+
+struct fdk_record {
+    fdk_rec_item *items;
+    int n, cap;
+};
+
+bool fdk__record(fdk_canvas *cv, fdk_rec_cmd cmd, const fdk_rec_item *item);
+bool fdk__record_path(fdk_canvas *cv, fdk_rec_cmd cmd, const fdk_path *path,
+                      fdk_fill_rule rule, const fdk_stroke_style *style, fdk_color color);
+bool fdk__record_image(fdk_canvas *cv, const fdk_image *img, int x, int y, int w, int h);
+bool fdk__record_text(fdk_canvas *cv, const fdk_font *font, int x, int y,
+                      const char *utf8, int len, fdk_color color);
+/* the primitives record their arguments when the canvas has a record */
+#define FDK_REC(cv, cmd, member, ...)                                           \
+    do {                                                                        \
+        if ((cv) && (cv)->rec && !(cv)->rec_guard) {                           \
+            fdk_rec_item it__;                                                  \
+            memset(&it__, 0, sizeof it__);                                      \
+            it__.u.member = (__typeof__(it__.u.member)){ __VA_ARGS__ };         \
+            (void)fdk__record((cv), (cmd), &it__);                              \
+        }                                                                       \
+    } while (0)
 
 /* checked product allocations (foundation.c): a wrapped byte count
  * silently under-allocates — see the Phase 7c audit */
@@ -133,6 +198,15 @@ void fdk__xform_image(fdk_canvas *cv, const fdk_image *img, double x, double y,
  * clip (path.c). False on a bad argument or allocation failure. */
 bool fdk__path_alpha(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
                      const int area[4], uint8_t *alpha);
+/* the flattened subpaths (path.c) for the path operations of pathops.c:
+ * fn receives the points of one subpath as x, y pairs (n of them) and
+ * whether the source subpath was closed; false from fn stops the walk.
+ * False on allocation failure. */
+typedef bool (*fdk__polyline_fn)(void *user, int n, const double *xy, bool closed);
+/* append every command of src to dst (no coordinate limit, unlike the
+ * builders; the current point follows the source) */
+bool fdk__path_append(fdk_path *dst, const fdk_path *src);
+bool fdk__path_flatten(const fdk_path *p, fdk__polyline_fn fn, void *user);
 
 /* effects.c kernels shared with transform.c */
 bool fdk__soften(uint8_t *alpha, int w, int h, int blur);

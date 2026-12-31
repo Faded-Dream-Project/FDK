@@ -4749,5 +4749,228 @@ FDK_API bool fdk_widget_textedit_modified(const fdk_widget *edit);
 }
 #endif
 
-#endif /* FDK_H */
+/* ------------------------------------------------------- path operations ---
+ * Measurement, intersections, hit tests and boolean operations work on
+ * the path's flattened geometry (the same flattening the fill uses), so
+ * the answers agree with what the canvas draws. A point on the outline
+ * counts as inside. */
+typedef struct { double x, y; } fdk_point;
 
+/* The total length of the flattened subpaths in user units (a closed
+ * subpath includes its closing edge; 0 for an empty path). */
+FDK_API double fdk_path_length(const fdk_path *path);
+/* The point at `distance` along the flattened path (the subpaths in
+ * order; past the end the last point) and the direction of the segment
+ * there, in radians. False for an empty path or a bad argument. */
+FDK_API bool fdk_path_point_at(const fdk_path *path, double distance, double *x,
+                               double *y, double *angle);
+/* The bounding box of the flattened geometry: unlike fdk_path_bounds
+ * the curve control points are not included, so this is the true extent
+ * of the ink. */
+FDK_API bool fdk_path_bounds_exact(const fdk_path *path, double *x, double *y,
+                                   double *w, double *h);
+FDK_API bool fdk_path_hit_test(const fdk_path *path, fdk_fill_rule rule,
+                               double x, double y);
+/* the point is on the stroke of `path` (its width, joins, caps and
+ * dashes as given) */
+FDK_API bool fdk_path_stroke_hit_test(const fdk_path *path,
+                                      const fdk_stroke_style *style,
+                                      double x, double y);
+/* The crossings of the flattened geometries of two paths, each once,
+ * into out (at most max). Returns the number of crossings, or the
+ * number there would be with max = 0; -1 on a bad argument. Collinear
+ * overlaps give the shared endpoint only. */
+FDK_API int fdk_path_intersect(const fdk_path *a, const fdk_path *b,
+                               fdk_point *out, int max);
+
+typedef enum {
+    FDK_PATH_UNION,
+    FDK_PATH_INTERSECTION,
+    FDK_PATH_DIFFERENCE, /* a without b */
+    FDK_PATH_XOR
+} fdk_path_op;
+
+/* The boolean combination of two filled paths (both under `rule`),
+ * appended to `out` as closed polygonal contours: the curves are
+ * flattened first, so the result is exact for polygons and within the
+ * flattening tolerance elsewhere. Self-intersecting and overlapping
+ * inputs follow the fill rule. False (fdk_last_error()) on a bad
+ * argument or when the inputs have more than 65536 flattened segments
+ * each; `out` is then unchanged. */
+FDK_API bool fdk_path_boolean(fdk_path_op op, const fdk_path *a, const fdk_path *b,
+                              fdk_fill_rule rule, fdk_path *out);
+
+/* A one-device-pixel stroke whatever the canvas transform: the path is
+ * mapped to device space and stroked there (joins miter, caps butt), so
+ * the line never thickens under a scaled canvas. Clipped and
+ * damage-tracked like every primitive. */
+FDK_API void fdk_canvas_stroke_path_cosmetic(fdk_canvas *cv, const fdk_path *path,
+                                             fdk_color color);
+
+/* ------------------------------------------------------------ regions ---
+ * A region is a set of pixels held as horizontal rectangles that do not
+ * overlap; the operations return another such set (like X11 regions).
+ * Coordinates are integers; a rectangle with w or h <= 0 is empty. */
+typedef struct fdk_region fdk_region;
+FDK_API fdk_region *fdk_region_create(int x, int y, int w, int h);
+FDK_API fdk_region *fdk_region_create_empty(void);
+FDK_API void fdk_region_destroy(fdk_region *region);
+FDK_API bool fdk_region_union_rect(fdk_region *region, int x, int y, int w, int h);
+FDK_API bool fdk_region_intersect_rect(fdk_region *region, int x, int y, int w, int h);
+FDK_API bool fdk_region_subtract_rect(fdk_region *region, int x, int y, int w, int h);
+/* dst = dst OP src (the operations return false only on a bad argument
+ * or allocation failure; dst is then unchanged) */
+FDK_API bool fdk_region_union(fdk_region *dst, const fdk_region *src);
+FDK_API bool fdk_region_intersect(fdk_region *dst, const fdk_region *src);
+FDK_API bool fdk_region_subtract(fdk_region *dst, const fdk_region *src);
+FDK_API bool fdk_region_xor(fdk_region *dst, const fdk_region *src);
+FDK_API void fdk_region_translate(fdk_region *region, int dx, int dy);
+FDK_API bool fdk_region_contains_point(const fdk_region *region, int x, int y);
+FDK_API bool fdk_region_is_empty(const fdk_region *region);
+/* the rectangles, in y then x order */
+FDK_API int fdk_region_rect_count(const fdk_region *region);
+FDK_API int fdk_region_rect(const fdk_region *region, int index, int *x, int *y,
+                            int *w, int *h);
+FDK_API void fdk_region_bounds(const fdk_region *region, int *x, int *y,
+                               int *w, int *h);
+FDK_API bool fdk_region_equal(const fdk_region *a, const fdk_region *b);
+
+/* ----------------------------------------------------- raster operations ---
+ * Bitwise combinations of 32-bit pixels (Win32's raster operations) for
+ * copying a rectangle of one canvas onto another; the blend state and
+ * the opacity do not apply, the destination's clip does. The canvases
+ * may be the same (the rectangles may overlap). */
+typedef enum {
+    FDK_ROP_COPY,        /* dst = src */
+    FDK_ROP_AND,         /* dst = dst & src */
+    FDK_ROP_OR,          /* dst = dst | src */
+    FDK_ROP_XOR,         /* dst = dst ^ src */
+    FDK_ROP_NOT_AND,     /* dst = ~(dst & src) */
+    FDK_ROP_NOT_OR,      /* dst = ~(dst | src) */
+    FDK_ROP_NOT_XOR,     /* dst = ~(dst ^ src) */
+    FDK_ROP_NOT_COPY,    /* dst = ~src */
+    FDK_ROP_COPY_INVERTED /* dst = ~dst */
+} fdk_raster_op;
+FDK_API bool fdk_canvas_blit(fdk_canvas *dst, const fdk_canvas *src, int sx, int sy,
+                             int w, int h, int dx, int dy, fdk_raster_op op);
+
+/* ------------------------------------------------------------- patterns ---
+ * A fill source: a colour, a gradient of any number of stops, or an
+ * image. fdk_canvas_fill_path_pattern and fdk_canvas_fill_rect_pattern
+ * paint with one: the coverage of the path comes from the path engine
+ * (the same anti-aliasing as a colour fill) and every covered pixel
+ * takes the pattern's colour at its centre. Gradient stops are
+ * interpolated in premultiplied linear sRGB like fdk_canvas_gradient's;
+ * an image is sampled nearest (one pixel per pattern unit).
+ *
+ * The pattern's matrix maps pattern space to user space (the identity
+ * by default): a linear gradient runs from (x0, y0) to (x1, y1) of the
+ * pattern space, a radial one between the two circles, an image's pixel
+ * (0, 0) covers the unit square at the origin. Beyond 0..1 (or the
+ * image) the extend decides: nothing, repeat, mirror, or the edge. */
+typedef enum {
+    FDK_PATTERN_EXTEND_NONE,
+    FDK_PATTERN_EXTEND_REPEAT,
+    FDK_PATTERN_EXTEND_REFLECT,
+    FDK_PATTERN_EXTEND_PAD
+} fdk_pattern_extend;
+typedef struct {
+    double offset; /* 0..1, never decreasing */
+    fdk_color color;
+} fdk_pattern_stop;
+typedef struct fdk_pattern fdk_pattern;
+FDK_API fdk_pattern *fdk_pattern_create_solid(fdk_color color);
+/* NULL (fdk_last_error()) for fewer than two stops or offsets out of
+ * order; the stops are copied. */
+FDK_API fdk_pattern *fdk_pattern_create_linear(double x0, double y0, double x1,
+                                               double y1, const fdk_pattern_stop *stops,
+                                               int n_stops, fdk_pattern_extend extend);
+FDK_API fdk_pattern *fdk_pattern_create_radial(double cx0, double cy0, double r0,
+                                               double cx1, double cy1, double r1,
+                                               const fdk_pattern_stop *stops,
+                                               int n_stops, fdk_pattern_extend extend);
+/* a copy of the pixels is kept; the image may go */
+FDK_API fdk_pattern *fdk_pattern_create_image(const fdk_image *image,
+                                              fdk_pattern_extend extend);
+FDK_API void fdk_pattern_destroy(fdk_pattern *pattern);
+FDK_API bool fdk_pattern_set_matrix(fdk_pattern *pattern, fdk_matrix m);
+FDK_API fdk_matrix fdk_pattern_get_matrix(const fdk_pattern *pattern);
+FDK_API bool fdk_canvas_fill_path_pattern(fdk_canvas *cv, const fdk_path *path,
+                                          fdk_fill_rule rule, const fdk_pattern *pattern);
+FDK_API bool fdk_canvas_fill_rect_pattern(fdk_canvas *cv, int x, int y, int w, int h,
+                                          const fdk_pattern *pattern);
+
+/* -------------------------------------------------------- text outlines ---
+ * Glyph outlines as paths (un-hinted: the outline as stored, without
+ * grid fitting or subpixel placement), in the font's pixel size with y
+ * growing down and the baseline at y = 0. The glyph of a code point is
+ * the font's own (the .notdef outline when it has none); text advances
+ * by the font's advances without shaping — for shaped text shape first
+ * and place the glyphs yourself. */
+FDK_API bool fdk_font_glyph_path(const fdk_font *font, uint32_t codepoint,
+                                 fdk_path *out);
+/* the glyphs of the text with their advances, the baseline through
+ * (x, y), appended to out */
+FDK_API bool fdk_canvas_text_path(const fdk_font *font, const char *utf8, int len,
+                                  double x, double y, fdk_path *out);
+
+/* ---------------------------------------------------- projective maps ---
+ * A 3x3 projective map (row-major; the last row makes straight lines
+ * stay straight while parallel lines may meet):
+ *
+ *     x' = (m0 x + m1 y + m2) / (m6 x + m7 y + m8)
+ *     y' = (m3 x + m4 y + m5) / (m6 x + m7 y + m8)
+ *
+ * fdk_canvas_draw_image_projective draws an image through one (a
+ * perspective view of a plane); fdk_path_transform_projective maps a
+ * path through one by flattening its curves. The canvas transform
+ * itself stays affine: it applies to the result as to every primitive.
+ */
+typedef struct { double m[9]; } fdk_matrix3;
+FDK_API fdk_matrix3 fdk_matrix3_identity(void);
+/* the product a*b: the result applies b first, then a */
+FDK_API fdk_matrix3 fdk_matrix3_multiply(fdk_matrix3 a, fdk_matrix3 b);
+FDK_API fdk_matrix3 fdk_matrix3_from_affine(fdk_matrix a);
+FDK_API double fdk_matrix3_determinant(fdk_matrix3 m);
+FDK_API bool fdk_matrix3_invert(fdk_matrix3 m, fdk_matrix3 *out);
+/* the point is divided by w; false (and the point unchanged) when it
+ * maps to infinity */
+FDK_API bool fdk_matrix3_transform_point(fdk_matrix3 m, double *x, double *y);
+/* The map that carries the unit square's corners (0,0), (1,0), (1,1),
+ * (0,1) to dst in that order. False for a degenerate quad. */
+FDK_API bool fdk_matrix3_from_quad(const double dst[8], fdk_matrix3 *out);
+FDK_API bool fdk_path_transform_projective(fdk_path *path, fdk_matrix3 m);
+/* The image's corners (0,0), (w,0), (w,h), (0,h) in image pixels land
+ * where the map puts them (in user space); every destination pixel
+ * takes the bilinear sample of the image point its centre maps back
+ * to. Clipped like every primitive, drawn under the canvas's blend
+ * state and opacity; the edges are not anti-aliased. False on a
+ * singular map. */
+FDK_API bool fdk_canvas_draw_image_projective(fdk_canvas *cv, const fdk_image *img,
+                                              fdk_matrix3 m);
+
+/* ------------------------------------------------------ recording and replay ---
+ * A record holds the drawing commands a canvas received — shapes, paths
+ * with their stroke styles, images, text, the transform, the clip and
+ * the compositing state — in order, and fdk_canvas_replay draws them
+ * again on a canvas (the same or another) through the public
+ * primitives, under that canvas's own transform. Paths, dash arrays,
+ * images and text are copied; a font is borrowed and must outlive the
+ * record. A canvas records while a record is attached; a replay never
+ * records. Not recorded: paragraphs, SVG, projective images, pattern
+ * fills and the shape helpers that draw through paths under a transform
+ * (rounded rectangles, discs and rings record as the paths they
+ * become).
+ */
+typedef struct fdk_record fdk_record;
+FDK_API fdk_record *fdk_record_create(void);
+FDK_API void fdk_record_destroy(fdk_record *record);
+FDK_API void fdk_record_clear(fdk_record *record);
+FDK_API int fdk_record_count(const fdk_record *record);
+/* record every primitive the canvas receives into `record` (appending);
+ * NULL detaches. */
+FDK_API bool fdk_canvas_attach_record(fdk_canvas *cv, fdk_record *record);
+FDK_API void fdk_canvas_detach_record(fdk_canvas *cv);
+FDK_API bool fdk_canvas_replay(fdk_canvas *cv, const fdk_record *record);
+
+#endif /* FDK_H */

@@ -307,6 +307,7 @@ fdk_color fdk__composite_pixel(const fdk_canvas *cv, fdk_color dst,
 
 bool fdk_canvas_set_blend(fdk_canvas *cv, fdk_blend_mode mode)
 {
+    FDK_REC(cv, FDK_REC_SET_BLEND, i, (int)mode);
     if (!cv)
         return false;
     if (!fdk_blend_mode_is_valid(mode)) {
@@ -324,6 +325,7 @@ fdk_blend_mode fdk_canvas_get_blend(const fdk_canvas *cv)
 
 bool fdk_canvas_set_opacity(fdk_canvas *cv, double opacity)
 {
+    FDK_REC(cv, FDK_REC_SET_OPACITY, d, opacity);
     if (!cv)
         return false;
     if (!isfinite(opacity)) {
@@ -363,6 +365,7 @@ struct fdk_layer {
 bool fdk_canvas_push_layer(fdk_canvas *cv, double x, double y, double w,
                            double h)
 {
+    FDK_REC(cv, FDK_REC_PUSH_LAYER, box4, x, y, w, h);
     if (!cv || !cv->pixels) {
         fdk__set_error("push_layer: canvas is NULL");
         return false;
@@ -530,6 +533,12 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
             fdk__set_error("pop_layer: no layer to pop");
         return false;
     }
+    if (cv->rec && how) {
+        fdk_rec_item it;
+        memset(&it, 0, sizeof it);
+        it.u.comp = *how;
+        (void)fdk__record(cv, FDK_REC_POP_LAYER_EX, &it);
+    }
     struct fdk_layer *l = &cv->layers[cv->layer_n - 1];
     if (fdk__clip_depth(cv) > l->clip_groups) {
         fdk__set_error("pop_layer: a clip group opened inside the layer "
@@ -641,6 +650,7 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
 
 bool fdk_canvas_pop_layer(fdk_canvas *cv)
 {
+    FDK_REC(cv, FDK_REC_POP_LAYER, i, 0);
     return fdk_canvas_pop_layer_ex(cv, NULL);
 }
 
@@ -652,6 +662,7 @@ int fdk_canvas_layer_depth(const fdk_canvas *cv)
 bool fdk_canvas_push_mask(fdk_canvas *cv, const fdk_path *path,
                           fdk_fill_rule rule)
 {
+    (void)fdk__record_path(cv, FDK_REC_PUSH_MASK, path, rule, NULL, 0);
     if (!cv || !path || fdk_path_command_count(path) == 0 ||
         (rule != FDK_FILL_NONZERO && rule != FDK_FILL_EVEN_ODD)) {
         fdk__set_error("push_mask: invalid argument");
@@ -680,6 +691,7 @@ bool fdk_canvas_push_mask(fdk_canvas *cv, const fdk_path *path,
 
 bool fdk_canvas_pop_mask(fdk_canvas *cv)
 {
+    FDK_REC(cv, FDK_REC_POP_MASK, i, 0);
     return fdk_canvas_pop_layer(cv);
 }
 

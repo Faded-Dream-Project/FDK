@@ -1517,6 +1517,7 @@ static fdk_color filtered(const fdk_image *img, footprint x, footprint y,
 void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
                               double x, double y, double w, double h)
 {
+    (void)fdk__record_image(cv, img, x, y, w, h);
     if (!cv || !cv->pixels || !img || !img->pixels || img->w <= 0 || img->h <= 0
         || !(w > 0) || !(h > 0) || !isfinite(x) || !isfinite(y)
         || !isfinite(x+w) || !isfinite(y+h))
