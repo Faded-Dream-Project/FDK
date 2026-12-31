@@ -79,8 +79,12 @@ void fdk__var_instance_name(const fdk_var *v, const fdk_sfnt *sf, int index, cha
 bool fdk__var_set_instance(fdk_var *v, int index);
 /* the outline deltas of a glyph (font units) for its n_points points
  * (a simple glyph's points and four phantom points; a composite's
- * component offsets and four phantom points); false when there are none */
-bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n_points);
+ * component offsets and four phantom points); false when there are none.
+ * The coordinates and contour ends of a simple glyph (NULL for a
+ * composite) let the points a tuple leaves unnamed infer their deltas
+ * from the named points of their contour. */
+bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n_points,
+                   const int32_t *xs, const int32_t *ys, const uint16_t *ends, int n_contours);
 /* the advance delta of a glyph (font units) from HVAR */
 double fdk__var_hvar(const fdk_var *v, uint16_t gid);
 

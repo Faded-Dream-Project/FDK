@@ -48,17 +48,17 @@ primitives), item 6 (the own shaping engine: GDEF, the lookup flags,
 the Unicode joining of the cursive scripts, GSUB 1–8, GPOS 1–9,
 libharfbuzz as the test suite's reference only, `tests/hbref.h`),
 item 12 (Vulkan optional, reason recorded). The variable font code
-applies `avar` (version 1 part) and rounds the HVAR delta as
-libharfbuzz does.
+applies `avar` (version 1 part), rounds the HVAR delta as libharfbuzz
+does and infers the deltas of unnamed points.
 
 Next, in order:
 
-1. Phase 3 item 7 (fonts): colour emoji beyond CBLC index 1 and CBDT
-   format 17 (index formats 2–5, the small metrics formats 1, 3 and the
-   big metrics 2, 4, 5); the remaining variable font opens —
-   interpolation of unnamed points (IUP), CFF2, VVAR/MVAR, avar version
-   2; the hyphenation loader (no patterns ship: a loader for
-   TeX-format patterns with a test on a generated pattern set).
+1. Phase 3 item 7 (fonts): the remaining variable font opens — CFF2,
+   VVAR/MVAR, avar version 2 — and the hyphenation loader (no patterns
+   ship: a loader for TeX-format patterns with a test on a generated
+   pattern set). Done since the notes above: the colour bitmap formats
+   of CBLC/CBDT and the interpolation of unnamed points
+   (`tests/varfix_regression.c`).
 2. Phase 3 item 8 (reference comparisons): libharfbuzz is done
    (`tests/hbref.h`, the layout regression, `tests/clients/otl_compare.c`).
    Pango, Qt and Qt Canvas Painter are not installed in the sandbox

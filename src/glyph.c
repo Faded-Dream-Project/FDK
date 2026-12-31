@@ -173,7 +173,7 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
         double cdx[68], cdy[68];
         int n_comp = 0;
         bool has_comp_deltas =
-            t->var && t->var->active && fdk__var_gvar(t->var, gid, cdx, cdy, 68);
+            t->var && t->var->active && fdk__var_gvar(t->var, gid, cdx, cdy, 68, NULL, NULL, NULL, 0);
         uint16_t flags;
         do {
             if (avail < 4)
@@ -345,7 +345,7 @@ static bool glyf_outline_rec(const fdk_sfnt *t, uint16_t gid, affine_t m,
     if (t->var && t->var->active && npts > 0) {
         double *d = malloc(sizeof(double) * 2 * ((size_t)npts + 4));
         if (d) {
-            if (fdk__var_gvar(t->var, gid, d, d + npts + 4, npts + 4)) {
+            if (fdk__var_gvar(t->var, gid, d, d + npts + 4, npts + 4, xs, ys, end_pt, ncont)) {
                 px = malloc(sizeof(double) * 2 * (size_t)npts);
                 if (px) {
                     py = px + npts;

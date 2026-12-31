@@ -1109,17 +1109,21 @@ refuses every coordinate.
 The outlines come from the `gvar` table: each glyph's tuples carry
 deltas for the points they name, scaled by the tuple's scalar at the
 normalized coordinates, and are applied to a simple glyph's points or a
-composite's component offsets before anything is transformed. The
-advances come from `HVAR` (its index map, regions and delta sets). A
-varied outline is rendered without hinting (the hinting zones are the
-default instance's). The coordinates are also handed to libharfbuzz.
+composite's component offsets before anything is transformed. A point
+a tuple leaves unnamed takes the delta the `gvar` chapter infers from
+the nearest named points before and after it in its contour (equal
+coordinates give their shared delta, or zero when the deltas differ;
+otherwise the delta of the nearer neighbour, interpolated when the
+point lies between the two); the phantom points stay at zero when they
+are unnamed. The advances come from `HVAR` (its index map, regions and
+delta sets). A varied outline is rendered without hinting (the hinting
+zones are the default instance's). The coordinates are also handed to
+libharfbuzz.
 
-Not implemented: the interpolation of unnamed points (IUP), so a font
-that names few points in its tuples interpolates less smoothly than it
-should (Noto Serif SC names them all); `CFF2` outlines; `VVAR` and
-`MVAR` (vertical metrics, the font's ascent and descent). Point lists
-with more than 255 points are not read (a zero count means every
-point).
+Not implemented: `CFF2` outlines; `VVAR` and `MVAR` (vertical metrics,
+the font's ascent and descent). A point list with more entries than
+the glyph has points repeats a point and skips its tuple (a zero count
+means every point).
 
 Verification: `tests/varfont_regression.c` sets Noto Serif SC Variable
 (`wght` 200–900, eight named instances) to its extreme weight and

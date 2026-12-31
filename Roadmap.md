@@ -952,12 +952,22 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     deltas on the outlines (simple and composite glyphs) and `HVAR` on
     the advances (the HVAR delta rounded to font units, as libharfbuzz
     applies it), the normalized coordinates mapped through the font's
-    `avar` table and handed to libharfbuzz as the reference. The
+    `avar` table and handed to libharfbuzz as the reference. The deltas
+    of the points a tuple leaves unnamed are inferred from the named
+    points of their contour (the rule of the `gvar` chapter, as
+    libharfbuzz and FreeType apply it); the packed point lists are read
+    in their run format, whatever their length. The
     [regression](tests/varfont_regression.c) sets Noto Serif SC Variable
     to weight 900 and matches the family's static Black face (ink within
-    3 %, identical here) and libharfbuzz's advances at four coordinates.
-    Open: interpolation of unnamed points (IUP), CFF2, VVAR/MVAR,
-    the version 2 `avar` table (its version 1 part is applied).
+    3 %, identical here) and libharfbuzz's advances at four coordinates;
+    [varfix_regression](tests/varfix_regression.c) draws a generated
+    font ([generator](tests/gen_varfont_fixture.py), plain struct and
+    zlib-free) whose tuples name only some points and checks the
+    inferred ones pixel by pixel (a midpoint on a moving edge, an apex
+    between two named base points) at three weights and through the
+    named instance.
+    Open: CFF2, VVAR/MVAR, the version 2 `avar` table (its version 1
+    part is applied).
   - [ ] OpenType features (kern, liga, ssXX, locl...)
     - [x] the layout tables and a feature API: `fdk_font_set_feature`,
       `fdk_font_features`, `fdk_set_shaper`; the built-in engine applies

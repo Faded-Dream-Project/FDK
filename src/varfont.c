@@ -7,11 +7,12 @@
  * A coordinate is normalized per axis to -1..1 (0 at the default) as
  * the OpenType variation tables expect it, then mapped through the
  * font's avar table when it has one (a piecewise-linear map per axis,
- * which the deltas assume). The outline deltas of a
- * glyph are applied to the points a tuple names; the interpolation of
- * unnamed points (IUP) is not done, so a font that leaves most points
- * of a glyph unnamed in its tuples interpolates less smoothly than it
- * should (Noto Serif SC names its points).
+ * which the deltas assume). The outline deltas of a glyph are applied
+ * to the points a tuple names, and the points a tuple leaves unnamed
+ * get the deltas they infer from the named points of their contour and
+ * the original coordinates (the interpolation of unnamed points).
+ * Composite glyphs have no contours to interpolate along: their
+ * unnamed components keep their positions.
  */
 #include "fdk_internal.h"
 #include "fdk_font.h"
@@ -282,32 +283,41 @@ bool fdk__var_set_instance(fdk_var *v, int index)
 
 static uint32_t packed_size(const uint8_t *p, uint32_t len);
 
-/* a packed point-number list: the point indices into pts (at most
- * cap); the count, or -1 when malformed or too large */
+/* a packed point-number list: the count (one byte, or two with bit 7
+ * of the first set; zero means every point), then runs of point
+ * numbers — a control byte per run (bit 7: 16-bit numbers; bits 0–6:
+ * the run's count minus one) and the numbers as deltas from the point
+ * before. The point indices into pts (at most cap); the count, or -1
+ * when malformed or too large, -2 for a zero count. */
 static int packed_points(const uint8_t *p, uint32_t len, uint16_t *pts, int cap)
 {
     if (len < 1)
         return -1;
     uint32_t at = 1, n = p[0];
+    if (n & 0x80u) {
+        if (len < 2)
+            return -1;
+        n = ((n & 0x7Fu) << 8) | p[1];
+        at = 2;
+    }
     if (n == 0)
         return -2; /* a zero count: every point, no numbers follow */
     if (n > (uint32_t)cap)
         return -1;
-    uint32_t bytes = packed_size(p, len);
-    if (!bytes || bytes > len)
-        return -1;
-    uint32_t dp = at + (n + 7) / 8;
-    uint32_t point = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        if ((p[at + i / 8] >> (i % 8)) & 1u) {
-            point += be16(p + dp);
-            dp += 2;
-        } else {
-            point += p[dp++];
-        }
-        if (point > 65535)
+    uint32_t point = 0, i = 0;
+    while (i < n) {
+        if (at >= len)
             return -1;
-        pts[i] = (uint16_t)point;
+        uint8_t control = p[at++];
+        uint32_t run = (control & 0x7Fu) + 1, width = (control & 0x80u) ? 2 : 1;
+        if (run > n - i || width * run > len - at)
+            return -1;
+        for (uint32_t k = 0; k < run; k++, at += width) {
+            point += width == 2 ? be16(p + at) : p[at];
+            if (point > 65535)
+                return -1;
+            pts[i++] = (uint16_t)point;
+        }
     }
     return (int)n;
 }
@@ -318,16 +328,25 @@ static uint32_t packed_size(const uint8_t *p, uint32_t len)
     if (len < 1)
         return 0;
     uint32_t at = 1, n = p[0];
+    if (n & 0x80u) {
+        if (len < 2)
+            return 0;
+        n = ((n & 0x7Fu) << 8) | p[1];
+        at = 2;
+    }
     if (n == 0)
-        return 1; /* every point: the one byte */
-    uint32_t control = (n + 7) / 8;
-    if (at + control > len)
-        return 0;
-    uint32_t wide = 0;
-    for (uint32_t b = 0; b < control; b++)
-        for (uint32_t k = 0; k < 8 && b * 8 + k < n; k++)
-            wide += (p[at + b] >> k) & 1u;
-    return at + control + wide * 2 + (n - wide);
+        return at; /* every point */
+    while (n > 0) {
+        if (at >= len)
+            return 0;
+        uint8_t control = p[at++];
+        uint32_t run = (control & 0x7Fu) + 1, width = (control & 0x80u) ? 2 : 1;
+        if (run > n || width * run > len - at)
+            return 0;
+        at += width * run;
+        n -= run;
+    }
+    return at;
 }
 
 /* packed deltas: runs of values — a run header holds the count minus
@@ -396,7 +415,65 @@ static double tuple_scalar(const fdk_var *v, const int16_t *peak, const int16_t 
     return scalar;
 }
 
-bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n_points)
+/* the nearest named point before (dir -1) or after (dir 1) a point in
+ * its contour, going round; -1 when the contour has none */
+static int neighbour(const uint8_t *named, int start, int end, int p, int dir)
+{
+    for (int q = p + dir;; q += dir) {
+        if (q < start)
+            q = end;
+        else if (q > end)
+            q = start;
+        if (q == p)
+            return -1;
+        if (named[q])
+            return q;
+    }
+}
+
+/* the delta a point infers along one axis from the named points a
+ * (before it) and b (after it), per the OpenType gvar chapter: equal
+ * coordinates give the shared delta, or zero when the deltas differ;
+ * otherwise a coordinate at or beyond either neighbour takes that
+ * neighbour's delta (the nearer one when outside both), and one between
+ * them interpolates. One neighbour alone is both; none gives zero. */
+static double inferred(int cp, const int32_t *coord, const int32_t *delta, int a, int b)
+{
+    if (a < 0 && b < 0)
+        return 0;
+    if (a < 0)
+        a = b;
+    if (b < 0)
+        b = a;
+    int ca = coord[a], cb = coord[b];
+    double da = delta[a], db = delta[b];
+    if (ca == cb)
+        return da == db ? da : 0;
+    if (cp <= (ca < cb ? ca : cb))
+        return ca < cb ? da : db;
+    if (cp >= (ca > cb ? ca : cb))
+        return ca > cb ? da : db;
+    return da + (db - da) * (cp - ca) / (double)(cb - ca);
+}
+
+/* the deltas of the points a tuple leaves unnamed (the interpolation
+ * of unnamed points): every unnamed point of a contour with a named
+ * point takes, along each axis, what the nearest named points before
+ * and after it in the contour imply */
+static void infer_contour(const uint8_t *named, int32_t *tdx, int32_t *tdy,
+                          const int32_t *xs, const int32_t *ys, int start, int end)
+{
+    for (int p = start; p <= end; p++) {
+        if (named[p])
+            continue;
+        int a = neighbour(named, start, end, p, -1), b = neighbour(named, start, end, p, 1);
+        tdx[p] = (int32_t)inferred(xs[p], xs, tdx, a, b);
+        tdy[p] = (int32_t)inferred(ys[p], ys, tdy, a, b);
+    }
+}
+
+bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n_points,
+                   const int32_t *xs, const int32_t *ys, const uint16_t *ends, int n_contours)
 {
     memset(dx, 0, sizeof(double) * (size_t)n_points);
     memset(dy, 0, sizeof(double) * (size_t)n_points);
@@ -421,9 +498,13 @@ bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n
     if (!in_table(d, (uint32_t)(end - d), data_off, 1))
         return false;
     const uint8_t *data = d + data_off;
-    uint16_t shared[2048], pts[2048];
-    int n_shared = (header & 0x8000u)
-                       ? packed_points(data, (uint32_t)(end - data), shared, 2048)
+    /* the point numbers of the shared list and of a tuple's private
+     * list; a list with more entries than the glyph has points repeats
+     * a point and is not read (that tuple is skipped) */
+    uint16_t *pts = malloc(sizeof(uint16_t) * (size_t)n_points);
+    uint16_t *shared = malloc(sizeof(uint16_t) * (size_t)n_points);
+    int n_shared = (header & 0x8000u) && pts && shared
+                       ? packed_points(data, (uint32_t)(end - data), shared, n_points)
                        : -1;
     if (n_shared == -2) { /* every point */
         n_shared = n_points;
@@ -436,6 +517,11 @@ bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n
     const uint8_t *h = d + 4;
     bool any = false;
     int32_t *del = NULL;
+    /* a partially named tuple: the deltas per point, and which points
+     * the tuple names */
+    uint8_t *named = calloc((size_t)n_points, 1);
+    int32_t *td = malloc(sizeof(int32_t) * 2u * (size_t)n_points);
+    int32_t *tdx = td, *tdy = td ? td + n_points : NULL;
     for (uint16_t t = 0; t < n_tuples; t++) {
         if (h + 4 > end)
             break;
@@ -465,14 +551,22 @@ bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n
         }
         int n_pts = n_points;
         const uint16_t *which = NULL;
+        /* this tuple's serialized data: the private point numbers first
+         * when it has them, then the x and y deltas */
+        const uint8_t *data = tdata;
+        uint32_t data_len = size;
         if (index & 0x2000u) { /* private point numbers */
-            n_pts = packed_points(next, (uint32_t)(end - next), pts, 2048);
+            if (size > (uint32_t)(end - tdata))
+                break;
+            n_pts = pts ? packed_points(tdata, size, pts, n_points) : -1;
             if (n_pts == -2)
                 n_pts = n_points;
             if (n_pts < 0)
-                break;
+                continue;
             which = n_pts == n_points ? NULL : pts;
-            next += packed_size(next, (uint32_t)(end - next));
+            uint32_t points_bytes = packed_size(tdata, size);
+            data = tdata + points_bytes;
+            data_len = size - points_bytes;
         } else if (index & 0x1000u) { /* shared point numbers */
             if (n_shared < 0)
                 continue;
@@ -481,18 +575,47 @@ bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n
         }
         double scalar = tuple_scalar(v, peak, (index & 0x4000u) ? start : NULL,
                                      (index & 0x4000u) ? fin : NULL);
-        if (scalar != 0 && (uint32_t)(end - tdata) >= size && size >= 1) {
+        if (scalar != 0 && (uint32_t)(end - tdata) >= size && data_len >= 1) {
             int32_t *d2 = realloc(del, sizeof(int32_t) * 2u * (uint32_t)n_pts);
             if (!d2)
                 break;
             del = d2;
-            if (packed_deltas(tdata, size, del, 2u * (uint32_t)n_pts)) {
-                /* the x deltas of the listed points, then their y deltas */
-                for (int i = 0; i < n_pts; i++) {
-                    int point = which ? which[i] : i;
-                    if (point < n_points) {
-                        dx[point] += scalar * del[i];
-                        dy[point] += scalar * del[n_pts + i];
+            if (packed_deltas(data, data_len, del, 2u * (uint32_t)n_pts)) {
+                if (!which || !named || !td) {
+                    /* every point is named (or the scratch is missing):
+                     * the x deltas of the listed points, then their y deltas */
+                    for (int i = 0; i < n_pts; i++) {
+                        int point = which ? which[i] : i;
+                        if (point < n_points) {
+                            dx[point] += scalar * del[i];
+                            dy[point] += scalar * del[n_pts + i];
+                        }
+                    }
+                } else {
+                    /* the named deltas, then the inferred ones of the
+                     * unnamed contour points; the points after the last
+                     * contour (the phantom points) stay at zero */
+                    memset(named, 0, (size_t)n_points);
+                    memset(td, 0, sizeof(int32_t) * 2u * (size_t)n_points);
+                    for (int i = 0; i < n_pts; i++) {
+                        int point = which[i];
+                        if (point < n_points) {
+                            named[point] = 1;
+                            tdx[point] = del[i];
+                            tdy[point] = del[n_pts + i];
+                        }
+                    }
+                    if (xs && ys && ends) {
+                        for (int c = 0, first = 0; c < n_contours && first < n_points; c++) {
+                            if (ends[c] >= n_points || ends[c] < first - 1)
+                                break;
+                            infer_contour(named, tdx, tdy, xs, ys, first, (int)ends[c]);
+                            first = (int)ends[c] + 1;
+                        }
+                    }
+                    for (int i = 0; i < n_points; i++) {
+                        dx[i] += scalar * tdx[i];
+                        dy[i] += scalar * tdy[i];
                     }
                 }
                 any = true;
@@ -502,6 +625,10 @@ bool fdk__var_gvar(const fdk_var *v, uint16_t gid, double *dx, double *dy, int n
         h = next;
     }
     free(del);
+    free(named);
+    free(td);
+    free(pts);
+    free(shared);
     return any;
 }
 
