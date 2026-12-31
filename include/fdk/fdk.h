@@ -2719,6 +2719,7 @@ typedef enum {
     FDK_W_STACK,     /* one of its children at a time                 */
     FDK_W_REVEALER,  /* shows or hides its child with the layout      */
     FDK_W_FORM,      /* rows of a label and a field                    */
+    FDK_W_EMOJICHOOSER, /* a popup grid of emoji                       */
 } fdk_widget_type;
 
 /* theme: the default is a clean flat theme; a .fdktheme file is
@@ -3185,6 +3186,37 @@ FDK_API void fdk_widget_revealer_set_reveal_child(fdk_widget *revealer, bool rev
 FDK_API bool fdk_widget_revealer_reveal_child(const fdk_widget *revealer);
 FDK_API int fdk_widget_form_add(fdk_widget *form, const char *label, fdk_widget *field);
 FDK_API int fdk_widget_form_add_row(fdk_widget *form, fdk_widget *widget);
+
+/* The emoji chooser (FDK_W_EMOJICHOOSER): a popup grid of the emoji
+ * the build ships (eight a row, in nine groups from smileys to
+ * symbols; fdk_widget_emoji_count). fdk_emoji_chooser_popup(win, x, y)
+ * shows one at a position clamped to the window and returns it; a
+ * click, Enter on the keyboard's cell or a call to
+ * fdk_widget_emoji_chooser_choose fires on_menu with the emoji's
+ * index (fdk_widget_emoji_chooser_emoji gives its UTF-8 text and
+ * fdk_widget_emoji_chooser_name its name) and closes the popup;
+ * Escape or a click elsewhere closes it. set_filter keeps only the
+ * emoji whose name contains a text ("heart" leaves the hearts);
+ * set_group keeps one group (fdk_emoji_group, -1: every group). The
+ * emoji draw in the default font and fall back to an emoji font of
+ * the system, as all text does; a colour emoji font shows them in
+ * colour. */
+typedef enum {
+    FDK_EMOJI_SMILEYS, FDK_EMOJI_PEOPLE, FDK_EMOJI_ANIMALS, FDK_EMOJI_FOOD,
+    FDK_EMOJI_ACTIVITIES, FDK_EMOJI_TRAVEL, FDK_EMOJI_OBJECTS, FDK_EMOJI_SYMBOLS,
+    FDK_EMOJI_FLAGS
+} fdk_emoji_group;
+FDK_API int fdk_widget_emoji_count(void);
+FDK_API const char *fdk_widget_emoji_text(int index);
+FDK_API const char *fdk_widget_emoji_name(int index);
+FDK_API fdk_emoji_group fdk_widget_emoji_group_of(int index);
+FDK_API fdk_widget *fdk_emoji_chooser_popup(fdk_window *win, int x, int y);
+FDK_API const char *fdk_widget_emoji_chooser_emoji(int index);
+FDK_API const char *fdk_widget_emoji_chooser_name(int index);
+FDK_API int fdk_widget_emoji_chooser_count(const fdk_widget *w);
+FDK_API void fdk_widget_emoji_chooser_set_filter(fdk_widget *w, const char *text);
+FDK_API void fdk_widget_emoji_chooser_set_group(fdk_widget *w, int group);
+FDK_API bool fdk_widget_emoji_chooser_choose(fdk_widget *w, int index);
 
 FDK_API void fdk_widget_entry_select(fdk_widget *entry, int from, int to);
 /* Borrowed until the next selection query on this entry or its destruction. */

@@ -1413,7 +1413,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 | | Print and page setup | ❌ |
 | Other | Graphics view: thousands of interactive items | ❌ |
 | | Video and media controls | ❌ |
-| | Emoji chooser | ❌ |
+| | Emoji chooser | ✅ [test](tests/clients/containers_test.c): 108 emoji in nine groups, a name filter, a group filter, the keyboard; the glyph pixels depend on an emoji font of the system (the test font has none) |
 
 - [x] The display widgets of the second batch — the picture's fit modes,
   the level bar, the seven-segment number, the info bar and the rich
@@ -1461,6 +1461,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   text is loaded) — in the [editor commands
   test](tests/clients/textedit_commands_test.c); the example editor
   finds through the public call.
+- [x] The emoji chooser — the build's 108 emoji with names and groups, a
+  name filter and a group filter, a click or the keyboard choosing, a
+  choice or Escape closing — in the [containers
+  test](tests/clients/containers_test.c). Popups (menus, the
+  completion list, the chooser) now win a hit test over the widgets
+  they cover, as they are painted over them.
 - [x] Change and remove sorted table rows, rename and remove tree branches,
   and clear both models in the [model regression](tests/model_regression.c).
 - [x] Read an entire 440,000-byte file, save it and exercise find and

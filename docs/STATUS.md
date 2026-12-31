@@ -97,13 +97,14 @@ Next, in order:
    resizing (dragging a header edge; `fdk_widget_table_set_column_width`),
    and the Containers family's stack, revealer and form
    (`src/widget_containers.c`, `tests/clients/containers_test.c`,
-   `examples/containers.c`). Next: Lists (virtualized list, grid and
-   column views, in-place editing, column reordering), the remaining
+   `examples/containers.c`), and the emoji chooser (`src/widget_emoji.c`,
+   checked in the containers test). Next: Lists (virtualized list, grid
+   and column views, in-place editing, column reordering), the remaining
    Containers (aspect-ratio and centre layouts, dock widgets), Menus and
    bars (header bar, action bar, movable toolbars, popovers), Dialogs
    (folder and multi-file selection, portal chooser, input, progress,
    wizard, app chooser, shortcuts window, print), Other (graphics view,
-   media controls, emoji chooser).
+   media controls).
 
 Open problems:
 

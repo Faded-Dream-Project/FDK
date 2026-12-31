@@ -147,6 +147,13 @@ fdk_widget *form = fdk_widget_add(root, FDK_W_FORM);
 fdk_widget_form_add(form, "Name", fdk_widget_add(form, FDK_W_ENTRY)); /* a labelled row */
 ```
 
+```c
+/* the emoji chooser: a popup; on_menu(chooser, index) on a choice */
+fdk_widget *emoji = fdk_emoji_chooser_popup(win, x, y);
+fdk_widget_emoji_chooser_set_filter(emoji, "heart");
+const char *text = fdk_widget_emoji_chooser_emoji(index); /* UTF-8 */
+```
+
 A spinner (`fdk_widget_add(root, FDK_W_SPINNER)` with
 `fdk_widget_set_indeterminate(w, true)`) and an indeterminate progress
 bar animate on the window's frame clock by themselves: the event loop

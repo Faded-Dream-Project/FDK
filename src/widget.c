@@ -597,6 +597,9 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     case FDK_W_FORM:
         fdk__containers_measure(w, t, mw, mh);
         break;
+    case FDK_W_EMOJICHOOSER:
+        fdk__emoji_measure(w, t, mw, mh);
+        break;
     case FDK_W_SLIDER:
     case FDK_W_PROGRESS:
     case FDK_W_SPIN:
@@ -1372,6 +1375,9 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
         /* stack/flow paint the plain window background (children on top) */
         fdk_canvas_fill_rect(cv, w->x, w->y, w->w, w->h, t->window_bg);
         break;
+    case FDK_W_EMOJICHOOSER:
+        fdk__emoji_paint(cv, w, t, font);
+        break;
     case FDK_W_SLIDER:
     case FDK_W_PROGRESS:
     case FDK_W_SPIN:
@@ -2053,6 +2059,7 @@ void fdk_widget_destroy(fdk_widget *w)
     fdk__display_destroy(w);
     fdk__buttons_destroy(w);
     fdk__input_destroy(w);
+    fdk__emoji_destroy(w);
     if (w->completion)
         fdk__entry_completion_free(w);
     free(w->mask);
@@ -2632,6 +2639,16 @@ static fdk_widget *hit_test(fdk_widget *w, int x, int y)
                 return w;
         }
     }
+    /* a popup (a menu, the completion list, the emoji chooser) is on
+     * top: it is tried first, the latest one before the earlier ones */
+    for (int i = w->n_children - 1; i >= 0; i--) {
+        fdk_widget *c = w->children[i];
+        if (!c->popup || !c->visible)
+            continue;
+        fdk_widget *hit = hit_test(c, x, y);
+        if (hit)
+            return hit;
+    }
     for (int i = 0; i < w->n_children; i++) {
         fdk_widget *hit = hit_test(w->children[i], x, y);
         if (hit)
@@ -2732,6 +2749,7 @@ static void visit_focus(fdk_widget *w, focus_walk *walk)
     case FDK_W_TOGGLE: case FDK_W_MENUBUTTON: case FDK_W_SPLITBUTTON:
     case FDK_W_COLORBUTTON: case FDK_W_FONTBUTTON: case FDK_W_FILEBUTTON:
     case FDK_W_DIAL: case FDK_W_RANGESLIDER: case FDK_W_KEYSEQ:
+    case FDK_W_EMOJICHOOSER:
         if (!walk->first) walk->first=w;
         if (walk->reverse && w==walk->current) walk->next=walk->previous;
         if (!walk->reverse && walk->previous==walk->current) walk->next=w;
@@ -3876,6 +3894,9 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
         }
         fdk_widget *hit = hit_test(ws->root, ev->as.motion.x,
                                    ev->as.motion.y);
+        /* the emoji chooser tracks its own cells */
+        if (hit && hit->type == FDK_W_EMOJICHOOSER)
+            fdk__emoji_dispatch(win, hit, ev);
         if (hit != ws->hover) {
             if (ws->hover)
                 ws->hover->hover = false, mark_dirty(ws->hover);
@@ -4029,6 +4050,8 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
                     if (p->handlers.on_click)
                         p->handlers.on_click(p, p->user);
                 }
+            } else if (p->type == FDK_W_EMOJICHOOSER) {
+                fdk__emoji_dispatch(win, p, ev); /* a choice, or the press ends */
             } else if (fdk__buttons_release(win, p, ev)) {
                 /* the toggle, split and picker buttons */
             } else if (p->type == FDK_W_DIAL || p->type == FDK_W_RANGESLIDER
@@ -4083,6 +4106,8 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             ws->grab = hit; /* the dial and the range slider drag */
             return true;
         }
+        if (hit->type == FDK_W_EMOJICHOOSER && fdk__emoji_dispatch(win, hit, ev))
+            return true;
         if (fdk__display_dispatch(win, hit, ev))
             return true;
         if (hit->type == FDK_W_ENTRY) {
@@ -4329,6 +4354,10 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             return true;
         /* the dial, the range slider and the key sequence editor */
         if (ws->focus && fdk__input_key(ws->focus, ev))
+            return true;
+        /* the emoji chooser's cells */
+        if (ws->focus && ws->focus->type == FDK_W_EMOJICHOOSER
+            && fdk__emoji_dispatch(win, ws->focus, ev))
             return true;
         /* B2: the focused list takes arrows/Page/Home/End/Enter for
          * row navigation and activation (on_activate on Enter) */

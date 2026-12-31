@@ -218,6 +218,7 @@ struct fdk_widget {
                               * (widget_buttons.c) */
     struct fdk_input *inp;  /* the input widgets' own state
                              * (widget_input.c) */
+    struct fdk_emoji *emoji; /* the emoji chooser's own state (widget_emoji.c) */
 };
 
 /* ------------------------------------------------------------- helpers ---
@@ -290,6 +291,11 @@ int fdk__table_resize_column(const fdk_widget *w, int x, int y);
 /* the containers of the second batch (widget_containers.c) */
 void fdk__containers_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);
 void fdk__containers_assign(fdk_widget *w);
+/* the emoji chooser (widget_emoji.c) */
+void fdk__emoji_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);
+void fdk__emoji_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t, fdk_font *font);
+bool fdk__emoji_dispatch(fdk_window *win, fdk_widget *w, const fdk_event *ev);
+void fdk__emoji_destroy(fdk_widget *w);
 void fdk__table_set_column_width(fdk_widget *w, int col, int px);
 /* the button family (widget_buttons.c) */
 void fdk__buttons_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);

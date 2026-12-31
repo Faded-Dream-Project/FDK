@@ -22,11 +22,19 @@ static int fails;
     } while (0)
 
 static fdk_widget *root;
+static fdk_canvas *cv;
 
 static void frame(fdk_window *win)
 {
     fdk_widget_frame(win);
+    cv = fdk_window_canvas(win);
 }
+
+static bool px_cell(int x, int y, fdk_color c)
+{
+    return fdk_canvas_pixels(cv)[y * fdk_canvas_width(cv) + x] == c;
+}
+
 
 static void rect_of(fdk_widget *w, int *x, int *y, int *width, int *height)
 {
@@ -133,6 +141,94 @@ static void test_form(fdk_window *win)
     CHECK(sy > cy, "the spanning row comes after the labelled rows");
 }
 
+static int emoji_index = -1;
+static void emoji_chosen(fdk_widget *w, int item, void *user)
+{
+    (void)w;
+    (void)user;
+    emoji_index = item;
+}
+
+static void test_emoji(fdk_window *win)
+{
+    fdk_theme t;
+    fdk_theme_default(&t);
+    int total = fdk_widget_emoji_count();
+    CHECK(total >= 100 && *fdk_widget_emoji_text(0) && *fdk_widget_emoji_name(0),
+          "the build ships %d emoji", total);
+    fdk_widget *chooser = fdk_emoji_chooser_popup(win, 50, 50);
+    CHECK(chooser && fdk_widget_visible(chooser), "the chooser pops up");
+    if (!chooser)
+        return;
+    fdk_widget_handlers h = { 0 };
+    h.on_menu = emoji_chosen;
+    fdk_widget_set_handlers(chooser, &h, NULL);
+    CHECK(fdk_widget_emoji_chooser_count(chooser) == total, "every emoji shows (%d)",
+          fdk_widget_emoji_chooser_count(chooser));
+    frame(win);
+    int x, y, w, hh, panel = 0;
+    fdk_widget_rect(chooser, &x, &y, &w, &hh);
+    int cw = fdk_canvas_width(cv), chh = fdk_canvas_height(cv);
+    for (int j = y; j < y + hh && j < chh; j++)
+        for (int i = x; i < x + w && i < cw; i++)
+            if (px_cell(i, j, t.widget_bg))
+                panel++;
+    CHECK(panel > 1000, "the chooser paints its panel (%d px)", panel);
+    fdk_widget_emoji_chooser_set_filter(chooser, "heart");
+    CHECK(fdk_widget_emoji_chooser_count(chooser) == 5, "five names hold 'heart' (%d)",
+          fdk_widget_emoji_chooser_count(chooser));
+    CHECK(!strcmp(fdk_widget_emoji_name(2), "smiling face with heart eyes")
+              && !strcmp(fdk_widget_emoji_text(7), fdk_widget_emoji_chooser_emoji(7)),
+          "a name and a text read back");
+    fdk_widget_emoji_chooser_set_filter(chooser, NULL);
+    fdk_widget_emoji_chooser_set_group(chooser, FDK_EMOJI_ANIMALS);
+    CHECK(fdk_widget_emoji_chooser_count(chooser) == 16, "sixteen animals (%d)",
+          fdk_widget_emoji_chooser_count(chooser));
+    fdk_widget_emoji_chooser_set_group(chooser, -1);
+    /* a click on the second cell of the first row chooses that emoji */
+    frame(win);
+    fdk_widget_rect(chooser, &x, &y, &w, &hh);
+    int size = t.font_size * 2 + 8;
+    emoji_index = -1;
+    {
+        fdk_event press = { .type = FDK_EVENT_POINTER_BUTTON, .window = win };
+        press.as.button.x = x + t.pad + size + 4;
+        press.as.button.y = y + t.pad + 4;
+        press.as.button.button = 1;
+        press.as.button.down = true;
+        fdk_widget_dispatch(win, &press);
+        fdk_event motion = { .type = FDK_EVENT_POINTER_MOTION, .window = win };
+        motion.as.motion.x = press.as.button.x;
+        motion.as.motion.y = press.as.button.y;
+        fdk_widget_dispatch(win, &motion);
+        press.as.button.down = false;
+        fdk_widget_dispatch(win, &press);
+    }
+    CHECK(emoji_index == 1 && !fdk_widget_visible(chooser), "a click chooses emoji 1 (%d) and closes",
+          emoji_index);
+    /* the keyboard: Right moves, Enter chooses, Escape closes */
+    chooser = fdk_emoji_chooser_popup(win, 50, 50);
+    fdk_widget_set_handlers(chooser, &h, NULL);
+    CHECK(fdk_widget_has_focus(chooser), "the popup takes the focus");
+    emoji_index = -1;
+    fdk_event key = { .type = FDK_EVENT_KEY, .window = win };
+    key.as.key.down = true;
+    key.as.key.sym = FDK_KEY_RIGHT;
+    fdk_widget_dispatch(win, &key);
+    key.as.key.sym = FDK_KEY_ENTER;
+    fdk_widget_dispatch(win, &key);
+    CHECK(emoji_index == 1 && !fdk_widget_visible(chooser), "Right and Enter choose emoji 1 (%d)",
+          emoji_index);
+    chooser = fdk_emoji_chooser_popup(win, 50, 50);
+    key.as.key.sym = FDK_KEY_ESCAPE;
+    fdk_widget_dispatch(win, &key);
+    CHECK(!fdk_widget_visible(chooser), "Escape closes the chooser");
+    CHECK(!fdk_widget_emoji_chooser_choose(chooser, total), "a bad index is refused");
+    CHECK(fdk_widget_emoji_chooser_choose(chooser, 7) && !strcmp(fdk_widget_emoji_chooser_emoji(7),
+                                                               fdk_widget_emoji_text(7)),
+          "choose fires with the index and gives its text");
+}
+
 int main(void)
 {
     if (fdk_init(FDK_PLATFORM_X11) != 0) {
@@ -151,6 +247,7 @@ int main(void)
     test_stack(win);
     test_revealer(win);
     test_form(win);
+    test_emoji(win);
     fdk_window_destroy(win);
     fdk_shutdown();
     printf(fails ? "containers_test: %d failure(s)\n" : "containers_test: all checks passed\n",

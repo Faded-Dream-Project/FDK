@@ -60,6 +60,7 @@ static const char *role_name(fdk_widget_type t)
     case FDK_W_STACK: return "stack";
     case FDK_W_REVEALER: return "revealer";
     case FDK_W_FORM: return "form";
+    case FDK_W_EMOJICHOOSER: return "emoji";
     case FDK_W_CUSTOM: return "custom";
     }
     return "widget";
