@@ -338,6 +338,7 @@ static void player_disarm(fdk_player *p)
 }
 
 static void player_arm(fdk_player *p);
+static void player_release(fdk_player *p);
 
 static void group_advance(struct fdk_group *g, fdk_player *done);
 
@@ -392,6 +393,8 @@ static bool player_frame(fdk_window *win, const fdk_frame_times *times,
     bool keep = !p->dead && p->playing;
     if (!keep)
         p->frame_id = 0; /* the clock removes it after this frame */
+    if (p->dead)
+        player_release(p); /* freed by its own callback: now that it returned */
     return keep;
 }
 
@@ -401,8 +404,10 @@ static void player_tick(void *user)
     p->armed = false;
     p->timer = FDK_TIMER_NONE;
     player_step(p, (int64_t)fdk_time_us());
-    if (p->dead)
+    if (p->dead) { /* freed by its own callback: now that it returned */
+        player_release(p);
         return;
+    }
     if (p->playing && !p->armed)
         player_arm(p);
 }
@@ -581,15 +586,9 @@ double fdk_player_time(const fdk_player *p)
     return p ? p->t : 0;
 }
 
-void fdk_player_free(fdk_player *p)
+/* the actual free: out of its group, the track and the values */
+static void player_release(fdk_player *p)
 {
-    if (!p)
-        return;
-    if (p->in_cb) { /* freed when its own callback returned */
-        p->dead = true;
-        return;
-    }
-    player_disarm(p);
     if (p->group) { /* unlink from the group */
         if (p->prev) p->prev->next = p->next;
         else p->group->head = p->next;
@@ -600,6 +599,18 @@ void fdk_player_free(fdk_player *p)
     fdk_track_free(p->track);
     free(p->values);
     free(p);
+}
+
+void fdk_player_free(fdk_player *p)
+{
+    if (!p)
+        return;
+    player_disarm(p);
+    if (p->in_cb) { /* freed when its own callback returned */
+        p->dead = true;
+        return;
+    }
+    player_release(p);
 }
 
 /* ------------------------------------------------------------- groups --- */

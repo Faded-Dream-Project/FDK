@@ -1,11 +1,13 @@
 /* animation_regression — curves, the timer animation, springs, tracks,
- * players and groups, and the frame clock of a (fake) window. Runs
- * without a display: the timers run from fdk_async_poll(). */
+ * players and groups, the frame clock of a (fake) window, property
+ * tweens and animated state machines. Runs without a display: the
+ * timers run from fdk_async_poll(). */
 #include "fdk_internal.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <assert.h>
+#include <string.h>
 #include <time.h>
 
 static int calls;
@@ -483,6 +485,338 @@ static int frame_clock(void)
     return 0;
 }
 
+/* --------------------------------------------------------------- tweens ---
+ * A knob object with one property of every numeric type, a string and a
+ * read-only one; `count` is clamped by its validator to 0..100. */
+typedef struct { fdk_object object; } knob_obj;
+
+static bool clamp_count(fdk_value *v, void *user)
+{
+    (void)user;
+    if (v->v.i < 0) v->v.i = 0;
+    if (v->v.i > 100) v->v.i = 100;
+    return true;
+}
+
+static fdk_type_id knob_type(void)
+{
+    static fdk_type_id id = FDK_TYPE_INVALID;
+    if (id == FDK_TYPE_INVALID) {
+        id = fdk_type_register(&(fdk_type_info){
+            .abi_version = FDK_TYPE_INFO_VERSION, .name = "anim_knob",
+            .parent = FDK_TYPE_OBJECT, .instance_size = sizeof(knob_obj) });
+        if (id == FDK_TYPE_INVALID)
+            return id;
+        fdk_type_install_property(id, &(fdk_property_info){
+            .abi_version = FDK_PROPERTY_VERSION, .name = "x", .type = FDK_VALUE_DOUBLE,
+            .flags = FDK_PROP_READ | FDK_PROP_WRITE });
+        fdk_type_install_property(id, &(fdk_property_info){
+            .abi_version = FDK_PROPERTY_VERSION, .name = "count", .type = FDK_VALUE_INT,
+            .flags = FDK_PROP_READ | FDK_PROP_WRITE, .validate = clamp_count });
+        fdk_type_install_property(id, &(fdk_property_info){
+            .abi_version = FDK_PROPERTY_VERSION, .name = "on", .type = FDK_VALUE_BOOL,
+            .flags = FDK_PROP_READ | FDK_PROP_WRITE });
+        fdk_type_install_property(id, &(fdk_property_info){
+            .abi_version = FDK_PROPERTY_VERSION, .name = "label", .type = FDK_VALUE_STRING,
+            .flags = FDK_PROP_READ | FDK_PROP_WRITE });
+        fdk_type_install_property(id, &(fdk_property_info){
+            .abi_version = FDK_PROPERTY_VERSION, .name = "ro", .type = FDK_VALUE_INT,
+            .flags = FDK_PROP_READ });
+    }
+    return id;
+}
+
+static double knob_double(fdk_object *o, const char *name)
+{
+    fdk_value v;
+    if (fdk_object_get_property(o, name, &v) != 0)
+        return -1e9;
+    double d = fdk_value_as_double(&v);
+    fdk_value_clear(&v);
+    return d;
+}
+
+static int64_t knob_int(fdk_object *o, const char *name)
+{
+    fdk_value v;
+    if (fdk_object_get_property(o, name, &v) != 0)
+        return -1;
+    int64_t i = fdk_value_as_int(&v);
+    fdk_value_clear(&v);
+    return i;
+}
+
+static void knob_set(fdk_object *o, const char *name, double d)
+{
+    fdk_value v;
+    fdk_value_set_double(&v, d);
+    fdk_object_set_property(o, name, &v); /* converts to the property's type */
+}
+
+static int notifies;
+static int64_t last_count;
+static void on_notify(fdk_object *sender, void *event, void *user)
+{
+    (void)sender; (void)user;
+    const fdk_property_event *ev = event;
+    if (strcmp(ev->name, "count") == 0) {
+        notifies++;
+        last_count = knob_int(sender, "count");
+    }
+}
+
+static int dones;
+static fdk_tween *done_tween;
+static bool done_finished;
+static void on_done(fdk_tween *t, void *user)
+{
+    (void)user;
+    dones++;
+    done_tween = t;
+    done_finished = fdk_tween_finished(t);
+}
+
+static void free_in_done(fdk_tween *t, void *user)
+{
+    (void)user;
+    dones++;
+    fdk_tween_free(t); /* from its own callback */
+}
+
+static int reruns;
+static fdk_curve linear_curve;
+static void rerun_in_done(fdk_tween *t, void *user)
+{
+    (void)user;
+    if (reruns++ == 0)
+        fdk_tween_run(t, .05, linear_curve); /* again, from where it is */
+}
+
+static int tweens(void)
+{
+    fdk_type_id type = knob_type();
+    CHECK(type != FDK_TYPE_INVALID);
+    knob_obj *k = (knob_obj *)fdk_object_new(type);
+    CHECK(k != NULL);
+    fdk_object *o = &k->object;
+    fdk_value v;
+    fdk_value_set_string(&v, "knob");
+    CHECK(fdk_object_set_property(o, "label", &v) == 0);
+    fdk_value_clear(&v);
+    CHECK(fdk_signal_connect(o, "notify", on_notify, NULL) != 0);
+    linear_curve = (fdk_curve){0, 0, 1, 1};
+
+    /* destinations: the property must exist, be writable and be a number */
+    fdk_tween *t = fdk_tween_new(NULL);
+    CHECK(t != NULL);
+    CHECK(fdk_tween_to(t, o, "nope", 1) == -1);
+    CHECK(fdk_tween_to(t, o, "ro", 1) == -1);
+    CHECK(fdk_tween_to(t, o, "label", 1) == -1);
+    CHECK(fdk_tween_to(NULL, o, "x", 1) == -1);
+    CHECK(fdk_tween_to(t, o, "x", NAN) == -1);
+    CHECK(fdk_tween_count(t) == 0);
+    CHECK(fdk_tween_run(t, .1, linear_curve) == -1); /* nothing to animate */
+    CHECK(fdk_tween_to(t, o, "x", 10) == 0);
+    CHECK(fdk_tween_to(t, o, "x", 12) == 0); /* the same property again: replaced */
+    CHECK(fdk_tween_count(t) == 1);
+    CHECK(fdk_tween_to(t, o, "count", 7) == 0);
+    CHECK(fdk_tween_to(t, o, "on", 1) == 0);
+    CHECK(fdk_tween_count(t) == 3);
+    CHECK(fdk_tween_run(t, -1, linear_curve) == -1);
+    CHECK(fdk_tween_run(NULL, 1, linear_curve) == -1);
+
+    /* a run: every step is a write the notify handlers see, the last
+     * one the destination; INT rounds, BOOL turns from half the way */
+    notifies = dones = 0;
+    fdk_tween_on_done(t, on_done, NULL);
+    CHECK(fdk_tween_run(t, 2, linear_curve) == 0);
+    CHECK(fdk_tween_playing(t));
+    pump(150);
+    double mid = knob_double(o, "x");
+    CHECK(mid > 0 && mid < 12);
+    CHECK(knob_int(o, "count") == (int64_t)(mid / 12 * 7 + .5) ||
+          knob_int(o, "count") == (int64_t)(mid / 12 * 7));
+    CHECK(notifies >= 1 && last_count >= 0 && last_count <= 7);
+    pump(2100);
+    CHECK(!fdk_tween_playing(t) && fdk_tween_finished(t));
+    CHECK(knob_double(o, "x") == 12 && knob_int(o, "count") == 7 && knob_int(o, "on") == 1);
+    CHECK(dones == 1 && done_tween == t && done_finished);
+    pump(50);
+    CHECK(dones == 1); /* once */
+
+    /* a retarget continues from the value now */
+    knob_set(o, "x", 0);
+    CHECK(fdk_tween_run(t, 2, linear_curve) == 0);
+    pump(300);
+    double in_flight = knob_double(o, "x");
+    CHECK(in_flight > 0 && in_flight < 12);
+    CHECK(fdk_tween_to(t, o, "x", 0) == 0);
+    CHECK(fdk_tween_to(t, o, "count", 3) == 0);
+    CHECK(fdk_tween_to(t, o, "on", 0) == 0);
+    CHECK(fdk_tween_run(t, 2, linear_curve) == 0);
+    CHECK(knob_double(o, "x") == in_flight); /* nothing jumped */
+    pump(2100);
+    CHECK(knob_double(o, "x") == 0 && knob_int(o, "count") == 3 && knob_int(o, "on") == 0);
+    CHECK(dones == 2);
+
+    /* a validator takes part: the destination is clamped like any write */
+    CHECK(fdk_tween_to(t, o, "count", 500) == 0);
+    CHECK(fdk_tween_run(t, .05, linear_curve) == 0);
+    pump(150);
+    CHECK(knob_int(o, "count") == 100);
+
+    /* cancel keeps the value in flight */
+    CHECK(fdk_tween_to(t, o, "count", 0) == 0);
+    CHECK(fdk_tween_run(t, 2, linear_curve) == 0);
+    pump(200);
+    int64_t held = knob_int(o, "count");
+    CHECK(held > 0 && held < 100);
+    fdk_tween_cancel(t);
+    CHECK(!fdk_tween_playing(t));
+    pump(100);
+    CHECK(knob_int(o, "count") == held && dones == 3);
+
+    /* reduced motion: the destinations at once, finished, done once */
+    setenv("FDK_REDUCE_MOTION", "1", 1);
+    dones = 0;
+    CHECK(fdk_tween_to(t, o, "x", 40) == 0);
+    CHECK(fdk_tween_to(t, o, "count", 9) == 0);
+    CHECK(fdk_tween_run(t, 2, linear_curve) == 0);
+    CHECK(!fdk_tween_playing(t) && fdk_tween_finished(t) && dones == 1);
+    CHECK(knob_double(o, "x") == 40 && knob_int(o, "count") == 9);
+    unsetenv("FDK_REDUCE_MOTION");
+    CHECK(dones == 1);
+
+    /* freed from its own callback, and run again from it */
+    fdk_tween *f = fdk_tween_new(NULL);
+    CHECK(fdk_tween_to(f, o, "x", 1) == 0);
+    fdk_tween_on_done(f, free_in_done, NULL);
+    CHECK(fdk_tween_run(f, .05, linear_curve) == 0);
+    pump(150);
+    CHECK(dones == 2);
+    fdk_tween *r = fdk_tween_new(NULL);
+    CHECK(fdk_tween_to(r, o, "x", 50) == 0);
+    fdk_tween_on_done(r, rerun_in_done, NULL);
+    CHECK(fdk_tween_run(r, .05, linear_curve) == 0);
+    pump(300);
+    CHECK(reruns >= 1 && fdk_tween_finished(r) && knob_double(o, "x") == 50);
+    fdk_tween_free(r);
+    fdk_tween_free(t);
+    CHECK(knob_double(o, "x") == 50);
+    fdk_object_unref(o);
+    pump(20);
+    return 0;
+}
+
+/* ----------------------------------------------------- animated machines --- */
+static int transitions;
+static void on_transition(fdk_object *sender, void *event, void *user)
+{
+    (void)sender; (void)event; (void)user;
+    transitions++;
+}
+
+static int machines(void)
+{
+    fdk_type_id type = knob_type();
+    fdk_object *o = fdk_object_new(type);
+    CHECK(o != NULL);
+    fdk_value text;
+    fdk_state_machine *m = fdk_state_machine_new("low");
+    CHECK(m != NULL);
+    CHECK(fdk_signal_connect((fdk_object *)m, "transition", on_transition, NULL) != 0);
+    CHECK(fdk_state_machine_add(m, "low", "up", "high") == 0);
+    CHECK(fdk_state_machine_add(m, "high", "down", "low") == 0);
+    CHECK(fdk_state_machine_add(m, "mid", "up", "high") == 0);
+    CHECK(fdk_state_machine_assign(NULL, "low", o, "x", NULL) == -1);
+    CHECK(fdk_state_machine_assign(m, "low", o, "nope", &(fdk_value){0}) == -1);
+    CHECK(fdk_state_machine_assign(m, "low", o, "ro", &(fdk_value){0}) == -1);
+    /* low: x 0, count 1, label "low"; high: x 100, count 7, label "high";
+     * mid: x 50 */
+    CHECK(fdk_state_machine_assign(m, "low", o, "x", &(fdk_value){.type = FDK_VALUE_DOUBLE, .v.d = 0}) == 0);
+    CHECK(fdk_state_machine_assign(m, "low", o, "count", &(fdk_value){.type = FDK_VALUE_INT, .v.i = 1}) == 0);
+    fdk_value_set_string(&text, "low");
+    CHECK(fdk_state_machine_assign(m, "low", o, "label", &text) == 0);
+    CHECK(fdk_state_machine_assign(m, "high", o, "x", &(fdk_value){.type = FDK_VALUE_DOUBLE, .v.d = 100}) == 0);
+    CHECK(fdk_state_machine_assign(m, "high", o, "count", &(fdk_value){.type = FDK_VALUE_INT, .v.i = 7}) == 0);
+    fdk_value_set_string(&text, "high");
+    CHECK(fdk_state_machine_assign(m, "high", o, "label", &text) == 0);
+    fdk_value_clear(&text);
+    CHECK(fdk_state_machine_assign(m, "mid", o, "x", &(fdk_value){.type = FDK_VALUE_DOUBLE, .v.d = 50}) == 0);
+    /* assigned while in the state: written now */
+    CHECK(knob_int(o, "count") == 1);
+
+    /* without an animation the values jump with the state */
+    transitions = 0;
+    CHECK(fdk_state_machine_send(m, "up") == 0 && transitions == 1);
+    CHECK(!strcmp(fdk_state_machine_state(m), "high"));
+    CHECK(knob_double(o, "x") == 100 && knob_int(o, "count") == 7);
+    CHECK(fdk_object_get_property(o, "label", &text) == 0 && !strcmp(text.v.s, "high"));
+    fdk_value_clear(&text);
+    CHECK(!fdk_state_machine_animating(m));
+    CHECK(fdk_state_machine_send(m, "down") == 0);
+    CHECK(knob_double(o, "x") == 0 && knob_int(o, "count") == 1);
+
+    /* the machine's animation: the numbers tween, the rest is written */
+    CHECK(fdk_state_machine_set_animation(m, 2, (fdk_curve){0, 0, 1, 1}, NULL) == 0);
+    CHECK(fdk_state_machine_set_animation(m, -1, (fdk_curve){0}, NULL) == -1);
+    CHECK(fdk_state_machine_send(m, "up") == 0);
+    CHECK(fdk_state_machine_animating(m));
+    CHECK(knob_double(o, "x") == 0); /* still at the start */
+    CHECK(fdk_object_get_property(o, "label", &text) == 0 && !strcmp(text.v.s, "high"));
+    fdk_value_clear(&text);
+    pump(400);
+    double mid = knob_double(o, "x");
+    CHECK(mid > 0 && mid < 100);
+    CHECK(knob_int(o, "count") >= 1 && knob_int(o, "count") <= 7);
+    pump(2000);
+    CHECK(!fdk_state_machine_animating(m));
+    CHECK(knob_double(o, "x") == 100 && knob_int(o, "count") == 7);
+    /* return animates with the machine's animation too */
+    CHECK(fdk_state_machine_return(m) == 0);
+    CHECK(fdk_state_machine_animating(m) && knob_double(o, "x") == 100);
+    pump(2400);
+    CHECK(knob_double(o, "x") == 0 && knob_int(o, "count") == 1);
+
+    /* a rule for one transition in place of the machine's: here the
+     * transition out of "mid" snaps, the one out of "low" animates */
+    CHECK(fdk_state_machine_set_animation(m, 0, (fdk_curve){0}, NULL) == 0);
+    CHECK(fdk_state_machine_animate(m, "low", "up", 2, (fdk_curve){0, 0, 1, 1}, NULL) == 0);
+    CHECK(fdk_state_machine_animate(m, "mid", "up", 0, (fdk_curve){0}, NULL) == 0); /* snaps */
+    CHECK(fdk_state_machine_animate(m, "mid", "up", -1, (fdk_curve){0}, NULL) == -1);
+    CHECK(fdk_state_machine_send(m, "up") == 0);
+    CHECK(fdk_state_machine_animating(m));
+    CHECK(fdk_state_machine_send(m, "down") == 0); /* no animation on this one */
+    pump(50);
+    CHECK(knob_double(o, "x") == 0 && !fdk_state_machine_animating(m));
+    /* a rule for every transition of an event */
+    CHECK(fdk_state_machine_animate(m, "*", "down", .05, (fdk_curve){0, 0, 1, 1}, NULL) == 0);
+    CHECK(fdk_state_machine_send(m, "up") == 0 && fdk_state_machine_animating(m));
+    CHECK(fdk_state_machine_send(m, "down") == 0);
+    CHECK(fdk_state_machine_animating(m)); /* from the value in flight */
+    pump(200);
+    CHECK(knob_double(o, "x") == 0 && !fdk_state_machine_animating(m));
+
+    /* reduced motion: every value at once */
+    CHECK(fdk_state_machine_set_animation(m, 2, (fdk_curve){0, 0, 1, 1}, NULL) == 0);
+    setenv("FDK_REDUCE_MOTION", "1", 1);
+    CHECK(fdk_state_machine_send(m, "up") == 0);
+    CHECK(!fdk_state_machine_animating(m) && knob_double(o, "x") == 100);
+    unsetenv("FDK_REDUCE_MOTION");
+    /* a value the next state does not assign keeps what it reached */
+    fdk_state_machine *n = fdk_state_machine_new("a");
+    CHECK(fdk_state_machine_add(n, "a", "go", "b") == 0);
+    CHECK(fdk_state_machine_assign(n, "a", o, "x", &(fdk_value){.type = FDK_VALUE_DOUBLE, .v.d = 10}) == 0);
+    CHECK(knob_double(o, "x") == 10);
+    CHECK(fdk_state_machine_send(n, "go") == 0);
+    CHECK(knob_double(o, "x") == 10);
+    fdk_object_unref((fdk_object *)n); /* with its assignments */
+    fdk_object_unref((fdk_object *)m); /* while an animation could run */
+    fdk_object_unref(o);
+    pump(20);
+    return 0;
+}
+
 int main(void)
 {
     fdk_curve curve = {0,0,1,1};
@@ -500,7 +834,8 @@ int main(void)
     assert(calls==1 && !a.timer);
     unsetenv("FDK_REDUCE_MOTION");
     CHECK(fdk_time_us() / 1000 - fdk_time_ms() < 2); /* one clock */
-    if (springs() || tracks() || players() || groups() || frame_clock()) {
+    if (springs() || tracks() || players() || groups() || frame_clock() || tweens() ||
+        machines()) {
         fprintf(stderr, "animation_regression: FAILED\n");
         return 1;
     }

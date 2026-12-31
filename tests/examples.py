@@ -38,6 +38,7 @@ TITLES = {
     "color_spaces": "FDK colour spaces",
     "font_fallback": "FDK font fallback",
     "variable_font": "FDK variable font",
+    "tween": "FDK tweens",
     "paragraph": "FDK paragraphs",
     "animation": "FDK animation",
     "svg_animation": "FDK SVG animation",

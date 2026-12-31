@@ -1240,6 +1240,29 @@ def suite_x11():
                           "through the 509..511 byte zone (ascii/cjk/emoji)",
                           pr.returncode == 0 and "RESULT: PASS" in pr.stdout,
                           pr.stdout + pr.stderr)
+        with scenario("coordinated layout changes"):
+            # fdk_window_set_layout_animation: a relayout that moves or
+            # resizes widgets draws every changed widget between its old
+            # and new rectangle on the frame clock (pixels at the start,
+            # half the way and the end), continues from the rectangles
+            # drawn now when the layout changes again meanwhile, and
+            # lays out at once under reduced motion or without an
+            # animation. Property tweens and the animated state machines
+            # are checked without a display by animation_regression.
+            la = os.path.join(BUILD, "clients", "layout_anim_probe")
+            lr = subprocess.run([la], env=env, capture_output=True, text=True,
+                                timeout=120)
+            report("layout animation: widgets move together from the old to "
+                   "the new rectangles, continue from the drawn ones, snap "
+                   "under reduced motion",
+                   lr.returncode == 0 and "RESULT: PASS (0 failure(s))" in lr.stdout,
+                   "\n".join(l for l in lr.stdout.splitlines() if "FAIL" in l) + lr.stderr[-400:])
+            tw = os.path.join(BUILD, "examples", "tween")
+            tr = subprocess.run([tw, "--backend", "x11", "--frames", "3"],
+                                env=env, capture_output=True, text=True, timeout=60)
+            report("tween example: a knob object, an animated state machine "
+                   "and a layout animation in one window",
+                   tr.returncode == 0, tr.stdout + tr.stderr)
 
         with scenario('A2'):
             # --- A2: dynamic children, enumeration, getters, user_data

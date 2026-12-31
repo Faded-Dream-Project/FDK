@@ -423,6 +423,18 @@ Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get
 with the honest fallback). All three are in the DONE inventory above
 and suite-covered.
 
+### Animation (animation.c, tween.c, app.c's state machines, widget.c)
+- Tracks, players and groups on a window's frame clock or the core
+  timers; a player freed inside its own callback is released when the
+  callback returned (it used to be marked and never freed — LSan).
+- `fdk_tween` tweens INT/DOUBLE/BOOL properties of fdk_objects through a
+  player: every step is an `fdk_object_set_property` write. The
+  `fdk_state_machine` assigns properties on entering a state and
+  animates transitions. `fdk_window_set_layout_animation` animates
+  relayouts in the widget tree (the drawn rectangle is interpolated for
+  the paint; input and `fdk_widget_rect` use the final rectangles).
+- Reduced motion ends all of them at once.
+
 ## State notes (updated after the Phase 1-8 hardening pass)
 
 - The Wayland font browser scroll test checks all three gutter columns

@@ -38,6 +38,12 @@ typedef struct {
     int press_count;           /* consecutive clicks in the same spot */
     fdk_app *app;              /* Phase 1: bound app (borrowed) — its
                                 * accelerators run in key dispatch */
+    /* coordinated layout changes (widget.c): the setting and the one
+     * animation of the widgets a relayout moved or resized */
+    unsigned la_duration_ms; /* 0: a relayout jumps (the default) */
+    fdk_curve la_curve;
+    bool la_active, la_any;
+    uint64_t la_start_us, la_frame;
 } widget_win;
 
 /* one capture/bubble event hook (Phase 1 event propagation) */
@@ -86,6 +92,10 @@ struct fdk_widget {
     bool scrolled;           /* A3: viewport scrollbars (container) */
     int grid_cols;         /* FDK_DIR_GRID: cells per row */
     int old_x, old_y, old_w, old_h; /* pre-layout rect: union damage */
+    int la_x, la_y, la_w, la_h;     /* the rect a layout change animates from */
+    int la_tx, la_ty, la_tw, la_th; /* the real rect while the drawn one
+                                     * is interpolated (paint only) */
+    bool la_moving, la_overridden;
     int content_h;         /* scrolled widgets: painted content height */
     bool abs;              /* positioned by set_pos, not layout */
     bool popup;            /* hides when a press hits elsewhere */

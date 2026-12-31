@@ -1651,6 +1651,9 @@ FDK_API const char *fdk_state_machine_state(fdk_state_machine *m);
 FDK_API int fdk_state_machine_return(fdk_state_machine *machine);
 FDK_API int fdk_state_machine_history_depth(fdk_state_machine *m);
 
+/* Assignments and animated transitions: see "animated state machines"
+ * with the animation API below (they take an fdk_curve). */
+
 /* ----------------------------------------------------------------- canvas */
 
 /*
@@ -3209,6 +3212,21 @@ FDK_API bool fdk_widget_dispatch(fdk_window *win, const fdk_event *ev);
 /* repaint dirty widgets and present the window; call from the app loop */
 FDK_API void fdk_widget_frame(fdk_window *win);
 
+/* Coordinated layout changes: with an animation set, a relayout that
+ * moves or resizes widgets draws every changed widget on its way from
+ * its old rectangle to the new one over duration_ms, all of them on
+ * the window's frame clock (a sidebar narrowing and the content beside
+ * it widening move together); the widgets take input at their final
+ * rectangles from the start. A relayout during the animation continues
+ * from the rectangles drawn now. A live resize of the window is not
+ * animated. Reduced motion lays out at once. 0 turns it off (the
+ * default). */
+FDK_API void fdk_window_set_layout_animation(fdk_window *win,
+                                              unsigned duration_ms,
+                                              fdk_curve curve);
+/* true while a layout change of the window animates */
+FDK_API bool fdk_window_layout_animating(fdk_window *win);
+
 /* --------------------------------------------------------------- Phase 5 ---
  * CPU acceleration. Every canvas primitive marks the rectangle it touched
  * (its damage) and fdk_window_present() sends only the damaged rectangles
@@ -3825,6 +3843,80 @@ FDK_API void fdk_group_cancel(fdk_group *group);
 FDK_API bool fdk_group_finished(const fdk_group *group);
 /* frees the group; the players stay alive (free them separately) */
 FDK_API void fdk_group_free(fdk_group *group);
+
+/* ------------------------------------------------------------ tweens ---
+ * Property animation: a tween moves numeric properties (INT, DOUBLE,
+ * BOOL) of fdk_objects towards destinations on one clock, through a
+ * player and a tween track. Every step is written with
+ * fdk_object_set_property, so validators, "notify" signals and bindings
+ * take part as in any write; an INT property receives the nearest
+ * integer, a BOOL one turns true from half the way. The last write is
+ * the exact destination.
+ *
+ * Running again starts from the values the properties hold now, so a
+ * retargeted tween continues from where it is. Reduced motion writes
+ * every destination at once and finishes. The objects are referenced
+ * for the tween's lifetime. Callbacks run on the thread that pumps
+ * events (the frame clock of the window, or fdk_async_poll).
+ */
+typedef struct fdk_tween fdk_tween;
+typedef void (*fdk_tween_fn)(fdk_tween *tween, void *user);
+/* clock: the window whose frame clock steps the tween (NULL: the core
+ * timers). The tween is idle until fdk_tween_run. */
+FDK_API fdk_tween *fdk_tween_new(fdk_window *clock);
+/* a destination for a property: the property must be writable and hold
+ * INT, DOUBLE or BOOL. The same property again replaces its
+ * destination. 0, or -1 (fdk_last_error()). */
+FDK_API int fdk_tween_to(fdk_tween *tween, fdk_object *obj,
+                         const char *property, double to);
+/* animate from the current values to the destinations over duration_s
+ * (0: the destinations at once); a running tween restarts from the
+ * values now. 0, or -1 for no destination or a bad argument. */
+FDK_API int fdk_tween_run(fdk_tween *tween, double duration_s, fdk_curve curve);
+/* stop where it is (the properties keep their values); the tween can
+ * run again. */
+FDK_API void fdk_tween_cancel(fdk_tween *tween);
+FDK_API bool fdk_tween_playing(const fdk_tween *tween);
+/* true once a run ended (reached its destinations or reduced motion) */
+FDK_API bool fdk_tween_finished(const fdk_tween *tween);
+FDK_API int fdk_tween_count(const fdk_tween *tween);
+/* called once when a run ends; the callback may free, cancel or rerun
+ * the tween. NULL clears. */
+FDK_API void fdk_tween_on_done(fdk_tween *tween, fdk_tween_fn done, void *user);
+/* stops the tween and releases its objects */
+FDK_API void fdk_tween_free(fdk_tween *tween);
+
+/* ------------------------------------------------- animated state machines ---
+ * A state gives properties their values whenever the machine enters it
+ * (fdk_state_machine_assign; a state entered now is written at once),
+ * and a transition animates the numeric values that change — every
+ * other assigned value is written at once, as is every value under
+ * reduced motion or without an animation. The animation of the
+ * transition before is replaced: a value the next state does not assign
+ * keeps what it reached (assign it there to bring it back). The machine
+ * references the objects.
+ */
+/* 0, or -1 (fdk_last_error()) for an unknown or read-only property */
+FDK_API int fdk_state_machine_assign(fdk_state_machine *machine,
+                                     const char *state, fdk_object *obj,
+                                     const char *property,
+                                     const fdk_value *value);
+/* the animation of every transition of the machine: the assigned
+ * numeric values tween over duration_s (0: written at once) on the
+ * window's frame clock (NULL: the core timers). */
+FDK_API int fdk_state_machine_set_animation(fdk_state_machine *machine,
+                                             double duration_s, fdk_curve curve,
+                                             fdk_window *clock);
+/* the animation of the transitions (from, event) — "*" as from: every
+ * transition of the event — in place of the machine's. A transition
+ * registered for the current state uses its own rule, else the "*" rule
+ * of its event, else the machine's. */
+FDK_API int fdk_state_machine_animate(fdk_state_machine *machine,
+                                      const char *from, const char *event,
+                                      double duration_s, fdk_curve curve,
+                                      fdk_window *clock);
+/* true while a transition's animation runs */
+FDK_API bool fdk_state_machine_animating(const fdk_state_machine *machine);
 /* Run due timers (earliest first) and finished jobs' callbacks on the
  * calling thread. Returns how many ran. Never blocks. */
 FDK_API int fdk_async_poll(void);

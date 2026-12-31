@@ -1283,6 +1283,37 @@ the values in flight to new ones, which is the interruption that keeps a
 motion continuous when its goal changes. A group (`fdk_group_new`) runs
 players together or one after the other on one clock.
 
+**Property tweens** (`fdk_tween`) animate the numeric properties of
+objects through a player: a tween holds destinations for INT, DOUBLE and
+BOOL properties (`fdk_tween_to`), and `fdk_tween_run` samples a tween
+track from the values the properties hold now to their destinations on
+the window's frame clock (or the core timers) and writes every step with
+`fdk_object_set_property`, so validators, "notify" handlers and bindings
+take part as in any write; an INT property receives the nearest integer,
+a BOOL one turns true from half the way. Running again starts from the
+values now, so a retargeted tween continues from where it is; reduced
+motion writes the destinations at once. [tween.c](../examples/tween.c)
+moves a ball and its opacity that way.
+
+**Animated state machines** give a state's properties their values when
+the state is entered (`fdk_state_machine_assign`) and animate the numeric
+values that change on a transition (`fdk_state_machine_set_animation`
+for every transition, `fdk_state_machine_animate` for the transitions of
+one event or one state): the numbers tween, every other assigned value
+is written at once, and so is everything under reduced motion. The
+animation of the transition before is replaced; a value the next state
+does not assign keeps what it reached.
+
+**Coordinated layout changes** (`fdk_window_set_layout_animation`) make
+a relayout that moves or resizes widgets draw every changed widget
+between its old rectangle and the new one, all on the window's frame
+clock, so a panel narrowing and the content beside it widening move
+together; the widgets take input at their final rectangles from the
+start, a relayout meanwhile continues from the rectangles drawn now, and
+a live resize of the window is not animated. Reduced motion lays out at
+once. [layout_anim_probe](../tests/clients/layout_anim_probe.c) checks
+the pixels at the start, half the way and the end.
+
 ## Validation
 
 `tests/effects_check.py` compares numerical integration to rendered pixels,

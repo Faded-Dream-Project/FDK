@@ -869,7 +869,14 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     EGL, so the Wayland path is unverified as well; see
     [GL areas](docs/rendering.md#gl-areas). Vulkan is not involved: it stays
     optional and is not implemented.)
-  - [ ] Vulkan stays optional (an additional backend, never required)
+  - [x] Vulkan stays optional (an additional backend, never required) —
+    nothing in FDK requires it: the GL backend is loaded at runtime and
+    every window falls back to the CPU canvas without it, the public API
+    names neither GL nor Vulkan, and the embeddable GL area above is the
+    only place a second GPU backend would plug in. No Vulkan backend is
+    built or planned for 1.0; the dependency rule admits only the Mesa
+    and NVIDIA driver libraries, which a Vulkan backend would use the
+    same way.
 - [ ] Colour management, wide gamut, HDR
   - [x] colour-space conversion into the canvas's sRGB (`fdk_color_in`,
     `fdk_color_out`, `fdk_image_convert`: sRGB, linear sRGB, Display P3,
@@ -1101,7 +1108,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 **Animation**
 - [x] Sample timing curves and cancel or replace pending reduced-motion
   animations in [animation regression](tests/animation_regression.c).
-- [ ] Extend timer-driven curves and transitions with a frame clock, springs, property animation and state machines
+- [x] Extend timer-driven curves and transitions with a frame clock, springs, property animation and state machines
   - [x] frame clock (vsync-aligned, per-window) — `fdk_window_add_frame_callback`
       (`src/frameclock.c`): one callback per frame before the draw; under
       Wayland the next frame waits for the compositor's frame callback of
@@ -1117,8 +1124,25 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       many small ones; underdamped, critically damped and overdamped),
       physical or response/damping parameters, a new target keeps the
       value and the velocity in flight
-  - [ ] property animation (tween any property)
-  - [ ] state machines
+  - [x] property animation (tween any property) — `fdk_tween` (`src/tween.c`):
+    destinations for the INT, DOUBLE and BOOL properties of any
+    `fdk_object` (`fdk_tween_to`), run on a window's frame clock or the
+    core timers through a player and a tween track (`fdk_tween_run`);
+    every step is an `fdk_object_set_property` write, so validators,
+    notify handlers and bindings take part, an INT property receives the
+    nearest integer and the last write is the exact destination. Running
+    again continues from the values in flight; reduced motion writes the
+    destinations at once. Covered in
+    [animation_regression](tests/animation_regression.c) (plain and
+    ASan+UBSan+LSan) and shown by [tween.c](examples/tween.c)
+  - [x] state machines — the `fdk_state_machine` of the application layer
+    assigns properties on entering a state (`fdk_state_machine_assign`)
+    and animates the numeric values that change on a transition
+    (`fdk_state_machine_set_animation`, `fdk_state_machine_animate` for
+    the transitions of one event or state); other values, reduced motion
+    and unanimated transitions write at once. Covered in
+    animation_regression (a retarget from the value in flight, a rule per
+    transition, `return`, reduced motion) and shown by tween.c
 - [x] Respect reduced motion in the animation API
 
 ### Rendering and document primitives
@@ -1159,7 +1183,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   - [ ] the comparison with Pango and Qt's layouts — open (the shaper is
     compared with libharfbuzz; the layout is checked against its own
     measuring, the Unicode rules and ink on a canvas).
-- [ ] Support animation groups, timelines, keyframes, interruption, reversal,
+- [x] Support animation groups, timelines, keyframes, interruption, reversal,
   coordinated layout changes, vector animation and frame presentation feedback.
   - [x] timelines and keyframes — `fdk_track_timeline` (keys with the values
       at their time and the curve into the next key; a step at equal times;
@@ -1176,7 +1200,16 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       monotonic clock; 0 where the platform cannot tell), the estimated
       `refresh_interval_us`, `fdk_window_frame_times`; the existing
       `fdk_window_frame_pending` and occlusion events stay
-  - [ ] coordinated layout changes
+  - [x] coordinated layout changes — `fdk_window_set_layout_animation`
+    (src/widget.c): a relayout that moves or resizes widgets draws every
+    changed widget between its old and its new rectangle on the window's
+    frame clock, so a panel narrowing and the content beside it widening
+    move together; the widgets take input at their final rectangles, a
+    relayout meanwhile continues from the rectangles drawn now, a live
+    resize is not animated and reduced motion lays out at once. The
+    [layout_anim_probe](tests/clients/layout_anim_probe.c) checks the
+    pixels at the start, half the way and the end (in the self-test,
+    plain and ASan+UBSan+LSan)
   - [x] players on either clock — `fdk_player_new` takes a window (its frame
       clock) or none (the core timers); `tests/animation_regression.c`
       covers springs, tracks, players, groups and the frame clock;

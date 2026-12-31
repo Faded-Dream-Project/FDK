@@ -1022,16 +1022,174 @@ static void damage_changed(fdk_widget *w)
         damage_changed(w->children[i]);
 }
 
-static void layout_root(fdk_window *win)
+/* ------------------------------------------ coordinated layout changes ---
+ * With an animation set (fdk_window_set_layout_animation) a relayout
+ * that moves or resizes widgets does not jump: every changed widget is
+ * drawn on its way from its old rectangle to the new one, all of them
+ * on one clock (the window's frame clock), so a sidebar narrowing and
+ * the content beside it widening move together. Input uses the final
+ * rectangles. A relayout during the animation continues from the
+ * rectangles drawn now; a widget that had no rectangle before (shown
+ * for the first time) appears in place. Reduced motion lays out at
+ * once. */
+
+static double la_progress(const widget_win *ws, uint64_t now_us)
+{
+    if (!ws->la_active)
+        return 1;
+    double u = ws->la_duration_ms
+                   ? (double)(now_us - ws->la_start_us) / (1000.0 * ws->la_duration_ms)
+                   : 1;
+    if (!(u > 0))
+        u = 0;
+    if (u >= 1)
+        return 1;
+    return fdk_curve_sample(ws->la_curve, u);
+}
+
+/* after a relayout: the widgets whose rectangle changed animate from
+ * the one before (or from the one drawn now, when they already move) */
+static void la_capture(widget_win *ws, fdk_widget *w, double u_prev)
+{
+    if (w->x != w->old_x || w->y != w->old_y || w->w != w->old_w || w->h != w->old_h) {
+        if (w->old_w <= 0 || w->old_h <= 0) {
+            w->la_moving = false; /* never laid out: it appears in place */
+        } else {
+            if (ws->la_active && w->la_moving) {
+                /* continue from where it is drawn now */
+                w->la_x += (int)((w->old_x - w->la_x) * u_prev + 0.5);
+                w->la_y += (int)((w->old_y - w->la_y) * u_prev + 0.5);
+                w->la_w += (int)((w->old_w - w->la_w) * u_prev + 0.5);
+                w->la_h += (int)((w->old_h - w->la_h) * u_prev + 0.5);
+            } else {
+                w->la_x = w->old_x;
+                w->la_y = w->old_y;
+                w->la_w = w->old_w;
+                w->la_h = w->old_h;
+            }
+            w->la_moving = true;
+            ws->la_any = true;
+        }
+    }
+    for (int i = 0; i < w->n_children; i++)
+        la_capture(ws, w->children[i], u_prev);
+}
+
+static void la_clear(fdk_widget *w)
+{
+    w->la_moving = false;
+    for (int i = 0; i < w->n_children; i++)
+        la_clear(w->children[i]);
+}
+
+/* the frame clock of the animation: the whole tree repaints at the
+ * rectangles of now until the end, then once more at the final ones */
+static bool la_frame(fdk_window *win, const fdk_frame_times *times, void *user)
+{
+    widget_win *ws = user;
+    (void)win;
+    (void)times;
+    ws->la_frame = 0;
+    if (!ws->la_active || !ws->root)
+        return false;
+    if (la_progress(ws, fdk_time_us()) >= 1) {
+        ws->la_active = false;
+        la_clear(ws->root);
+    }
+    ws->root->dirty = true;
+    return ws->la_active;
+}
+
+/* paint only: every moving widget takes the rectangle between its
+ * start and its place; la_restore gives the layout's rectangles back */
+static void la_apply(fdk_widget *w, double u)
+{
+    if (w->la_moving) {
+        w->la_tx = w->x;
+        w->la_ty = w->y;
+        w->la_tw = w->w;
+        w->la_th = w->h;
+        w->x = w->la_x + (int)((w->x - w->la_x) * u + 0.5);
+        w->y = w->la_y + (int)((w->y - w->la_y) * u + 0.5);
+        w->w = w->la_w + (int)((w->w - w->la_w) * u + 0.5);
+        w->h = w->la_h + (int)((w->h - w->la_h) * u + 0.5);
+        w->la_overridden = true;
+    }
+    for (int i = 0; i < w->n_children; i++)
+        la_apply(w->children[i], u);
+}
+
+static void la_restore(fdk_widget *w)
+{
+    if (w->la_overridden) {
+        w->x = w->la_tx;
+        w->y = w->la_ty;
+        w->w = w->la_tw;
+        w->h = w->la_th;
+        w->la_overridden = false;
+    }
+    for (int i = 0; i < w->n_children; i++)
+        la_restore(w->children[i]);
+}
+
+static void layout_root_animated(fdk_window *win, bool animate)
 {
     widget_win *ws = wstate(win);
     if (!ws || !ws->root)
         return;
     int x, y, w, h;
     fdk__deco_content_rect(win, &x, &y, &w, &h);
+    uint64_t now = fdk_time_us();
+    double u_prev = la_progress(ws, now);
     snapshot_rects(ws->root);
     layout_assign(ws->root, x, y, w, h);
     damage_changed(ws->root);
+    fdk_design d;
+    fdk_design_current(&d);
+    if (!animate || !ws->la_duration_ms || d.reduce_motion) {
+        if (ws->la_active) {
+            ws->la_active = false;
+            la_clear(ws->root);
+        }
+        return;
+    }
+    ws->la_any = false;
+    la_capture(ws, ws->root, u_prev);
+    if (ws->la_any) {
+        ws->la_start_us = now;
+        if (!ws->la_active) {
+            ws->la_active = true;
+            ws->la_frame = fdk_window_add_frame_callback(win, la_frame, ws);
+            if (!ws->la_frame)
+                ws->la_active = false; /* no clock: the final rectangles */
+        }
+    }
+}
+
+static void layout_root(fdk_window *win)
+{
+    layout_root_animated(win, true);
+}
+
+bool fdk_window_layout_animating(fdk_window *win)
+{
+    widget_win *ws = wstate(win);
+    return ws && ws->la_active;
+}
+
+void fdk_window_set_layout_animation(fdk_window *win, unsigned duration_ms,
+                                     fdk_curve curve)
+{
+    widget_win *ws = wstate(win);
+    if (!ws)
+        return;
+    ws->la_duration_ms = duration_ms;
+    ws->la_curve = curve;
+    if (!duration_ms && ws->la_active) {
+        ws->la_active = false;
+        la_clear(ws->root);
+        mark_dirty(ws->root);
+    }
 }
 
 void fdk__widgets_relayout(fdk_window *win)
@@ -1049,7 +1207,7 @@ void fdk__widgets_resize(fdk_window *win)
         return;
     fdk_canvas *cv = fdk_window_canvas(win);
     fdk_theme t = theme_of(ws);
-    layout_root(win);
+    layout_root_animated(win, false); /* a live resize follows the pointer */
     fdk_canvas_clear(cv, t.window_bg);
     fdk_font *font = default_font(t.font_size);
     paint_widget(cv, ws->root, &t, font);
@@ -1889,6 +2047,11 @@ void fdk_widget_destroy(fdk_widget *w)
             ws->focus = NULL;
     }
     if (!w->parent && ws) {
+        if (ws->la_frame) { /* the layout animation's clock goes with the tree */
+            fdk_window_remove_frame_callback(w->win, ws->la_frame);
+            ws->la_frame = 0;
+        }
+        ws->la_active = false;
         w->win->widgets = NULL;
         free(ws); /* destroying the root tears down the tree state */
     }
@@ -3984,7 +4147,12 @@ void fdk_widget_frame(fdk_window *win)
         layout_root(win);
         fdk_canvas_clear(cv, t.window_bg);
         fdk_font *font = default_font(t.font_size);
+        bool moving = ws->la_active;
+        if (moving)
+            la_apply(ws->root, la_progress(ws, fdk_time_us()));
         paint_widget(cv, ws->root, &t, font);
+        if (moving)
+            la_restore(ws->root);
         clear_subtree(ws->root);
     } else {
         fdk_theme t = theme_of(ws);

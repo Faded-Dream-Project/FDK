@@ -34,6 +34,8 @@
 #endif
 
 #include "fdk_internal.h"
+
+#include <math.h>
 #include "object_internal.h"
 
 /* ------------------------------------------------------------------- app */
@@ -1209,6 +1211,23 @@ typedef struct {
     char *to;
 } transition;
 
+/* a value a state gives a property whenever it is entered */
+typedef struct {
+    char *state;
+    fdk_object *obj; /* referenced */
+    char *name;
+    fdk_value value; /* owned */
+} assignment;
+
+/* the animation of one transition (from, event), both "*" for every
+ * transition of the event */
+typedef struct anim_rule {
+    char *from, *event;
+    double duration_s; /* 0: snap */
+    fdk_curve curve;
+    fdk_window *clock; /* borrowed; NULL: the core timers */
+} anim_rule;
+
 typedef struct {
     fdk_object object;
     char *current;
@@ -1216,7 +1235,19 @@ typedef struct {
     int n_trans, cap_trans;
     char **history;  /* the states we left, oldest first */
     int n_history, cap_history;
+    assignment *assign;
+    int n_assign, cap_assign;
+    struct anim_rule *rules;
+    int n_rules, cap_rules;
+    fdk_tween *tween;     /* the animation of the last transition */
+    double duration_s;    /* the default animation (0: snap) */
+    fdk_curve curve;
+    fdk_window *clock;    /* borrowed */
 } machine;
+
+static void machine_enter(machine *m, const char *state, const struct anim_rule *rule);
+static const struct anim_rule *machine_rule(const machine *m, const char *from,
+                                             const char *event);
 
 static fdk_type_id machine_type_id = FDK_TYPE_INVALID;
 
@@ -1234,6 +1265,20 @@ static void machine_finalize(fdk_object *obj, void *class)
         free(m->history[i]);
     free(m->history);
     free(m->current);
+    for (int i = 0; i < m->n_assign; i++) {
+        free(m->assign[i].state);
+        if (m->assign[i].obj)
+            fdk_object_unref(m->assign[i].obj);
+        free(m->assign[i].name);
+        fdk_value_clear(&m->assign[i].value);
+    }
+    free(m->assign);
+    for (int i = 0; i < m->n_rules; i++) {
+        free(m->rules[i].from);
+        free(m->rules[i].event);
+    }
+    free(m->rules);
+    fdk_tween_free(m->tween);
 }
 
 fdk_state_machine *fdk_state_machine_new(const char *initial)
@@ -1353,8 +1398,182 @@ int fdk_state_machine_send(fdk_state_machine *mach, const char *event)
                              .to = next };
     free(m->current);
     m->current = next;
+    machine_enter(m, next, machine_rule(m, t->from, t->event));
     fdk_signal_emit((fdk_object *)mach, "transition", &ev);
     return 0;
+}
+
+/* the animation of the transition (from, event): its own rule, then
+ * the rule for every transition of the event, then the machine's */
+static const struct anim_rule *machine_rule(const machine *m, const char *from,
+                                             const char *event)
+{
+    const struct anim_rule *any = NULL;
+    for (int i = 0; i < m->n_rules; i++) {
+        if (strcmp(m->rules[i].event, event) != 0)
+            continue;
+        if (strcmp(m->rules[i].from, from) == 0)
+            return &m->rules[i];
+        if (strcmp(m->rules[i].from, "*") == 0 && !any)
+            any = &m->rules[i];
+    }
+    return any;
+}
+
+/* a state's assignments on entering it: the numeric ones whose values
+ * change tween when the transition animates, the others (and every one
+ * of a transition that does not, or under reduced motion) are written
+ * at once. The animation of the transition before is replaced. */
+static void machine_enter(machine *m, const char *state, const struct anim_rule *rule)
+{
+    if (!m->n_assign)
+        return;
+    bool animate = rule ? rule->duration_s > 0 : m->duration_s > 0;
+    double duration = rule ? rule->duration_s : m->duration_s;
+    fdk_curve curve = rule ? rule->curve : m->curve;
+    fdk_window *clock = rule ? rule->clock : m->clock;
+    fdk_design d;
+    fdk_design_current(&d);
+    fdk_tween *t = animate && !d.reduce_motion ? fdk_tween_new(clock) : NULL;
+    for (int i = 0; i < m->n_assign; i++) {
+        assignment *a = &m->assign[i];
+        if (strcmp(a->state, state) != 0)
+            continue;
+        bool numeric = a->value.type == FDK_VALUE_INT || a->value.type == FDK_VALUE_DOUBLE ||
+                       a->value.type == FDK_VALUE_BOOL;
+        if (t && numeric && fdk_tween_to(t, a->obj, a->name,
+                                         fdk_value_as_double(&a->value)) == 0)
+            continue;
+        fdk_object_set_property(a->obj, a->name, &a->value);
+    }
+    if (m->tween) {
+        fdk_tween_free(m->tween);
+        m->tween = NULL;
+    }
+    if (t) {
+        if (fdk_tween_count(t) > 0 && fdk_tween_run(t, duration, curve) == 0)
+            m->tween = t;
+        else
+            fdk_tween_free(t);
+    }
+}
+
+int fdk_state_machine_assign(fdk_state_machine *mach, const char *state,
+                             fdk_object *obj, const char *property,
+                             const fdk_value *value)
+{
+    if (!mach || !state || !obj || !property || !value) {
+        fdk__set_error("fdk_state_machine_assign: bad argument");
+        return -1;
+    }
+    machine *m = (machine *)mach;
+    int index = fdk_type_find_property(fdk_object_type(obj), property);
+    if (index < 0 || !(fdk_type_property(fdk_object_type(obj), index)->flags & FDK_PROP_WRITE)) {
+        fdk__set_error("fdk_state_machine_assign: %s is not a writable property of %s",
+                       property, fdk_type_name(fdk_object_type(obj)));
+        return -1;
+    }
+    assignment *a = NULL;
+    for (int i = 0; i < m->n_assign; i++)
+        if (m->assign[i].obj == obj && strcmp(m->assign[i].state, state) == 0 &&
+            strcmp(m->assign[i].name, property) == 0)
+            a = &m->assign[i];
+    if (!a) {
+        if (m->n_assign == m->cap_assign) {
+            int cap = m->cap_assign ? m->cap_assign * 2 : 8;
+            assignment *grown = realloc(m->assign, sizeof *grown * (size_t)cap);
+            if (!grown) {
+                fdk__set_error("fdk_state_machine_assign: out of memory");
+                return -1;
+            }
+            m->assign = grown;
+            m->cap_assign = cap;
+        }
+        a = &m->assign[m->n_assign];
+        a->state = strdup(state);
+        a->name = strdup(property);
+        a->obj = fdk_object_ref(obj);
+        a->value.type = FDK_VALUE_NONE;
+        if (!a->state || !a->name) {
+            free(a->state);
+            free(a->name);
+            fdk_object_unref(a->obj);
+            fdk__set_error("fdk_state_machine_assign: out of memory");
+            return -1;
+        }
+        m->n_assign++;
+    }
+    fdk_value copy;
+    copy.type = FDK_VALUE_NONE;
+    if (fdk_value_copy(&copy, value) != 0) {
+        fdk__set_error("fdk_state_machine_assign: out of memory");
+        return -1;
+    }
+    fdk_value_clear(&a->value);
+    a->value = copy;
+    if (strcmp(m->current, state) == 0)
+        fdk_object_set_property(obj, property, &a->value);
+    return 0;
+}
+
+int fdk_state_machine_animate(fdk_state_machine *mach, const char *from,
+                              const char *event, double duration_s,
+                              fdk_curve curve, fdk_window *clock)
+{
+    if (!mach || !from || !event || !isfinite(duration_s) || duration_s < 0) {
+        fdk__set_error("fdk_state_machine_animate: bad argument");
+        return -1;
+    }
+    machine *m = (machine *)mach;
+    struct anim_rule *r = NULL;
+    for (int i = 0; i < m->n_rules; i++)
+        if (strcmp(m->rules[i].from, from) == 0 && strcmp(m->rules[i].event, event) == 0)
+            r = &m->rules[i];
+    if (!r) {
+        if (m->n_rules == m->cap_rules) {
+            int cap = m->cap_rules ? m->cap_rules * 2 : 4;
+            struct anim_rule *grown = realloc(m->rules, sizeof *grown * (size_t)cap);
+            if (!grown) {
+                fdk__set_error("fdk_state_machine_animate: out of memory");
+                return -1;
+            }
+            m->rules = grown;
+            m->cap_rules = cap;
+        }
+        r = &m->rules[m->n_rules];
+        r->from = strdup(from);
+        r->event = strdup(event);
+        if (!r->from || !r->event) {
+            free(r->from);
+            free(r->event);
+            fdk__set_error("fdk_state_machine_animate: out of memory");
+            return -1;
+        }
+        m->n_rules++;
+    }
+    r->duration_s = duration_s;
+    r->curve = curve;
+    r->clock = clock;
+    return 0;
+}
+
+int fdk_state_machine_set_animation(fdk_state_machine *mach, double duration_s,
+                                    fdk_curve curve, fdk_window *clock)
+{
+    if (!mach || !isfinite(duration_s) || duration_s < 0) {
+        fdk__set_error("fdk_state_machine_set_animation: bad argument");
+        return -1;
+    }
+    machine *m = (machine *)mach;
+    m->duration_s = duration_s;
+    m->curve = curve;
+    m->clock = clock;
+    return 0;
+}
+
+bool fdk_state_machine_animating(const fdk_state_machine *mach)
+{
+    return mach && fdk_tween_playing(((const machine *)mach)->tween);
 }
 
 const char *fdk_state_machine_state(fdk_state_machine *mach)
@@ -1384,6 +1603,7 @@ int fdk_state_machine_return(fdk_state_machine *mach)
                              .to = next };
     free(m->current);
     m->current = next;
+    machine_enter(m, next, NULL);
     fdk_signal_emit((fdk_object *)mach, "transition", &ev);
     return 0;
 }
