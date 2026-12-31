@@ -5,7 +5,7 @@ face of one family, so the rich text label's <b> and <i> find them. The
 test runs twice: as is, and with FDK_REDUCE_MOTION=1 (the spinner must
 then rest).
 
-usage: display_check.py TEST_BINARY
+usage: display_check.py TEST_BINARY [TEST_BINARY ...]
 """
 import os
 from pathlib import Path
@@ -39,18 +39,19 @@ def main():
         env["DISPLAY"] = display
         rc = 0
         try:
-            for reduced in (False, True):
-                run_env = dict(env, FDK_REDUCE_MOTION="1") if reduced else env
-                extra = ["--reduced"] if reduced else []
-                try:
-                    result = subprocess.run([sys.argv[1], *extra], env=run_env,
-                                            capture_output=True, text=True, timeout=90)
-                except subprocess.TimeoutExpired:
-                    print("display_widgets_test: timed out")
-                    return 1
-                sys.stdout.write(result.stdout)
-                sys.stderr.write(result.stderr)
-                rc = rc or result.returncode
+            for exe in sys.argv[1:]:
+                for reduced in ((False, True) if exe == sys.argv[1] else (False,)):
+                    run_env = dict(env, FDK_REDUCE_MOTION="1") if reduced else env
+                    extra = ["--reduced"] if reduced else []
+                    try:
+                        result = subprocess.run([exe, *extra], env=run_env,
+                                                capture_output=True, text=True, timeout=90)
+                    except subprocess.TimeoutExpired:
+                        print(f"{os.path.basename(exe)}: timed out")
+                        return 1
+                    sys.stdout.write(result.stdout)
+                    sys.stderr.write(result.stderr)
+                    rc = rc or result.returncode
         finally:
             xvfb.kill()
             xvfb.wait()

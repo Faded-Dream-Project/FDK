@@ -608,6 +608,15 @@ static void widget_measure(fdk_widget *w, const fdk_theme *t, int *mw,
     case FDK_W_RICHTEXT:
         fdk__display_measure(w, t, mw, mh);
         break;
+    case FDK_W_TOGGLE:
+    case FDK_W_MENUBUTTON:
+    case FDK_W_SPLITBUTTON:
+    case FDK_W_BUTTONBOX:
+    case FDK_W_COLORBUTTON:
+    case FDK_W_FONTBUTTON:
+    case FDK_W_FILEBUTTON:
+        fdk__buttons_measure(w, t, mw, mh);
+        break;
     case FDK_W_GROUPBOX:
     case FDK_W_TOOLBAR:
     case FDK_W_EXPANDER: {
@@ -749,6 +758,10 @@ static void layout_assign(fdk_widget *w, int x, int y, int width, int height)
     }
     if (w->type == FDK_W_INFOBAR) { /* its buttons sit at the end edge */
         fdk__display_assign_children(w, &t);
+        return;
+    }
+    if (w->type == FDK_W_BUTTONBOX) { /* its buttons form a row */
+        fdk__buttons_assign_children(w, &t);
         return;
     }
     if (w->scrolled) {
@@ -1360,6 +1373,15 @@ static void paint_widget(fdk_canvas *cv, fdk_widget *w, fdk_theme *t,
     case FDK_W_RICHTEXT:
         fdk__display_paint(cv, w, t, font);
         break;
+    case FDK_W_TOGGLE:
+    case FDK_W_MENUBUTTON:
+    case FDK_W_SPLITBUTTON:
+    case FDK_W_BUTTONBOX:
+    case FDK_W_COLORBUTTON:
+    case FDK_W_FONTBUTTON:
+    case FDK_W_FILEBUTTON:
+        fdk__buttons_paint(cv, w, t, font);
+        break;
     case FDK_W_SPLIT:
         fdk__split_paint(cv, w, t);
         break;
@@ -1909,7 +1931,8 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
         && parent->type != FDK_W_EXPANDER
         && parent->type != FDK_W_STATUSBAR
         && parent->type != FDK_W_SPLIT
-        && parent->type != FDK_W_INFOBAR) {
+        && parent->type != FDK_W_INFOBAR
+        && parent->type != FDK_W_BUTTONBOX) {
         /* containers take children; menubar popups, overlay/flow
          * stacks, lists/textviews (scrollbar attachment) and the C
          * container widgets (groupbox, toolbar, expander, statusbar) */
@@ -1954,6 +1977,8 @@ fdk_widget *fdk_widget_add(fdk_widget *parent, fdk_widget_type type)
         w->min_v = 0;
         w->max_v = 1;
     }
+    if (type == FDK_W_FILEBUTTON) /* no file chosen yet */
+        text_set(w, "Choose a file\xE2\x80\xA6");
     if (type == FDK_W_CONTAINER) {
         w->dir = FDK_DIR_V;
         w->align = FDK_ALIGN_START;
@@ -1985,6 +2010,7 @@ void fdk_widget_destroy(fdk_widget *w)
     if (w->type == FDK_W_IMAGE)
         fdk__image_destroy(w);
     fdk__display_destroy(w);
+    fdk__buttons_destroy(w);
     fdk__gl_area_destroy(w); /* a GL area's GL objects go with the widget */
     /* Phase 1: an installed layout manager is owned by the container
      * ("until detached or destroyed") — release it here */
@@ -2372,6 +2398,12 @@ static fdk_cursor widget_natural_cursor(const fdk_widget *w)
     case FDK_W_RADIO:
     case FDK_W_TABS:
     case FDK_W_MENUBAR:
+    case FDK_W_TOGGLE:
+    case FDK_W_MENUBUTTON:
+    case FDK_W_SPLITBUTTON:
+    case FDK_W_COLORBUTTON:
+    case FDK_W_FONTBUTTON:
+    case FDK_W_FILEBUTTON:
         return FDK_CURSOR_POINTER;
     default:
         return FDK_CURSOR_DEFAULT;
@@ -2644,6 +2676,8 @@ static void visit_focus(fdk_widget *w, focus_walk *walk)
     case FDK_W_COMBO: case FDK_W_SWITCH: case FDK_W_TREE:
     case FDK_W_TABLE: case FDK_W_CALENDAR: case FDK_W_SPLIT:
     case FDK_W_LINK: case FDK_W_EXPANDER: case FDK_W_RICHTEXT:
+    case FDK_W_TOGGLE: case FDK_W_MENUBUTTON: case FDK_W_SPLITBUTTON:
+    case FDK_W_COLORBUTTON: case FDK_W_FONTBUTTON: case FDK_W_FILEBUTTON:
         if (!walk->first) walk->first=w;
         if (walk->reverse && w==walk->current) walk->next=walk->previous;
         if (!walk->reverse && walk->previous==walk->current) walk->next=w;
@@ -3771,6 +3805,8 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
                     if (p->handlers.on_click)
                         p->handlers.on_click(p, p->user);
                 }
+            } else if (fdk__buttons_release(win, p, ev)) {
+                /* the toggle, split and picker buttons */
             } else if (fdk__display_dispatch(win, p, ev)) {
                 /* a rich text link or an info bar's close box */
             }
@@ -3811,6 +3847,8 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             }
         }
         if (fdk__controls_dispatch(win, hit, ev))
+            return true;
+        if (fdk__buttons_dispatch(win, hit, ev))
             return true;
         if (fdk__display_dispatch(win, hit, ev))
             return true;
@@ -4052,6 +4090,9 @@ static bool dispatch_target(fdk_window *win, widget_win *ws,
             return true;
         /* the rich text label's links take the arrows and Enter */
         if (ws->focus && fdk__display_dispatch(win, ws->focus, ev))
+            return true;
+        /* the toggle button works with Enter and Space like a click */
+        if (ws->focus && fdk__buttons_key(ws->focus, ev))
             return true;
         /* B2: the focused list takes arrows/Page/Home/End/Enter for
          * row navigation and activation (on_activate on Enter) */

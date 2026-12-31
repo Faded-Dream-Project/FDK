@@ -85,10 +85,12 @@ Next, in order:
    example and an animation check, the level bar, the seven-segment
    number, the info bar and the rich text label with links
    (`src/widget_display.c`, `tests/clients/display_widgets_test.c` run
-   by `tests/display_check.py`, `examples/display_widgets.c`). Next:
-   the Buttons family (toggle, menu and split buttons, button box,
-   colour, font and file picker buttons), then Input, Text, Lists,
-   Containers, Menus and bars, Dialogs, Other.
+   by `tests/display_check.py`, `examples/display_widgets.c`), and the
+   Buttons family (`src/widget_buttons.c`, `tests/clients/buttons_test.c`,
+   `examples/button_family.c`). Next: Input (search field, completion,
+   validators, masks; date and time editors; dial, range slider, key
+   sequence editor), then Text, Lists, Containers, Menus and bars,
+   Dialogs, Other.
 
 Open problems:
 

@@ -1381,8 +1381,8 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 | | Level bar, LCD-style number | ✅ continuous or blocks, inverted, vertical; seven-segment cells with decimals and a minus |
 | | Info bar / banner | ✅ five kinds, buttons with responses, close box, revealed; a banner is an info bar over the content (overlay) |
 | Buttons | Button, checkbox, radio, switch, link | ✅ |
-| | Toggle, menu button, split button, button box | ❌ |
-| | Colour, font, file picker buttons | ❌ |
+| | Toggle, menu button, split button, button box | ✅ [test](tests/clients/buttons_test.c), [example](examples/button_family.c) |
+| | Colour, font, file picker buttons | ✅ the modal dialogs; on_change after a choice |
 | Input | Entry with password and placeholder, spin, slider, combo | ✅ |
 | | Search field, completion, validators, input masks | ❌ |
 | | Date, time and date-time editors | ❌ |
@@ -1430,6 +1430,14 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   Bold and an Italic face of its family for that. Open: the AT-SPI
   bridge gives the new widgets the default role (the a11y outline lists
   them by type); a rich text label is not selectable.
+- [x] The button family — the toggle (click, Enter and Space), the menu
+  button's popup (opened under the button, a choice forwarded to the
+  button's on_menu, closed by the choice or a second click), the split
+  button's two parts, the button box's placements (start, end, centre,
+  fill, stacked) and the three picker buttons whose dialogs a forked
+  watchdog answers with Return and Escape — in the
+  [buttons test](tests/clients/buttons_test.c) (X11 events through
+  Xlib) and [examples/button_family.c](examples/button_family.c).
 - [x] Change and remove sorted table rows, rename and remove tree branches,
   and clear both models in the [model regression](tests/model_regression.c).
 - [x] Read an entire 440,000-byte file, save it and exercise find and

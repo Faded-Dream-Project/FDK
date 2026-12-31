@@ -47,6 +47,13 @@ static const char *role_name(fdk_widget_type t)
     case FDK_W_LCD: return "lcd";
     case FDK_W_INFOBAR: return "infobar";
     case FDK_W_RICHTEXT: return "richtext";
+    case FDK_W_TOGGLE: return "toggle";
+    case FDK_W_MENUBUTTON: return "menubutton";
+    case FDK_W_SPLITBUTTON: return "splitbutton";
+    case FDK_W_BUTTONBOX: return "buttonbox";
+    case FDK_W_COLORBUTTON: return "colorbutton";
+    case FDK_W_FONTBUTTON: return "fontbutton";
+    case FDK_W_FILEBUTTON: return "filebutton";
     case FDK_W_CUSTOM: return "custom";
     }
     return "widget";

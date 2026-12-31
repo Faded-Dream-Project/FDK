@@ -37,7 +37,7 @@ void fdk_widget_spin_set_range(fdk_widget *w, double min, double max)
 void fdk_widget_set_vertical(fdk_widget *w, bool vertical)
 {
     if (!w || (w->type != FDK_W_SLIDER && w->type != FDK_W_SEPARATOR
-               && w->type != FDK_W_LEVELBAR))
+               && w->type != FDK_W_LEVELBAR && w->type != FDK_W_BUTTONBOX))
         return;
     w->vertical = vertical;
     fdk__w_mark_dirty(w);

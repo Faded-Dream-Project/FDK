@@ -2703,6 +2703,14 @@ typedef enum {
     FDK_W_LCD,       /* a number on seven-segment cells              */
     FDK_W_INFOBAR,   /* a message strip with buttons and a close box */
     FDK_W_RICHTEXT,  /* styled text with clickable links             */
+    /* the button family of the second batch (docs/rendering.md) */
+    FDK_W_TOGGLE,    /* a button that stays down (checked)            */
+    FDK_W_MENUBUTTON, /* a button that opens a popup menu below it   */
+    FDK_W_SPLITBUTTON, /* a button with a separate arrow part opening a menu */
+    FDK_W_BUTTONBOX, /* a row of buttons with responses              */
+    FDK_W_COLORBUTTON, /* a swatch that opens the colour dialog     */
+    FDK_W_FONTBUTTON, /* a font name that opens the font dialog     */
+    FDK_W_FILEBUTTON, /* a file name that opens the file dialog     */
 } fdk_widget_type;
 
 /* theme: the default is a clean flat theme; a .fdktheme file is
@@ -4829,6 +4837,48 @@ FDK_API const char *fdk_widget_richtext_link_uri(fdk_widget *w, int index);
 FDK_API bool fdk_widget_richtext_link_range(fdk_widget *w, int index, int *start,
                                             int *end);
 
+/* The button family of the second batch. Toggle button
+ * (FDK_W_TOGGLE): a click or Enter/Space with the keyboard focus
+ * turns it on and off (fdk_widget_checked) and fires on_change, as
+ * fdk_widget_set_checked does.
+ *
+ * Menu button (FDK_W_MENUBUTTON): a button with an arrow that opens a
+ * popup menu under itself; items are added with
+ * fdk_widget_menu_button_add (the item's index, or -1). Choosing one
+ * fires the button's on_menu with the index. Split button
+ * (FDK_W_SPLITBUTTON): its label part fires on_click and its arrow
+ * part opens the menu (fdk_widget_split_button_add; choosing an item
+ * fires on_menu with its index).
+ *
+ * Button box (FDK_W_BUTTONBOX): a container of buttons;
+ * fdk_widget_button_box_add appends one with a response and returns
+ * its index. Choosing a button fires the box's on_menu with the
+ * response. fdk_widget_set_label_align places the row: START (the
+ * default), CENTER, END, or FILL (the buttons share the width);
+ * fdk_widget_set_vertical stacks them.
+ *
+ * Picker buttons: a click opens the modal dialog, and a choice fires
+ * on_change (the dialog blocks in its own loop, as the dialogs do).
+ * Colour button (FDK_W_COLORBUTTON): a swatch and "#rrggbb";
+ * set_color/color. Font button (FDK_W_FONTBUTTON): the family and the
+ * size; set_font/font. File button (FDK_W_FILEBUTTON): the file's
+ * name; set_path/path, set_filters (an fdk_dialog_desc's filters) and
+ * set_save (a save dialog with the current name suggested). The
+ * dialog's title is the widget's text unless set_title replaces it. */
+FDK_API int fdk_widget_menu_button_add(fdk_widget *w, const char *label);
+FDK_API int fdk_widget_split_button_add(fdk_widget *w, const char *label);
+FDK_API int fdk_widget_button_box_add(fdk_widget *w, const char *label, int response);
+FDK_API void fdk_widget_color_button_set_color(fdk_widget *w, fdk_color color);
+FDK_API fdk_color fdk_widget_color_button_color(const fdk_widget *w);
+FDK_API void fdk_widget_font_button_set_font(fdk_widget *w, const char *family, int size);
+FDK_API bool fdk_widget_font_button_font(const fdk_widget *w, char *family,
+                                         size_t cap, int *size);
+FDK_API void fdk_widget_file_button_set_path(fdk_widget *w, const char *path);
+FDK_API const char *fdk_widget_file_button_path(const fdk_widget *w);
+FDK_API void fdk_widget_file_button_set_filters(fdk_widget *w, const char *filters);
+FDK_API void fdk_widget_file_button_set_save(fdk_widget *w, bool save);
+FDK_API void fdk_widget_picker_set_title(fdk_widget *w, const char *title);
+
 /* Menu bar: a horizontal bar of menus. fdk_widget_menu_add(bar, "File")
  * adds one and returns it; fdk_widget_menu_item(menu, "&Open…", "Ctrl+O")
  * appends an item and returns its index; choosing one fires the menu's
@@ -4863,6 +4913,10 @@ FDK_API void fdk_widget_menu_item_set_checked(fdk_widget *menu, int index, bool 
 FDK_API fdk_widget *fdk_menu_create(fdk_window *win);
 FDK_API fdk_widget *fdk_menu_context(fdk_window *win, int x, int y,
                              fdk_widget *menu);
+/* The popup showing a menu's items, or NULL while the menu is closed
+ * (its rect is the popup's; a row's height is its height over the
+ * number of items). */
+FDK_API fdk_widget *fdk_widget_menu_popup(fdk_widget *menu);
 
 /* Tabs: one row of tabs (fdk_widget_tabs_add), the selected tab is
  * highlighted; choosing one fires on_menu with its index; a tab's close

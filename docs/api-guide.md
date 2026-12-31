@@ -62,8 +62,10 @@ fdk_widget_frame(win);
 
 Types: LABEL, BUTTON, ENTRY, TEXTVIEW, LIST, TREE, TABLE, CONTAINER,
 CHECK, RADIO, SLIDER, PROGRESS, SPIN, COMBO, MENU, SPLIT, STATUSBAR,
-TOOLBAR, GROUPBOX, EXPANDER, LINK, IMAGE, SCROLLED, CALENDAR, and the
-display widgets LEVELBAR, LCD, INFOBAR and RICHTEXT.
+TOOLBAR, GROUPBOX, EXPANDER, LINK, IMAGE, SCROLLED, CALENDAR, the
+display widgets LEVELBAR, LCD, INFOBAR and RICHTEXT, and the button
+family TOGGLE, MENUBUTTON, SPLITBUTTON, BUTTONBOX, COLORBUTTON,
+FONTBUTTON and FILEBUTTON.
 
 ```c
 /* a picture that keeps its aspect ratio inside its rect */
@@ -91,13 +93,30 @@ fdk_widget *rich = fdk_widget_add(root, FDK_W_RICHTEXT);
 fdk_widget_richtext_set_markup(rich, "See the <a href=\"https://example.org\">guide</a>.");
 ```
 
+```c
+/* the button family */
+fdk_widget *menu = fdk_widget_add(root, FDK_W_MENUBUTTON);
+fdk_widget_set_text(menu, "Options");
+fdk_widget_menu_button_add(menu, "First");     /* on_menu(menu, 0) */
+
+fdk_widget *box = fdk_widget_add(root, FDK_W_BUTTONBOX);
+fdk_widget_button_box_add(box, "Cancel", 2);   /* on_menu(box, 2) */
+fdk_widget_button_box_add(box, "OK", 1);
+fdk_widget_set_label_align(box, FDK_ALIGN_END);
+
+fdk_widget *colour = fdk_widget_add(root, FDK_W_COLORBUTTON);
+fdk_widget_color_button_set_color(colour, FDK_RGB(0x53, 0xE0, 0xD3));
+/* a click opens the colour dialog; a choice fires on_change */
+```
+
 A spinner (`fdk_widget_add(root, FDK_W_SPINNER)` with
 `fdk_widget_set_indeterminate(w, true)`) and an indeterminate progress
 bar animate on the window's frame clock by themselves: the event loop
 presents their frames while it waits, and reduced motion leaves the
 spinner at rest. [examples/display_widgets.c](../examples/display_widgets.c)
-shows every display widget; the markup subset of the rich text label
-is listed in [fdk.h](../include/fdk/fdk.h).
+shows every display widget and [examples/button_family.c](../examples/button_family.c)
+the button family; the markup subset of the rich text label is listed
+in [fdk.h](../include/fdk/fdk.h).
 
 ## 4. Layout
 

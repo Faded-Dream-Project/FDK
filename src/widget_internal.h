@@ -206,6 +206,8 @@ struct fdk_widget {
                               * fit is set (the default, FILL) */
     struct fdk_display *disp; /* the display widgets' own state
                                * (widget_display.c) */
+    struct fdk_buttons *btn; /* the button family's own state
+                              * (widget_buttons.c) */
 };
 
 /* ------------------------------------------------------------- helpers ---
@@ -259,5 +261,14 @@ void fdk__display_assign_children(fdk_widget *w, const fdk_theme *t);
 void fdk__display_destroy(fdk_widget *w);
 void fdk__display_text_changed(fdk_widget *w);
 void fdk__display_animate(fdk_widget *w, bool on);
+/* the button family (widget_buttons.c) */
+void fdk__buttons_measure(fdk_widget *w, const fdk_theme *t, int *mw, int *mh);
+void fdk__buttons_paint(fdk_canvas *cv, fdk_widget *w, fdk_theme *t, fdk_font *font);
+bool fdk__buttons_dispatch(fdk_window *win, fdk_widget *w, const fdk_event *ev);
+bool fdk__buttons_release(fdk_window *win, fdk_widget *w, const fdk_event *ev);
+void fdk__buttons_assign_children(fdk_widget *w, const fdk_theme *t);
+void fdk__buttons_destroy(fdk_widget *w);
+bool fdk__buttons_key(fdk_widget *w, const fdk_event *ev);
+void fdk__menu_close(fdk_widget *menu);
 
 #endif /* FDK_WIDGET_INTERNAL_H */

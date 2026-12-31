@@ -146,7 +146,7 @@ $(LIB_SO): $(OBJS)
 
 # Independent X11 peers in the conformance probes still use Xlib.
 $(BUILD)/clients/xim_bridge $(BUILD)/clients/cap_probe $(BUILD)/clients/scene_gpu_probe $(BUILD)/clients/gl_area_probe: CFLAGS += $(BACKEND_FLAGS)
-$(addprefix $(BUILD)/clients/,x11_resize_probe dialog_probe dnd_probe dnd_widgets_probe xds_probe xds_peer stdlib_dialog_probe xim_test clip_manager_probe grab_probe button_map_probe scene_gpu_probe gl_area_probe): BACKEND_LIBS += -lX11
+$(addprefix $(BUILD)/clients/,x11_resize_probe dialog_probe dnd_probe dnd_widgets_probe xds_probe xds_peer stdlib_dialog_probe xim_test clip_manager_probe grab_probe button_map_probe scene_gpu_probe gl_area_probe buttons_test): BACKEND_LIBS += -lX11
 $(BUILD)/clients/async_inline_probe: tests/clients/async_inline_probe.c src/image_async.c $(LIB_A) \
         $(LIB_HEADERS) | $(BUILD)/clients
 	$(CC) $(filter-out -DFDK_HAVE_THREADS=1,$(CFLAGS) $(THREAD_FLAGS)) -Isrc \

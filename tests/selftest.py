@@ -4952,15 +4952,16 @@ def suite_design():
 
 
 def suite_display_widgets():
-    exe = os.path.join(BUILD, "clients", "display_widgets_test")
-    if not os.path.exists(exe):
-        blocked("display widgets test binary", "make clients")
+    exes = [os.path.join(BUILD, "clients", name)
+            for name in ("display_widgets_test", "buttons_test")]
+    if not all(os.path.exists(exe) for exe in exes):
+        blocked("display widgets test binaries", "make clients")
     with scenario("display widgets"):
         result = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "tests", "display_check.py"), exe],
-            capture_output=True, text=True, timeout=240)
+            [sys.executable, os.path.join(ROOT, "tests", "display_check.py"), *exes],
+            capture_output=True, text=True, timeout=300)
         lines = [line for line in result.stdout.splitlines() if line.strip()]
-        report("display widgets " + " | ".join(lines[-2:]), result.returncode == 0,
+        report("display widgets " + " | ".join(lines[-3:]), result.returncode == 0,
                result.stdout + result.stderr)
 
 

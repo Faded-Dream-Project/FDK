@@ -1084,6 +1084,19 @@ fdk_widget *fdk_menu_context(fdk_window *win, int x, int y,
     return m->popup;
 }
 
+/* the popup showing a menu's items (NULL when the menu is closed) */
+fdk_widget *fdk_widget_menu_popup(fdk_widget *menu)
+{
+    menu_state *m = menu_of(menu);
+    return m ? m->popup : NULL;
+}
+
+/* close a menu's popup (internal: the menu and split buttons) */
+void fdk__menu_close(fdk_widget *menu)
+{
+    menu_close(menu_of(menu));
+}
+
 /* create a standalone context menu widget (parented on the root so it
  * can paint); items are added with fdk_widget_menu_item and friends */
 fdk_widget *fdk_menu_create(fdk_window *win)

@@ -198,7 +198,8 @@ void fdk_widget_set_label_ellipsize(fdk_widget *w, bool ellipsize)
 
 void fdk_widget_set_label_align(fdk_widget *w, fdk_align align)
 {
-    if (!w || (w->type != FDK_W_LABEL && w->type != FDK_W_RICHTEXT))
+    if (!w || (w->type != FDK_W_LABEL && w->type != FDK_W_RICHTEXT
+               && w->type != FDK_W_BUTTONBOX))
         return;
     w->label_align = align;
     fdk__w_mark_dirty(w);

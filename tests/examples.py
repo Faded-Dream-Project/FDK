@@ -54,6 +54,7 @@ TITLES = {
     "transition": "Transitions",
     "widget_gallery": "FDK widget gallery",
     "display_widgets": "FDK display widgets",
+    "button_family": "FDK button family",
 }
 
 
