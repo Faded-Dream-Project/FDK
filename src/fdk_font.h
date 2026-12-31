@@ -52,7 +52,9 @@ typedef struct {
     uint32_t tag;
     int32_t min, def, max; /* 16.16 */
     double value;          /* the coordinate set, in design units */
-    double norm;           /* -1..1, 0 at the default */
+    double norm;           /* -1..1, 0 at the default, through the avar map */
+    const uint8_t *avar;   /* the axis's avar segment map (the pairs), or NULL */
+    uint16_t avar_pairs;
 } fdk_var_axis;
 
 typedef struct fdk_var {

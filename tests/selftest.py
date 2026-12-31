@@ -3773,8 +3773,8 @@ def suite_unicode():
 
 
 def suite_shaping():
-    # shaping: harfbuzz (when present) cross-validated against the
-    # built-in pipeline; the fallback path runs as a child
+    # shaping: the built-in engine cross-validated against
+    # libharfbuzz (the reference, tests/hbref.h, when installed)
     hb_bin = os.path.join(BUILD, "hbshape_test")
     hcc = subprocess.run(
         ["cc", *SAN_FLAGS, "-O2", f"-I{os.path.join(ROOT, 'include')}",
@@ -3784,7 +3784,7 @@ def suite_shaping():
     if hcc.returncode != 0:
         return report("hbshape test (compile)", False, hcc.stderr)
     rc = subprocess.run([hb_bin], capture_output=True, text=True)
-    report("shaping (harfbuzz optional, fallback verified)",
+    report("shaping (libharfbuzz reference when installed)",
                   rc.returncode == 0, rc.stdout + rc.stderr)
 
     return True

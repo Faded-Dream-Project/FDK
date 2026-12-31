@@ -11,6 +11,8 @@
  */
 #include <fdk/fdk.h>
 
+#include "hbref.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -129,16 +131,19 @@ int main(void)
               texts[t], a.l, a.r, a.t, a.b, a.ink, b.l, b.r, b.t, b.b, b.ink);
     }
 
-    /* advances follow HVAR as libharfbuzz reads it */
-    if (fdk_harfbuzz_available()) {
+    /* advances follow HVAR as libharfbuzz reads it (the reference,
+     * tests/hbref.h, at the same coordinate) */
+    if (hbref_available()) {
         static const double weights[] = { 300, 450, 650, 900 };
         for (int w = 0; w < 4; w++) {
             fdk_font_set_variation(var, WGHT, weights[w]);
             for (int t = 0; t < 4; t++) {
+                fdk_shaped_glyph g[64];
+                int ref = hbref_shape(VAR, 0, 80, texts[t], NULL, &weights[w], 1, false, g, 64);
                 int own = advance(var, texts[t], FDK_SHAPER_BUILTIN);
-                int ref = advance(var, texts[t], FDK_SHAPER_HARFBUZZ);
-                CHECK(abs(own - ref) <= 1, "'%s' at wght %g: advance %.3f against HarfBuzz's %.3f",
-                      texts[t], weights[w], own / 64.0, ref / 64.0);
+                CHECK(ref > 0 && abs(own - g[0].x_advance) <= 1,
+                      "'%s' at wght %g: advance %.3f against HarfBuzz's %.3f",
+                      texts[t], weights[w], own / 64.0, ref > 0 ? g[0].x_advance / 64.0 : 0.0);
             }
         }
     }

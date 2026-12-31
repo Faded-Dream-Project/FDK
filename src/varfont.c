@@ -5,7 +5,9 @@
  * table leaves the default instance (the font's static outlines).
  *
  * A coordinate is normalized per axis to -1..1 (0 at the default) as
- * the OpenType variation tables expect it. The outline deltas of a
+ * the OpenType variation tables expect it, then mapped through the
+ * font's avar table when it has one (a piecewise-linear map per axis,
+ * which the deltas assume). The outline deltas of a
  * glyph are applied to the points a tuple names; the interpolation of
  * unnamed points (IUP) is not done, so a font that leaves most points
  * of a glyph unnamed in its tuples interpolates less smoothly than it
@@ -79,6 +81,27 @@ bool fdk__var_open(fdk_var *v, fdk_sfnt *sf)
         16u + (uint32_t)n_axes * axis_size + (uint32_t)n_inst * inst_size <= len)
         v->n_instances = n_inst;
 
+    /* avar: a piecewise-linear map of each normalized coordinate (the
+     * version 1 layout; version 2 keeps it and adds data after it) */
+    uint32_t avar_len = 0;
+    const uint8_t *avar = fdk__find_table(sf, 0x61766172u /* 'avar' */, &avar_len);
+    if (avar && avar_len >= 8 && be16(avar) >= 1 && be16(avar) <= 2 &&
+        be16(avar + 6) == n_axes) {
+        uint32_t at = 8;
+        for (int i = 0; i < n_axes && i < FDK_VAR_MAX_AXES; i++) {
+            if (!in_table(avar, avar_len, at, 2))
+                break;
+            uint16_t pairs = be16(avar + at);
+            if (!in_table(avar, avar_len, at + 2, 4u * pairs) || pairs < 2) {
+                at += 2;
+                continue;
+            }
+            v->axes[i].avar = avar + at + 2;
+            v->axes[i].avar_pairs = pairs;
+            at += 2 + 4u * pairs;
+        }
+    }
+
     v->gvar = fdk__find_table(sf, 0x67766172u /* 'gvar' */, &v->gvar_len);
     v->hvar = fdk__find_table(sf, 0x48564152u /* 'HVAR' */, &v->hvar_len);
     if (v->gvar) {
@@ -104,6 +127,34 @@ bool fdk__var_open(fdk_var *v, fdk_sfnt *sf)
 }
 
 /* --------------------------------------------------------------- axes --- */
+
+/* the avar mapping of a normalized coordinate: linear between the
+ * axis's pairs (F2DOT14 from and to values). Beyond the first and the
+ * last pair the coordinate keeps its slope (the offset of that pair is
+ * carried on), as HarfBuzz reads a map that does not reach -1 and 1. */
+static double avar_map(const fdk_var_axis *a, double n)
+{
+    if (!a->avar || a->avar_pairs == 0)
+        return n;
+    const uint8_t *p = a->avar;
+    double first_from = bes16(p) / 16384.0, first_to = bes16(p + 2) / 16384.0;
+    uint32_t last = 4u * (uint32_t)(a->avar_pairs - 1);
+    double last_from = bes16(p + last) / 16384.0, last_to = bes16(p + last + 2) / 16384.0;
+    if (n <= first_from)
+        return n - first_from + first_to;
+    if (n >= last_from)
+        return n - last_from + last_to;
+    for (int i = 1; i < a->avar_pairs; i++, p += 4) {
+        double from = bes16(p + 4) / 16384.0, to = bes16(p + 6) / 16384.0;
+        if (n <= from) {
+            double prev_from = bes16(p) / 16384.0, prev_to = bes16(p + 2) / 16384.0;
+            if (from <= prev_from)
+                return to;
+            return prev_to + (to - prev_to) * (n - prev_from) / (from - prev_from);
+        }
+    }
+    return n;
+}
 
 /* the normalized coordinate of a value on one axis */
 static double normalize(const fdk_var_axis *a, double value)
@@ -146,6 +197,7 @@ bool fdk__var_set(fdk_var *v, uint32_t tag, double value)
             a->norm = -1;
         if (a->norm > 1)
             a->norm = 1;
+        a->norm = avar_map(a, a->norm);
         v->active = false;
         for (int k = 0; k < v->n_axes; k++)
             v->active |= v->axes[k].norm != 0;

@@ -906,8 +906,22 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     sandbox; parity is unverified)
 
 **Text**
-- [x] TrueType/CFF, system font discovery, bidi, Arabic shaping, basic Indic, optional HarfBuzz
-- [ ] Own full shaping engine (HarfBuzz is outside the dependency rule)
+- [x] TrueType/CFF, system font discovery, bidi, Arabic shaping, basic Indic
+- [x] Own full shaping engine (HarfBuzz is outside the dependency rule).
+  `src/otlayout.c` reads GSUB (types 1–8) and GPOS (types 1–9) with
+  GDEF, the lookup flags, the Unicode joining of the cursive scripts
+  and the features by language system; the HarfBuzz bridge
+  (`src/hbshape.c`, libharfbuzz dlopen'd) is retired — the API keeps
+  `fdk_set_shaper` and `fdk_harfbuzz_available` (always false), every
+  shaper value selects the built-in engine — and libharfbuzz shapes
+  the reference in the tests only (`tests/hbref.h`): the layout
+  regression and the variable font regression compare against it, and
+  the [sweep](tests/clients/otl_compare.c) over the installed fonts
+  agrees with it on every Latin, Greek, Cyrillic, Vietnamese and
+  Arabic string of the corpus for the fonts that have the glyphs (60 of
+  119 here; the rest differ in Devanagari only or lack the marks).
+  Open: the Indic and other complex-script shapers, the fallback mark
+  placement of fonts without mark positioning.
 - [x] Font fallback across scripts, verified with CJK and emoji: an explicit
   list (`fdk_font_set_fallbacks`) and the system's fonts (probed once per
   file for the scripts they cover, the closest family first, colour emoji
@@ -927,11 +941,14 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     `fdk_font_variation_axes`, `fdk_font_set_variation`,
     `fdk_font_named_instances`, `fdk_font_set_named_instance`; `gvar`
     deltas on the outlines (simple and composite glyphs) and `HVAR` on
-    the advances, the coordinates handed to libharfbuzz. The
+    the advances (the HVAR delta rounded to font units, as libharfbuzz
+    applies it), the normalized coordinates mapped through the font's
+    `avar` table and handed to libharfbuzz as the reference. The
     [regression](tests/varfont_regression.c) sets Noto Serif SC Variable
     to weight 900 and matches the family's static Black face (ink within
     3 %, identical here) and libharfbuzz's advances at four coordinates.
-    Open: interpolation of unnamed points (IUP), CFF2, VVAR/MVAR.
+    Open: interpolation of unnamed points (IUP), CFF2, VVAR/MVAR,
+    the version 2 `avar` table (its version 1 part is applied).
   - [ ] OpenType features (kern, liga, ssXX, locl...)
     - [x] the layout tables and a feature API: `fdk_font_set_feature`,
       `fdk_font_features`, `fdk_set_shaper`; the built-in engine applies
@@ -1031,8 +1048,8 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   [paragraph.c](examples/paragraph.c) (click, drag and arrows on a
   styled paragraph). The [guide](docs/rendering.md#rich-paragraphs) has
   the model. Open: hyphenation (no patterns ship with the toolkit and
-  none are generated) and the Arabic and Indic reference comparisons of the built-in shaper
-  (HarfBuzz is the default shaper where it is installed).
+  none are generated) and the Indic reference comparisons of the built-in
+  shaper (the Arabic ones are in otlayout_regression and the sweep).
 
 **Images**
 - [x] PNG load and save; BMP, TGA, PPM

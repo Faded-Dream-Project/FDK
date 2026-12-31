@@ -2157,16 +2157,19 @@ typedef struct {
     uint32_t cluster;
 } fdk_shaped_glyph;
 
-/* Shape UTF-8 into glyphs. With libharfbuzz (dlopen'd when present,
- * never linked or required) this is full OpenType shaping — script
- * itemization, contextual forms, mark attachment, ligatures, GPOS
- * positioning — for every script the font covers. Without it the
- * built-in fallback returns one glyph per code point through the
- * font cmap, kern format-0 pairs applied, no substitutions.
+/* Shape UTF-8 into glyphs with the built-in engine (src/otlayout.c):
+ * the characters through the font's cmap (a combining mark composes
+ * with the glyph before it when the font has the composed character,
+ * a character the font lacks is drawn through its canonical
+ * decomposition), then the font's GSUB (the default features of the
+ * script, the Unicode joining forms of the cursive scripts, the
+ * features set with fdk_font_set_feature) and GPOS (ligature, pair,
+ * cursive and mark positioning), then the legacy kern table when GPOS
+ * positions nothing. The glyphs come back in logical order (the text
+ * pipeline reorders right-to-left runs when drawing).
  * Returns the glyph count, or 0 on error / max too small.
  * FDK_SHAPE_VISUAL: the input is already in visual order (an RTL
- * line FDK reordered before): the direction is pinned LTR so
- * libharfbuzz will not reverse it again. */
+ * line FDK reordered before). */
 #define FDK_SHAPE_VISUAL 1
 FDK_API size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
                       fdk_shaped_glyph *out, size_t max, int flags);
@@ -2231,14 +2234,15 @@ FDK_API int fdk_font_named_instances(const fdk_font *font, fdk_named_instance *o
 /* Set every axis to a named instance's coordinates (the index into
  * fdk_font_named_instances). Returns false for a bad index. */
 FDK_API bool fdk_font_set_named_instance(fdk_font *font, int index);
-/* The shaper behind fdk_font_shape and the text drawing. AUTO uses
- * libharfbuzz when its library loads at run time and the built-in
- * engine otherwise; BUILTIN never loads it; HARFBUZZ insists on it and
- * falls back to the built-in engine when it cannot load. The built-in
- * engine applies the font's own GSUB and GPOS (ligatures, contextual and
- * alternate substitutions, pair and single adjustments), the legacy
- * kern table when GPOS positions nothing, and the Arabic and Indic
- * shaping of the text pipeline. Returns 0, -1 on an unknown shaper. */
+/* The shaper behind fdk_font_shape and the text drawing. Every value
+ * selects the built-in engine: it applies the font's own GSUB and GPOS
+ * (ligatures, contextual and alternate substitutions, GDEF glyph
+ * classes and lookup flags, pair, single, cursive and mark
+ * adjustments), the Unicode joining of the cursive scripts, and the
+ * legacy kern table when GPOS positions nothing. The HarfBuzz bridge
+ * (libharfbuzz loaded at run time) was retired; FDK_SHAPER_HARFBUZZ
+ * stays in the enumeration for compatibility and selects the built-in
+ * engine like the others. Returns 0, -1 on an unknown shaper. */
 typedef enum {
     FDK_SHAPER_AUTO = 0,
     FDK_SHAPER_BUILTIN,
@@ -2246,7 +2250,7 @@ typedef enum {
 } fdk_shaper;
 FDK_API int fdk_set_shaper(fdk_shaper shaper);
 FDK_API fdk_shaper fdk_get_shaper(void);
-/* the shaper that shaped the last run: BUILTIN or HARFBUZZ */
+/* the shaper that shaped the last run: always FDK_SHAPER_BUILTIN */
 FDK_API fdk_shaper fdk_shaper_last(void);
 
 /* Font fallback. A font maps the characters it was made for; the ones
@@ -2290,7 +2294,8 @@ FDK_API int fdk_canvas_draw_shaped_266(fdk_canvas *cv, const fdk_font *font,
                                const fdk_shaped_glyph *glyphs, size_t n,
                                fdk_color color);
 
-/* True when libharfbuzz was found and shapes fdk_font_shape calls. */
+/* Retired with the HarfBuzz bridge: always false (libharfbuzz is the
+ * reference of the test suite only, never loaded by the library). */
 FDK_API bool fdk_harfbuzz_available(void);
 
 /* Advance width of UTF-8 text in pixels (no drawing). */

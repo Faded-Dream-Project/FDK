@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hbref.h"
+
 static int fails, skips;
 
 #define CHECK(cond, ...)                                                \
@@ -36,14 +38,31 @@ static size_t shape(fdk_font *f, fdk_shaper shaper, const char *text, fdk_shaped
     return n;
 }
 
+/* libharfbuzz shapes the same font file (the reference, tests/hbref.h):
+ * the file and the language system of the font under test */
+static const char *ref_path;
+static const char *ref_language = "";
+
+static fdk_font *open_font(const char *path)
+{
+    ref_path = path;
+    return fdk_font_load(path, 0, 20);
+}
+
+static size_t reference(const char *text, fdk_shaped_glyph *out)
+{
+    int n = hbref_shape(ref_path, 0, 20, text, ref_language, NULL, 0, false, out, MAX_G);
+    return n > 0 ? (size_t)n : 0;
+}
+
 /* builtin against HarfBuzz: the same glyphs, advances within 1/64 px
  * (the built-in engine rounds the advance and the adjustment separately) */
 static void compare(fdk_font *f, const char *text)
 {
     fdk_shaped_glyph a[MAX_G], b[MAX_G];
     size_t na = shape(f, FDK_SHAPER_BUILTIN, text, a);
-    size_t nb = shape(f, FDK_SHAPER_HARFBUZZ, text, b);
-    CHECK(nb > 0 && fdk_shaper_last() == FDK_SHAPER_HARFBUZZ, "HarfBuzz shaped \"%s\"", text);
+    size_t nb = reference(text, b);
+    CHECK(nb > 0, "HarfBuzz shaped \"%s\"", text);
     CHECK(na == nb, "\"%s\": %zu glyphs against HarfBuzz's %zu", text, na, nb);
     for (size_t i = 0; i < na && i < nb; i++) {
         CHECK(a[i].gid == b[i].gid, "\"%s\" glyph %zu: %u against HarfBuzz's %u", text, i,
@@ -69,7 +88,7 @@ static void compare_arabic(fdk_font *f, const char *text)
         return;
     }
     fdk_shaped_glyph a[MAX_G], b[MAX_G];
-    size_t na = shape(f, FDK_SHAPER_BUILTIN, text, a), nb = shape(f, FDK_SHAPER_HARFBUZZ, text, b);
+    size_t na = shape(f, FDK_SHAPER_BUILTIN, text, a), nb = reference(text, b);
     CHECK(na == nb, "\"%s\": %zu glyphs against HarfBuzz's %zu", text, na, nb);
     for (size_t i = 0; i < na && i < nb; i++) {
         size_t r = nb - 1 - i;
@@ -96,7 +115,7 @@ static int ligatures_of(fdk_font *f)
 
 static void test_font(const char *path, int has_liga)
 {
-    fdk_font *f = fdk_font_load(path, 0, 20);
+    fdk_font *f = open_font(path);
     if (!f) {
         printf("otlayout_regression: SKIP %s (not installed)\n", path);
         skips++;
@@ -154,7 +173,7 @@ static void test_font(const char *path, int has_liga)
         CHECK(liga, "%s: the feature list has liga", path);
     /* the switch */
     CHECK(fdk_set_shaper((fdk_shaper)99) == -1, "an unknown shaper is refused");
-    if (fdk_harfbuzz_available()) {
+    if (hbref_available()) {
         compare(f, "fi fl AV office To Wa");
         compare(f, "AVATAR WWW");
         compare(f, "Te Wa Yo AV");
@@ -185,7 +204,7 @@ static void test_font(const char *path, int has_liga)
  * anchor (not at the pen), a second mark stacks on the first */
 static void test_marks(const char *path)
 {
-    fdk_font *f = fdk_font_load(path, 0, 20);
+    fdk_font *f = open_font(path);
     if (!f) {
         printf("otlayout_regression: SKIP %s (not installed)\n", path);
         skips++;
@@ -201,9 +220,9 @@ static void test_marks(const char *path)
         CHECK(shape(f, FDK_SHAPER_BUILTIN, "\xcc\x81", lone) == 1, "%s: the accent alone shapes", path);
         CHECK(g[1].gid == lone[0].gid && g[1].cluster == 0,
               "%s: the attached accent joins its base's cluster (got %u)", path, g[1].cluster);
-        if (fdk_harfbuzz_available()) {
+        if (hbref_available()) {
             fdk_shaped_glyph h[MAX_G];
-            size_t m = shape(f, FDK_SHAPER_HARFBUZZ, "q\xcc\x81", h);
+            size_t m = reference("q\xcc\x81", h);
             CHECK(m == 2 && h[1].gid == g[1].gid && abs(h[1].x_offset - g[1].x_offset) <= 1 &&
                   abs(h[1].y_offset - g[1].y_offset) <= 1,
                   "%s: the attached accent sits where HarfBuzz puts it (%d, %d against %d, %d)", path,
@@ -233,7 +252,7 @@ static void test_marks(const char *path)
  * HarfBuzz, given the same language, must agree on the glyph */
 static void test_language(const char *path)
 {
-    fdk_font *f = fdk_font_load(path, 0, 20);
+    fdk_font *f = open_font(path);
     if (!f) {
         printf("otlayout_regression: SKIP %s (not installed)\n", path);
         skips++;
@@ -263,18 +282,21 @@ static void test_language(const char *path)
     fdk_font_set_language(f, "xx");
     CHECK(shape(f, FDK_SHAPER_BUILTIN, "\xd0\xb1", r) == 1 && r[0].gid == d[0].gid,
           "an unknown language shapes like the default");
-    if (fdk_harfbuzz_available()) {
+    if (hbref_available()) {
         fdk_shaped_glyph h[MAX_G];
         fdk_font_set_language(f, "mk");
-        size_t nh = shape(f, FDK_SHAPER_HARFBUZZ, "\xd0\xb1", h);
+        ref_language = "mk";
+        size_t nh = reference("\xd0\xb1", h);
         CHECK(nh == 1 && h[0].gid == m[0].gid, "%s: HarfBuzz with language mk draws б as %u (built-in %u)",
               path, nh ? h[0].gid : 0, nm ? m[0].gid : 0);
         fdk_font_set_language(f, "");
-        nh = shape(f, FDK_SHAPER_HARFBUZZ, "\xd0\xb1", h);
+        ref_language = "";
+        nh = reference("\xd0\xb1", h);
         CHECK(nh == 1 && h[0].gid == d[0].gid, "%s: HarfBuzz without a language draws б as %u (built-in %u)",
               path, nh ? h[0].gid : 0, nd ? d[0].gid : 0);
     }
     fdk_font_set_language(f, NULL);
+    ref_language = "";
     fdk_font_destroy(f);
 }
 

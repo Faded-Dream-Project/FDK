@@ -79,7 +79,6 @@ int main(int argc, char **argv)
     g_log = fdk_widget_add(root, FDK_W_TEXTVIEW);
     fdk_widget_set_text(g_log, "type - dead keys / IME preedit show here");
 
-    printf("harfbuzz: %d\n", fdk_harfbuzz_available() ? 1 : 0);
     fflush(stdout);
     fdk_widget_focus(entry); /* opens the input method */
 

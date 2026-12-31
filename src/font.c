@@ -2,7 +2,7 @@
  * FDK — fonts and text, built in: no FreeType, no fontconfig.
  *
  * sfnt parsing (TrueType, OpenType/CFF and collections), cmap, metrics,
- * kerning (kern format 0; GPOS through the harfbuzz bridge), UTF-8 layout
+ * kerning (kern format 0; GSUB and GPOS through otlayout.c), UTF-8 layout
  * and a self-reliant system font discovery that walks the standard font
  * directories and the FDK_FONT_PATH override. The glyph engine itself is
  * glyph.c (outlines, grid fitting of stems and horizontal features, exact
@@ -30,7 +30,6 @@
 
 static size_t utf8_put(char *out, uint32_t cp);
 static bool font_maps(const fdk_font *f, uint32_t cp);
-static int font_coords(const fdk_font *f, double *out, int cap);
 static bool var_active(const fdk_font *f);
 
 #ifdef _WIN32
@@ -415,32 +414,6 @@ bool fdk_font_set_feature(fdk_font *font, uint32_t tag, uint32_t value)
     font->feat_val[font->n_feat] = value;
     font->n_feat++;
     return true;
-}
-
-/* the tags the built-in engine applies by default: an entry that only
- * switches one of them on changes nothing */
-static bool default_feature(uint32_t tag)
-{
-    static const uint32_t defaults[] = {
-        FDK_OT_TAG('c', 'c', 'm', 'p'), FDK_OT_TAG('l', 'o', 'c', 'l'),
-        FDK_OT_TAG('r', 'l', 'i', 'g'), FDK_OT_TAG('i', 's', 'o', 'l'),
-        FDK_OT_TAG('f', 'i', 'n', 'a'), FDK_OT_TAG('m', 'e', 'd', 'i'),
-        FDK_OT_TAG('i', 'n', 'i', 't'), FDK_OT_TAG('l', 'i', 'g', 'a'),
-        FDK_OT_TAG('c', 'l', 'i', 'g'), FDK_OT_TAG('c', 'a', 'l', 't'),
-        FDK_OT_TAG('k', 'e', 'r', 'n'), FDK_OT_TAG('d', 'i', 's', 't')
-    };
-    for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; i++)
-        if (defaults[i] == tag)
-            return true;
-    return false;
-}
-
-static bool font_changes_features(const fdk_font *f)
-{
-    for (int i = 0; i < f->n_feat; i++)
-        if (f->feat_val[i] != 1 || !default_feature(f->feat_tag[i]))
-            return true;
-    return false;
 }
 
 int fdk_font_features(const fdk_font *font, uint32_t script, uint32_t *tags, int cap)
@@ -931,13 +904,16 @@ static void draw_one(fdk_canvas *cv, fdk_font *f, int gx266, int y,
         fdk__canvas_draw_glyph(cv, gx, gy, g->bitmap, g->w, g->h, color, lut);
 }
 
-/* harfbuzz bridge (src/hbshape.c): full shaping when the library is
- * present; -1 = unavailable (fall back to the per-code-point path),
- * -2 = output buffer too small (an error) */
-int fdk__hb_shape(const void *data, size_t size, int face, double px,
-                  const char *utf8, int len, bool visual,
-                  fdk_shaped_glyph *out, size_t max, const char *language,
-                  const double *coords, int n_coords);
+/* The HarfBuzz bridge was retired: libharfbuzz is outside the
+ * dependency rule and the built-in engine shapes every script the
+ * comparisons cover (tests/otlayout_regression.c, with libharfbuzz as
+ * the reference in the tests only, tests/hbref.h). The entry points
+ * stay: every shaper value selects the built-in engine and this
+ * always reports it absent. */
+bool fdk_harfbuzz_available(void)
+{
+    return false;
+}
 
 size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
                       fdk_shaped_glyph *out, size_t max, int flags)
@@ -947,21 +923,7 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
     if (len < 0)
         len = (int)strlen(utf8);
     const fdk_font *f = font;
-    /* libharfbuzz shapes when it is the shaper asked for and the font
-     * carries no features of its own (the features are the built-in
-     * engine's) */
-    if (g_shaper != FDK_SHAPER_BUILTIN && !font_changes_features(f)) {
-        double coords[FDK_VAR_AXES_MAX];
-        int n = fdk__hb_shape(f->sf.data, f->sf.size, f->face, f->px, utf8,
-                              len, (flags & FDK_SHAPE_VISUAL) != 0, out, max,
-                              f->language, coords, font_coords(f, coords, FDK_VAR_AXES_MAX));
-        if (n >= 0) {
-            g_last_shaper = FDK_SHAPER_HARFBUZZ;
-            return (size_t)n;
-        }
-        if (n == -2)
-            return 0; /* max too small: an error, never a silent fallback */
-    }
+    (void)flags;
     g_last_shaper = FDK_SHAPER_BUILTIN;
     /* the built-in engine: one glyph per code point through the cmap,
      * then the font's GSUB substitutions and GPOS adjustments (the
@@ -1121,7 +1083,6 @@ static int chunk_end(const char *utf8, int at, int len)
 static fdk_font *font_for_cp(fdk_font *f, uint32_t cp, fdk_font *prev, int presentation);
 static int presentation_after(const char *utf8, int p, int end);
 static bool font_maps(const fdk_font *f, uint32_t cp);
-static int font_coords(const fdk_font *f, double *out, int cap);
 static bool var_active(const fdk_font *f);
 static bool fb_ignorable(uint32_t cp);
 
@@ -1776,7 +1737,10 @@ static void font_advances(fdk_font *f)
         uint32_t idx =
             gid < f->sf.num_hmetrics ? gid : (uint32_t)f->sf.num_hmetrics - 1;
         uint16_t aw = fdk__be_u16(f->sf.hmtx + (size_t)idx * 4);
-        double units = (double)aw + fdk__var_hvar(f->var, (uint16_t)gid);
+        /* the HVAR delta rounds to whole font units before it scales, as
+         * HarfBuzz applies it (the reference of the variable font test) */
+        double delta = fdk__var_hvar(f->var, (uint16_t)gid);
+        double units = (double)aw + (delta >= 0 ? floor(delta + 0.5) : ceil(delta - 0.5));
         f->adv[gid] = (int)(f->scale * units * 64.0 + 0.5);
     }
 }
@@ -2057,18 +2021,6 @@ double fdk_font_variation(const fdk_font *font, uint32_t tag)
         if (axes[i].tag == tag)
             return axes[i].value;
     return NAN;
-}
-
-/* the coordinates in effect, for a shaper that takes them */
-static int font_coords(const fdk_font *f, double *out, int cap)
-{
-    if (!f->var)
-        return 0;
-    fdk_variation_axis axes[FDK_VAR_AXES_MAX];
-    int n = fdk__var_axes(f->var, axes, cap < FDK_VAR_AXES_MAX ? cap : FDK_VAR_AXES_MAX);
-    for (int i = 0; i < n; i++)
-        out[i] = axes[i].value;
-    return n;
 }
 
 int fdk_font_named_instances(const fdk_font *font, fdk_named_instance *out, int cap)

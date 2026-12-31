@@ -59,10 +59,8 @@ int main(void)
             draw(cv, var, texts[t]); draw(ref, stat, texts[t]);
             extents(cv, &l1, &t1, &r1, &b1, &k1); extents(ref, &l2, &t2, &r2, &b2, &k2);
             int adv_v = fdk_text_width_266(var, texts[t], -1), adv_s = fdk_text_width_266(stat, texts[t], -1);
-            fdk_set_shaper(FDK_SHAPER_HARFBUZZ);
-            int adv_hb = fdk_text_width_266(var, texts[t], -1);
-            printf("  '%s' var ink x %d..%d y %d..%d (%d px) adv %.3f | static x %d..%d y %d..%d (%d px) adv %.3f | harfbuzz %.3f\n",
-                   texts[t], l1, r1, t1, b1, k1, adv_v / 64.0, l2, r2, t2, b2, k2, adv_s / 64.0, adv_hb / 64.0);
+            printf("  '%s' var ink x %d..%d y %d..%d (%d px) adv %.3f | static x %d..%d y %d..%d (%d px) adv %.3f\n",
+                   texts[t], l1, r1, t1, b1, k1, adv_v / 64.0, l2, r2, t2, b2, k2, adv_s / 64.0);
         }
     }
     return 0;

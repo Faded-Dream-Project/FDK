@@ -915,15 +915,16 @@ comparison open.
 
 ## Text shaping and OpenType features
 
-Text is drawn through a shaper. `fdk_font_shape` and the text drawing
-calls use libharfbuzz when its library loads at run time (the default,
-`FDK_SHAPER_AUTO`) and otherwise — or when a font carries features of
-its own, or `fdk_set_shaper(FDK_SHAPER_BUILTIN)` asks for it — the
-built-in engine in `src/otlayout.c`: one glyph per code point through
-the cmap, then the font's own `GSUB` substitutions and `GPOS`
-adjustments, then the legacy `kern` table when GPOS positions nothing.
-The Arabic and Indic pre-shaping and the bidi reordering of the text
-pipeline run before either shaper.
+Text is drawn through one shaper, the built-in engine in
+`src/otlayout.c`: the characters through the cmap, then the font's own
+`GSUB` substitutions and `GPOS` adjustments, then the legacy `kern`
+table when GPOS positions nothing. `fdk_set_shaper` and its values stay
+in the API and every value selects this engine; the HarfBuzz bridge
+(libharfbuzz loaded at run time) was retired once the comparisons with
+libharfbuzz passed — libharfbuzz is outside the dependency rule, and
+it is now the reference of the test suite only (`tests/hbref.h` loads
+it there, never the library). The Arabic and Indic pre-shaping and the
+bidi reordering of the text pipeline run before the shaper.
 
 The built-in engine applies the font's default features — `ccmp`,
 `locl`, `rlig`, `liga`, `clig`, `calt`, and `isol`, `fina`, `medi`,
@@ -996,8 +997,10 @@ Sans draws the Cyrillic б the Macedonian way under "mk" and the Serbian
 way under "sr". The language is also given to libharfbuzz.
 
 Verification: `tests/otlayout_regression.c` compares the built-in
-engine with libharfbuzz on DejaVu Sans, DejaVu Serif, Liberation Sans
-and Liberation Serif: ligatures (`fi`, `fl`, `ffi`), kerning pairs, a
+engine with libharfbuzz (shaped through `tests/hbref.h` from the same
+font file, at the same pixel size and language) on DejaVu Sans, DejaVu
+Serif, Liberation Sans and Liberation Serif: ligatures (`fi`, `fl`,
+`ffi`), kerning pairs, a
 sentence, and a corpus of stacked marks, marks between ligature
 components, Greek and Cyrillic marks, Vietnamese and Arabic — the glyph
 ids and clusters are identical and the advances and offsets agree

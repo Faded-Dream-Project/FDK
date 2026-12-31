@@ -1,5 +1,6 @@
 /*
- * otl_compare.c — the built-in shaper against libharfbuzz, font by
+ * otl_compare.c — the built-in shaper against libharfbuzz (the
+ * reference, tests/hbref.h), font by
  * font and string by string: the glyph ids, clusters, advances and
  * offsets of a corpus of Latin, Greek, Cyrillic and Vietnamese text
  * with marks, ligatures and kerning. A mismatch is reported with the
@@ -9,6 +10,8 @@
  * usage: otl_compare [FONT_DIR ...]   (default: the system font dirs)
  */
 #include <fdk/fdk.h>
+
+#include "../hbref.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -66,7 +69,8 @@ static void compare(fdk_font *f, const char *path, const char *text, diffs *d, i
                     int *bad_indic)
 {
     fdk_shaped_glyph a[MAX_G], b[MAX_G];
-    int na = shape(f, FDK_SHAPER_BUILTIN, text, a), nb = shape(f, FDK_SHAPER_HARFBUZZ, text, b);
+    int na = shape(f, FDK_SHAPER_BUILTIN, text, a);
+    int nb = hbref_shape(path, 0, 20, text, NULL, NULL, 0, false, b, MAX_G);
     d->strings++;
     /* the last corpus string is Devanagari: its reordering and the
      * ligatures are the complex-script shaper's, reported apart */
@@ -172,7 +176,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "fdk: %s\n", fdk_last_error());
         return 1;
     }
-    if (!fdk_harfbuzz_available()) {
+    if (!hbref_available()) {
         printf("otl_compare: libharfbuzz is not installed\n");
         return 2;
     }

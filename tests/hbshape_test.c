@@ -1,14 +1,16 @@
-/* Shaping unit test: the harfbuzz path (when the library is present)
- * cross-validated against the built-in pipeline, plus the fallback
- * path (run as a child with FDK_DISABLE_HARFBUZZ=1 so the dlopen is
- * never attempted). */
+/* Shaping test: the built-in engine's structure (glyphs, clusters,
+ * advances, empty input, drawing) and the Arabic text pipeline —
+ * fdk_shape_arabic and fdk_bidi_reorder produce the visual string
+ * draw_text receives — cross-validated against libharfbuzz (the
+ * reference, tests/hbref.h, when the library and DejaVu Sans are
+ * installed). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #include "fdk/fdk.h"
 #include "fdk/fdk_unicode.h"
+#include "hbref.h"
 
 static int fails;
 
@@ -30,7 +32,7 @@ static bool arabic_visual(const char *logical, char *out, size_t cap)
     return fdk_bidi_reorder(shaped, out, cap) != 0;
 }
 
-static void test_common(bool hb_path, fdk_font *f)
+static void test_common(fdk_font *f, const char *path)
 {
     fdk_shaped_glyph gs[64];
 
@@ -42,38 +44,47 @@ static void test_common(bool hb_path, fdk_font *f)
           && gs[2].cluster == 2 && gs[0].x_advance > 0);
     n = fdk_font_shape(f, "", 0, gs, 64, 0);
     check("shape: empty input", n == 0);
+    check("shape: every shaper is the built-in engine",
+          fdk_shaper_last() == FDK_SHAPER_BUILTIN && !fdk_harfbuzz_available() &&
+          fdk_set_shaper(FDK_SHAPER_HARFBUZZ) == 0 &&
+          fdk_font_shape(f, "AVi", -1, gs, 64, 0) == 3 &&
+          fdk_shaper_last() == FDK_SHAPER_BUILTIN);
 
-    /* the Arabic cross-validation: harfbuzz on the logical string
-     * must agree with harfbuzz on our pipeline's visual output (the
-     * presentation forms our shaper picks, in the order our reorder
-     * produces); on the fallback path, the visual presentation
-     * forms still shape to the same glyph count */
+    /* the Arabic pipeline: the presentation forms the shaper picks, in
+     * the order the reorder produces, draw as many glyphs as the
+     * logical string has letters */
     const char *word = "\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7"; /* مرحبا */
     char visual[128];
-    check("shape: arabic pipeline visualizes", arabic_visual(word, visual,
-                                                             sizeof visual));
-    if (hb_path) {
-        fdk_shaped_glyph a[64], b[64];
+    check("shape: arabic pipeline visualizes", arabic_visual(word, visual, sizeof visual));
+    fdk_shaped_glyph b[64];
+    size_t nb = fdk_font_shape(f, visual, -1, b, 64, FDK_SHAPE_VISUAL);
+    check("shape: the visual presentation forms shape to five glyphs", nb == 5);
+
+    /* the reference: libharfbuzz on the logical string (in its visual
+     * order) agrees with libharfbuzz on the pipeline's visual output
+     * and with the built-in engine on the logical string */
+    if (path && hbref_available()) {
+        fdk_shaped_glyph a[64], r[64], v[64];
         size_t na = fdk_font_shape(f, word, -1, a, 64, 0);
-        size_t nb = fdk_font_shape(f, visual, -1, b, 64, FDK_SHAPE_VISUAL);
-        bool same = na == nb && na == 5;
-        for (size_t i = 0; same && i < na; i++)
-            same = a[i].gid == b[i].gid && a[i].x_advance == b[i].x_advance;
-        check("shape: harfbuzz agrees with the built-in arabic pipeline",
-              same);
+        int nr = hbref_shape(path, 0, 24, word, NULL, NULL, 0, false, r, 64);
+        int nv = hbref_shape(path, 0, 24, visual, NULL, NULL, 0, true, v, 64);
+        bool same = na == 5 && nr == 5 && nv == 5;
+        for (int i = 0; same && i < 5; i++)
+            /* the built-in engine keeps the logical order, HarfBuzz
+             * reverses right-to-left text */
+            same = a[i].gid == r[4 - i].gid && a[i].x_advance == r[4 - i].x_advance &&
+                   r[i].gid == v[i].gid && r[i].x_advance == v[i].x_advance;
+        check("shape: libharfbuzz agrees with the built-in engine and the arabic pipeline", same);
     } else {
-        fdk_shaped_glyph b[64];
-        size_t nb = fdk_font_shape(f, visual, -1, b, 64, FDK_SHAPE_VISUAL);
-        check("shape: fallback draws the visual presentation forms",
-              nb == 5);
+        printf("hbshape_test: reference skipped (%s)\n",
+               path ? "libharfbuzz not installed" : "DejaVu Sans not installed");
     }
 
     /* drawing: the shaped run draws ink and advances the pen */
     fdk_canvas *cv = fdk_canvas_create(200, 60);
     if (cv) {
         fdk_canvas_fill_rect(cv, 0, 0, 200, 60, FDK_RGBA(0, 0, 0, 255));
-        int pen = fdk_canvas_draw_text(cv, f, 8, 40, "AV", -1,
-                                       FDK_RGBA(255, 255, 255, 255));
+        int pen = fdk_canvas_draw_text(cv, f, 8, 40, "AV", -1, FDK_RGBA(255, 255, 255, 255));
         int ink = 0;
         const fdk_color *px = fdk_canvas_pixels(cv);
         for (size_t i = 0; i < 200 * 60; i++)
@@ -84,44 +95,22 @@ static void test_common(bool hb_path, fdk_font *f)
     }
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    bool fallback_child = argc > 1 && strcmp(argv[1], "--fallback") == 0;
-    fdk_font *f = fdk_font_load_default(24);
+    /* DejaVu Sans has the Arabic letters the reference comparison needs;
+     * without it the default font runs the other checks */
+    static const char *const dejavu = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    const char *path = access(dejavu, R_OK) == 0 ? dejavu : NULL;
+    fdk_font *f = path ? fdk_font_load(path, 0, 24) : NULL;
+    if (!f)
+        f = fdk_font_load_default(24);
     if (!f) {
         printf("hbshape_test: no font\n");
         return 1;
     }
-    bool hb = fdk_harfbuzz_available();
-    if (fallback_child) {
-        test_common(false, f);
-        fdk_font_destroy(f);
-        printf("hbshape_test: fallback %s (%d failures)\n",
-               fails ? "FAILED" : "ok", fails);
-        return fails ? 1 : 0;
-    }
-    test_common(hb, f);
+    test_common(f, path);
     fdk_font_destroy(f);
-    printf("harfbuzz available: %d\n", hb ? 1 : 0);
-    if (!hb)
-        printf("hbshape_test: harfbuzz absent, cross-validation skipped\n");
-
-    /* run the fallback path as a child: the dlopen attempt is cached
-     * per process, so it needs its own */
-    pid_t pid = fork();
-    if (pid == 0) {
-        setenv("FDK_DISABLE_HARFBUZZ", "1", 1);
-        execl(argv[0], argv[0], "--fallback", (char *)NULL);
-        _exit(127);
-    }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    check("fallback child passes", status == 0);
-    if (WIFEXITED(status) && WEXITSTATUS(status) != 0)
-        fails++;
-
-    printf(fails ? "hbshape_test: %d FAILURES\n"
-                 : "hbshape_test: all shaping checks passed\n",
+    printf(fails ? "hbshape_test: %d FAILURES\n" : "hbshape_test: all shaping checks passed\n",
            fails);
     return fails ? 1 : 0;
 }

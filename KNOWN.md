@@ -33,7 +33,8 @@ GPU presentation uses optional GL drivers.
 - PNG decode + encode (image.c, png_encode.c): own zlib inflate
   (vendered) and deflate, own CRC, Adam7, every colour type/depth.
 - Font stack: TrueType + CFF parsing, glyph rasterisation, optional
-  HarfBuzz shaping (hbshape.c — dlopen'd, graceful without it).
+  OpenType shaping (otlayout.c; libharfbuzz is the test suite's reference
+  only, tests/hbref.h — the library loads nothing).
 - Wayland via libwayland-client (the protocol
   is marshalled by hand in platform_wayland.c/wayland_client.h —
   including the xdg_toplevel_icon_v1 tables for window icons).
@@ -58,7 +59,7 @@ GPU presentation uses optional GL drivers.
 - CPU software rasteriser with SIMD (simd.c), GPU path (gl_backend.c)
   with thread fence; render.c's draw/fill/stroke set, damage tracking
 - Fonts: rasterised glyphs with subpixel modes, grid-fit, UTF-8/BMP
-  text, 26.6 fixed-point variants, HarfBuzz shaping, bidi + UCD tables
+  text, 26.6 fixed-point variants, OpenType shaping, bidi + UCD tables
   (ucd.c, ucd_tables.h, i18n.c), compose/dead-key input (compose.c);
   CFF (OTF) faces load and rasterise — the Type 2 charstring decoder
   (cff.c) with the SHARED operand stack (subrs see the caller's
@@ -385,7 +386,7 @@ custom_layout example and the P1 selftest scenario (make check).
 ## The test harness
 
 - `make check` runs `tests/selftest.py`, covering the unit
-  tests (canvas/foundation/glyph/hbshape/compose/keymap/i18n/ucd/
+  tests (canvas/foundation/glyph/shaping/compose/keymap/i18n/ucd/
   bidi/drag/cursor/x11-bitmap), the probes under Xvfb (widgets,
   dialogs, DnD both backends, clipboard formats, tray E2E with a
   real dbus-daemon), the mock-compositor Wayland scenarios, and the
