@@ -474,8 +474,36 @@ The platform notes below provide additional context.
    worked, but repeated GPU presents (five or more frames in `gl_area`
    and `hello_window`) intermittently stalled after a few frames; a
    debug trace of a hung `hello_window` run showed five EGL swaps and an
-   unanswered Wayland frame callback for the next swap. The cause is
-   not isolated.
+   unanswered Wayland frame callback for the next swap. The cause, in
+   FDK's code: the CPU present path paced itself with FDK's own
+   `wl_surface.frame` callback (one commit while a callback is owed,
+   the rest queued until its answer), but the GL present path never
+   asked for or consulted that callback — every `fdk_window_present`
+   called `eglSwapBuffers` on a context made with swap interval 1, so
+   the driver throttled inside the swap by waiting for a frame callback
+   of its own, and a compositor withholding that callback (a hidden or
+   unanswered window) blocked the whole event loop in the swap. Fixed
+   (src/platform_wayland.c, src/gl_backend.c): the Wayland EGL context
+   is made with swap interval 0, and the GL path is paced like the CPU
+   path — the callback is requested before each swap, presents made
+   while it is owed wait in the damage queue and go out on the answer,
+   and a callback asked for when nothing was committed is cancelled.
+   The mock compositor now asserts the pacing on the wire (one callback
+   owed at a time, every commit preceded by its request, no commit while
+   a frame is owed, the client alive while the answer is withheld); the
+   GL branch itself needs EGL, which the mock does not offer, so the
+   fix is **not verified on hardware** — to verify, in the labwc
+   session with the GTX 1050 Ti:
+   `FDK_RENDER=gpu timeout 60 ./build/examples/hello_window --frames 300`
+   (the same for `gl_area` and `scene_gallery`): each must exit on its
+   own with status 0 before the timeout, and
+   `FDK_RENDER=gpu FDK_GPU_DEBUG=1 ./build/examples/hello_window
+   --frames 120 2>&1 | grep -c swapped=1` must count 120 swaps; then
+   run `FDK_RENDER=gpu timeout 60 ./build/examples/hello_window
+   --frames 600` and cover or iconify the window while it runs: it must
+   still exit on its own, and its frame count must not run ahead of the
+   compositor (`FDK_GPU_DEBUG=1` shows one `swapped=1` per answered
+   frame).
    Harness limits: `gl_area_probe` captures its GL window through X11
    `XGetImage` (fails capture on Wayland, or `BadDrawable` with
    `DISPLAY` set); `scene_gpu_probe` presents before pumping Wayland

@@ -39,7 +39,8 @@ fdk_gl_proc fdk__gl_lookup(const char *name);
 
 /* damage-aware present: upload the canvas rectangles into the texture,
  * composite, swap. n == 0 means "texture is stale, upload everything". */
-void fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n);
+/* true when the swap was issued (the frame reached the compositor) */
+bool fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n);
 
 /* the canvas grew: recreate the texture, mark it stale */
 void fdk_gl_resized(fdk_window *win);

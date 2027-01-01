@@ -301,8 +301,15 @@ static bool init_egl(fdk_window *win, void *display, void *surface, unsigned pla
         if (wlew) egl.wl_egl_window_destroy(wlew);
         goto failed;
     }
+    /* Wayland: FDK paces the swaps with its own frame callback (the
+     * backend asks for one before every commit and queues the damage
+     * while the compositor owes a frame). A swap interval of 1 would
+     * make the driver throttle inside eglSwapBuffers instead, waiting
+     * there for a frame callback of its own — and a compositor that
+     * withholds it (a hidden or unanswered window) blocked the event
+     * loop in the swap. X11 keeps vsync: the X server always answers. */
     if (!pbuffer)
-        egl.eglSwapInterval(ed, 1);
+        egl.eglSwapInterval(ed, x11 ? 1 : 0);
     fdk_gl *g = calloc(1, sizeof(*g));
     if (!g) {
         egl.eglMakeCurrent(ed, NULL, NULL, NULL);
@@ -481,14 +488,14 @@ static bool swap_surface(fdk_gl *g)
 }
 #endif
 
-void fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n)
+bool fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n)
 {
     fdk_gl *g = win->gl_ctx;
     if (!g || !gl.Begin || !fdk_window_gl_make_current(win))
-        return;
+        return false;
     fdk_canvas *cv = &win->canvas;
     if (!ensure_texture(win, g))
-        return;
+        return false;
     if (g->stale) {
         upload_rect(cv, &(fdk_rect){ 0, 0, cv->w, cv->h }, g);
         g->stale = false;
@@ -500,8 +507,9 @@ void fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n)
             upload_rect(cv, &rects[i], g);
     }
     draw_texture(cv,g);
+    bool swapped = true;
 #ifdef FDK_HAVE_WAYLAND
-    if (g->egl_dpy) swap_surface(g);
+    swapped = g->egl_dpy ? swap_surface(g) : true;
 #endif
     GLenum err = gl.GetError();
     if (err != GL_NO_ERROR) {
@@ -515,9 +523,10 @@ void fdk_gl_present(fdk_window *win, const fdk_rect *rects, int n)
         }
     }
     if (getenv("FDK_GPU_DEBUG")) {
-        fprintf(stderr, "gpu: after draw err=0x%x\n", gl.GetError());
+        fprintf(stderr, "gpu: after draw err=0x%x swapped=%d\n", gl.GetError(), (int)swapped);
     }
     win->last_present_pixels = (unsigned long)cv->w * (unsigned long)cv->h;
+    return swapped;
 }
 
 void fdk_gl_resized(fdk_window *win)

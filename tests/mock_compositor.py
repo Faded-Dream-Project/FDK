@@ -666,6 +666,15 @@ class Server:
                     f"damage_buffer "
                     f"{struct.unpack_from('<iiii', payload, 0)}")
             elif opcode == WL_SURFACE_FRAME:
+                # frame pacing on the wire: one callback is owed at a
+                # time — a client that asks for another while the
+                # compositor still owes a frame presents ahead of it
+                # (and, on a GPU-presented window, left the pacing to the
+                # driver, whose own wait inside the swap blocked the
+                # event loop whenever the compositor withheld the frame)
+                if self.frame_cbs:
+                    raise ProtocolError(
+                        "frame callback requested while one is still owed")
                 cb = u32(payload, 0)
                 self.roles[cb] = "callback"
                 self.frame_cbs.append(cb)
@@ -1086,6 +1095,14 @@ class Server:
             raise ProtocolError("commit before ack_configure")
         if self.current_buffer is None:
             raise ProtocolError("commit without attach")
+        # every frame is paced: its commit carries the frame callback
+        # request that precedes it, and no frame is committed while the
+        # compositor still owes the previous one (the damage waits for
+        # the answer; an unanswered callback never blocks the client)
+        if not self.frame_cbs:
+            raise ProtocolError(
+                "commit without a frame callback request: the next frame "
+                "cannot be paced")
         if self.scenario in ("hello", "scale"):
             self.verify_frame(self.current_buffer)
         if self.scenario == "fractional":

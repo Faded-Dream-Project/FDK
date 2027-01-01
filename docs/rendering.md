@@ -981,7 +981,16 @@ in Xlib `BadDrawable` from `XGetImage` on resource `0x0`). Repeated GPU
 frames (five or more in `gl_area` and `hello_window`) intermittently
 timed out; a debug trace of a hung `hello_window` run showed five EGL
 swaps followed by an unanswered Wayland frame callback for the next
-swap. The Wayland GL-presented path is therefore not fully verified.
+swap. The cause was in FDK: the GL present path left the pacing to the
+driver (swap interval 1 throttles inside `eglSwapBuffers` by waiting for
+a callback of the driver's own, and a compositor withholding it blocked
+the event loop in the swap) where the CPU path paces itself with FDK's
+own frame callback. The Wayland EGL context now uses swap interval 0 and
+the GL path asks for the frame callback before every swap and queues
+the damage while one is owed (src/platform_wayland.c); the mock
+compositor asserts that pacing on the wire. The fix still needs the
+hardware run described in KNOWN.md gap 7, so the Wayland GL-presented
+path is still not fully verified.
 The Wayland mock compositor offers no EGL, so the probe reports a skip
 there. Open: the example's pause/resume button does not fire because
 its event loop does not call `fdk_widget_dispatch`; the area's input

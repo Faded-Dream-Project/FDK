@@ -1416,6 +1416,9 @@ static void frame_done(void *data, struct wl_callback *proxy, uint32_t time);
 static void wl_present(fdk_window *win); /* forward: frame_done defers to it */
 static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
                               int n);
+static void queue_damage(wl_window *st, const fdk_rect *rects, int n);
+static void request_frame(fdk_window *win);
+static void cancel_frame(fdk_window *win);
 static void copy_retire(void);
 static bool copy_enqueue(fdk_window *win, const fdk_rect *rects, int n,
                          int buf_idx);
@@ -4156,77 +4159,42 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
     if (!st->configured || wl.fatal || n <= 0)
         return;
     if (win->gl_ctx) {
-        /* EGL owns the buffers and the swap is the commit; the frame
-         * callback keeps pacing us either way. A scene draws itself
-         * through GL, or into the canvas when the frame needs the CPU */
-        if (win->scene && fdk__scene_gl_present(win, rects, n))
+        /* EGL owns the buffers and the swap is the commit. The frame
+         * callback paces the swaps as it paces the CPU path's commits:
+         * asked for before the commit that shows the frame, and while
+         * the compositor owes one the damage waits in the queue. The
+         * driver must not pace instead: the swap interval is 0 on this
+         * backend, because a driver throttling inside eglSwapBuffers
+         * waits there for a callback of its own, and a compositor that
+         * withholds it (a hidden or unanswered window) blocked the
+         * whole event loop in the swap. A scene draws itself through
+         * GL, or into the canvas when the frame needs the CPU. */
+        if (st->frame_cb) {
+            queue_damage(st, rects, n);
             return;
-        if (win->scene && fdk__scene_cpu_draw(win, win->scene, rects, n)) {
+        }
+        request_frame(win);
+        bool committed;
+        if (win->scene && fdk__scene_gl_present(win, rects, n)) {
+            committed = true;
+        } else if (win->scene && fdk__scene_cpu_draw(win, win->scene, rects, n)) {
             /* the canvas was drawn whole: it is presented whole */
             fdk_rect whole = { 0, 0, win->canvas.w, win->canvas.h };
-            fdk_gl_present(win, &whole, 1);
+            committed = fdk_gl_present(win, &whole, 1);
         } else {
-            fdk_gl_present(win, rects, n);
+            committed = fdk_gl_present(win, rects, n);
         }
+        if (!committed)
+            cancel_frame(win); /* nothing was shown: no answer will come */
         return;
     }
     bool pipelined = fdk__render_threads() > 0;
     if (pipelined)
         copy_retire(); /* the previous frame's copy: commit it now */
     if (st->frame_cb) {
-        /* sent when the frame is shown: keep the queued damage and add
-         * the new rectangles to it (presents in between collapse, but
-         * every changed area still goes out) */
-        for (int i = 0; i < n; i++) {
-            fdk_rect r = rects[i];
-            /* merge into every overlapping queued rect: each one is
-             * removed before the re-scan so a rect never unions with
-             * itself (that would spin forever) */
-            bool merged = true;
-            while (merged) {
-                merged = false;
-                for (int k = 0; k < st->queued_n; k++) {
-                    fdk_rect *q = &st->queued_rects[k];
-                    if (r.x < q->x + q->w && q->x < r.x + r.w &&
-                        r.y < q->y + q->h && q->y < r.y + r.h) {
-                        int x0 = q->x < r.x ? q->x : r.x;
-                        int y0 = q->y < r.y ? q->y : r.y;
-                        int x1 = q->x + q->w > r.x + r.w ? q->x + q->w
-                                                         : r.x + r.w;
-                        int y1 = q->y + q->h > r.y + r.h ? q->y + q->h
-                                                         : r.y + r.h;
-                        r.x = x0;
-                        r.y = y0;
-                        r.w = x1 - x0;
-                        r.h = y1 - y0;
-                        st->queued_rects[k] = st->queued_rects[--st->queued_n];
-                        merged = true;
-                        break;
-                    }
-                }
-            }
-            if (st->queued_n < 64) {
-                st->queued_rects[st->queued_n++] = r;
-            } else {
-                /* the cap: everything collapses into one bounding box */
-                int bx0 = r.x, by0 = r.y, bx1 = r.x + r.w, by1 = r.y + r.h;
-                for (int k = 0; k < st->queued_n; k++) {
-                    fdk_rect *q = &st->queued_rects[k];
-                    if (q->x < bx0)
-                        bx0 = q->x;
-                    if (q->y < by0)
-                        by0 = q->y;
-                    if (q->x + q->w > bx1)
-                        bx1 = q->x + q->w;
-                    if (q->y + q->h > by1)
-                        by1 = q->y + q->h;
-                }
-                st->queued_rects[0] =
-                    (fdk_rect){ bx0, by0, bx1 - bx0, by1 - by0 };
-                st->queued_n = 1;
-            }
-        }
-        st->frame_queued = true;
+        /* sent when the frame is shown (presents in between collapse,
+         * but every changed area still goes out) */
+        queue_damage(st, rects, n);
         return;
     }
 
@@ -4397,6 +4365,93 @@ static bool copy_enqueue(fdk_window *win, const fdk_rect *rects, int n, int buf_
 
 #endif
 
+/* ask the compositor for a frame callback: its answer paces the next
+ * present (and ends an occlusion); one is pending at a time, always
+ * requested before the commit that shows the frame it belongs to */
+static void request_frame(fdk_window *win)
+{
+    wl_window *st = wl_state(win);
+    if (st->frame_cb)
+        return;
+    st->frame_cb = (struct wl_callback *)fdk__wl_proxy_marshal_constructor(
+        (struct wl_proxy *)st->surface, WL_SURFACE_FRAME,
+        &wl_callback_interface, NULL);
+    if (st->frame_cb) {
+        fdk__wl_proxy_add_listener((struct wl_proxy *)st->frame_cb,
+                              (void (**)(void))&callback_listener_impl,
+                              win);
+        st->frame_cb_us = wl_us();
+    }
+}
+
+/* a frame that was asked for but never committed (nothing to show): a
+ * compositor answers callbacks when it repaints, so this one could wait
+ * for good and stall the pacing */
+static void cancel_frame(fdk_window *win)
+{
+    wl_window *st = wl_state(win);
+    if (!st->frame_cb)
+        return;
+    fdk__wl_proxy_destroy((struct wl_proxy *)st->frame_cb);
+    st->frame_cb = NULL;
+    st->frame_cb_us = 0;
+}
+
+/* the damage of a present made while the compositor still owes a frame:
+ * kept for the frame_done answer, overlapping rectangles merged (each
+ * one is removed before the re-scan so a rect never unions with itself:
+ * that would spin forever) */
+static void queue_damage(wl_window *st, const fdk_rect *rects, int n)
+{
+    for (int i = 0; i < n; i++) {
+        fdk_rect r = rects[i];
+        bool merged = true;
+        while (merged) {
+            merged = false;
+            for (int k = 0; k < st->queued_n; k++) {
+                fdk_rect *q = &st->queued_rects[k];
+                if (r.x < q->x + q->w && q->x < r.x + r.w &&
+                    r.y < q->y + q->h && q->y < r.y + r.h) {
+                    int x0 = q->x < r.x ? q->x : r.x;
+                    int y0 = q->y < r.y ? q->y : r.y;
+                    int x1 = q->x + q->w > r.x + r.w ? q->x + q->w
+                                                     : r.x + r.w;
+                    int y1 = q->y + q->h > r.y + r.h ? q->y + q->h
+                                                     : r.y + r.h;
+                    r.x = x0;
+                    r.y = y0;
+                    r.w = x1 - x0;
+                    r.h = y1 - y0;
+                    st->queued_rects[k] = st->queued_rects[--st->queued_n];
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        if (st->queued_n < 64) {
+            st->queued_rects[st->queued_n++] = r;
+        } else {
+            /* the cap: everything collapses into one bounding box */
+            int bx0 = r.x, by0 = r.y, bx1 = r.x + r.w, by1 = r.y + r.h;
+            for (int k = 0; k < st->queued_n; k++) {
+                fdk_rect *q = &st->queued_rects[k];
+                if (q->x < bx0)
+                    bx0 = q->x;
+                if (q->y < by0)
+                    by0 = q->y;
+                if (q->x + q->w > bx1)
+                    bx1 = q->x + q->w;
+                if (q->y + q->h > by1)
+                    by1 = q->y + q->h;
+            }
+            st->queued_rects[0] =
+                (fdk_rect){ bx0, by0, bx1 - bx0, by1 - by0 };
+            st->queued_n = 1;
+        }
+    }
+    st->frame_queued = true;
+}
+
 /* attach + damage + commit of a buffer whose copy is complete (the
  * shared tail of the inline and the pipelined present) */
 static void commit_staged(fdk_window *win, int idx, const fdk_rect *rects,
@@ -4412,17 +4467,7 @@ static void commit_staged(fdk_window *win, int idx, const fdk_rect *rects,
                          WL_SURFACE_DAMAGE_BUFFER, rects[i].x, rects[i].y,
                          rects[i].w, rects[i].h);
     }
-    if (!st->frame_cb) {
-        st->frame_cb = (struct wl_callback *)fdk__wl_proxy_marshal_constructor(
-            (struct wl_proxy *)st->surface, WL_SURFACE_FRAME,
-            &wl_callback_interface, NULL);
-        if (st->frame_cb) {
-            fdk__wl_proxy_add_listener((struct wl_proxy *)st->frame_cb,
-                                  (void (**)(void))&callback_listener_impl,
-                                  win);
-            st->frame_cb_us = wl_us();
-        }
-    }
+    request_frame(win);
     fdk__wl_proxy_marshal((struct wl_proxy *)st->surface, WL_SURFACE_COMMIT);
     st->bufs[idx]->busy = true;
     st->frames_committed++;
