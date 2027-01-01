@@ -38,8 +38,10 @@ Ti (driver 550.163.01, OpenGL 4.6.0) for the GL area. A later native Wayland
 session (labwc 0.8.3, wlroots 0.18.2) on the same GPU passed the
 CPU-presented paths and short GL-presented GL-area runs, but repeated GPU
 presents stalled after a few frames; `gl_area_probe` failed only its X11
-capture, `scene_gpu_probe` presents before Wayland configure, and
-`perf_scene` reported the CPU path. Wayland GL remains not fully verified.
+capture, `scene_gpu_probe` lost its first frame (presented before the
+Wayland configure), and `perf_scene` reported the CPU path. The stall
+and the lost first frame are fixed in code and checked against the mock
+compositor only (no GPU here); Wayland GL remains not fully verified.
 
 ## Session notes (2027-01-01)
 

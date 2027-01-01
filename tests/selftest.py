@@ -4628,6 +4628,15 @@ def suite_wayland():
                  "RESULT: FAIL" not in rc.stdout and
                  ("RESULT: SKIPPED: no GL context for an area here" in rc.stdout or
                   rc.stdout.count("RESULT: PASS") >= 38), rc.stdout[-3000:] + rc.stderr[-2000:])
+    # a frame presented before the compositor's first configure: the
+    # backend keeps it and commits it on the configure
+    rc = run_scenario([sys.executable, mock, "--scenario", "firstframe"],
+                      capture_output=True, text=True, timeout=120)
+    ok &= report("wayland first frame (presented before the configure, kept and "
+                 "committed on it)",
+                 rc.returncode == 0 and "ALL CHECKS PASSED" in rc.stdout and
+                 "first frame kept" in rc.stdout and "RESULT: FAIL" not in rc.stdout,
+                 rc.stdout[-3000:] + rc.stderr[-2000:])
     rc = run_scenario([sys.executable, mock, "--scenario", "keys"],
                          capture_output=True, text=True, timeout=120)
     ok &= report("wayland keyboard conformance (keymap, shift/caps/level3)",

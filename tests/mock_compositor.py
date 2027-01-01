@@ -1103,6 +1103,24 @@ class Server:
             raise ProtocolError(
                 "commit without a frame callback request: the next frame "
                 "cannot be paced")
+        if self.scenario == "firstframe" and self.buf_frames == 0:
+            # the frame the client presented before the configure (its
+            # first present came before it processed one event): the
+            # client kept it and committed it right after the ack,
+            # without presenting again
+            pool_id, off, w, h, stride = self.buffers[self.current_buffer]
+            mem, fd, _ = self.pools[pool_id]
+
+            def fpx(x, y):
+                o = off + y * stride + x * 4
+                return u32(mem[o:o + 4], 0)
+
+            self.firstframe_ok = ((w, h) == (120, 80) and fpx(5, 5) == 0xFFDC1E1E
+                                  and fpx(15, 15) == 0xFF2020FF
+                                  and fpx(60, 60) == 0xFFDC1E1E
+                                  and fpx(119, 79) == 0xFFDC1E1E)
+            self.log(f"first frame kept: buffer {w}x{h}, (5,5) {fpx(5, 5):#x}, "
+                     f"(15,15) {fpx(15, 15):#x}")
         if self.scenario in ("hello", "scale"):
             self.verify_frame(self.current_buffer)
         if self.scenario == "fractional":
@@ -2024,6 +2042,10 @@ def main():
         # a GL area through the Wayland backend: with no EGL on the
         # mock the probe says it skipped, honestly
         example = os.path.join(root, "build", "clients", "gl_area_probe")
+    elif scenario == "firstframe":
+        # a frame presented before the first configure is kept and
+        # committed on the configure
+        example = os.path.join(root, "build", "clients", "first_frame_probe")
 
     log_lines = []
 
@@ -2054,7 +2076,8 @@ def main():
                                           "inputts", "seats", "axes",
                                           "constraint", "relative",
                                           "inputrate", "fractional",
-                                          "icon", "icon-none", "scene", "gl_area") else None
+                                          "icon", "icon-none", "scene", "gl_area",
+                                          "firstframe") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -2269,6 +2292,18 @@ def main():
               skipped or client_out.count("RESULT: PASS") >= 38)
         check("gl_area: no check failed", "RESULT: FAIL" not in client_out)
         check("gl_area: the client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "firstframe":
+        check("firstframe: the frame presented before the configure "
+              "reached the compositor", getattr(server, "firstframe_ok", False))
+        check("firstframe: one frame with a buffer", server.buf_frames == 1)
+        check("firstframe: the client saw the frame pending, then shown",
+              "RESULT: PASS: the frame presented before the configure is pending" in client_out
+              and "RESULT: PASS: the kept frame was shown without another present" in client_out)
+        check("firstframe: no check failed", "RESULT: FAIL" not in client_out)
+        check("firstframe: the client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 

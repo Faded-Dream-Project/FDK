@@ -510,9 +510,20 @@ The platform notes below provide additional context.
    frame).
    Harness limits: `gl_area_probe` captures its GL window through X11
    `XGetImage` (fails capture on Wayland, or `BadDrawable` with
-   `DISPLAY` set); `scene_gpu_probe` presents before pumping Wayland
-   configure events; `perf_scene` reports `path=cpu`. Full native
+   `DISPLAY` set); `perf_scene` reports `path=cpu`. Full native
    Wayland GL verification remains open.
+   The first frame: a present made before the compositor's first
+   configure was dropped (nothing may be committed before it), so
+   `scene_gpu_probe` — which presents before it processes an event —
+   read back frames that had never been drawn. The backend now keeps
+   such a frame (it counts as pending) and commits it, whole, on the
+   configure without another present; `tests/clients/first_frame_probe`
+   and the mock's `firstframe` scenario check it on the wire (the
+   buffer that follows the ack carries the frame; the scenario fails on
+   the old code). `scene_gpu_probe` now waits after each present until
+   nothing is pending, so its frames are drawn and committed before it
+   reads them back (the mock and Xvfb runs pass; its GL checks still
+   need a GPU).
 8. **CID-keyed CFF fonts drew nothing** (Noto Sans CJK, Noto Serif CJK
    — their TTCs, every face; reported 2027-01-01 on the installed
    fonts). The CFF binder bounded each font DICT's Subrs offset by the

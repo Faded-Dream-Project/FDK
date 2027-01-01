@@ -103,6 +103,22 @@ static bool window_picture(fdk_window *win, fdk_image *out)
 }
 #endif
 
+/* Present, then let the frame reach the screen before it is read back.
+ * Wayland shows a window's first frame only after the compositor's
+ * configure (a present made before it is kept and committed on it) and
+ * paces the commits: a frame presented while the compositor still owes
+ * the previous one waits for the answer. The probe has no event loop of
+ * its own, so after a present it waits, without presenting again, until
+ * nothing is pending: the frame has then been drawn and committed. On
+ * X11 nothing is ever pending and this returns at once. */
+static void present(fdk_window *win)
+{
+    fdk_window_present(win);
+    fdk_event ev;
+    for (int waited = 0; fdk_window_frame_pending(win) && waited < 5000; waited += 50)
+        fdk_wait_event(&ev, 50);
+}
+
 /* a window with the toolkit's own title bar: the scene lies in the
  * content area, the chrome (which the canvas holds) over the frame */
 static void decorated_window(fdk_scene *sc, const char *dump)
@@ -114,7 +130,7 @@ static void decorated_window(fdk_scene *sc, const char *dump)
     if (!win)
         return;
     check("attached to the decorated window", fdk_window_set_scene(win, sc));
-    fdk_window_present(win);
+    present(win);
     fdk_image shot;
     check("readback of the decorated window", fdk_scene_readback(sc, win, &shot));
     int x, y, w, h;
@@ -175,7 +191,7 @@ static void window_lifecycle(void)
                            .csd = FDK_CSD_OFF };
     fdk_window *w1 = fdk_window_create(&d1);
     check("lifecycle: a window with a scene", w1 && fdk_window_set_scene(w1, s1));
-    fdk_window_present(w1);
+    present(w1);
     printf("INFO: lifecycle window 1 drew by %s\n", fdk_scene_last_path(s1) == FDK_SCENE_GPU ? "GL" : "the CPU");
     check("the first frame is whole", fdk_window_last_present_pixels(w1) == 40 * 30);
     fdk_scene_destroy(s1);
@@ -183,10 +199,10 @@ static void window_lifecycle(void)
     /* the counter reports the last present that sent something (it
      * stays after a quiet one, as perf_flood checks), so a quiet frame
      * is shown by the canvas having no damage left to send */
-    fdk_window_present(w1);
+    present(w1);
     check("a quiet frame leaves no damage", fdk_canvas_damage_count(fdk_window_canvas(w1)) == 0);
     fdk_canvas_fill_rect(fdk_window_canvas(w1), 0, 0, 40, 30, GREEN);
-    fdk_window_present(w1);
+    present(w1);
     check("immediate-mode drawing works on the window again",
           fdk_window_last_present_pixels(w1) == 40 * 30);
     fdk_window_destroy(w1);
@@ -197,7 +213,7 @@ static void window_lifecycle(void)
     fdk_node_set_rect(r2, 0, 0, 40, 30, 0, RED);
     fdk_window *w2 = fdk_window_create(&d1);
     check("lifecycle: a second window", w2 && fdk_window_set_scene(w2, s2));
-    fdk_window_present(w2);
+    present(w2);
     fdk_window_destroy(w2);
     fdk_canvas *cv = fdk_canvas_create(40, 30);
     check("the scene draws after its window went", fdk_scene_draw(s2, cv) && cpx(cv, 10, 10) == RED);
@@ -211,15 +227,15 @@ static void window_lifecycle(void)
     fdk_window *w3 = fdk_window_create(&d1), *w4 = fdk_window_create(&d1);
     check("lifecycle: two more windows", w3 && w4);
     check("attached to the first", fdk_window_set_scene(w3, s3));
-    fdk_window_present(w3);
+    present(w3);
     check("attached to the second as well", fdk_window_set_scene(w4, s3));
-    fdk_window_present(w4);
+    present(w4);
     check("both windows show it", fdk_window_get_scene(w3) == s3 && fdk_window_get_scene(w4) == s3);
     fdk_node_set_rect(r3, 5, 5, 40, 30, 0, BLUE);
-    fdk_window_present(w3);
+    present(w3);
     check("the first window redraws the change", fdk_window_last_present_pixels(w3) > 0);
     check("detached from the first", fdk_window_set_scene(w3, NULL) && fdk_window_get_scene(w3) == NULL);
-    fdk_window_present(w4);
+    present(w4);
     check("the second keeps it", fdk_window_get_scene(w4) == s3);
     check("detached from the second by hand", fdk_window_set_scene(w4, NULL) &&
                                                   fdk_window_get_scene(w4) == NULL);
@@ -233,12 +249,12 @@ static void window_lifecycle(void)
     fdk_node_set_rect(r4, 0, 0, 20, 20, 0, RED);
     fdk_window *w5 = fdk_window_create(&d1);
     check("lifecycle: a window for idle frames", w5 && fdk_window_set_scene(w5, s4));
-    fdk_window_present(w5);
+    present(w5);
     unsigned long whole = fdk_window_last_present_pixels(w5);
     printf("INFO: lifecycle window 5 drew by %s (gpu window %d)\n",
            fdk_scene_last_path(s4) == FDK_SCENE_GPU ? "GL" : "the CPU", fdk_gpu_active(w5));
-    fdk_window_present(w5);
-    fdk_window_present(w5);
+    present(w5);
+    present(w5);
     check("two quiet frames leave no damage", fdk_canvas_damage_count(fdk_window_canvas(w5)) == 0);
     fdk_node_set_rect(r4, 30, 20, 20, 20, 0, RED);
     fdk_rect dr[4];
@@ -248,7 +264,7 @@ static void window_lifecycle(void)
     for (int i = 1; i < dn && i < 4; i++)
         printf(", (%d,%d %dx%d)", dr[i].x, dr[i].y, dr[i].w, dr[i].h);
     printf(")\n");
-    fdk_window_present(w5);
+    present(w5);
     unsigned long moved = fdk_window_last_present_pixels(w5);
     printf("INFO: after the move, window 5 drew by %s\n",
            fdk_scene_last_path(s4) == FDK_SCENE_GPU ? "GL" : "the CPU");
@@ -260,14 +276,14 @@ static void window_lifecycle(void)
     fdk_image red_image = { 2, 2, red }, blue_image = { 2, 2, blue };
     fdk_node *i1 = fdk_node_create(s4, FDK_NODE_IMAGE);
     check("a red image node", fdk_node_set_image(i1, &red_image, 0, 0, 10, 10));
-    fdk_window_present(w5);
+    present(w5);
     fdk_image shot;
     bool red_shown = fdk_scene_readback(s4, w5, &shot) && px(&shot, 2, 2) == RED;
     fdk_image_free(&shot);
     fdk_node_destroy(i1);
     fdk_node *i2 = fdk_node_create(s4, FDK_NODE_IMAGE);
     check("a blue image node in its place", fdk_node_set_image(i2, &blue_image, 0, 0, 10, 10));
-    fdk_window_present(w5);
+    present(w5);
     bool blue_shown = fdk_scene_readback(s4, w5, &shot) && px(&shot, 2, 2) == BLUE;
     fdk_image_free(&shot);
     check("the destroyed image's texture is not reused", red_shown && blue_shown);
@@ -396,7 +412,7 @@ int main(int argc, char **argv)
         printf("RESULT: SKIPPED: no GL context here (fdk_gpu_active %d): the GPU path is not verified\n",
                fdk_gpu_active(win));
         /* the CPU path of a window with a scene */
-        fdk_window_present(win);
+        present(win);
         check("a window without GL draws the scene by the CPU",
               fdk_scene_last_path(sc) == FDK_SCENE_CPU);
         fdk_image shot;
@@ -420,7 +436,7 @@ int main(int argc, char **argv)
     check("capabilities: shapes, images, layers, raster paths, blend modes",
           caps.shapes && caps.images && caps.layers && caps.raster_paths && caps.blend_modes &&
               !caps.clip_transformed);
-    fdk_window_present(win);
+    present(win);
     check("the frame went through the GPU", fdk_scene_last_path(sc) == FDK_SCENE_GPU);
     fdk_image shot;
     check("readback", fdk_scene_readback(sc, win, &shot) && shot.w == 240 && shot.h == 200);
@@ -491,7 +507,7 @@ int main(int argc, char **argv)
     before.w = 240;
     before.h = 200;
     fdk_node_set_rect(rect, 10, 0, 60, 30, 0, RED);
-    fdk_window_present(win);
+    present(win);
     check("still through the GPU", fdk_scene_last_path(sc) == FDK_SCENE_GPU);
     fdk_image after;
     check("readback after the move", fdk_scene_readback(sc, win, &after));
@@ -519,7 +535,7 @@ int main(int argc, char **argv)
      * with the red rectangle under it */
     fdk_node *circle = fdk_node_next(rect);
     fdk_node_set_blend(circle, FDK_BLEND_MULTIPLY);
-    fdk_window_present(win);
+    present(win);
     check("a multiply blend stays on the GPU", fdk_scene_last_path(sc) == FDK_SCENE_GPU);
     fdk_image multiplied;
     check("readback of the multiply frame", fdk_scene_readback(sc, win, &multiplied));
@@ -532,7 +548,7 @@ int main(int argc, char **argv)
     /* the CPU fallback: a clip under the rotated group */
     fdk_node *group = fdk_node_first_child(fdk_scene_root(sc));
     fdk_node_set_clip(group, 0, 0, 60, 30);
-    fdk_window_present(win);
+    present(win);
     check("a clip under a rotation sends the frame to the CPU", fdk_scene_last_path(sc) == FDK_SCENE_CPU);
     fdk_image cpu;
     check("readback of the CPU frame", fdk_scene_readback(sc, win, &cpu));
@@ -551,7 +567,7 @@ int main(int argc, char **argv)
         fdk_image_free(&cpu);
     }
     fdk_node_set_clip(group, 0, 0, 0, 0);
-    fdk_window_present(win);
+    present(win);
     check("the GPU again, with the whole picture redrawn",
           fdk_scene_last_path(sc) == FDK_SCENE_GPU);
     fdk_image back;
@@ -587,7 +603,7 @@ int main(int argc, char **argv)
     check("second window", win2 != NULL);
     if (win2) {
         check("attached to the second window", fdk_window_set_scene(win2, sc));
-        fdk_window_present(win2);
+        present(win2);
         fdk_image shot2;
         check("second readback", fdk_scene_readback(sc, win2, &shot2));
         if (fails == 0) {
@@ -599,11 +615,11 @@ int main(int argc, char **argv)
         check("both windows attached", fdk_window_get_scene(win) == sc &&
                                            fdk_window_get_scene(win2) == sc);
         fdk_window_destroy(win2);
-        fdk_window_present(win);
+        present(win);
         check("the scene still draws after the second window went", fdk_scene_last_path(sc) == FDK_SCENE_GPU);
     }
     decorated_window(sc, args.dump);
-    fdk_window_present(win);
+    present(win);
     check("the scene still draws after the decorated window went", fdk_scene_last_path(sc) == FDK_SCENE_GPU);
     fdk_window_destroy(win);
     fdk_scene_destroy(sc);

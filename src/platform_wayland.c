@@ -1278,6 +1278,8 @@ static bool ensure_pool(wl_window *st, int w, int h)
 
 static void copy_retire(void);
 static void fit_surface(fdk_window *win);
+/* forward: the first configure sends the frame a present made before it */
+static void wl_present_damage(fdk_window *win, const fdk_rect *rects, int n);
 #include "wayland_scale.inc"
 
 static void apply_configure(fdk_window *win, uint32_t serial)
@@ -1312,6 +1314,11 @@ static void fit_surface(fdk_window *win)
     bool first = !st->configured;
     st->configured = true;
 
+    /* a frame presented before the first configure was kept for this
+     * moment; one queued against a frame in flight when the canvas is
+     * resized is dropped: the canvas no longer holds it and the expose
+     * asks for it again */
+    bool deferred = first && st->frame_queued && !st->frame_cb;
     if (first || size_changed || !st->pool) {
         /* fdk__window_resized pushes FDK_EVENT_WINDOW_RESIZE itself when
          * the size actually changes */
@@ -1324,6 +1331,14 @@ static void fit_surface(fdk_window *win)
         }
         if (!ensure_pool(st, nw, nh))
             return;
+        if (deferred && !size_changed) {
+            /* the whole canvas: the first commit carries it all, through
+             * GL or the buffer pool as the window presents. A configure
+             * that changes the size reallocates the canvas, which no
+             * longer holds the frame: the expose asks for it again */
+            fdk_rect all = { 0, 0, win->canvas.w, win->canvas.h };
+            wl_present_damage(win, &all, 1);
+        }
     }
     push_event(win, FDK_EVENT_WINDOW_EXPOSE);
 }
@@ -1414,8 +1429,6 @@ static const struct xdg_wm_base_listener {
 static void frame_done(void *data, struct wl_callback *proxy, uint32_t time);
 
 static void wl_present(fdk_window *win); /* forward: frame_done defers to it */
-static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
-                              int n);
 static void queue_damage(wl_window *st, const fdk_rect *rects, int n);
 static void request_frame(fdk_window *win);
 static void cancel_frame(fdk_window *win);
@@ -1485,16 +1498,11 @@ static void frame_done(void *data, struct wl_callback *proxy, uint32_t time)
             fdk__push_event(&ev);
         }
     }
-    /* a present made while this frame was still on its way runs now:
-     * the queued frame goes out once (presents in between collapsed) */
-    if (st->frame_queued && !st->frame_cb && !wl.fatal) {
-        st->frame_queued = false;
-        int qn = st->queued_n;
-        fdk_rect qr[64];
-        for (int i = 0; i < qn; i++)
-            qr[i] = st->queued_rects[i];
-        wl_present_damage(win, qr, qn);
-    }
+    /* a present made while this frame was still on its way goes out
+     * once the whole batch of events is dispatched (flush_queued, from
+     * wl_pump) or with the next present, never from here: a configure
+     * may follow the callback in the same batch, and a frame committed
+     * now would go out at the old size before the resize is applied */
 }
 
 /* ---------------------------------------------------------------- input --- */
@@ -4156,8 +4164,30 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
                               int n)
 {
     wl_window *st = wl_state(win);
-    if (!st->configured || wl.fatal || n <= 0)
+    if (wl.fatal || n <= 0)
         return;
+    if (!st->configured) {
+        /* nothing is committed before the compositor's first configure
+         * (an xdg_surface must not carry a buffer until it has one), so
+         * the frame is kept — it counts as pending — and goes out on
+         * the configure (fit_surface), whole, without the application
+         * presenting again */
+        queue_damage(st, rects, n);
+        return;
+    }
+    fdk_rect merged[64];
+    if (st->frame_queued && !st->frame_cb) {
+        /* a frame kept from while the last one was on its way (its answer
+         * came, but no pump or present has run since) goes out with this
+         * one: the kept rectangles and this frame's together */
+        queue_damage(st, rects, n);
+        n = st->queued_n;
+        for (int i = 0; i < n; i++)
+            merged[i] = st->queued_rects[i];
+        st->queued_n = 0;
+        st->frame_queued = false;
+        rects = merged;
+    }
     if (win->gl_ctx) {
         /* EGL owns the buffers and the swap is the commit. The frame
          * callback paces the swaps as it paces the CPU path's commits:
@@ -4452,6 +4482,30 @@ static void queue_damage(wl_window *st, const fdk_rect *rects, int n)
     st->frame_queued = true;
 }
 
+/* the frame kept while the last one was on its way goes out (presents in
+ * between collapsed into it); nothing to do while a callback is owed or
+ * before the first configure */
+static void flush_queued(fdk_window *win)
+{
+    wl_window *st = wl_state(win);
+    if (!st->frame_queued || st->frame_cb || wl.fatal || !st->configured)
+        return;
+    st->frame_queued = false;
+    int qn = st->queued_n;
+    st->queued_n = 0;
+    fdk_rect qr[64];
+    for (int i = 0; i < qn; i++)
+        qr[i] = st->queued_rects[i];
+    wl_present_damage(win, qr, qn);
+}
+
+/* after every event of a batch was dispatched */
+static void flush_queued_all(void)
+{
+    for (fdk_window *w = fdk__window_list; w; w = w->next)
+        flush_queued(w);
+}
+
 /* attach + damage + commit of a buffer whose copy is complete (the
  * shared tail of the inline and the pipelined present) */
 static void commit_staged(fdk_window *win, int idx, const fdk_rect *rects,
@@ -4498,6 +4552,9 @@ static void wl_pump(int timeout_ms)
     if (n == -1)
         goto err;
     if (n > 0) {
+        /* frames kept while a callback was owed go out now that every
+         * event of the batch (a configure above all) has been applied */
+        flush_queued_all();
         fdk__wl_display_flush(wl.display);
         return;
     }
@@ -4547,6 +4604,7 @@ static void wl_pump(int timeout_ms)
     if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
         if (fdk__wl_display_dispatch(wl.display) == -1)
             goto err;
+        flush_queued_all();
     }
     keyboard_repeat(fdk_time_ms());
     if (pfds[0].revents & POLLOUT) {

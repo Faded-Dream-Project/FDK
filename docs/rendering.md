@@ -906,11 +906,17 @@ under Xvfb with Mesa llvmpipe only (software rendering); hardware GPU
 output and performance remain unverified. On 2027-01-01 a native Wayland
 session (labwc 0.8.3 on wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti,
 driver 550.163.01) passed the CPU canvas path (`scene_gallery` at
-`--frames 30` with a dump), but `scene_gpu_probe` fails because its
-first present runs before the Wayland surface is configured (the first
-present is dropped), and repeated GPU presents stalled after a few
-frames; the mock compositor has no EGL. The Wayland GL path for scenes
-therefore remains unverified.
+`--frames 30` with a dump), but `scene_gpu_probe` failed because its
+first present ran before the Wayland surface was configured (the first
+present was dropped), and repeated GPU presents stalled after a few
+frames; the mock compositor has no EGL. Both causes are fixed in code: a
+present made before the first configure is kept and committed on the
+configure (nothing may be committed before it), and GL presents are
+paced by FDK's own frame callback with a swap interval of 0;
+`scene_gpu_probe` waits after each present until nothing is pending
+before it reads a frame back. Neither fix has run on a GPU: the mock
+compositor and Xvfb exercise the CPU path only. The Wayland GL path for
+scenes therefore remains unverified.
 
 ## GL areas
 
