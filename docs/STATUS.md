@@ -128,6 +128,34 @@ Open under Phase 3, in order (the exact next item first):
    tests/qt_canvas.py and tests/clients/perf_canvas.c, and update the two
    tables of docs/rendering.md (Canvas performance, Against Qt's
    painter) with before/after. Then items 7–10.
+The hardware follow-up (2027-01-01, after the labwc report; fixed in
+code, checked against the mock compositor and Xvfb, which have no EGL —
+none of it is verified on the GPU). In the labwc session on the GTX
+1050 Ti, from the FDK directory after `make`:
+
+- The Wayland GPU stall (KNOWN.md gap 7): `FDK_RENDER=gpu timeout 60
+  ./build/examples/hello_window --frames 300` (the same for `gl_area`
+  and `scene_gallery`) must exit on its own with status 0;
+  `FDK_RENDER=gpu FDK_GPU_DEBUG=1 ./build/examples/hello_window
+  --frames 120 2>&1 | grep -c swapped=1` must count 120; and
+  `FDK_RENDER=gpu timeout 60 ./build/examples/hello_window --frames
+  600` must still finish while the window is covered or iconified.
+- The first frame (gap 7): `./build/clients/first_frame_probe
+  --backend wayland` (three PASS, no FAIL) and `./build/clients/scene_gpu_probe
+  --backend wayland` (no `RESULT: FAIL`, no SKIPPED line about a GL
+  context); under X11 the same two for comparison.
+- The GL area probe (gap 7): `FDK_RENDER=gpu ./build/clients/gl_area_probe
+  --backend wayland` — one `RESULT: SKIPPED` (the compositor's copy of
+  the window cannot be read), no FAIL.
+- The benchmark: `FDK_RENDER=gpu ./build/clients/perf_scene --backend
+  wayland --frames 120` — `path=gpu`, `pacing=frame-callback`, a rate
+  near the display's refresh, and the renderer named.
+- The fonts: `FDK_TEST_CJK_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+  ./build/paragraph_regression` (0 failures, 0 skips), `./build/cff_regression`,
+  `./build/examples/paragraph` (the vertical CJK column), and the sweep
+  `./build/clients/otl_compare` over the 2,466 fonts (every script "agree"
+  with the fonts it covers).
+
 Items 7–10 of Phase 3 and Phase 4 items 11–20 are not started
 (see Roadmap.md for their lines; every parent box stays unticked
 until all of its sub-items are). Phase 4 would start with the Lists
