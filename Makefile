@@ -321,7 +321,7 @@ $(BUILD)/ebdt_regression: tests/ebdt_regression.c $(LIB_A) $(BUILD)/ebdt.ttf $(B
 	    -DFDK_EBDT_ONLY_FIXTURE="\"$(CURDIR)/$(BUILD)/ebdt_only.ttf\"" \
 	    tests/ebdt_regression.c $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
-REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression scene_regression color_regression otlayout_regression fallback_regression varfont_regression textseg_regression paragraph_regression pathops_regression emoji_layouts_regression varfix_regression mvar_regression cff2_regression hyphen_regression avar2_regression exif_regression indic_regression use_regression cff_regression ebdt_regression vvar_regression vargpos_regression win1256_regression icc_regression export_regression stream_regression depth_regression
+REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression scene_regression color_regression otlayout_regression fallback_regression varfont_regression textseg_regression paragraph_regression pathops_regression emoji_layouts_regression varfix_regression mvar_regression cff2_regression hyphen_regression avar2_regression exif_regression indic_regression use_regression cff_regression ebdt_regression vvar_regression vargpos_regression win1256_regression icc_regression export_regression stream_regression depth_regression thai_regression
 .PHONY: regressions
 # resource_regression needs the generated images and font (its rule below)
 regressions: $(REGRESSIONS:%=$(BUILD)/%) $(BUILD)/resource_regression
@@ -329,7 +329,7 @@ regressions: $(REGRESSIONS:%=$(BUILD)/%) $(BUILD)/resource_regression
 	@python3 -I tests/export_reference.py $(BUILD)
 
 # (the paragraph regression has its own rule below: the test font path)
-$(filter-out $(BUILD)/icc_regression $(BUILD)/export_regression $(BUILD)/stream_regression $(BUILD)/depth_regression $(BUILD)/win1256_regression $(BUILD)/vargpos_regression $(BUILD)/vvar_regression $(BUILD)/ebdt_regression $(BUILD)/paragraph_regression $(BUILD)/emoji_layouts_regression $(BUILD)/varfix_regression $(BUILD)/mvar_regression $(BUILD)/cff2_regression $(BUILD)/hyphen_regression $(BUILD)/avar2_regression $(BUILD)/exif_regression $(BUILD)/indic_regression $(BUILD)/use_regression $(BUILD)/cff_regression,$(REGRESSIONS:%=$(BUILD)/%)): $(BUILD)/%: tests/%.c $(LIB_A)
+$(filter-out $(BUILD)/icc_regression $(BUILD)/export_regression $(BUILD)/stream_regression $(BUILD)/depth_regression $(BUILD)/win1256_regression $(BUILD)/vargpos_regression $(BUILD)/vvar_regression $(BUILD)/ebdt_regression $(BUILD)/paragraph_regression $(BUILD)/emoji_layouts_regression $(BUILD)/varfix_regression $(BUILD)/mvar_regression $(BUILD)/cff2_regression $(BUILD)/hyphen_regression $(BUILD)/avar2_regression $(BUILD)/exif_regression $(BUILD)/indic_regression $(BUILD)/use_regression $(BUILD)/cff_regression $(BUILD)/thai_regression,$(REGRESSIONS:%=$(BUILD)/%)): $(BUILD)/%: tests/%.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # the resource regression compares every loader's memory and file paths
@@ -390,6 +390,14 @@ $(BUILD)/varfix_regression: tests/varfix_regression.c $(LIB_A) $(BUILD)/varfix_f
 $(BUILD)/mvar_regression: tests/mvar_regression.c $(LIB_A) $(BUILD)/varfix_fixture.ttf
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc \
 	    -DFDK_VARFIX_FIXTURE="\"$(abspath $(BUILD)/varfix_fixture.ttf)\"" \
+	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+# the Thai regression shapes the generated Thai fixture (no GSUB for the
+# script, no PUA glyphs: the legacy-Thai fallback path)
+$(BUILD)/thai.ttf: tests/gen_test_font.py | $(BUILD)
+	python3 tests/gen_test_font.py $@ --thai >/dev/null
+$(BUILD)/thai_regression: tests/thai_regression.c tests/hbref.h $(LIB_A) $(BUILD)/thai.ttf
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc -Itests \
+	    -DFDK_THAI_FIXTURE="\"$(abspath $(BUILD)/thai.ttf)\"" \
 	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 # the CFF regression reads the outlines of the generated Type 2 fixture
 $(BUILD)/cff_fixture.otf: tests/gen_cff_fixture.py | $(BUILD)

@@ -2012,28 +2012,27 @@ static void apply_value(ctx *c, tab rec, uint32_t off, uint16_t fmt, tab base, f
 /* an anchor's coordinates as floats in 26.6 px (as HarfBuzz scales them:
  * the callers round the differences they form); false when the anchor
  * lies outside its table or has an unknown format. Format 1 gives the
- * coordinates; format 2 a contour point of the glyph (its coordinates
- * when the glyph has no such point); format 3 the coordinates and two
- * device tables (offsets from the anchor's start). */
+ * coordinates; format 3 the coordinates and two device tables (offsets
+ * from the anchor's start). Format 2 names a contour point of the glyph
+ * whose (hinted) coordinates would replace them: FDK draws unhinted, so
+ * the point would only differ from the coordinates by the designer's
+ * rounding (DejaVu Sans Bold Oblique: the dagesh's point sits one unit
+ * off its anchor, and every Hebrew mark placed through it one or two
+ * 26.6 units from where HarfBuzz puts it); the coordinates are used, as
+ * HarfBuzz's own OpenType font functions use them (they answer no
+ * contour points; only a FreeType-backed HarfBuzz does). */
 static bool anchor_xy(ctx *c, tab st, uint32_t off, uint32_t gid, float *x, float *y)
 {
     tab a = sub(st, off);
     if (!valid(a) || a.len < 6)
         return false;
     uint16_t fmt = rd16(a, 0);
+    (void)gid;
     float k = c->k.multf;
     *x = (float)rds16(a, 2) * k;
     *y = (float)rds16(a, 4) * k;
-    if (fmt == 1)
+    if (fmt == 1 || fmt == 2)
         return true;
-    if (fmt == 2) {
-        int32_t px, py;
-        if (fdk__outline_point(c->sf, (uint16_t)gid, rd16(a, 6), &px, &py)) {
-            *x = (float)otl_em_scale(px, c->k.mult);
-            *y = (float)otl_em_scale(py, c->k.mult);
-        }
-        return true;
-    }
     if (fmt != 3 || a.len < 10)
         return false;
     uint16_t xd = rd16(a, 6), yd = rd16(a, 8);

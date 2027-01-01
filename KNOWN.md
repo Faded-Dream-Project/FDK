@@ -446,19 +446,31 @@ The platform notes below provide additional context.
    honest failures by protocol design (the compositor owns them);
    documented as such in fdk.h — not a bug, a Wayland property. Left
    in this list so nobody "fixes" what cannot be fixed.
-4. **Noto Nastaliq Urdu Bold**: `tests/clients/otl_compare.c` finds
-   four positions of one of its twelve corpus strings (`سلام لا الله`)
-   differing from libharfbuzz's (the first glyph's rise 314 against
-   123, two advances and two offsets after it); the Regular weight
-   and the font's other strings agree. The font has `curs`, `mark`
-   and `mkmk` lookups only and no hinting tables; the cause is in the
-   cursive attachment chain, not traced yet. The Zawgyi fonts of the
-   `mm` sample directory are not Unicode fonts (their cmaps are the
-   Zawgyi code points) and are not counted. The 2027-01-01 sweep over
-   2,466 fonts also found 36 Noto Looped Thai UI faces differing on
-   one Thai string (glyph 10 is 0 against HarfBuzz's 69) and the two
-   DejaVu Sans Bold Oblique faces on two Hebrew strings each (mark
-   positions two units apart); all other covering fonts agree.
+4. **The font sweep against libharfbuzz** (`tests/clients/otl_compare.c`):
+   the 2027-01-01 sweep over 2,466 fonts found 39 differing — 36 Noto
+   Looped Thai UI faces on one Thai string (glyph 10 was 0 against
+   HarfBuzz's 69), the two DejaVu Sans Bold Oblique faces on two
+   Hebrew strings each (mark positions two units apart) and Noto
+   Nastaliq Urdu Bold on one of its twelve strings (`سلام لا الله`:
+   the first glyph's rise 314 against 123). Both causes are fixed:
+   the legacy-Thai fallback (a font without GSUB for the script) took
+   glyph 0 — what a cmap answers for a code point it does not map —
+   for one of the font's PUA glyphs and so moved sara u and sara uu to
+   .notdef after a space or a non-consonant (src/font.c); and an anchor
+   of format 2, which names a contour point of the glyph, was read
+   through the point's coordinates where HarfBuzz (its OpenType font
+   functions answer no contour points) uses the anchor's own; FDK draws
+   unhinted, so the point — where the hinted glyph would carry the
+   anchor — has no hold on it. The DejaVu dagesh sits one unit off its
+   anchor, and Nastaliq's cursive chain compounds the difference
+   (src/otlayout.c). `tests/thai_regression.c` (a generated Thai
+   fixture without PUA glyphs) and the Indic fixture's u matra, whose
+   anchor is now of format 2, fail on the old code. Checked here on
+   the 36 Looped Thai UI faces, the two DejaVu files and both Nastaliq
+   weights (159 fonts, every script in agreement); the full 2,466-font
+   sweep is the user's to rerun. The Zawgyi fonts of the `mm` sample
+   directory are not Unicode fonts (their cmaps are the Zawgyi code
+   points) and are not counted.
 5. **Profiles of other shapes**: the loader converts through
    matrix/TRC RGB profiles only. A lookup-table profile (`A2B0`,
    the usual shape of camera and printer profiles), a CMYK one and a

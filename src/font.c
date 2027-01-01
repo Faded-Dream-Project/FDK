@@ -1218,8 +1218,10 @@ static uint32_t thai_pua(const fdk_font *f, uint32_t u, int action)
         if (map[i][0] != (uint16_t)action || map[i][1] != (uint16_t)u)
             continue;
         for (int k = 2; k < 4; k++) {
+            /* glyph 0 is .notdef: what a cmap answers for a code point
+             * it does not map, so it is no glyph of the font's */
             uint32_t gid = fdk__cmap_lookup(&f->sf, map[i][k]);
-            if (gid < f->sf.num_glyphs)
+            if (gid && gid < f->sf.num_glyphs)
                 return map[i][k];
         }
         break;

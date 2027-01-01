@@ -210,8 +210,13 @@ def pair_pos(pairs, value):
 
 def mark_base(marks, bases):
     """MarkBasePos format 1: `marks` maps a glyph to (class, x, y) and
-    `bases` maps a glyph to its anchors, one per mark class."""
-    n_classes = 1 + max(c for _, (c, _, _) in marks.items())
+    `bases` maps a glyph to its anchors, one per mark class. A mark's
+    anchor may be (class, x, y, point): format 2, which names a contour
+    point of the mark whose coordinates the anchor gives instead of x
+    and y when the renderer reads points (the u matra's: its first
+    point lies off the anchor, so a shaper that reads the point places
+    the matra elsewhere than HarfBuzz, which uses x and y)."""
+    n_classes = 1 + max(anchor[0] for _, anchor in marks.items())
     b = B()
     b.add(be16(1))
     mcov = b.ptr()
@@ -227,8 +232,8 @@ def mark_base(marks, bases):
     b.patch16(marr, 0)
     b.add(be16(len(marks)))
     mptrs = []
-    for name, (cls, _, _) in marks.items():
-        b.add(be16(cls))
+    for name, anchor in marks.items():
+        b.add(be16(anchor[0]))
         mptrs.append(b.ptr())
     barr_at = b.here()
     b.patch16(barr, 0)
@@ -237,9 +242,14 @@ def mark_base(marks, bases):
     for name, anchors in bases.items():
         for _ in range(n_classes):
             bptrs.append(b.ptr())
-    for (name, (_, x, y)), p in zip(marks.items(), mptrs):
+    for (name, anchor), p in zip(marks.items(), mptrs):
         b.patch16(p, marr_at)
-        b.add(be16(1) + i16(x) + i16(y))
+        if len(anchor) == 4:
+            _, x, y, point = anchor
+            b.add(be16(2) + i16(x) + i16(y) + be16(point))
+        else:
+            _, x, y = anchor
+            b.add(be16(1) + i16(x) + i16(y))
     for bi, (name, anchors) in enumerate(bases.items()):
         for cls, (x, y) in enumerate(anchors):
             b.patch16(bptrs[bi * n_classes + cls], barr_at)
@@ -492,7 +502,9 @@ def build():
         lookup(2, [pair_pos([("ka", "aamatra")], -100)]),                           # 0 kern
         # mark: the u matra under ka, the reph above ka (or the ka after a
         # reph)
-        lookup(4, [mark_base({"umatra": (0, 0, -100), "reph": (1, 0, 0)},
+        # the u matra's anchor is format 2 naming its first contour point,
+        # (200, -150): the matra sits by the anchor's (0, -100)
+        lookup(4, [mark_base({"umatra": (0, 0, -100, 0), "reph": (1, 0, 0)},
                              {"ka": [(300, 0), (300, 750)], "ka_reph": [(300, 0), (300, 750)]})]),  # 1
     ]
     gpos = layout_table(

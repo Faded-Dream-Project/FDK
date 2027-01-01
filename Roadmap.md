@@ -991,10 +991,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   2,466 fonts here, 86 script groups with several strings each —
   agrees with libharfbuzz on every string of every script group for
   2,427 of them: the same glyph ids, clusters, advances and offsets.
-  The 39 that differ are 36 Noto Looped Thai UI faces (one Thai string,
+  The 39 that differed are 36 Noto Looped Thai UI faces (one Thai string,
   a glyph id: 0 against HarfBuzz's 69), the two DejaVu Sans Bold
   Oblique faces (two Hebrew strings each, mark positions two units
-  apart) and Noto Nastaliq Urdu Bold (four positions of one string). The
+  apart) and Noto Nastaliq Urdu Bold (four positions of one string);
+  both causes are fixed (KNOWN.md gap 4) and those fonts agree now, the
+  sweep over the 2,466 is to be rerun on that machine. The
   regressions:
   [otlayout_regression](tests/otlayout_regression.c),
   [indic_regression](tests/indic_regression.c) on a generated font,

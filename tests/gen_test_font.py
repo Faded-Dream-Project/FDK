@@ -119,7 +119,20 @@ def build_os2(style):
     return os2
 
 
-def build(fam="FDK Test", sty="Regular", ui=False, cff=False):
+# the Thai fixture (--thai): the script's characters on the test font's
+# glyphs — the consonants and the above-base marks on glyph 1, sara u
+# and sara uu (U+0E38, U+0E39: spacing marks the legacy-Thai fallback
+# shifts after a non-consonant) on glyph 2, the other marks on glyph 4.
+# No GSUB, no PUA glyphs: the shaper takes its legacy-Thai path and
+# must leave the characters on these glyphs (tests/thai_regression.c)
+THAI_SEGMENTS = [
+    (0x0E01, 0x0E37, "array", 1),
+    (0x0E38, 0x0E39, "array", 2),
+    (0x0E3A, 0x0E4E, "array", 4),
+]
+
+
+def build(fam="FDK Test", sty="Regular", ui=False, cff=False, thai=False):
     # Keep the pixel-reference font unchanged. UI probes need taller
     # line metrics and ink for their Hebrew, Arabic and Cyrillic rows.
 
@@ -173,6 +186,8 @@ def build(fam="FDK Test", sty="Regular", ui=False, cff=False):
                        (0x600, 0x6FF, "array", 4),
                        (0x6F22, 0x6F22, "array", 4),
                        (0xFE70, 0xFEFF, "array", 4)]
+    if thai:
+        segs = segs + THAI_SEGMENTS
     seg_count = len(segs) + 1  # + 0xFFFF sentinel segment
     sr = 2
     while sr * 2 <= seg_count * 2:
@@ -301,8 +316,8 @@ def build(fam="FDK Test", sty="Regular", ui=False, cff=False):
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "fdk-test.ttf"
-    data = build(*[arg for arg in sys.argv[2:] if arg != "--ui"],
-                 ui="--ui" in sys.argv)
+    data = build(*[arg for arg in sys.argv[2:] if arg not in ("--ui", "--thai")],
+                 ui="--ui" in sys.argv, thai="--thai" in sys.argv)
     with open(out, "wb") as f:
         f.write(data)
     print(f"generated {out} ({len(data)} bytes)")

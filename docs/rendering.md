@@ -1334,11 +1334,15 @@ files, 2,427 agree with libharfbuzz on every string of every script
 they cover — glyph ids, clusters, advances and offsets — including the
 unifont samples (the presentation forms), Noto Nastaliq Urdu Regular
 (cursive attachment with vertical offsets) and FreeSans (the Syriac
-stretch). The 39 that differ are 36 Noto Looped Thai UI faces (one Thai
+stretch). The 39 that differed are 36 Noto Looped Thai UI faces (one Thai
 string, a glyph id: 0 against HarfBuzz's 69), the two DejaVu Sans Bold
 Oblique faces (two Hebrew strings each, mark positions two units
 apart), and Noto Nastaliq Urdu Bold, whose four positions differ on one
-of the twelve strings of the first group (KNOWN.md). A variable font is
+of the twelve strings of the first group (KNOWN.md). Both causes are
+fixed — the legacy-Thai fallback's PUA look-up took glyph 0 for a glyph
+of the font, and an anchor of format 2 was read through its contour
+point — and on those 39 fonts (downloaded) every script agrees now;
+the sweep over the 2,466 is to be rerun on that machine. A variable font is
 also shaped at its instances (every axis alone at its ends and in the
 middle, all the axes at their ends, each pair of axes at its ends):
 no variable font is installed on this machine, so the sweep reported
@@ -1368,10 +1372,10 @@ and the hinting tables (deltas keyed by the pixel size, formats 1 to
 and advance is compared with libharfbuzz's on six strings (kerning,
 placements, single adjustments, marks on a base with anchors of
 format 3 and of format 2) at three pixel sizes and six coordinates of
-the two axes, all agreeing. (HarfBuzz's own font functions give no
-contour points, so for an anchor of format 2 it takes the anchor's
-coordinates; FDK takes the contour point as FreeType-based engines
-do, and the test checks both results.) The fixture once carried an
+the two axes, all agreeing. (An anchor of format 2 names a contour
+point of the glyph, where the hinted glyph would carry the anchor;
+HarfBuzz's own font functions give no contour points and FDK draws
+unhinted, so both take the anchor's coordinates.) The fixture once carried an
 `fvar` header whose instance size broke the specification's
 `axisCount * 4 + 4`: libharfbuzz rejected the axes and compared the
 default instance only, which hid a fault in the region evaluation of

@@ -7,10 +7,11 @@
  * (tests/gen_vargpos_font.py). Every glyph's placement and advance is
  * compared with libharfbuzz's for six strings, three pixel sizes and six
  * coordinates (tests/hbref.h, when the library is installed), and the
- * hand-computed values of the fixture's design are checked. HarfBuzz's own
- * font functions give no contour points, so for the anchors of format 2 it
- * places the mark by the anchors' coordinates; FDK uses the points, as
- * FreeType-based engines do, and both results are checked.
+ * hand-computed values of the fixture's design are checked. An anchor of
+ * format 2 names a contour point of the glyph; HarfBuzz's own font
+ * functions give no contour points and place the mark by the anchor's
+ * coordinates, and so does FDK, which draws unhinted (the point is where
+ * the hinted glyph would carry the anchor).
  */
 #include "fdk_font.h"
 #include "hbref.h"
@@ -55,7 +56,6 @@ static fdk_font *load(const uint8_t *data, size_t size, double px, const double 
 static void compare(const uint8_t *data, size_t size, const char *text, double px,
                     const double *c, int reference)
 {
-    int contour_anchors = !strcmp(text, "A\xCC\x81");
     fdk_font *f = load(data, size, px, c);
     if (!f) {
         CHECK(f != NULL, "the font loads");
@@ -72,17 +72,6 @@ static void compare(const uint8_t *data, size_t size, const char *text, double p
     CHECK(m == (int)n, "\"%s\" at %g px, (%g, %g): %d glyphs, HarfBuzz %d", text, px, c[0],
           c[1], (int)n, m);
     for (int k = 0; k < m && k < (int)n; k++) {
-        if (contour_anchors && k == 1) {
-            /* HarfBuzz has no contour points for its own font functions: it
-             * takes the anchors' coordinates (0, 0), which puts the mark at
-             * the base's origin once the base's advance is taken off. FDK's
-             * point-based place is the hand-computed check above. */
-            CHECK(h[k].x_offset == -h[0].x_advance && h[k].y_offset == 0,
-                  "\"%s\" at %g px, (%g, %g): HarfBuzz places the mark at (%d, %d) by the "
-                  "coordinates, expected (%d, 0)", text, px, c[0], c[1], h[k].x_offset,
-                  h[k].y_offset, -h[0].x_advance);
-            continue;
-        }
         CHECK(g[k].gid == h[k].gid && g[k].x_advance == h[k].x_advance &&
                   g[k].x_offset == h[k].x_offset && g[k].y_offset == h[k].y_offset,
               "\"%s\" glyph %d at %g px, (%g, %g): gid %u advance %d place (%d, %d), "
@@ -163,10 +152,14 @@ int main(void)
     EXPECT("a\xCC\x81", 20, 400, 75, 1, 0, 128 - 768, -160);
     EXPECT("a\xCC\x81", 20, 900, 75, 1, 0, 128 + 51 + 13 - 768, -192);
     /* the mark on 'A': anchors of format 2 (contour points 2 of 'A' and 1
-     * of the mark: (500, 700) and (100, 600) once the glyphs sit at their
-     * left side bearings) */
-    EXPECT("A\xCC\x81", 20, 400, 100, 1, 0, 512 - 768, 128);
-    EXPECT("A\xCC\x81", 20, 900, 75, 1, 0, 512 - 768, 128);
+     * of the mark), whose coordinates are (0, 0): the point a format-2
+     * anchor names is where the hinted glyph would carry it, and FDK
+     * draws unhinted, so the coordinates place the mark — as they place
+     * it in HarfBuzz, whose own font functions read no contour points
+     * (the mark at the base's origin, once the base's advance is taken
+     * off) */
+    EXPECT("A\xCC\x81", 20, 400, 100, 1, 0, 0 - 768, 0);
+    EXPECT("A\xCC\x81", 20, 900, 75, 1, 0, 0 - 768, 0);
 
     /* libharfbuzz, when installed */
     int reference = hbref_available();
