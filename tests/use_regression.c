@@ -97,16 +97,14 @@ static void check(const char *what, bool ok)
     }
 }
 
+/* Like the other shaping regressions, this one needs no session: the
+ * fonts load and shape without fdk_init (no display), so the suite's
+ * display-free run (make regressions) can start it. */
 int main(void)
 {
-    if (fdk_init(FDK_PLATFORM_AUTO) != 0) {
-        printf("use_regression: cannot start: %s\n", fdk_last_error());
-        return 1;
-    }
     font = fdk_font_load(USE_FONT, 0, 20);
     if (!font) {
         printf("use_regression: cannot load " USE_FONT ": %s\n", fdk_last_error());
-        fdk_shutdown();
         return 1;
     }
     fdk_shaped_glyph g[64];
@@ -298,7 +296,6 @@ int main(void)
     }
 
     fdk_font_destroy(font);
-    fdk_shutdown();
     printf("use_regression: %s\n", fails ? "FAILED" : "all checks passed");
     return fails ? 1 : 0;
 }
