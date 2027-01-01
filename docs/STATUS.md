@@ -37,13 +37,15 @@ monitors and a screen reader still need testing.
 ## Session notes (2027-01-01)
 
 Where the Phase 3 and Phase 4 work stands, for the session that
-continues it. Earlier commit ranges: `f74e515` (CI fixes), `a5ca37a`
-(item 4, animation), `4046b5e` (item 5, drawing primitives),
-`5c3aff0` (GDEF, lookup flags, Arabic joining), `3faf694` (the
-HarfBuzz bridge retired; `9acad66` in between carries the bridge's
+continues it. The history was rewritten once (`1bc7477` and earlier: every
+commit by FemBoyGamerTechGuy, no co-author lines; the hashes below are
+the rewritten ones). Earlier commit ranges: `d4e4f10` (CI fixes), `d345791`
+(item 4, animation), `afa5ef2` (item 5, drawing primitives),
+`80d5ce4` (GDEF, lookup flags, Arabic joining), `f720f02` (the
+HarfBuzz bridge retired; `863ca64` in between carries the bridge's
 deletion without the caller's change and does not link — use
-`3faf694` or later), `4ddf9d4`..`5c5ae3c` (the complex-script
-shapers), `2a43e29` (the roadmap's shaping entries).
+`f720f02` or later), `8546c81`..`72d5195` (the complex-script
+shapers), `4ad03e5` (the roadmap's shaping entries).
 
 The work order in force numbers the items afresh: Phase 3 items 1–10,
 Phase 4 items 11–21 (Roadmap.md's sections keep their own lines).
@@ -51,9 +53,9 @@ Phase 4 items 11–21 (Roadmap.md's sections keep their own lines).
 Phase 3, done and ticked in this order of work:
 
 1. The CI run of the first commit was red (the shaping regressions
-   needed a display): `eb1bcea` made them run without one; green since.
-2. Embedded bitmaps (EBLC/EBDT/EBSC, `370df49`) and the vertical
-   metrics with variations (vmtx, VORG, VVAR, `26658dc`).
+   needed a display): `2097cfe` made them run without one; green since.
+2. Embedded bitmaps (EBLC/EBDT/EBSC, `8c8c266`) and the vertical
+   metrics with variations (vmtx, VORG, VVAR, `7268495`).
 3. The device tables of GPOS (VariationIndex and hinting tables,
    anchors of formats 2 and 3), compared with libharfbuzz on a
    generated two-axis font at three sizes and six coordinates, with
@@ -75,8 +77,8 @@ Phase 3, done and ticked in this order of work:
    Two shaper faults found by the new corpus string: a `ccmp`
    decomposition lost the joining form (Noto Naskh Arabic's hamza
    alefs), and mark advances were shifted back in right-to-left runs.
-5. (first half) Colour profiles and metadata: an embedded matrix/TRC
-   RGB ICC profile converts the pixels to sRGB at load
+5. (first half, `2674d00`) Colour profiles and metadata: an embedded
+   matrix/TRC RGB ICC profile converts the pixels to sRGB at load
    (`fdk_image_load_ex` with `FDK_IMAGE_KEEP_PROFILE` keeps them),
    `fdk_image_info_load` reads a file's profile and text (src/icc.c,
    src/image_meta.c, `tests/icc_regression.c` with
@@ -86,14 +88,14 @@ Phase 3, done and ticked in this order of work:
 
 Open under Phase 3, in order (the exact next item first):
 
-5. (second half) Vector export: a record as SVG 1.1
+5. (second half, `c24e1ac`) Vector export: a record as SVG 1.1
    (`fdk_record_export_svg`, src/svg_export.c, `tests/export_regression.c`
    with `tests/export_reference.py` (cairosvg, when installed); the
    `vector_export` example).
-5. (done) Incremental decoding: `fdk_image_stream` (PNG rows as the
+5. (`550541e`) Incremental decoding: `fdk_image_stream` (PNG rows as the
    bytes arrive, every format's complete picture at its end;
    `tests/stream_regression.c`, the `stream_image` example).
-5. (done) High bit depths: `fdk_image16` (PNG at full depth, other
+5. (`34ed662`) High bit depths: `fdk_image16` (PNG at full depth, other
    formats scaled, 16-bit resampling and blending on the canvas, 16-bit
    PNG; `tests/depth_regression.c` with `tests/gen_depth_images.py`,
    the `depth16` example). The canvas's own storage stays 8-bit

@@ -1026,7 +1026,7 @@ medians.
 Measured in the sandbox (GCC 14.2, `-O2`, the AVX2 fill kernels selected
 by `fdk_init`, Xvfb; the canvas is drawn by the CPU, so the display's
 software rendering does not enter). "Before" is the library at
-`0545780` built from a clean export; "after" the tree of this change; each
+`8e47957` built from a clean export; "after" the tree of this change; each
 value is the best median of three runs.
 
 | Workload | Before (ms) | After (ms) | Speed-up |
