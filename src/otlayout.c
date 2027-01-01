@@ -1491,6 +1491,7 @@ static bool gsub_multiple(ctx *c, tab st, size_t i)
         n = (uint16_t)(b->cap - i);
     if (n >= 1 && !otl_buf_room(b, i + 1, n - 1))
         return false;
+    uint8_t form = b->form[i], joining = b->joining[i];
     for (int k = 0; k < n; k++) {
         uint16_t gid = rd16(seq, 2 + 2 * k);
         if (gid >= c->l->num_glyphs)
@@ -1503,7 +1504,12 @@ static bool gsub_multiple(ctx *c, tab st, size_t i)
         b->g[at].cluster = b->g[i].cluster;
         b->components[at] = k == 0 ? b->components[i] : 0;
         b->cls[at] = 0;
-        b->form[at] = 0;
+        /* the joining form and type travel with every glyph it became (as
+         * HarfBuzz copies the glyph's properties to the parts): a ccmp
+         * that takes a letter apart and puts it together again (Noto
+         * Naskh's alef with hamza) must not lose the letter's form */
+        b->form[at] = form;
+        b->joining[at] = joining;
         b->done[at] = 1;
         if (b->lig)
             b->lig[at] = 0;
@@ -2682,13 +2688,18 @@ bool fdk__otl_position(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, size_t
          * (a non-spacing mark that is not default-ignorable) */
         gdef gd;
         otl_gdef_open(&gd, sf);
+        bool rtl = run_rtl(cps, (int)n, script);
         for (size_t i = 0; i < n; i++) {
             bool mark = gd.has_classes ? otl_gdef_class(&gd, g[i].gid) == GDEF_MARK
                                        : fdk__mark_category(cps[i]) == 1 &&
                                              !(cps[i] >= 0x80 && fdk__is_ignorable(cps[i]));
             if (!mark)
                 continue;
-            g[i].x_offset -= g[i].x_advance;
+            /* the shift keeps the ink in place in a left-to-right run; a
+             * right-to-left one loses the advance alone, as HarfBuzz
+             * adjusts no offsets when zeroing there */
+            if (!rtl)
+                g[i].x_offset -= g[i].x_advance;
             g[i].x_advance = 0;
         }
     }

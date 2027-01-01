@@ -124,12 +124,14 @@ static void position_around_base(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t
 {
     ext base_extents;
     if (!glyph_extents(sf, g[base].gid, k.multf, extents, user, &base_extents)) {
-        /* no extents: the marks keep their ink where it is and lose
-         * their advance */
+        /* no extents (a bitmap-only font's missing glyph): the marks lose
+         * their advance and keep their ink where it is (right-to-left
+         * runs only lose it, as HarfBuzz adjusts no offsets there) */
         for (size_t i = base + 1; i < end; i++) {
             if (fdk__mark_category(cps[i]) != 1)
                 continue;
-            g[i].x_offset -= g[i].x_advance;
+            if (!rtl)
+                g[i].x_offset -= g[i].x_advance;
             g[i].x_advance = 0;
         }
         return;
