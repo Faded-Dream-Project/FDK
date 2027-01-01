@@ -83,7 +83,9 @@ GPU presentation uses optional GL drivers.
   pixels) and a file's profile and text metadata are read
   (image_meta.c); a recorded picture exports as SVG 1.1
   (svg_export.c; cairosvg draws it within anti-aliasing of FDK's
-  pixels)
+  pixels); an image whose bytes arrive in pieces decodes through
+  fdk_image_stream (a PNG's rows as they arrive, every format's
+  complete picture at its end)
 
 ### Widgets (widget.c, widget_*.c — 52 kinds, all in the suite)
 container, button, label, entry, textedit, textview, list, table

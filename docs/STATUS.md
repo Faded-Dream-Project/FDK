@@ -90,12 +90,14 @@ Open under Phase 3, in order (the exact next item first):
    (`fdk_record_export_svg`, src/svg_export.c, `tests/export_regression.c`
    with `tests/export_reference.py` (cairosvg, when installed); the
    `vector_export` example).
-5. (next) Incremental decoding (a push-based stream: rows as the bytes
-   arrive for PNG, the whole picture for the other formats), then high
-   bit depths (16-bit PNG/TIFF at full depth as `fdk_image16`, drawn by
-   the canvas with 16-bit resampling; the canvas's own storage stays
-   8-bit — say so in KNOWN.md) — the last two sub-items of the image
-   line of Roadmap.md; then the parent box of that line.
+5. (done) Incremental decoding: `fdk_image_stream` (PNG rows as the
+   bytes arrive, every format's complete picture at its end;
+   `tests/stream_regression.c`, the `stream_image` example).
+5. (next) High bit depths: 16-bit PNG and TIFF decoded at full depth
+   as an `fdk_image16`, drawn by the canvas with 16-bit resampling, and
+   saved as 16-bit PNG; the canvas's own storage stays 8-bit (say so in
+   KNOWN.md) — the last sub-item of the image line of Roadmap.md; then
+   the parent box of that line.
 6. Canvas speed: the gradient's vector kernel, strokes, layers, scaled
    images; before/after against Qt (recreate the PyQt5 venv in
    /tmp/qtvenv and set `FDK_QT_PATH`).

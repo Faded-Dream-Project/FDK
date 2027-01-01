@@ -582,6 +582,43 @@ of PNGs that use the fixed trees from four threads; it is meant for the
 thread sanitizer as well (which this sandbox cannot run).
 `examples/async_image.c` loads files into image widgets that way.
 
+### Incremental decoding
+
+`fdk_image_stream` decodes an image whose bytes arrive in pieces — a
+download, a pipe — as they come (`fdk_image_stream_push`; src/image.c's
+streams section). A PNG that is not interlaced shows its rows as they
+decode: the IDAT bytes are inflated again from the start whenever a
+quarter again or 16 KiB have arrived since the previous attempt (the
+inflate reads a whole buffer; a partial inflate keeps what it decoded,
+including the bytes of a stored block that is still arriving), and every
+complete row is defiltered and converted; the rows are a preview in the
+stored orientation and colours. The complete picture of every format
+comes from the regular decoder, which applies the orientation and the
+colour profile: a PNG at its IEND chunk, a JPEG at its EOI marker, a
+GIF at its trailer, a WebP when its RIFF length is reached, and a BMP,
+a TIFF, an ICO, a TGA or a PPM when `fdk_image_stream_finish` says that
+no more bytes are coming. A stream finished without a complete picture
+decodes what it has: a JPEG cut inside its coded data still loads, a
+PNG cut short keeps the rows it decoded and reports an error. The
+status is one of needing data, having rows, done or failed
+(`fdk_image_stream_status`); the picture so far is borrowed until the
+next push.
+
+Verification: [stream_regression](../tests/stream_regression.c) encodes
+a 200×150 picture with every pixel different as a PNG (FDK's encoder
+writes stored blocks, a 300 KB file) and pushes it in pieces of a
+thousand bytes: the status passes through rows, the rows never shrink,
+every decoded row equals the source row and the complete picture equals
+the source; the same PNG cut in half keeps its decoded rows and fails
+at the finish. The generated files of `gen_test_images.py` go through
+byte by byte — an oriented PNG (complete picture turned), an interlaced
+one (no rows before the end), a JPEG, a GIF, a WebP, a BMP and a TIFF —
+and each ends in the picture `fdk_image_load_mem` gives; a file that
+ends inside its image data chunk waits and fails at the finish; an
+empty stream and a push after completion fail. The regression runs
+clean under the sanitizers. `examples/stream_image.c` feeds a file in
+six-kilobyte pieces and shows the rows as they arrive.
+
 ## Embedded resources
 
 `tools/fdkres` (built as `build/fdkres`) turns files into a C table:

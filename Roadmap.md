@@ -1386,7 +1386,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     [export_regression](tests/export_regression.c) checks the document
     of a scene with every command, and cairosvg renders a second scene
     within anti-aliasing of FDK's own pixels when it is installed
-  - [ ] high bit depths in the canvas, incremental decoding
+  - [x] incremental decoding — `fdk_image_stream`: the bytes of an image
+    pushed as they arrive; a PNG's rows decode as its data comes (a
+    preview), every format's complete picture at its end (src/image.c);
+    [stream_regression](tests/stream_regression.c) checks a PNG in
+    pieces row by row and every format byte by byte
+  - [ ] high bit depths in the canvas
 - [ ] Expose grapheme and word boundaries, script runs, glyph clusters,
   font variation axes, language features, bidi caret affinity, selection
   rectangles, hit testing, hyphenation, elision and precise font metrics.

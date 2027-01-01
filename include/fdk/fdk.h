@@ -4500,6 +4500,41 @@ typedef struct {
 FDK_API const fdk_resource *fdk_resource_find(const fdk_resource *table, size_t count,
                                               const char *name);
 
+/* ------------------------------------------------------------- image streams ---
+ * Incremental decoding: the bytes of an image are fed as they arrive
+ * (a download, a pipe) and the picture becomes available as far as they
+ * allow it. A PNG that is not interlaced shows its rows as they decode
+ * — a preview in the stored orientation and colours; every format
+ * decodes its complete picture, oriented and colour-managed as
+ * fdk_image_load would: a PNG at its IEND chunk, a JPEG at its EOI
+ * marker, a GIF at its trailer, a WebP when its RIFF length is reached,
+ * the others when the stream is finished. A stream finished without a
+ * complete picture decodes what it has (a JPEG cut inside its coded data
+ * still loads; a PNG cut short keeps the rows it decoded and reports an
+ * error).
+ */
+typedef struct fdk_image_stream fdk_image_stream;
+typedef enum {
+    FDK_STREAM_NEED_DATA, /* nothing decoded yet */
+    FDK_STREAM_ROWS,      /* a PNG's first rows are decoded (the preview) */
+    FDK_STREAM_DONE,      /* the complete picture is decoded */
+    FDK_STREAM_ERROR      /* malformed or cut short: fdk_last_error() */
+} fdk_stream_status;
+FDK_API fdk_image_stream *fdk_image_stream_create(void);
+FDK_API void fdk_image_stream_destroy(fdk_image_stream *stream);
+/* Append the next bytes; false when they are malformed (fdk_last_error())
+ * or the stream is complete or finished. */
+FDK_API bool fdk_image_stream_push(fdk_image_stream *stream, const void *data, size_t size);
+/* Say that no more bytes are coming: the picture is decoded from what
+ * the stream has; false when that fails. */
+FDK_API bool fdk_image_stream_finish(fdk_image_stream *stream);
+FDK_API fdk_stream_status fdk_image_stream_status(const fdk_image_stream *stream);
+/* The picture so far (borrowed until the next push, finish or the
+ * stream's destruction; NULL before anything decoded): the complete
+ * picture when the status is FDK_STREAM_DONE, otherwise a picture of the
+ * width the header gave and the rows decoded so far. */
+FDK_API const fdk_image *fdk_image_stream_image(const fdk_image_stream *stream);
+
 /* Asynchronous loading: fdk_image_load_async decodes the file on a
  * thread of its own and reports on the main thread, from the event loop
  * (fdk_wait_event and fdk_next_event poll; fdk_async_poll runs the

@@ -281,6 +281,7 @@ the next example in the same terminal.
 | `./build/examples/i18n_sample` | Switch between Russian and English with `r` and `e`. Use `+` and `-` to change plural counts. |
 | `./build/examples/typography` | Write `typography.ppm` in the current directory. Optionally pass a color emoji font path. |
 | `./build/examples/image_viewer typography.ppm` | Run typography first, or supply your own image. Zoom with `+` and `-`, press `f` to fit and `q` to quit. An image with an ICC profile loads converted to sRGB, and the status line names the profile and the text metadata. |
+| `./build/examples/stream_image` | Feed an image to `fdk_image_stream` in six-kilobyte pieces, one every 40 ms: a PNG's rows appear as they decode and the complete picture at the end. Without an argument it writes and streams `stream_image.png`. |
 | `./build/examples/vector_export` | Draw a card with shapes, a gradient, a shadow, a clip, a layer and a title on an offscreen canvas with a record attached, then write the record as `vector_export.svg` and the pixels as `vector_export.png`. Pass other paths and `--font FILE.ttf` for the title. |
 | `./build/examples/embedded` | A logo and a font compiled in by `tools/fdkres`, decoded from memory. |
 | `./build/examples/async_image typography.ppm` | Load one or more images on worker threads: the window shows the progress, then the pictures. |

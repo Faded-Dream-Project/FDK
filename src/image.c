@@ -36,6 +36,7 @@ typedef struct {
     unsigned char *out;
     size_t out_n, out_cap;
     bool err;
+    bool starved; /* the input ran out (a partial inflate keeps its output) */
 } inflate_state;
 
 static int if_bits(inflate_state *s, int n)
@@ -43,6 +44,7 @@ static int if_bits(inflate_state *s, int n)
     while (s->bitcnt < n) {
         if (s->in_pos >= s->in_n) {
             s->err = true;
+            s->starved = true;
             return -1;
         }
         s->bitbuf |= (uint32_t)s->in[s->in_pos++] << s->bitcnt;
@@ -248,8 +250,10 @@ static void fixed_trees_build(void)
     huff_build(&fixed_dist, dl, 30);
 }
 
-static bool inflate_raw(const unsigned char *in, size_t n,
-                        unsigned char **out, size_t *out_n)
+/* `partial`: a stream that runs out of input is not an error — the
+ * output decoded so far is kept (for an image fed in pieces) */
+static bool inflate_raw_ex(const unsigned char *in, size_t n,
+                           unsigned char **out, size_t *out_n, bool partial)
 {
     inflate_state s = { 0 };
     s.in = in;
@@ -269,8 +273,15 @@ static bool inflate_raw(const unsigned char *in, size_t n,
             s.in_pos += 4;
             if (len != (~nlen & 0xFFFF))
                 goto fail;
-            if (s.in_pos + len > s.in_n)
+            if (s.in_pos + len > s.in_n) {
+                s.starved = true;
+                if (partial) { /* the bytes of the block that are here */
+                    for (size_t i = s.in_pos; i < s.in_n; i++)
+                        if (!if_push(&s, s.in[i]))
+                            goto fail;
+                }
                 goto fail;
+            }
             for (unsigned i = 0; i < len; i++)
                 if (!if_push(&s, s.in[s.in_pos + i]))
                     goto fail;
@@ -296,8 +307,19 @@ static bool inflate_raw(const unsigned char *in, size_t n,
     *out_n = s.out_n;
     return true;
 fail:
+    if (partial && s.starved) {
+        *out = s.out;
+        *out_n = s.out_n;
+        return true;
+    }
     free(s.out);
     return false;
+}
+
+static bool inflate_raw(const unsigned char *in, size_t n,
+                        unsigned char **out, size_t *out_n)
+{
+    return inflate_raw_ex(in, n, out, out_n, false);
 }
 
 /* zlib wrapper: 2-byte header + deflate + adler32 (not re-verified:
@@ -313,6 +335,20 @@ static bool zlib_inflate(const unsigned char *in, size_t n,
     if (in[1] & 0x20)
         return false; /* preset dictionary — not used by PNG */
     return inflate_raw(in + 2, n - 6, out, out_n);
+}
+
+/* the same for a stream that may not be complete yet (no adler32 tail
+ * expected): the bytes decoded so far are kept */
+static bool zlib_inflate_partial(const unsigned char *in, size_t n,
+                                 unsigned char **out, size_t *out_n)
+{
+    if (n < 2 || (in[0] & 0x0F) != 8)
+        return false;
+    if (((in[0] << 8) | in[1]) % 31 != 0)
+        return false;
+    if (in[1] & 0x20)
+        return false;
+    return inflate_raw_ex(in + 2, n - 2, out, out_n, true);
 }
 
 bool fdk__inflate_zlib(const unsigned char *in, size_t n, unsigned char **out, size_t *out_n)
@@ -514,6 +550,109 @@ static int png_sample16(const unsigned char *row, size_t idx)
     return row[idx * 2] << 8 | row[idx * 2 + 1];
 }
 
+/* IHDR, PLTE and tRNS into the picture's description; false when such
+ * a chunk is malformed (other chunks are not this function's business) */
+static bool png_describe(png_info *pi, const char *type, const unsigned char *body, size_t blen,
+                         bool *saw_ihdr)
+{
+    if (strcmp(type, "IHDR") == 0) {
+        if (blen < 13)
+            return false;
+        pi->w = (int)((uint32_t)body[0] << 24
+                      | (uint32_t)body[1] << 16
+                      | (uint32_t)body[2] << 8 | (uint32_t)body[3]);
+        pi->h = (int)((uint32_t)body[4] << 24
+                      | (uint32_t)body[5] << 16
+                      | (uint32_t)body[6] << 8 | (uint32_t)body[7]);
+        pi->depth = body[8];
+        pi->ctype = body[9];
+        pi->interlace = body[12];
+        if (pi->w <= 0 || pi->h <= 0 || pi->w > 32768 || pi->h > 32768)
+            return false;
+        if (!png_channels(pi->ctype))
+            return false;
+        if (pi->interlace != 0 && pi->interlace != 1)
+            return false;
+        *saw_ihdr = true;
+    } else if (strcmp(type, "PLTE") == 0) {
+        if (blen > 256 * 3 || blen % 3)
+            return false;
+        pi->pal_n = (int)blen / 3;
+        memcpy(pi->pal, body, blen);
+    } else if (strcmp(type, "tRNS") == 0) {
+        if (pi->ctype == 3) {
+            if (blen > 256)
+                return false;
+            memcpy(pi->trns, body, blen);
+            pi->trns_n = (int)blen;
+        } else if (blen == 2 && pi->ctype == 0) {
+            pi->has_trns_gray = true;
+            pi->trns_samples[0] = body[0] << 8 | body[1];
+        } else if (blen == 6 && pi->ctype == 2) {
+            pi->has_trns_gray = true;
+            for (int i = 0; i < 3; i++)
+                pi->trns_samples[i] = body[i * 2] << 8 | body[i * 2 + 1];
+        }
+    }
+    return true;
+}
+
+/* one defiltered scanline (its filter byte dropped) as ARGB pixels */
+static void png_row_pixels(const png_info *pi, const unsigned char *row, uint32_t *dst)
+{
+    int ch = png_channels(pi->ctype);
+    for (int x = 0; x < pi->w; x++) {
+        int v[4];
+        for (int c = 0; c < ch; c++) {
+            if (pi->depth == 16)
+                v[c] = png_sample16(row, (size_t)(x * ch + c));
+            else
+                v[c] = png_sample(row, (size_t)(x * ch + c), pi->depth);
+        }
+        uint32_t *d = &dst[x];
+        switch (pi->ctype) {
+        case 0: {
+            int g = pi->depth == 16 ? v[0] >> 8
+                      : v[0] * 255 / ((1 << pi->depth) - 1);
+            bool transparent = pi->has_trns_gray
+                              && pi->trns_samples[0] == v[0];
+            *d = FDK_RGBA(g, g, g, transparent ? 0 : 255);
+            break;
+        }
+        case 2:
+            *d = FDK_RGBA(pi->depth == 16 ? v[0] >> 8 : v[0],
+                          pi->depth == 16 ? v[1] >> 8 : v[1],
+                          pi->depth == 16 ? v[2] >> 8 : v[2], 255);
+            break;
+        case 3: {
+            int idx = v[0];
+            if (idx < pi->pal_n) {
+                int a = idx < pi->trns_n ? pi->trns[idx] : 255;
+                *d = FDK_RGBA(pi->pal[idx * 3], pi->pal[idx * 3 + 1],
+                              pi->pal[idx * 3 + 2], a);
+            } else {
+                *d = FDK_RGBA(0, 0, 0, 255);
+            }
+            break;
+        }
+        case 4: {
+            int g = pi->depth == 16 ? v[0] >> 8
+                      : v[0] * 255 / ((1 << pi->depth) - 1);
+            int a = pi->depth == 16 ? v[1] >> 8
+                      : v[1] * 255 / ((1 << pi->depth) - 1);
+            *d = FDK_RGBA(g, g, g, a);
+            break;
+        }
+        case 6:
+            *d = FDK_RGBA(pi->depth == 16 ? v[0] >> 8 : v[0],
+                          pi->depth == 16 ? v[1] >> 8 : v[1],
+                          pi->depth == 16 ? v[2] >> 8 : v[2],
+                          pi->depth == 16 ? v[3] >> 8 : v[3]);
+            break;
+        }
+    }
+}
+
 bool fdk__png_decode(const unsigned char *p, size_t n, fdk_image *out)
 {
     png_info pi;
@@ -534,45 +673,9 @@ bool fdk__png_decode(const unsigned char *p, size_t n, fdk_image *out)
             goto fail;
         if (crc32_buf(body - 4, blen + 4) != crc)
             goto fail; /* corrupt chunk */
-        if (strcmp(type, "IHDR") == 0) {
-            if (blen < 13)
-                goto fail;
-            pi.w = (int)((uint32_t)body[0] << 24
-                         | (uint32_t)body[1] << 16
-                         | (uint32_t)body[2] << 8 | (uint32_t)body[3]);
-            pi.h = (int)((uint32_t)body[4] << 24
-                         | (uint32_t)body[5] << 16
-                         | (uint32_t)body[6] << 8 | (uint32_t)body[7]);
-            pi.depth = body[8];
-            pi.ctype = body[9];
-            pi.interlace = body[12];
-            if (pi.w <= 0 || pi.h <= 0 || pi.w > 32768 || pi.h > 32768)
-                goto fail;
-            if (!png_channels(pi.ctype))
-                goto fail;
-            if (pi.interlace != 0 && pi.interlace != 1)
-                goto fail;
-            saw_ihdr = true;
-        } else if (strcmp(type, "PLTE") == 0) {
-            if (blen > 256 * 3 || blen % 3)
-                goto fail;
-            pi.pal_n = (int)blen / 3;
-            memcpy(pi.pal, body, blen);
-        } else if (strcmp(type, "tRNS") == 0) {
-            if (pi.ctype == 3) {
-                if (blen > 256)
-                    goto fail;
-                memcpy(pi.trns, body, blen);
-                pi.trns_n = (int)blen;
-            } else if (blen == 2 && pi.ctype == 0) {
-                pi.has_trns_gray = true;
-                pi.trns_samples[0] = body[0] << 8 | body[1];
-            } else if (blen == 6 && pi.ctype == 2) {
-                pi.has_trns_gray = true;
-                for (int i = 0; i < 3; i++)
-                    pi.trns_samples[i] = body[i * 2] << 8 | body[i * 2 + 1];
-            }
-        } else if (strcmp(type, "IDAT") == 0) {
+        if (!png_describe(&pi, type, body, blen, &saw_ihdr))
+            goto fail;
+        if (strcmp(type, "IDAT") == 0) {
             if (!saw_ihdr)
                 goto fail;
             if (idat_n + blen > idat_cap) {
@@ -623,59 +726,7 @@ bool fdk__png_decode(const unsigned char *p, size_t n, fdk_image *out)
             unsigned char *row = raw + (size_t)y * (stride + 1);
             png_defilter(row, y ? row - stride : NULL, stride,
                          (png_bpp(pi.ctype, pi.depth) + 7) / 8);
-            for (int x = 0; x < pi.w; x++) {
-                int ch = png_channels(pi.ctype);
-                int v[4];
-                for (int c = 0; c < ch; c++) {
-                    if (pi.depth == 16)
-                        v[c] = png_sample16(row + 1, (size_t)(x * ch + c));
-                    else
-                        v[c] = png_sample(row + 1, (size_t)(x * ch + c),
-                                          pi.depth);
-                }
-                uint32_t *dst = &out->pixels[(size_t)y * pi.w + x];
-                switch (pi.ctype) {
-                case 0: {
-                    int g = pi.depth == 16 ? v[0] >> 8
-                              : v[0] * 255 / ((1 << pi.depth) - 1);
-                    bool transparent = pi.has_trns_gray
-                                      && pi.trns_samples[0] == v[0];
-                    *dst = FDK_RGBA(g, g, g, transparent ? 0 : 255);
-                    break;
-                }
-                case 2:
-                    *dst = FDK_RGBA(pi.depth == 16 ? v[0] >> 8 : v[0],
-                                    pi.depth == 16 ? v[1] >> 8 : v[1],
-                                    pi.depth == 16 ? v[2] >> 8 : v[2], 255);
-                    break;
-                case 3: {
-                    int idx = v[0];
-                    if (idx < pi.pal_n) {
-                        int a = idx < pi.trns_n ? pi.trns[idx] : 255;
-                        *dst = FDK_RGBA(pi.pal[idx * 3], pi.pal[idx * 3 + 1],
-                                        pi.pal[idx * 3 + 2], a);
-                    } else {
-                        *dst = FDK_RGBA(0, 0, 0, 255);
-                    }
-                    break;
-                }
-                case 4: {
-                    int g = pi.depth == 16 ? v[0] >> 8
-                              : v[0] * 255 / ((1 << pi.depth) - 1);
-                    int a = pi.depth == 16 ? v[1] >> 8
-                              : v[1] * 255 / ((1 << pi.depth) - 1);
-                    *dst = FDK_RGBA(g, g, g, a);
-                    break;
-                }
-                case 6:
-                    *dst = FDK_RGBA(pi.depth == 16 ? v[0] >> 8 : v[0],
-                                    pi.depth == 16 ? v[1] >> 8 : v[1],
-                                    pi.depth == 16 ? v[2] >> 8 : v[2],
-                                    pi.depth == 16 ? v[3] >> 8 : v[3]);
-                    break;
-                }
-            }
-        }
+            png_row_pixels(&pi, row + 1, &out->pixels[(size_t)y * pi.w]);        }
         free(raw);
         return true;
     }
@@ -1625,4 +1676,310 @@ void fdk_canvas_draw_image(fdk_canvas *cv, const fdk_image *img, int x, int y)
 {
     if (img)
         fdk_canvas_draw_image_at(cv,img,x,y,img->w,img->h);
+}
+
+/* ------------------------------------------------------------- streams ---
+ * Incremental decoding: the bytes arrive in pieces and the picture
+ * becomes available as far as they allow it. A PNG that is not
+ * interlaced decodes its rows as its IDAT bytes arrive: the bytes are
+ * inflated again from the start at a growing distance (a quarter again
+ * or 16 KiB, whichever is more, since the previous attempt — the
+ * inflate is not resumable) and every complete row is defiltered and
+ * converted; the rows are a preview in the stored orientation and
+ * colours. The complete picture of every format comes from the regular
+ * decoder, which applies the orientation and the colour profile: a PNG
+ * at its IEND chunk, a JPEG at its EOI marker, a GIF at its trailer, a
+ * WebP when its RIFF length is reached, the others when the stream is
+ * finished.
+ */
+struct fdk_image_stream {
+    unsigned char *buf;
+    size_t n, cap;
+    int format; /* 0 unknown, 1 PNG, 2 another */
+    bool finished;
+    bool complete;
+    bool error;
+    bool iend;
+    png_info pi;
+    bool ihdr;
+    unsigned char *idat;
+    size_t idat_n, idat_cap;
+    size_t parsed;    /* the chunks parsed up to here */
+    size_t skip;      /* bytes of a chunk's CRC still to pass over */
+    size_t idat_left; /* the bytes of the IDAT chunk being taken */
+    size_t attempted; /* the IDAT bytes at the last inflate */
+    fdk_image image;  /* the preview (its first rows) or the picture */
+    int rows;
+};
+
+static void stream_fail(fdk_image_stream *st, const char *why)
+{
+    if (!st->error)
+        fdk__set_error("image stream: %s", why);
+    st->error = true;
+}
+
+static bool stream_append(unsigned char **buf, size_t *n, size_t *cap, const unsigned char *data, size_t size)
+{
+    if (!size)
+        return true;
+    if (*n + size > *cap) {
+        size_t want = *cap ? *cap : 8192;
+        while (want < *n + size)
+            want *= 2;
+        unsigned char *grown = realloc(*buf, want);
+        if (!grown)
+            return false;
+        *buf = grown;
+        *cap = want;
+    }
+    memcpy(*buf + *n, data, size);
+    *n += size;
+    return true;
+}
+
+/* the complete picture through the regular decoder (which takes its
+ * own copy of the bytes) */
+static void stream_finish(fdk_image_stream *st)
+{
+    fdk_image img;
+    memset(&img, 0, sizeof img);
+    if (!st->n) {
+        stream_fail(st, "no bytes to decode");
+        return;
+    }
+    unsigned char *copy = malloc(st->n);
+    if (!copy) {
+        stream_fail(st, "out of memory");
+        return;
+    }
+    memcpy(copy, st->buf, st->n);
+    int r = image_decode(copy, st->n, &img, "<stream>", 0);
+    if (r != 0) {
+        char why[256];
+        snprintf(why, sizeof why, "%s", fdk_last_error());
+        stream_fail(st, why);
+        return;
+    }
+    free(st->image.pixels);
+    st->image = img;
+    st->rows = img.h;
+    st->complete = true;
+    free(st->idat);
+    st->idat = NULL;
+    st->idat_n = st->idat_cap = 0;
+}
+
+/* the rows that the IDAT bytes received so far decode to */
+static void stream_preview(fdk_image_stream *st)
+{
+    unsigned char *raw = NULL;
+    size_t raw_n = 0;
+    if (!zlib_inflate_partial(st->idat, st->idat_n, &raw, &raw_n)) {
+        free(raw);
+        stream_fail(st, "the PNG's image data is malformed");
+        return;
+    }
+    st->attempted = st->idat_n;
+    size_t stride = png_stride(&st->pi);
+    size_t rows = raw ? raw_n / (stride + 1) : 0;
+    if (rows > (size_t)st->pi.h)
+        rows = (size_t)st->pi.h;
+    if (rows != (size_t)st->image.h || !st->image.pixels) {
+        uint32_t *pixels = realloc(st->image.pixels, (size_t)st->pi.w * rows * 4);
+        if (!pixels && rows) {
+            free(raw);
+            stream_fail(st, "out of memory");
+            return;
+        }
+        st->image.pixels = pixels;
+        st->image.w = st->pi.w;
+        st->image.h = (int)rows;
+        st->rows = (int)rows;
+    }
+    int bpp = (png_bpp(st->pi.ctype, st->pi.depth) + 7) / 8;
+    for (size_t y = 0; y < rows; y++) {
+        unsigned char *row = raw + y * (stride + 1);
+        png_defilter(row, y ? row - stride : NULL, stride, bpp);
+        png_row_pixels(&st->pi, row + 1, st->image.pixels + y * (size_t)st->pi.w);
+    }
+    free(raw);
+}
+
+static void stream_png(fdk_image_stream *st)
+{
+    /* the chunks as they arrive; an IDAT chunk's bytes are taken as they
+     * come (a chunk may be as long as the whole picture) */
+    for (;;) {
+        if (st->skip) { /* the CRC of a chunk whose body was taken */
+            size_t pass = st->skip < st->n - st->parsed ? st->skip : st->n - st->parsed;
+            st->parsed += pass;
+            st->skip -= pass;
+            if (st->skip)
+                break;
+        }
+        if (st->idat_left) { /* inside an IDAT chunk */
+            size_t take = st->idat_left < st->n - st->parsed ? st->idat_left : st->n - st->parsed;
+            if (!stream_append(&st->idat, &st->idat_n, &st->idat_cap, st->buf + st->parsed, take)) {
+                stream_fail(st, "out of memory");
+                return;
+            }
+            st->parsed += take;
+            st->idat_left -= take;
+            if (st->idat_left)
+                break;
+            st->skip = 4;
+            continue;
+        }
+        if (st->iend || st->parsed + 8 > st->n)
+            break;
+        uint32_t len = (uint32_t)st->buf[st->parsed] << 24 | (uint32_t)st->buf[st->parsed + 1] << 16 |
+                       (uint32_t)st->buf[st->parsed + 2] << 8 | st->buf[st->parsed + 3];
+        char type[5];
+        memcpy(type, st->buf + st->parsed + 4, 4);
+        type[4] = 0;
+        if (len > 0x7FFFFFFFu) {
+            stream_fail(st, "a chunk longer than 2 GiB");
+            return;
+        }
+        if (!strcmp(type, "IDAT")) {
+            if (!st->ihdr) {
+                stream_fail(st, "image data before the header");
+                return;
+            }
+            st->parsed += 8;
+            st->idat_left = len;
+            continue;
+        }
+        if (st->parsed + 12 + (size_t)len > st->n)
+            break; /* the whole chunk first (the other chunks are small) */
+        const unsigned char *body = st->buf + st->parsed + 8;
+        st->parsed += 12 + (size_t)len;
+        if (!strcmp(type, "IHDR") || !strcmp(type, "PLTE") || !strcmp(type, "tRNS")) {
+            if (!png_describe(&st->pi, type, body, len, &st->ihdr)) {
+                stream_fail(st, "the PNG's header chunks are malformed");
+                return;
+            }
+        } else if (!strcmp(type, "IEND")) {
+            st->iend = true;
+        }
+    }
+    if (st->iend) {
+        stream_finish(st);
+        return;
+    }
+    if (st->finished) {
+        stream_finish(st); /* cut short: the regular decoder says so */
+        return;
+    }
+    if (!st->ihdr || !st->idat_n || st->pi.interlace)
+        return;
+    size_t step = st->attempted > 49152 ? st->attempted / 4 : 16384;
+    if (st->idat_n >= st->attempted + step)
+        stream_preview(st);
+}
+
+static void stream_detect(fdk_image_stream *st)
+{
+    if (st->n >= 8 && !memcmp(st->buf, PNG_SIG, 8)) {
+        st->format = 1;
+        st->parsed = 8; /* past the signature */
+    }
+    else if (st->n >= 6 && (!memcmp(st->buf, "GIF87a", 6) || !memcmp(st->buf, "GIF89a", 6)))
+        st->format = 2;
+    else if (st->n >= 2 && st->buf[0] == 0xFF && st->buf[1] == 0xD8)
+        st->format = 2;
+    else if (st->n >= 12 && (!memcmp(st->buf, "RIFF", 4) || !memcmp(st->buf, "II*\0", 4) ||
+                             !memcmp(st->buf, "MM\0*", 4)))
+        st->format = 2;
+    else if (st->n >= 2 && !memcmp(st->buf, "BM", 2))
+        st->format = 2;
+    else if (st->finished)
+        st->format = 2;
+}
+
+static bool stream_complete_bytes(const fdk_image_stream *st)
+{
+    if (st->format == 2 && st->n >= 2 && st->buf[0] == 0xFF && st->buf[1] == 0xD8)
+        return st->buf[st->n - 2] == 0xFF && st->buf[st->n - 1] == 0xD9; /* EOI */
+    if (st->format == 2 && st->n >= 6 && !memcmp(st->buf, "GIF", 3))
+        return st->n >= 2 && st->buf[st->n - 2] == 0 && st->buf[st->n - 1] == 0x3B; /* trailer */
+    if (st->format == 2 && st->n >= 12 && !memcmp(st->buf, "RIFF", 4) && !memcmp(st->buf + 8, "WEBP", 4))
+        return st->n >= 8 + ((uint32_t)st->buf[4] | (uint32_t)st->buf[5] << 8 | (uint32_t)st->buf[6] << 16 |
+                             (uint32_t)st->buf[7] << 24); /* the RIFF length */
+    return false;
+}
+
+fdk_image_stream *fdk_image_stream_create(void)
+{
+    return calloc(1, sizeof(fdk_image_stream));
+}
+
+void fdk_image_stream_destroy(fdk_image_stream *stream)
+{
+    if (!stream)
+        return;
+    free(stream->buf);
+    free(stream->idat);
+    free(stream->image.pixels);
+    free(stream);
+}
+
+static void stream_feed(fdk_image_stream *st)
+{
+    if (!st->format)
+        stream_detect(st);
+    if (st->format == 1)
+        stream_png(st);
+    else if (st->format == 2 && (st->finished || stream_complete_bytes(st)))
+        stream_finish(st);
+}
+
+bool fdk_image_stream_push(fdk_image_stream *stream, const void *data, size_t size)
+{
+    if (!stream) {
+        fdk__set_error("image stream: no stream");
+        return false;
+    }
+    if (stream->error)
+        return false; /* fdk_last_error() keeps the stream's own failure */
+    if (stream->complete || stream->finished) {
+        fdk__set_error("image stream: %s", stream->complete ? "the picture is complete" : "the stream is finished");
+        return false;
+    }
+    if (!data && size) {
+        fdk__set_error("image stream: no bytes");
+        return false;
+    }
+    if (!stream_append(&stream->buf, &stream->n, &stream->cap, data, size)) {
+        stream_fail(stream, "out of memory");
+        return false;
+    }
+    stream_feed(stream);
+    return !stream->error;
+}
+
+bool fdk_image_stream_finish(fdk_image_stream *stream)
+{
+    if (!stream)
+        return false;
+    if (stream->error || stream->complete)
+        return !stream->error;
+    stream->finished = true;
+    stream_feed(stream);
+    return !stream->error;
+}
+
+fdk_stream_status fdk_image_stream_status(const fdk_image_stream *stream)
+{
+    if (!stream || stream->error)
+        return FDK_STREAM_ERROR;
+    if (stream->complete)
+        return FDK_STREAM_DONE;
+    return stream->rows ? FDK_STREAM_ROWS : FDK_STREAM_NEED_DATA;
+}
+
+const fdk_image *fdk_image_stream_image(const fdk_image_stream *stream)
+{
+    return stream && stream->image.pixels ? &stream->image : NULL;
 }

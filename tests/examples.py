@@ -34,6 +34,7 @@ TITLES = {
     "path_gallery": "FDK path gallery",
     "icon_browser": "FDK icon browser",
     "image_viewer": "FDK image viewer",
+    "stream_image": "FDK image stream",
     "settings": "Application preferences",
     "scene_gallery": "FDK scene gallery",
     "gl_area": "FDK GL area",
@@ -186,7 +187,8 @@ def check(tmp):
     document = Path("notes.txt")
     document.write_text("".join(f"Example line {i}\n" for i in range(1, 81)))
     arguments = {"image_viewer": [image], "file_manager": [files],
-                 "text_editor": [document], "async_image": [image, image]}
+                 "text_editor": [document], "async_image": [image, image],
+                 "stream_image": [image]}
     for name, title in TITLES.items():
         print(f"Checking {name}", flush=True)
         window(name, title, *arguments.get(name, []))
