@@ -161,6 +161,140 @@ uint32_t fdk_utf8_grapheme_next(const char *s, size_t *i)
     return cp; /* the base: direction and width come from it */
 }
 
+static int ucd_ccc(uint32_t cp);
+
+/* the mark category of a code point by the generated ranges: 1 Mn
+ * (non-spacing), 2 Mc (spacing), 3 Me (enclosing), 0 none */
+int fdk__mark_category(uint32_t cp)
+{
+    const struct {
+        uint32_t first, last;
+        uint8_t gc;
+    } *tab = (const void *)mark_ranges;
+    int lo = 0, hi = FDK_UCD_MARK_N - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (cp < tab[mid].first)
+            hi = mid - 1;
+        else if (cp > tab[mid].last)
+            lo = mid + 1;
+        else
+            return tab[mid].gc;
+    }
+    return 0;
+}
+
+/* a default-ignorable code point: the characters a shaper passes over
+ * when it matches a lookup and hides after shaping (ZWJ, ZWNJ, the
+ * soft hyphen, the variation selectors, ...) */
+bool fdk__is_ignorable(uint32_t cp)
+{
+    return in_ranges((const ucd_range *)ignorable_ranges, FDK_UCD_IGNORABLE_N, cp);
+}
+
+/* a character a word continues with: a letter, a mark, a format
+ * character or an unassigned code point, but no control, punctuation,
+ * symbol, number or separator */
+bool fdk__is_word_char(uint32_t cp)
+{
+    return !in_ranges((const ucd_range *)nonword_ranges, FDK_UCD_NONWORD_N, cp);
+}
+
+/* a character of the word a stretch covers (the Arabic shaper's
+ * categories: letters, marks, numbers, symbols, unassigned) */
+bool fdk__is_stretch_word(uint32_t cp)
+{
+    return in_ranges((const ucd_range *)stretch_word_ranges, FDK_UCD_STRETCH_WORD_N, cp);
+}
+
+/* The combining class as the shaper orders marks by it (HarfBuzz's
+ * "modified" class): the Hebrew points, the Arabic signs and a few
+ * others get classes that put them in the order fonts stack them. */
+int fdk__mark_order(uint32_t cp)
+{
+    /* the Tai Tham sakot and the Tibetan padma follow the vowel marks,
+     * the Tibetan tsak -phru precedes the vowel sign u */
+    if (cp == 0x1A60 || cp == 0x0FC6)
+        return 254;
+    if (cp == 0x0F39)
+        return 127;
+    static const uint8_t hebrew[17] = { 22, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26 };
+    static const uint8_t arabic[10] = { 28, 29, 30, 31, 32, 33, 27, 34, 35, 36 };
+    int c = ucd_ccc(cp);
+    if (c >= 10 && c <= 26)
+        return hebrew[c - 10];
+    if (c >= 27 && c <= 36)
+        return arabic[c - 27];
+    if (c == 84)
+        return 4; /* Telugu length mark */
+    if (c == 91)
+        return 5; /* Telugu ai length mark */
+    if (c == 103)
+        return 3; /* Thai sara u */
+    if (c == 130)
+        return 132; /* Tibetan sign i after sign u */
+    if (c == 132)
+        return 131;
+    return c;
+}
+
+/* The class a mark is positioned by when the font has no mark
+ * positioning: the side of its base it goes to (the Unicode values
+ * 200 attached below left ... 234 double above), from its ordered
+ * class and, for Thai and Lao, the character. The classes of the
+ * Hebrew points and the Arabic signs map to above, below, and the
+ * corners. */
+int fdk__mark_side(uint32_t cp, int order)
+{
+    if (order >= 200)
+        return order;
+    /* Thai and Lao need some per-character work */
+    if ((cp & ~0xFF) == 0x0E00) {
+        if (order == 0) {
+            switch (cp) {
+            case 0x0E31: case 0x0E34: case 0x0E35: case 0x0E36: case 0x0E37:
+            case 0x0E47: case 0x0E4C: case 0x0E4D: case 0x0E4E:
+                return 232; /* above right */
+            case 0x0EB1: case 0x0EB4: case 0x0EB5: case 0x0EB6: case 0x0EB7:
+            case 0x0EBB: case 0x0ECC: case 0x0ECD:
+                return 230; /* above */
+            case 0x0EBC:
+                return 220; /* below */
+            default:
+                break;
+            }
+        } else if (cp == 0x0E3A) {
+            return 222; /* the Thai virama is below right */
+        }
+    }
+    /* the classes HarfBuzz's modified classes map to (its combining
+     * classes are the modified ones: fdk__mark_order) */
+    switch (order) {
+    /* sheva, the hataf vowels, hiriq, tsere, segol, patah, qamats,
+     * qubuts and meteg */
+    case 22: case 15: case 16: case 17: case 23: case 18: case 19: case 20: case 21:
+    case 24: case 25: return 220; /* below */
+    case 13: return 214; /* rafe: attached above */
+    case 10: return 232; /* shin dot: above right */
+    case 11: case 14: return 228; /* sin dot, holam: above left */
+    case 26: return 230; /* point varika: above */
+    case 12: break; /* dagesh */
+    /* Arabic and Syriac: fathatan, dammatan, fatha, damma, shadda,
+     * sukun and the superscript letters above, kasratan and kasra below */
+    case 28: case 29: case 31: case 32: case 27: case 34: case 35: case 36: return 230;
+    case 30: case 33: return 220;
+    case 3: return 222; /* Thai sara u: below right */
+    case 107: return 232; /* Thai mai: above right */
+    case 118: return 220; /* Lao sign u: below */
+    case 122: return 230; /* Lao mai: above */
+    case 129: return 220; /* Tibetan sign aa: below */
+    case 132: return 230; /* Tibetan sign i: above */
+    case 131: return 220; /* Tibetan sign u: below */
+    default: break;
+    }
+    return order;
+}
+
 /* ---- full UAX #9 (seventh slice) ------------------------------------ */
 
 /* the Bidi_Class of a code point: the generated table; unassigned code
@@ -1477,6 +1611,31 @@ static int ucd_decompose(uint32_t cp, uint32_t *out, int cap)
         return 0;
     out[0] = cp; /* no canonical mapping: itself */
     return 1;
+}
+
+/* The canonical decomposition of a code point in one step (the pair it
+ * maps to; b is 0 for a single-character mapping): false when it has
+ * none. */
+bool fdk__decompose_pair(uint32_t cp, uint32_t *a, uint32_t *b)
+{
+    typedef struct {
+        uint32_t cp, a, b;
+    } ucd_decomp_pair;
+    const ucd_decomp_pair *tab = (const ucd_decomp_pair *)nfd_decomp;
+    int lo = 0, hi = FDK_UCD_NFD_DECOMP_N - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (tab[mid].cp == cp) {
+            *a = tab[mid].a;
+            *b = tab[mid].b;
+            return true;
+        }
+        if (tab[mid].cp < cp)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return false;
 }
 
 /* try to compose starter + c (Hangul algorithmic, else the table) */

@@ -1,11 +1,18 @@
 /* arabic_joining.inc — the Unicode joining types of the cursive
- * scripts (ArabicShaping.txt): every range of code points with a
- * type other than U (non-joining), which is the default. R right-
+ * scripts (ArabicShaping.txt): every range of code points the file
+ * lists, U (non-joining) included, as it overrides the default below. R right-
  * joining, L left-joining, D dual-joining, C join-causing, T
- * transparent (the marks and ZWJ). Generated from the Unicode
- * Character Data 18.0.0; the order is the file's. */
+ * transparent (the marks and ZWJ); A and a are the Syriac letters
+ * of the joining groups ALAPH and DALATH RISH, right-joining letters
+ * whose neighbours' forms follow a rule of their own. Generated from
+ * the Unicode Character Data 18.0.0 by tests/gen_arabic_joining.py; the
+ * order is the file's. */
 static const struct { uint32_t first, last; char type; } joining_ranges[] = {
+    { 0x0600, 0x0605, 'U' },
+    { 0x0608, 0x0608, 'U' },
+    { 0x060B, 0x060B, 'U' },
     { 0x0620, 0x0620, 'D' },
+    { 0x0621, 0x0621, 'U' },
     { 0x0622, 0x0625, 'R' },
     { 0x0626, 0x0626, 'D' },
     { 0x0627, 0x0627, 'R' },
@@ -20,6 +27,7 @@ static const struct { uint32_t first, last; char type; } joining_ranges[] = {
     { 0x0649, 0x064A, 'D' },
     { 0x066E, 0x066F, 'D' },
     { 0x0671, 0x0673, 'R' },
+    { 0x0674, 0x0674, 'U' },
     { 0x0675, 0x0677, 'R' },
     { 0x0678, 0x0687, 'D' },
     { 0x0688, 0x0699, 'R' },
@@ -34,23 +42,25 @@ static const struct { uint32_t first, last; char type; } joining_ranges[] = {
     { 0x06D0, 0x06D1, 'D' },
     { 0x06D2, 0x06D3, 'R' },
     { 0x06D5, 0x06D5, 'R' },
+    { 0x06DD, 0x06DD, 'U' },
     { 0x06EE, 0x06EF, 'R' },
     { 0x06FA, 0x06FC, 'D' },
     { 0x06FF, 0x06FF, 'D' },
     { 0x070F, 0x070F, 'T' },
-    { 0x0710, 0x0710, 'R' },
+    { 0x0710, 0x0710, 'A' },
     { 0x0712, 0x0714, 'D' },
-    { 0x0715, 0x0719, 'R' },
+    { 0x0715, 0x0716, 'a' },
+    { 0x0717, 0x0719, 'R' },
     { 0x071A, 0x071D, 'D' },
     { 0x071E, 0x071E, 'R' },
     { 0x071F, 0x0727, 'D' },
     { 0x0728, 0x0728, 'R' },
     { 0x0729, 0x0729, 'D' },
-    { 0x072A, 0x072A, 'R' },
+    { 0x072A, 0x072A, 'a' },
     { 0x072B, 0x072B, 'D' },
     { 0x072C, 0x072C, 'R' },
     { 0x072D, 0x072E, 'D' },
-    { 0x072F, 0x072F, 'R' },
+    { 0x072F, 0x072F, 'a' },
     { 0x074D, 0x074D, 'R' },
     { 0x074E, 0x0758, 'D' },
     { 0x0759, 0x075B, 'R' },
@@ -75,37 +85,53 @@ static const struct { uint32_t first, last; char type; } joining_ranges[] = {
     { 0x0855, 0x0855, 'D' },
     { 0x0856, 0x0858, 'R' },
     { 0x0860, 0x0860, 'D' },
+    { 0x0861, 0x0861, 'U' },
     { 0x0862, 0x0865, 'D' },
+    { 0x0866, 0x0866, 'U' },
     { 0x0867, 0x0867, 'R' },
     { 0x0868, 0x0868, 'D' },
     { 0x0869, 0x086A, 'R' },
     { 0x0870, 0x0882, 'R' },
     { 0x0883, 0x0885, 'C' },
     { 0x0886, 0x0886, 'D' },
+    { 0x0887, 0x0888, 'U' },
     { 0x0889, 0x088D, 'D' },
     { 0x088E, 0x088E, 'R' },
     { 0x088F, 0x088F, 'D' },
+    { 0x0890, 0x0891, 'U' },
     { 0x08A0, 0x08A9, 'D' },
     { 0x08AA, 0x08AC, 'R' },
+    { 0x08AD, 0x08AD, 'U' },
     { 0x08AE, 0x08AE, 'R' },
     { 0x08AF, 0x08B0, 'D' },
     { 0x08B1, 0x08B2, 'R' },
     { 0x08B3, 0x08B8, 'D' },
     { 0x08B9, 0x08B9, 'R' },
     { 0x08BA, 0x08C8, 'D' },
+    { 0x08E2, 0x08E2, 'U' },
+    { 0x1806, 0x1806, 'U' },
     { 0x1807, 0x1807, 'D' },
     { 0x180A, 0x180A, 'C' },
+    { 0x180E, 0x180E, 'U' },
     { 0x1820, 0x1878, 'D' },
+    { 0x1880, 0x1884, 'U' },
     { 0x1885, 0x1886, 'T' },
     { 0x1887, 0x18A8, 'D' },
     { 0x18AA, 0x18AA, 'D' },
+    { 0x200C, 0x200C, 'U' },
     { 0x200D, 0x200D, 'C' },
+    { 0x202F, 0x202F, 'U' },
+    { 0x2066, 0x2069, 'U' },
     { 0xA840, 0xA871, 'D' },
     { 0xA872, 0xA872, 'L' },
+    { 0xA873, 0xA873, 'U' },
     { 0x10AC0, 0x10AC4, 'D' },
     { 0x10AC5, 0x10AC5, 'R' },
+    { 0x10AC6, 0x10AC6, 'U' },
     { 0x10AC7, 0x10AC7, 'R' },
+    { 0x10AC8, 0x10AC8, 'U' },
     { 0x10AC9, 0x10ACA, 'R' },
+    { 0x10ACB, 0x10ACC, 'U' },
     { 0x10ACD, 0x10ACD, 'L' },
     { 0x10ACE, 0x10AD2, 'R' },
     { 0x10AD3, 0x10AD6, 'D' },
@@ -114,6 +140,7 @@ static const struct { uint32_t first, last; char type; } joining_ranges[] = {
     { 0x10ADD, 0x10ADD, 'R' },
     { 0x10ADE, 0x10AE0, 'D' },
     { 0x10AE1, 0x10AE1, 'R' },
+    { 0x10AE2, 0x10AE3, 'U' },
     { 0x10AE4, 0x10AE4, 'R' },
     { 0x10AEB, 0x10AEE, 'D' },
     { 0x10AEF, 0x10AEF, 'R' },
@@ -131,6 +158,7 @@ static const struct { uint32_t first, last; char type; } joining_ranges[] = {
     { 0x10B91, 0x10B91, 'R' },
     { 0x10BA9, 0x10BAC, 'R' },
     { 0x10BAD, 0x10BAE, 'D' },
+    { 0x10BAF, 0x10BAF, 'U' },
     { 0x10D00, 0x10D00, 'L' },
     { 0x10D01, 0x10D21, 'D' },
     { 0x10D22, 0x10D22, 'R' },
@@ -142,25 +170,32 @@ static const struct { uint32_t first, last; char type; } joining_ranges[] = {
     { 0x10F30, 0x10F32, 'D' },
     { 0x10F33, 0x10F33, 'R' },
     { 0x10F34, 0x10F44, 'D' },
+    { 0x10F45, 0x10F45, 'U' },
     { 0x10F51, 0x10F53, 'D' },
     { 0x10F54, 0x10F54, 'R' },
     { 0x10F70, 0x10F73, 'D' },
     { 0x10F74, 0x10F75, 'R' },
     { 0x10F76, 0x10F81, 'D' },
     { 0x10FB0, 0x10FB0, 'D' },
+    { 0x10FB1, 0x10FB1, 'U' },
     { 0x10FB2, 0x10FB3, 'D' },
     { 0x10FB4, 0x10FB6, 'R' },
+    { 0x10FB7, 0x10FB7, 'U' },
     { 0x10FB8, 0x10FB8, 'D' },
     { 0x10FB9, 0x10FBA, 'R' },
     { 0x10FBB, 0x10FBC, 'D' },
     { 0x10FBD, 0x10FBD, 'R' },
     { 0x10FBE, 0x10FBF, 'D' },
+    { 0x10FC0, 0x10FC0, 'U' },
     { 0x10FC1, 0x10FC1, 'D' },
     { 0x10FC2, 0x10FC3, 'R' },
     { 0x10FC4, 0x10FC4, 'D' },
+    { 0x10FC5, 0x10FC8, 'U' },
     { 0x10FC9, 0x10FC9, 'R' },
     { 0x10FCA, 0x10FCA, 'D' },
     { 0x10FCB, 0x10FCB, 'L' },
+    { 0x110BD, 0x110BD, 'U' },
+    { 0x110CD, 0x110CD, 'U' },
     { 0x1E900, 0x1E943, 'D' },
     { 0x1E94B, 0x1E94B, 'T' },
 };
@@ -177,5 +212,14 @@ char fdk__joining_type(uint32_t cp)
         else
             return joining_ranges[mid].type;
     }
+    /* a character the file does not list is transparent when it is a
+     * non-spacing or enclosing mark or a format character, and
+     * non-joining otherwise (the Hangul fillers, though ignorable,
+     * are letters) */
+    int gc = fdk__mark_category(cp);
+    if (gc == 1 || gc == 3)
+        return 'T';
+    if (cp != 0x115F && cp != 0x1160 && fdk__is_ignorable(cp))
+        return 'T';
     return 'U';
 }
