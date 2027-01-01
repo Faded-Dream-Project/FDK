@@ -316,12 +316,15 @@ static cff_t *cff_bind(const fdk_sfnt *sf)
         cff->charstrings.count < 1)
         goto bad;
 
-    /* charstring units -> font units: the default matrix maps 1000 units
-     * to the em; head.unitsPerEm is the em FDK scales by */
-    double m00 = 0.001;
+    /* charstring units -> font units, as FreeType reads them: a font
+     * matrix in the top dictionary scales the charstring units to the
+     * em of head.unitsPerEm (the usual 1/1000 leaves 1000 units to the
+     * em); without one the charstring coordinates are font units
+     * already (a 64-unit em bitmap font, as Unifont) */
+    double m00 = 0;
     if (dict_get(topd, toplen, OP_FontMatrix, &a) && a.n >= 6 && a.v[0] != 0)
         m00 = a.v[0];
-    cff->unit = m00 * sf->units_per_em;
+    cff->unit = m00 > 0 ? m00 * sf->units_per_em : 1.0;
 
     if (cff->cff2) {
         a.n = 0;
@@ -408,6 +411,8 @@ typedef struct {
     double unit;
     int depth;
     int steps;
+    unsigned hints; /* the stem hints so far, counted across the subroutines
+                      (a hintmask skips a bit per hint) */
     bool ok;
     bool width_seen; /* the width allowance was consumed; subrs inherit
                      * this so a subroutine never re-eats a width
@@ -691,14 +696,19 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len,
 {
     double regs[32] = {0};
     int n = *np; /* current depth; written back at every exit */
-    bool width_seen = c->width_seen;
-    unsigned hints = 0; /* stem hints so far: hintmask bit count */
     uint32_t i = 0;
 #define CS_RET(v) do { *np = n; return (v); } while (0)
     while (i < len && c->ok) {
         if (++c->steps > 400000)
             CS_RET(false);
         uint8_t b = p[i++];
+        if (b == 28) { /* shortint: a 16-bit integer follows */
+            if (i + 2 > len || n >= CS_STACK)
+                CS_RET(false);
+            st[n++] = (double)(int16_t)((uint16_t)p[i] << 8 | p[i + 1]);
+            i += 2;
+            continue;
+        }
         if (b >= 32) {
             /* number */
             double v;
@@ -890,21 +900,20 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len,
          * first operand: stems and rmoveto take pairs, hmoveto and
          * vmoveto a single value. */
         bool single_arg = (b == 4 || b == 22);
-        if (!width_seen && ((n & 1) != (single_arg ? 1u : 0u))) {
+        if (!c->width_seen && ((n & 1) != (single_arg ? 1u : 0u))) {
             for (int k = 1; k < n; k++)
                 st[k - 1] = st[k];
             n--;
         }
-        width_seen = true;
         c->width_seen = true;
         switch (b) {
         case 1: case 3: case 18: case 23: /* hstem vstem hstemhm vstemhm */
-            hints += (unsigned)(n / 2);
+            c->hints += (unsigned)(n / 2);
             n = 0;
             break;
         case 19: case 20: /* hintmask cntrmask: skip the mask bytes */
-            hints += (unsigned)(n / 2);
-            i += (hints + 7) / 8;
+            c->hints += (unsigned)(n / 2);
+            i += (c->hints + 7) / 8;
             n = 0;
             break;
         case 21: /* rmoveto */
@@ -951,24 +960,27 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len,
             }
             n = 0;
             break;
-        case 24: /* rlinecurve: pairs of lines, then one curve */
-        case 25: { /* rcurveline: one curve, then pairs of lines */
+        case 24: /* rcurveline: {6 operands}+ 2: curves, then a line */
+        case 25: { /* rlinecurve: {2 operands}+ 6: lines, then a curve */
+            int n_curve, n_line;
+            if (b == 24) {
+                if (n < 8 || (n - 2) % 6 != 0)
+                    CS_RET(false);
+                n_curve = (n - 2) / 6;
+                n_line = 1;
+            } else {
+                if (n < 8 || (n - 6) % 2 != 0)
+                    CS_RET(false);
+                n_line = (n - 6) / 2;
+                n_curve = 1;
+            }
             int k = 0;
             if (b == 25) {
-                if (n < 8)
-                    CS_RET(false);
-                double px = c->x, py = c->y;
-                emit_pt(c, px + st[0], py + st[1], false);
-                emit_pt(c, px + st[0] + st[2], py + st[1] + st[3], false);
-                emit_pt(c, px + st[0] + st[2] + st[4],
-                        py + st[1] + st[3] + st[5], true);
-                k = 6;
+                for (int q = 0; q < n_line; q++, k += 2)
+                    emit_pt(c, c->x + st[k], c->y + st[k + 1], true);
+                n_line = 0;
             }
-            for (; k + 1 < n - 6; k += 2)
-                emit_pt(c, c->x + st[k], c->y + st[k + 1], true);
-            if (b == 24) {
-                if (n - k < 6)
-                    CS_RET(false);
+            for (int q = 0; q < n_curve; q++, k += 6) {
                 double px = c->x, py = c->y;
                 emit_pt(c, px + st[k], py + st[k + 1], false);
                 emit_pt(c, px + st[k] + st[k + 2], py + st[k + 1] + st[k + 3],
@@ -976,29 +988,46 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len,
                 emit_pt(c, px + st[k] + st[k + 2] + st[k + 4],
                         py + st[k + 1] + st[k + 3] + st[k + 5], true);
             }
+            for (int q = 0; q < n_line; q++, k += 2)
+                emit_pt(c, c->x + st[k], c->y + st[k + 1], true);
             n = 0;
             break;
         }
         case 26: /* vvcurveto */
-        case 27: { /* hhcurveto */
+        case 27: { /* hhcurveto: every curve runs along one axis, with
+                    * one offset across: two offsets along the axis, one
+                    * across, one along; an odd count starts with the
+                    * other axis's offset of the first control point */
             int k = 0;
-            double d1 = 0;
-            if (n & 1)
-                d1 = st[k++];
+            bool h = b == 27;
+            double x = c->x, y = c->y;
+            if (n & 1) {
+                if (h)
+                    y += st[k++];
+                else
+                    x += st[k++];
+            }
             for (; k + 4 <= n; k += 4) {
-                double px = c->x, py = c->y;
-                if (b == 26) {
-                    emit_pt(c, px + d1, py, false);
-                    emit_pt(c, px + d1 + st[k], py + st[k + 1], false);
-                    emit_pt(c, px + d1 + st[k] + st[k + 2],
-                            py + st[k + 1] + st[k + 3], true);
+                /* hh: dx1 dx2 dy2 dx3; vv: dy1 dx2 dy2 dy3 */
+                double p1x = x, p1y = y, p2x, p2y, ex, ey;
+                if (h) {
+                    p1x += st[k];
+                    p2x = p1x + st[k + 1];
+                    p2y = y + st[k + 2];
+                    ex = p2x + st[k + 3];
+                    ey = p2y;
                 } else {
-                    emit_pt(c, px, py + d1, false);
-                    emit_pt(c, px + st[k], py + d1 + st[k + 1], false);
-                    emit_pt(c, px + st[k] + st[k + 2],
-                            py + d1 + st[k + 1] + st[k + 3], true);
+                    p1y += st[k];
+                    p2x = x + st[k + 1];
+                    p2y = p1y + st[k + 2];
+                    ex = p2x;
+                    ey = p2y + st[k + 3];
                 }
-                d1 = 0;
+                emit_pt(c, p1x, p1y, false);
+                emit_pt(c, p2x, p2y, false);
+                emit_pt(c, ex, ey, true);
+                x = ex;
+                y = ey;
             }
             n = 0;
             break;
@@ -1010,8 +1039,10 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len,
             while (k < n) {
                 if (k + 4 > n)
                     CS_RET(false);
+                /* the last curve alone may take a fifth argument */
+                bool extra = n - k == 5;
                 double px = c->x, py = c->y;
-                double last = k + 4 < n ? st[k + 4] : 0;
+                double last = extra ? st[k + 4] : 0;
                 if (horiz) {
                     /* starts horizontal, ends vertical */
                     emit_pt(c, px + st[k], py, false);
@@ -1025,7 +1056,7 @@ static bool run_charstring(cs_ctx *c, const uint8_t *p, uint32_t len,
                     emit_pt(c, px + st[k + 1] + st[k + 3],
                             py + st[k] + st[k + 2] + last, true);
                 }
-                k += k + 4 < n ? 5 : 4;
+                k += extra ? 5 : 4;
                 horiz = !horiz;
             }
             n = 0;
