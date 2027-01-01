@@ -1141,11 +1141,19 @@ pseudo-random, a counter) still shapes glyphs inside the font. The
 probe `tests/clients/otl_compare.c` runs the corpus of 86 script
 groups (several strings each: letters with every vowel sign and
 consonant sign, words, the marks stacked) over every installed font
-and prints the fonts that differ: on this machine's 1,927 fonts every
-font that covers a script agrees with libharfbuzz on every string of
-it — glyph ids, clusters, advances and offsets — including the
-unifont samples (the presentation forms), Noto Nastaliq Urdu (cursive
-attachment with vertical offsets) and FreeSans (the Syriac stretch).
+and prints the fonts that differ: on this machine's 1,967 fonts all
+but one agree with libharfbuzz on every string of every script they
+cover — glyph ids, clusters, advances and offsets — including the
+unifont samples (the presentation forms), Noto Nastaliq Urdu Regular
+(cursive attachment with vertical offsets) and FreeSans (the Syriac
+stretch). The exception is Noto Nastaliq Urdu Bold, whose positions
+differ on one of the eleven strings of the first group (KNOWN.md). A
+variable font is also shaped at its instances (every axis alone at
+its ends and in the middle, all the axes at their ends, each pair of
+axes at its ends): the two installed variable fonts agree on all of
+their 15 instances. The probe shapes at the pixel size set in
+libharfbuzz too (`hb_font_set_ppem`), as the toolkits set it from
+FreeType's size, so the hinting device tables are compared.
 The shapers without a reference font on the machine are checked
 against generated fonts: [indic_regression](tests/indic_regression.c)
 on `tests/gen_indic_font.py`'s (the reordering and ligatures of the
@@ -1157,11 +1165,35 @@ Khudawadi constraint, the Sundanese spacing mark, the Hebrew mark
 order, presentation forms and fallback placement, the Arabic mark
 propagation, the Syriac forms and stretch, the Arabic fallback).
 [fallback_regression](tests/fallback_regression.c) covers the mark
-placement of fonts without mark positioning. Open: the device tables
-of GPOS (a variable font's positioning deltas at other coordinates
-than the default; `HVAR` covers the advances, `gvar` the outlines),
-HarfBuzz's Windows-1256 fallback for fonts whose cmap is that code
-page, and vertical text.
+placement of fonts without mark positioning.
+[vargpos_regression](tests/vargpos_regression.c) covers the device
+tables of GPOS on [a generated variable font](tests/gen_vargpos_font.py)
+with two axes: the VariationIndex tables (the deltas of the item
+variation store of GDEF 1.3 at the font's coordinates) in a pair
+adjustment, a single adjustment and the anchors of mark attachment,
+and the hinting tables (deltas keyed by the pixel size, formats 1 to
+3); the hand-computed values are checked and every glyph's placement
+and advance is compared with libharfbuzz's on six strings (kerning,
+placements, single adjustments, marks on a base with anchors of
+format 3 and of format 2) at three pixel sizes and six coordinates of
+the two axes, all agreeing. (HarfBuzz's own font functions give no
+contour points, so for an anchor of format 2 it takes the anchor's
+coordinates; FDK takes the contour point as FreeType-based engines
+do, and the test checks both results.) The fixture once carried an
+`fvar` header whose instance size broke the specification's
+`axisCount * 4 + 4`: libharfbuzz rejected the axes and compared the
+default instance only, which hid a fault in the region evaluation of
+item variation stores — an axis without a peak (`start = peak = end =
+0`) had made a region drop out whenever that axis's coordinate was
+not the default, losing the deltas of single-axis regions in
+multi-axis fonts (on the two-axis Inconsolata, four of ten instances
+disagreed with libharfbuzz, every advance at the axes' maxima 640
+against 1280). Now such an axis leaves the region alone whatever the
+coordinate, as in libharfbuzz and FreeType, and
+[vvar_regression](tests/vvar_regression.c) compares the vertical
+metrics with libharfbuzz at six coordinates of two axes for real.
+Open: HarfBuzz's Windows-1256 fallback for fonts whose cmap is that
+code page, and vertical text.
 
 ## Font fallback
 

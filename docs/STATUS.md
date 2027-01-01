@@ -34,131 +34,73 @@ Windows cross-linking, Xvfb, the Wayland mock and nested Weston cover
 different paths. Native Windows and macOS, physical GPU drivers, mixed-DPI
 monitors and a screen reader still need testing.
 
-## Session notes (2026-12-31)
+## Session notes (2027-01-01)
 
 Where the Phase 3 and Phase 4 work stands, for the session that
-continues it. Commit ranges: `f74e515` (CI fixes), `a5ca37a` (item 4,
-animation), `4046b5e` (item 5, drawing primitives), `5c3aff0` (GDEF,
-lookup flags, Arabic joining), `3faf694` (the HarfBuzz bridge retired;
-`9acad66` in between carries the bridge's deletion without the caller's
-change and does not link — use `3faf694` or later).
+continues it. Earlier commit ranges: `f74e515` (CI fixes), `a5ca37a`
+(item 4, animation), `4046b5e` (item 5, drawing primitives),
+`5c3aff0` (GDEF, lookup flags, Arabic joining), `3faf694` (the
+HarfBuzz bridge retired; `9acad66` in between carries the bridge's
+deletion without the caller's change and does not link — use
+`3faf694` or later), `4ddf9d4`..`5c5ae3c` (the complex-script
+shapers), `2a43e29` (the roadmap's shaping entries).
 
-Done and ticked: Phase 3 items 4 (animation) and 5 (drawing
-primitives), item 6 (the own shaping engine: GDEF, the lookup flags,
-the Unicode joining of the cursive scripts, GSUB 1–8, GPOS 1–9,
-libharfbuzz as the test suite's reference only, `tests/hbref.h`; the
-complex-script shapers of `4ddf9d4`..`5c5ae3c` — Arabic and Syriac
-with the stretch and the presentation-form fallback, Indic, the
-Universal Shaping Engine, Khmer, Myanmar, Thai and Lao, Hangul,
-Hebrew — agree with libharfbuzz 10.2 on every installed font and
-corpus string, the sweep of 1,927 fonts over 86 script groups),
-item 12 (Vulkan optional, reason recorded). The variable font code
-applies `avar` (version 1 part), rounds the HVAR delta as libharfbuzz
-does and infers the deltas of unnamed points.
+The work order in force numbers the items afresh: Phase 3 items 1–10,
+Phase 4 items 11–21 (Roadmap.md's sections keep their own lines).
 
-Next, in order:
+Phase 3, done and ticked in this order of work:
 
-1. Phase 3 item 7 (fonts): the remaining variable font open is VVAR
-   (vertical metrics are not read at all; nothing can exercise it).
-   Done since the notes above: the colour bitmap formats of CBLC/CBDT,
-   the interpolation of unnamed points (`tests/varfix_regression.c`),
-   hyphenation (`src/hyphen.c`, `tests/hyphen_regression.c`, the
-   pyphen comparison in the self test, `examples/hyphen.c`), `MVAR`
-   (`tests/mvar_regression.c`), CFF2 outlines
-   (`tests/cff2_regression.c`; fontTools' instancer ignores a private
-   DICT's `vsindex`, so the fontTools comparison of the fixture runs on
-   an equivalent copy with the subtables swapped), `avar` version 2
-   (`tests/avar2_regression.c`) and the `hmtx` left side bearing of
-   TrueType glyphs (a check in `varfix_regression`).
-2. Phase 3 item 8 (reference comparisons): libharfbuzz is done
-   (`tests/hbref.h`, the layout regression, `tests/clients/otl_compare.c`);
-   Pango (the system's library through ctypes) and Qt (PyQt5 in a venv,
-   `FDK_QT_PATH`) are compared for layout (`tests/reference_layout.py`,
-   `tests/clients/layout_dump.c`, 42 lines against Pango and 86 against
-   Qt, Chinese in Noto Serif SC against both) and for the canvas painter
-   (`tests/qt_canvas.py`, `tests/clients/canvas_scene.c`), in the self
-   test when installed. Open under the item's general line: signals,
-   accessibility trees and failure paths against reference programs.
-3. Phase 3 items 9 (images and colour: the EXIF orientation is done;
-   open: ICC colour profiles, metadata, high bit depths in the canvas,
-   incremental decoding, vector export), 10 (scene graph and GPU —
-   no GPU here; the CPU paths and the GL fallbacks are testable, a
-   hardware run is not), 11 (wide gamut and HDR on the platform side).
-4. Phase 4 items 13–26 (widgets), batch by batch. Done since the notes
-   above: the Display family — the picture's fit modes (fill, contain,
-   cover, scale-down, centre), the spinner on the frame clock with an
-   example and an animation check, the level bar, the seven-segment
-   number, the info bar and the rich text label with links
-   (`src/widget_display.c`, `tests/clients/display_widgets_test.c` run
-   by `tests/display_check.py`, `examples/display_widgets.c`), and the
-   Buttons family (`src/widget_buttons.c`, `tests/clients/buttons_test.c`,
-   `examples/button_family.c`), and the Input family (`src/widget_input.c`,
-   the entry features at the end of `src/widget_entry.c`,
-   `tests/clients/entry_features_test.c`, `tests/clients/input_widgets_test.c`,
-   `examples/input_widgets.c`), and the Text family's commands
-   (`tests/clients/textedit_commands_test.c`: public undo/redo, line
-   numbers, find/replace_all, marks; open under the row: styled tags and
-   a buffer beyond one contiguous document), and the table's column
-   resizing (dragging a header edge; `fdk_widget_table_set_column_width`),
-   and the Containers family's stack, revealer and form
-   (`src/widget_containers.c`, `tests/clients/containers_test.c`,
-   `examples/containers.c`), and the emoji chooser (`src/widget_emoji.c`,
-   checked in the containers test). Next: Lists (virtualized list, grid
-   and column views, in-place editing, column reordering), the remaining
-   Containers (aspect-ratio and centre layouts, dock widgets), Menus and
-   bars (header bar, action bar, movable toolbars, popovers), Dialogs
-   (folder and multi-file selection, portal chooser, input, progress,
-   wizard, app chooser, shortcuts window, print), Other (graphics view,
-   media controls).
+1. The CI run of the first commit was red (the shaping regressions
+   needed a display): `eb1bcea` made them run without one; green since.
+2. Embedded bitmaps (EBLC/EBDT/EBSC, `370df49`) and the vertical
+   metrics with variations (vmtx, VORG, VVAR, `26658dc`).
+3. The device tables of GPOS (VariationIndex and hinting tables,
+   anchors of formats 2 and 3), compared with libharfbuzz on a
+   generated two-axis font at three sizes and six coordinates, with
+   kerning, placements and mark cases; `otl_compare` now shapes every
+   variable font at its instances. On the way: the fixtures' `fvar`
+   headers were invalid (instance size), which had made libharfbuzz
+   compare the default instance only, and the region evaluation of
+   the item variation stores dropped single-axis regions in
+   multi-axis fonts at other coordinates (fixed; real-font evidence
+   in docs/rendering.md).
 
-   The exact next item: the Lists family's in-place editing — a
-   double-click on a table cell (the branch at the end of the TABLE
-   case of `fdk__data_click` in `src/widget_data.c`, which already
-   reports `on_activate`) opens an FDK_W_ENTRY over the cell; the table
-   is not a container, so its absolutely positioned child needs an
-   assign of its own (as `assign_abs_children` does for containers),
-   Enter commits through `fdk_widget_table_set_cell` and Escape
-   closes. Then column reordering (a drag of a header's text moves the
-   column; `col_w`, `cols` and every row's cells move with it), a
-   virtualized list (rows asked for through a callback:
-   `fdk_widget_list_set_model(list, count, fetch, user)`) and a grid
-   view with a widget in a cell (the flow's assign over a column
-   count). After Lists: the remaining Containers (aspect-ratio and
-   centre layouts as two small containers beside the form; dock
-   widgets and tool boxes), Menus and bars (a header bar with titles
-   and window controls, an action bar, movable toolbars, popovers on
-   the menu popup code), Dialogs (a multi-select and a folder mode of
-   the self-drawn chooser, the portal file chooser's request protocol,
-   input, progress, wizard, app chooser and shortcuts windows, print
-   and page setup), Other (a graphics view of interactive items on the
-   retained scene, media controls over the animated picture player).
-   Phase 3 item 9 still has ICC colour profiles, metadata, high bit
-   depths in the canvas, incremental decoding and vector export open;
-   the canvas comparison with Qt has the gradient's vector kernel open;
-   the general reference-program comparison (signals, accessibility
-   trees, failure paths, counts) is open under Phase 3 item 8.
+Open under Phase 3, in order (the exact next item first):
 
-Open problems:
+4. Windows-1256 fallback and vertical text. Vertical text: a vertical
+   mode of the paragraph (the lines of a column laid out top to
+   bottom, columns right to left for the CJK scripts), the `vert`
+   and `vrt2` features inside the shaper (`GSUB` lookups 1 and 2 on
+   the default presentation forms), the vertical advances and origins
+   through `fdk__font_v_advance_266` / `fdk__font_v_origin_266`
+   (src/font.c, in place), U+3000 and the punctuation's vertical
+   forms; compare with libharfbuzz (`hb_buffer_set_direction` is in
+   tests/hbref.h). The Windows-1256 fallback: a font whose cmap has no
+   Unicode subtable but maps the Arabic letters at the Windows-1256
+   code points gets HarfBuzz's rule (the characters of the Arabic
+   block shifted to 0xC1.. over the font's cmap).
+5. ICC colour profiles, the remaining metadata, high bit depths in the
+   canvas, incremental decoding, vector export.
+6. Canvas speed: the gradient's vector kernel, strokes, layers, scaled
+   images; before/after against Qt (recreate the PyQt5 venv in
+   /tmp/qtvenv and set `FDK_QT_PATH`).
+7. Retained render nodes / GPU on software GL or the CPU path.
+8. Wide gamut and HDR on the platform side, on the mock compositor.
+9. The reference comparisons still open: signals, accessibility trees,
+   failure paths, counts (and the four positions of one string in Noto
+   Nastaliq Urdu Bold, KNOWN.md gap 4).
+10. Tick the parent boxes only where every sub-item is complete.
 
-- The emoji chooser's glyphs need an emoji font of the system: the
-  test font has none, so the test checks the panel, the filters, the
-  choices and the keyboard, not the glyph pixels.
-- A rich text label is not selectable, and the AT-SPI bridge gives the
-  new widget kinds its default role (the a11y outline lists them by
-  type).
+Phase 4: items 11–20 (Lists first: in-place editing — the branch at
+the end of the TABLE case of `fdk__data_click` in `src/widget_data.c`,
+which already reports `on_activate`, opens an FDK_W_ENTRY over the
+cell; the table is not a container, so its absolutely positioned child
+needs an assign of its own (as `assign_abs_children` does for
+containers), Enter commits through `fdk_widget_table_set_cell` and
+Escape closes; then column reordering, a virtualized list, grid and
+column views), then item 21 (the history cleanup: bundle backup
+outside the repo, git filter-repo for the two identities and the
+Co-Authored-By lines, `--force-with-lease`, the hashes in the docs).
 
-Open problems:
-
-- `make check` fails three GL scenarios in the sandbox only (no
-  libGL/libEGL here); they pass on the runner.
-- The examples check's capture of `icon_browser` stayed black for 2.5 s
-  on the runner twice (`4046b5e`, `ee18f91`) and passed other times;
-  the check now waits up to ten seconds and reports the client's state
-  (`9acad66`). If it fails again, the message names the wait channel.
-- The shapers (Arabic and Syriac, Indic, the Universal Shaping
-  Engine, Khmer, Myanmar, Thai and Lao, Hangul, Hebrew) follow
-  HarfBuzz 10.2: the sweep over the 1,927 installed fonts agrees
-  with libharfbuzz on every string of every script group. Open in
-  the shaping engine: the GPOS device tables (a variable font's
-  positioning deltas away from the default coordinates), the
-  Windows-1256 fallback, vertical text.
+Housekeeping: `/tmp/fdk-base` is a worktree at `2a43e29` (remove it
+with `git worktree remove /tmp/fdk-base --force` when done with it).

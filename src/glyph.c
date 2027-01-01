@@ -446,6 +446,28 @@ static int glyf_xmin(const fdk_sfnt *t, uint16_t gid)
     return fdk__be_i16(t->glyf + off + 2);
 }
 
+bool fdk__outline_point(const fdk_sfnt *sf, uint16_t gid, uint16_t index, int32_t *x, int32_t *y)
+{
+    if (!sf->glyf || !sf->loca)
+        return false;
+    fdk_outline o;
+    memset(&o, 0, sizeof o);
+    bool found = false;
+    if (fdk__outline_load((fdk_sfnt *)sf, gid, &o)) {
+        int at = 0;
+        for (int c = 0; c < o.n && !found; c++)
+            for (int k = 0; k < o.c[c].n; k++, at++)
+                if (at == index) {
+                    *x = (int32_t)llround(o.c[c].pts[k].x);
+                    *y = (int32_t)llround(o.c[c].pts[k].y);
+                    found = true;
+                    break;
+                }
+    }
+    fdk__outline_free(&o);
+    return found;
+}
+
 bool fdk__glyf_outline(const fdk_sfnt *t, uint16_t gid, fdk_outline *o)
 {
     if (!t->glyf || !t->loca)

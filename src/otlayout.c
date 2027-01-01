@@ -207,6 +207,9 @@ void otl_gdef_open(gdef *g, const fdk_sfnt *sf)
         g->sets = sets;
         g->n_sets = n;
     }
+    /* version 1.3: the item variation store after the mark glyph sets */
+    if (rd32(t, 0) >= 0x00010003u && t.len >= 18)
+        g->var_store = sub(t, rd32(t, 14));
 }
 
 uint8_t otl_gdef_class(const gdef *g, uint32_t gid)
@@ -1931,46 +1934,107 @@ static int value_words(uint16_t format)
     return n;
 }
 
-/* add a value record at `off` (format `fmt`) to glyph i: placement to
- * the offset, advance to the advance, in font units scaled by `k`
- * into 26.6 px */
-static void apply_value(tab st, uint32_t off, uint16_t fmt, fdk_shaped_glyph *g, int64_t k)
+/* A device table's delta in 26.6 px, as HarfBuzz applies it. The third
+ * word tells the kind: 0x8000 a VariationIndex (the outer and inner
+ * index of a delta set in GDEF's variation store, scaled as a float and
+ * rounded once; nothing for a static font); 1 to 3 a hinting table keyed
+ * by the pixel size (signed 2-, 4- or 8-bit pixel deltas over a range
+ * of sizes, turned into 26.6 px through the em's scale). */
+static int device_delta(ctx *c, tab d)
+{
+    if (!valid(d) || d.len < 6)
+        return 0;
+    uint16_t kind = rd16(d, 4);
+    if (kind == 0x8000) {
+        if (!c->var || !c->store)
+            return 0;
+        double delta = fdk__var_store_delta(c->var, c->store, c->store_len, rd16(d, 0),
+                                            rd16(d, 2));
+        return (int)roundf((float)delta * c->k.multf);
+    }
+    if (kind < 1 || kind > 3)
+        return 0;
+    uint16_t start = rd16(d, 0), end = rd16(d, 2);
+    if (!c->ppem || start > end || c->ppem < start || c->ppem > end)
+        return 0;
+    /* 2^kind bits per value: values per word = 16 >> kind */
+    unsigned s = (unsigned)(c->ppem - start), f = kind;
+    unsigned per_word = 16u >> f;
+    uint32_t word = 6 + 2u * (s / per_word);
+    if (word + 2 > d.len)
+        return 0;
+    unsigned pos = s % per_word;
+    unsigned width = 1u << f;
+    unsigned mask = (1u << width) - 1;
+    int v = (rd16(d, word) >> (16 - (pos + 1) * width)) & mask;
+    if ((unsigned)v >= (mask + 1) / 2)
+        v -= (int)mask + 1;
+    /* whole pixels of a font of ppem pixels per em, in 26.6 px */
+    return (int)((int64_t)v * c->k.scale26 / c->ppem);
+}
+
+/* add a value record at `off` (format `fmt`) of the table `rec` to a
+ * glyph: placement to the offset, advance to the advance, in font units
+ * scaled by `k` into 26.6 px; its device tables (offsets from `base`,
+ * the record's immediate parent table) correct them by pixel size or by
+ * the variation coordinates */
+static void apply_value(ctx *c, tab rec, uint32_t off, uint16_t fmt, tab base, fdk_shaped_glyph *g)
 {
     uint32_t at = off;
-    int32_t v[4] = { 0, 0, 0, 0 };
+    uint16_t raw[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     for (int bit = 0; bit < 8; bit++) {
         if (!(fmt & (1u << bit)))
             continue;
-        int16_t raw = rds16(st, at);
+        raw[bit] = rd16(rec, at);
         at += 2;
-        if (bit < 4)
-            v[bit] = raw;
     }
     if (fmt & 1)
-        g->x_offset += otl_em_scale(v[0], k);
+        g->x_offset += otl_em_scale((int16_t)raw[0], c->k.mult);
     if (fmt & 2)
-        g->y_offset += otl_em_scale(v[1], k);
+        g->y_offset += otl_em_scale((int16_t)raw[1], c->k.mult);
     if (fmt & 4)
-        g->x_advance += otl_em_scale(v[2], k);
+        g->x_advance += otl_em_scale((int16_t)raw[2], c->k.mult);
     /* yAdvance applies to vertical text, which FDK does not lay out */
+    if (fmt & 0x10 && raw[4])
+        g->x_offset += device_delta(c, sub(base, raw[4]));
+    if (fmt & 0x20 && raw[5])
+        g->y_offset += device_delta(c, sub(base, raw[5]));
+    if (fmt & 0x40 && raw[6])
+        g->x_advance += device_delta(c, sub(base, raw[6]));
 }
 
-/* an anchor's coordinates, scaled like the value records; false when
- * the anchor lies outside its table or has an unknown format */
-/* the anchor's coordinates as floats in 26.6 px (as HarfBuzz scales
- * them: the callers round the differences they form) */
-static bool anchor_xy(tab st, uint32_t off, float k, float *x, float *y)
+/* an anchor's coordinates as floats in 26.6 px (as HarfBuzz scales them:
+ * the callers round the differences they form); false when the anchor
+ * lies outside its table or has an unknown format. Format 1 gives the
+ * coordinates; format 2 a contour point of the glyph (its coordinates
+ * when the glyph has no such point); format 3 the coordinates and two
+ * device tables (offsets from the anchor's start). */
+static bool anchor_xy(ctx *c, tab st, uint32_t off, uint32_t gid, float *x, float *y)
 {
     tab a = sub(st, off);
     if (!valid(a) || a.len < 6)
         return false;
     uint16_t fmt = rd16(a, 0);
-    if (fmt < 1 || fmt > 3)
-        return false;
-    /* formats 2 and 3 add a point number and device tables: the
-     * coordinates are the same */
+    float k = c->k.multf;
     *x = (float)rds16(a, 2) * k;
     *y = (float)rds16(a, 4) * k;
+    if (fmt == 1)
+        return true;
+    if (fmt == 2) {
+        int32_t px, py;
+        if (fdk__outline_point(c->sf, (uint16_t)gid, rd16(a, 6), &px, &py)) {
+            *x = (float)otl_em_scale(px, c->k.mult);
+            *y = (float)otl_em_scale(py, c->k.mult);
+        }
+        return true;
+    }
+    if (fmt != 3 || a.len < 10)
+        return false;
+    uint16_t xd = rd16(a, 6), yd = rd16(a, 8);
+    if (xd)
+        *x += device_delta(c, sub(a, xd));
+    if (yd)
+        *y += device_delta(c, sub(a, yd));
     return true;
 }
 
@@ -2010,7 +2074,7 @@ static bool gpos_single(ctx *c, tab st, size_t i)
     }
     if (at + 2u * (uint32_t)w > st.len)
         return false;
-    apply_value(st, at, vf, &b->g[i], c->k.mult);
+    apply_value(c, st, at, vf, st, &b->g[i]);
     return true;
 }
 
@@ -2042,8 +2106,10 @@ static bool gpos_pair(ctx *c, tab st, size_t i)
                 break;
             if (rd16(set, at) != b->g[j].gid)
                 continue;
-            apply_value(set, at + 2, vf1, &b->g[i], c->k.mult);
-            apply_value(set, at + 2 + 2 * w1, vf2, &b->g[j], c->k.mult);
+            /* the device offsets of a PairSet's records are from the
+             * PairSet, the immediate parent table */
+            apply_value(c, set, at + 2, vf1, set, &b->g[i]);
+            apply_value(c, set, at + 2 + 2 * w1, vf2, set, &b->g[j]);
             return true;
         }
         return false;
@@ -2064,8 +2130,8 @@ static bool gpos_pair(ctx *c, tab st, size_t i)
         uint32_t at = 16 + 2u * ((uint32_t)c1 * n2 + c2) * (uint32_t)(w1 + w2);
         if (at + 2u * (uint32_t)(w1 + w2) > st.len)
             return false;
-        apply_value(st, at, vf1, &b->g[i], c->k.mult);
-        apply_value(st, at + 2 * w1, vf2, &b->g[j], c->k.mult);
+        apply_value(c, st, at, vf1, st, &b->g[i]);
+        apply_value(c, st, at + 2 * w1, vf2, st, &b->g[j]);
         return true;
     }
     return false;
@@ -2118,7 +2184,8 @@ static bool gpos_cursive(ctx *c, tab st, size_t i, int *chain)
     if (!exit)
         return false;
     float ex, ey, nx, ny; /* the exit of j and the entry of i */
-    if (!anchor_xy(st, exit, c->k.multf, &ex, &ey) || !anchor_xy(st, entry, c->k.multf, &nx, &ny))
+    if (!anchor_xy(c, st, exit, b->g[j].gid, &ex, &ey) ||
+        !anchor_xy(c, st, entry, b->g[i].gid, &nx, &ny))
         return false;
     /* the advance arithmetic follows the text direction (as HarfBuzz's),
      * the attachment the sub-table's RightToLeft flag: the exit glyph
@@ -2286,8 +2353,8 @@ static bool gpos_mark(ctx *c, tab st, size_t i, int type, int *chain)
         uint32_t at = 2 + 2u * n_classes * (uint32_t)bi + 2u * mcls;
         banchor = valid(bases) && at + 2 <= bases.len ? rd16(bases, at) : 0;
     }
-    if (!banchor || !anchor_xy(bases, banchor, c->k.multf, &bx, &by) ||
-        !anchor_xy(marks, manchor, c->k.multf, &mx, &my))
+    if (!banchor || !anchor_xy(c, bases, banchor, b->g[j].gid, &bx, &by) ||
+        !anchor_xy(c, marks, manchor, b->g[i].gid, &mx, &my))
         return false;
     /* the anchor difference; the attached glyph's own offset and the
      * advances between it and the mark are brought in once the lookups
@@ -2546,8 +2613,10 @@ bool fdk__otl_position(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, size_t
         if (!otl_buf_open(&b, g, n, cap, &gd, (uint32_t *)cps, (uint32_t *)lig, false))
             return false;
         ctx c = { .l = &l, .b = &b, .alternate = 1, .p = { 0, -1 }, .pos = true, .k = k,
-                  .rtl = run_rtl(cps, (int)n, script), .mask = 1, .auto_zwnj = true,
-                  .auto_zwj = true, .form = FORM_NONE };
+                  .rtl = run_rtl(cps, (int)n, script), .mask = 1,
+                  .store = gd.var_store.base, .store_len = gd.var_store.len, .var = sf->var,
+                  .ppem = (k.scale26 + 32) >> 6, .sf = sf, .auto_zwnj = true, .auto_zwj = true,
+                  .form = FORM_NONE };
         int *chain = malloc(n * sizeof *chain);
         bool any = false;
         c.chain = chain;

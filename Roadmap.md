@@ -975,11 +975,23 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   [indic_regression](tests/indic_regression.c) on a generated font,
   [use_regression](tests/use_regression.c) on two generated fonts
   (`tests/gen_use_font.py`, `tests/gen_arabic_fallback_font.py`),
-  [fallback_regression](tests/fallback_regression.c). Open: the device
-  tables of GPOS (a variable font's positioning deltas at other
-  coordinates than the default; `HVAR` covers the advances and `gvar`
-  the outlines), HarfBuzz's Windows-1256 fallback for fonts whose
-  cmap is that code page, vertical text.
+  [fallback_regression](tests/fallback_regression.c). Open: HarfBuzz's
+  Windows-1256 fallback for fonts whose cmap is that code page,
+  vertical text, and four positions of one string in Noto Nastaliq
+  Urdu Bold (KNOWN.md).
+- [x] The device tables of GPOS: the VariationIndex tables (the deltas
+  of the item variation store of GDEF 1.3 at the font's coordinates)
+  and the hinting tables (formats 1 to 3, keyed by the pixel size) in
+  pair and single adjustments and in the anchors of mark attachment
+  (formats 2 and 3), as libharfbuzz applies them. The region
+  evaluation of the item variation stores was corrected on the way
+  (an axis without a peak no longer drops a region at other
+  coordinates). [vargpos_regression](tests/vargpos_regression.c)
+  checks a generated two-axis font's hand-computed values and
+  compares every glyph with libharfbuzz at three pixel sizes and six
+  coordinates (kerning, placements, marks);
+  [otl_compare](tests/clients/otl_compare.c) also shapes every
+  variable font at its instances (15 of the two installed fonts agree).
 - [x] Font fallback across scripts, verified with CJK and emoji: an explicit
   list (`fdk_font_set_fallbacks`) and the system's fonts (probed once per
   file for the scripts they cover, the closest family first, colour emoji
@@ -1035,6 +1047,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     [regression](tests/varfont_regression.c) sets Noto Serif SC Variable
     to weight 900 and matches the family's static Black face (ink within
     3 %, identical here) and libharfbuzz's advances at four coordinates;
+    [otl_compare](tests/clients/otl_compare.c) shapes every variable
+    font at its instances (each axis alone at its ends and middle, all
+    the axes and each pair at their ends): the installed two-axis
+    Inconsolata agrees with libharfbuzz on all ten, which is how the
+    region evaluation of the item variation stores was corrected (an
+    axis without a peak had dropped its region at other coordinates);
     [varfix_regression](tests/varfix_regression.c) draws a generated
     font ([generator](tests/gen_varfont_fixture.py), plain struct and
     zlib-free) whose tuples name only some points and checks the

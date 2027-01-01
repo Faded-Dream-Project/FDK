@@ -814,6 +814,14 @@ double fdk__var_hvar(const fdk_var *v, uint16_t gid)
     return metrics_delta(v, v->hvar, v->hvar_len, be32(v->hvar + 8), gid);
 }
 
+double fdk__var_store_delta(const fdk_var *v, const uint8_t *store, uint32_t store_len,
+                            uint32_t outer, uint32_t inner)
+{
+    if (!v || !store || store_len < 8 || !in_table(store, store_len, be32(store + 2), 4))
+        return 0;
+    return store_delta(v, NULL, store, store_len, outer, inner);
+}
+
 /* --------------------------------------------------------------- VVAR --- */
 
 /* VVAR's header: the version, the store's offset, then the index maps of

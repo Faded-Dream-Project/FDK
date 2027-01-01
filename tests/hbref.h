@@ -38,6 +38,7 @@ typedef struct {
     void *(*face_create)(void *, unsigned int);
     void *(*font_create)(void *);
     void (*font_set_scale)(void *, int, int);
+    void (*set_ppem)(void *, unsigned int, unsigned int);
     void *(*buffer_create)(void);
     void (*buffer_add_utf8)(void *, const char *, int, unsigned int, int);
     void (*guess)(void *);
@@ -111,6 +112,7 @@ static inline bool hbref_load(void)
     HBREF_TRY(face_create, "hb_face_create");
     HBREF_TRY(font_create, "hb_font_create");
     HBREF_TRY(font_set_scale, "hb_font_set_scale");
+    HBREF_TRY(set_ppem, "hb_font_set_ppem");
     HBREF_TRY(buffer_create, "hb_buffer_create");
     HBREF_TRY(buffer_add_utf8, "hb_buffer_add_utf8");
     HBREF_TRY(guess, "hb_buffer_guess_segment_properties");
@@ -179,15 +181,19 @@ static inline void *hbref_font_data(const uint8_t *data, size_t size, int face, 
         if (!hb->font)
             return NULL;
     }
-    if (coords && n_coords > 0 && api->set_var_coords) {
+    if (api->set_var_coords) {
         float c[32];
-        int n = n_coords < 32 ? n_coords : 32;
+        int n = coords ? (n_coords < 32 ? n_coords : 32) : 0;
         for (int i = 0; i < n; i++)
             c[i] = (float)coords[i];
-        api->set_var_coords(hb->font, c, (unsigned int)n);
+        api->set_var_coords(hb->font, n ? c : NULL, (unsigned int)n); /* none: the default */
     }
     int scale26 = (int)(px * 64.0 + 0.5);
     api->font_set_scale(hb->font, scale26, scale26);
+    /* the pixel size, as the toolkits set it from FreeType's size: with it
+     * HarfBuzz applies the hinting device tables of GPOS */
+    if (api->set_ppem)
+        api->set_ppem(hb->font, (unsigned int)((scale26 + 32) >> 6), (unsigned int)((scale26 + 32) >> 6));
     return hb->font;
 }
 
@@ -263,11 +269,12 @@ static inline bool hbref_glyph_extents(const char *path, int face, double px, co
  * string the caller already reordered. Returns the glyph count, -1
  * when the library is absent or the font does not load, -2 when `out`
  * is too small. */
-static inline int hbref_shape(const char *path, int face, double px, const char *utf8,
-                              const char *language, const double *coords, int n_coords,
-                              bool visual, fdk_shaped_glyph *out, size_t max)
+static inline int hbref_shape_data(const uint8_t *data, size_t size, int face, double px,
+                                  const char *utf8, const char *language,
+                                  const double *coords, int n_coords, bool visual,
+                                  fdk_shaped_glyph *out, size_t max)
 {
-    if (!hbref_font(path, face, px, coords, n_coords))
+    if (!hbref_font_data(data, size, face, px, coords, n_coords))
         return -1;
     hbref_api *api = &hbref_state.api;
     void *buf = api->buffer_create();
@@ -304,6 +311,20 @@ static inline int hbref_shape(const char *path, int face, double px, const char 
         }
     api->buffer_destroy(buf);
     return result;
+}
+
+static inline int hbref_shape(const char *path, int face, double px, const char *utf8,
+                              const char *language, const double *coords, int n_coords,
+                              bool visual, fdk_shaped_glyph *out, size_t max)
+{
+    size_t size = 0;
+    uint8_t *data = hbref_read(path, &size);
+    if (!data)
+        return -1;
+    int r = hbref_shape_data(data, size, face, px, utf8, language, coords, n_coords, visual, out,
+                             max);
+    free(data);
+    return r;
 }
 
 static inline bool hbref_available(void)

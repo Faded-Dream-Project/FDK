@@ -10,6 +10,12 @@
  * string and the first differing glyph; the summary gives, per script,
  * the fonts that agree on all of its strings and the ones that do not.
  *
+ * A variable font is also shaped at its instances: every axis alone at
+ * its two ends and in the middle, every axis at its ends together and each
+ * pair of axes at its ends (the advances through HVAR, the outlines
+ * through gvar and the positioning through the variation store of GDEF),
+ * on the first group's strings.
+ *
  * usage: otl_compare [FONT_DIR ...]   (default: the system font dirs)
  */
 #include <fdk/fdk.h>
@@ -1108,11 +1114,16 @@ static int rtl_text(const char *text)
     return 0;
 }
 
-static void compare(fdk_font *f, const char *path, const char *text, diffs *d, int *bad)
+static void compare(fdk_font *f, const uint8_t *data, size_t size, const char *path,
+                    const char *text, const double *coords, int n_coords, const char *instance,
+                    diffs *d, int *bad)
 {
     fdk_shaped_glyph a[MAX_G], b[MAX_G];
     int na = shape(f, FDK_SHAPER_BUILTIN, text, a);
-    int nb = hbref_shape(path, 0, 20, text, NULL, NULL, 0, false, b, MAX_G);
+    int nb = data ? hbref_shape_data(data, size, 0, 20, text, NULL, coords, n_coords, false, b, MAX_G)
+                  : hbref_shape(path, 0, 20, text, NULL, NULL, 0, false, b, MAX_G);
+    char where[4096 + 64];
+    snprintf(where, sizeof where, "%s%s%s", path, instance ? " at " : "", instance ? instance : "");
     d->strings++;
     if (rtl_text(text))
         for (int i = 0; i < nb / 2; i++) {
@@ -1122,28 +1133,28 @@ static void compare(fdk_font *f, const char *path, const char *text, diffs *d, i
         }
     if (na != nb) {
         d->glyph++;
-        printf("  %s: \"%s\" is %d glyphs, HarfBuzz %d\n", path, text, na, nb);
+        printf("  %s: \"%s\" is %d glyphs, HarfBuzz %d\n", where, text, na, nb);
         *bad = 1;
         return;
     }
     for (int i = 0; i < na; i++) {
         if (a[i].gid != b[i].gid) {
             d->glyph++;
-            printf("  %s: \"%s\" glyph %d: %u against HarfBuzz's %u\n", path, text, i, a[i].gid,
+            printf("  %s: \"%s\" glyph %d: %u against HarfBuzz's %u\n", where, text, i, a[i].gid,
                    b[i].gid);
             *bad = 1;
             return;
         }
         if (a[i].cluster != b[i].cluster) {
             d->cluster++;
-            printf("  %s: \"%s\" glyph %d: cluster %u against %u\n", path, text, i, a[i].cluster,
+            printf("  %s: \"%s\" glyph %d: cluster %u against %u\n", where, text, i, a[i].cluster,
                    b[i].cluster);
         }
         if (abs(a[i].x_advance - b[i].x_advance) > 1 ||
             abs(a[i].x_offset - b[i].x_offset) > 1 || abs(a[i].y_offset - b[i].y_offset) > 1) {
             d->advance++;
             printf("  %s: \"%s\" glyph %d (%u): (%d, %d, %d) against HarfBuzz's (%d, %d, %d)\n",
-                   path, text, i, a[i].gid, a[i].x_advance, a[i].x_offset, a[i].y_offset,
+                   where, text, i, a[i].gid, a[i].x_advance, a[i].x_offset, a[i].y_offset,
                    b[i].x_advance, b[i].x_offset, b[i].y_offset);
             *bad = 1;
             return;
@@ -1166,7 +1177,75 @@ static int has_extension(const char *name, const char *ext)
     return 1;
 }
 
-static int scan(const char *dir, int *fonts, tally *per_group)
+/* A variable font's instances against HarfBuzz: the first group's
+ * strings at every axis alone at its ends and middle, at every axis's ends
+ * together and at each pair's ends. Returns the instances that agree on
+ * every string, or -1 for a static font; `instances` counts them all. */
+static int variable_instances(fdk_font *f, const uint8_t *data, size_t size, const char *path,
+                              int *instances)
+{
+    fdk_variation_axis axes[FDK_VAR_AXES_MAX];
+    int n = fdk_font_variation_axes(f, axes, FDK_VAR_AXES_MAX);
+    if (n <= 0)
+        return -1;
+    double coords[FDK_VAR_AXES_MAX];
+    char name[96];
+    int agree = 0;
+    int pairs = n * (n - 1) / 2;
+    for (int pass = 0; pass < 3 * n + 2 + 2 * pairs; pass++) {
+        for (int a = 0; a < n; a++)
+            coords[a] = axes[a].def;
+        int axis = pass < 3 * n ? pass / 3 : -1;
+        if (pass < 3 * n) {
+            double v = pass % 3 == 0 ? axes[axis].minimum
+                     : pass % 3 == 1 ? axes[axis].maximum : (axes[axis].minimum + axes[axis].maximum) / 2;
+            coords[axis] = v;
+            snprintf(name, sizeof name, "%c%c%c%c=%g", (int)(axes[axis].tag >> 24) & 255,
+                     (int)(axes[axis].tag >> 16) & 255, (int)(axes[axis].tag >> 8) & 255,
+                     (int)axes[axis].tag & 255, v);
+        } else if (pass < 3 * n + 2) {
+            for (int a = 0; a < n; a++)
+                coords[a] = pass % 2 ? axes[a].maximum : axes[a].minimum;
+            snprintf(name, sizeof name, pass % 2 ? "every axis at its maximum"
+                                                 : "every axis at its minimum");
+        } else {
+            int k = pass - 3 * n - 2, pi = -1, pj = -1, c = 0;
+            for (int i = 0; i < n && pi < 0; i++)
+                for (int j = i + 1; j < n; j++, c++)
+                    if (c == k / 2) {
+                        pi = i;
+                        pj = j;
+                        break;
+                    }
+            int at_max = k % 2;
+            coords[pi] = at_max ? axes[pi].maximum : axes[pi].minimum;
+            coords[pj] = at_max ? axes[pj].maximum : axes[pj].minimum;
+            snprintf(name, sizeof name, "%c%c%c%c and %c%c%c%c at their %s",
+                     (int)(axes[pi].tag >> 24) & 255, (int)(axes[pi].tag >> 16) & 255,
+                     (int)(axes[pi].tag >> 8) & 255, (int)axes[pi].tag & 255,
+                     (int)(axes[pj].tag >> 24) & 255, (int)(axes[pj].tag >> 16) & 255,
+                     (int)(axes[pj].tag >> 8) & 255, (int)axes[pj].tag & 255,
+                     at_max ? "maxima" : "minima");
+        }
+        for (int a = 0; a < n; a++)
+            fdk_font_set_variation(f, axes[a].tag, coords[a]);
+        (*instances)++;
+        diffs d = { 0, 0, 0, 0, 0 };
+        int bad = 0;
+        for (int s = 0; s < groups[0].n; s++)
+            compare(f, data, size, path, groups[0].strings[s], coords, n, name, &d, &bad);
+        if (!bad)
+            agree++;
+        else
+            printf("%s: %s: %d of %d strings differ\n", path, name, d.glyph + d.advance, d.strings);
+    }
+    for (int a = 0; a < n; a++)
+        fdk_font_set_variation(f, axes[a].tag, axes[a].def);
+    return agree;
+}
+
+static int scan(const char *dir, int *fonts, tally *per_group, int *var_fonts, int *instances,
+                int *var_agree)
 {
     DIR *dp = opendir(dir);
     if (!dp)
@@ -1180,7 +1259,7 @@ static int scan(const char *dir, int *fonts, tally *per_group)
         DIR *sub = opendir(path);
         if (sub) {
             closedir(sub);
-            scan(path, fonts, per_group);
+            scan(path, fonts, per_group, var_fonts, instances, var_agree);
             continue;
         }
         if (!has_extension(e->d_name, ".ttf") && !has_extension(e->d_name, ".otf"))
@@ -1189,6 +1268,8 @@ static int scan(const char *dir, int *fonts, tally *per_group)
         if (!f)
             continue;
         (*fonts)++;
+        size_t size = 0;
+        uint8_t *data = hbref_read(path, &size);
         for (size_t g = 0; g < sizeof groups / sizeof groups[0]; g++) {
             /* a font shapes the strings of the scripts it has glyphs
              * for itself (not through a fallback font); the first group
@@ -1200,7 +1281,7 @@ static int scan(const char *dir, int *fonts, tally *per_group)
             diffs d = { 0, 0, 0, 0, 0 };
             int bad = 0;
             for (int s = 0; s < groups[g].n; s++)
-                compare(f, path, groups[g].strings[s], &d, &bad);
+                compare(f, NULL, 0, path, groups[g].strings[s], NULL, 0, NULL, &d, &bad);
             if (!bad)
                 t->agree++;
             else
@@ -1210,6 +1291,14 @@ static int scan(const char *dir, int *fonts, tally *per_group)
             t->total.cluster += d.cluster;
             t->total.advance += d.advance;
             t->total.strings += d.strings;
+        }
+        if (data) {
+            int ok = variable_instances(f, data, size, path, instances);
+            if (ok >= 0) {
+                (*var_fonts)++;
+                *var_agree += ok;
+            }
+            free(data);
         }
         fdk_font_destroy(f);
     }
@@ -1227,16 +1316,16 @@ int main(int argc, char **argv)
         printf("otl_compare: libharfbuzz is not installed\n");
         return 2;
     }
-    int fonts = 0;
+    int fonts = 0, var_fonts = 0, instances = 0, var_agree = 0;
     tally per_group[sizeof groups / sizeof groups[0]];
     memset(per_group, 0, sizeof per_group);
     if (argc > 1) {
         for (int i = 1; i < argc; i++)
-            scan(argv[i], &fonts, per_group);
+            scan(argv[i], &fonts, per_group, &var_fonts, &instances, &var_agree);
     } else {
         static const char *const dirs[] = { "/usr/share/fonts", "/usr/local/share/fonts" };
         for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++)
-            scan(dirs[i], &fonts, per_group);
+            scan(dirs[i], &fonts, per_group, &var_fonts, &instances, &var_agree);
     }
     printf("otl_compare: %d fonts against HarfBuzz, per script (fonts that cover it, "
            "fonts that agree on every string, glyph / cluster / position differences):\n",
@@ -1245,6 +1334,8 @@ int main(int argc, char **argv)
         printf("  %s: %d fonts, %d agree, %d / %d / %d\n", groups[g].name, per_group[g].fonts,
                per_group[g].agree, per_group[g].total.glyph, per_group[g].total.cluster,
                per_group[g].total.advance);
+    printf("  variable instances: %d fonts, %d instances, %d agree\n", var_fonts, instances,
+           var_agree);
     fdk_shutdown();
     return 0;
 }

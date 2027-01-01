@@ -36,8 +36,10 @@ GPU presentation uses optional GL drivers.
   shaping (otlayout.c and the shapers beside it: Arabic and Syriac,
   Indic, the Universal Shaping Engine, Khmer, Myanmar, Thai and Lao,
   Hangul, Hebrew — matching libharfbuzz 10.2 on every installed font
-  and corpus string; libharfbuzz is the test suite's reference only,
-  tests/hbref.h — the library loads nothing).
+  and corpus string but one font's one string (gap 4 below), and on
+  the instances of the installed variable fonts; libharfbuzz is the
+  test suite's reference only, tests/hbref.h — the library loads
+  nothing).
 - Wayland via libwayland-client (the protocol
   is marshalled by hand in platform_wayland.c/wayland_client.h —
   including the xdg_toplevel_icon_v1 tables for window icons).
@@ -429,6 +431,15 @@ The platform notes below provide additional context.
    honest failures by protocol design (the compositor owns them);
    documented as such in fdk.h — not a bug, a Wayland property. Left
    in this list so nobody "fixes" what cannot be fixed.
+4. **Noto Nastaliq Urdu Bold**: `tests/clients/otl_compare.c` finds
+   four positions of one of its eleven corpus strings (`سلام لا الله`)
+   differing from libharfbuzz's (the first glyph's rise 314 against
+   123, two advances and two offsets after it); the Regular weight
+   and the font's other strings agree. The font has `curs`, `mark`
+   and `mkmk` lookups only and no hinting tables; the cause is in the
+   cursive attachment chain, not traced yet. The Zawgyi fonts of the
+   `mm` sample directory are not Unicode fonts (their cmaps are the
+   Zawgyi code points) and are not counted.
 
 Closed in session 8 (for the record): CFF/OTF font loading (the
 Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get

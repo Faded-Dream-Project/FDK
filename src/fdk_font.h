@@ -102,6 +102,11 @@ double fdk__var_hvar(const fdk_var *v, uint16_t gid);
 double fdk__var_vvar_advance(const fdk_var *v, uint16_t gid);
 double fdk__var_vvar_tsb(const fdk_var *v, uint16_t gid, bool *has);
 double fdk__var_vvar_vorg(const fdk_var *v, uint16_t gid, bool *has);
+/* the delta of a delta set of any item variation store at the font's
+ * coordinates (font units): the VariationIndex device tables of GPOS
+ * name one in GDEF's store */
+double fdk__var_store_delta(const fdk_var *v, const uint8_t *store, uint32_t store_len,
+                            uint32_t outer, uint32_t inner);
 /* the delta of a font-wide metric from MVAR (font units): the tag of
  * its record ('hasc', 'hdsc', 'hlgp', 'xhgt', 'cpht', 'undo', 'unds',
  * 'strs', 'stro'...), 0 when the font has none */
@@ -157,6 +162,11 @@ typedef struct {
 } fdk_outline;
 
 bool fdk__outline_push(fdk_outline *o, double x, double y, bool on);
+/* The point `index` of a glyph's outline in font units, numbered over
+ * every contour's points in order (a composite's components in order),
+ * the way GPOS's contour point anchors number them; false for a font
+ * without TrueType outlines or a point the glyph does not have. */
+bool fdk__outline_point(const fdk_sfnt *sf, uint16_t gid, uint16_t index, int32_t *x, int32_t *y);
 bool fdk__outline_pt(fdk_outline *o, double x, double y, bool on);
 void fdk__outline_free(fdk_outline *o);
 

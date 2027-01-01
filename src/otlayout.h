@@ -59,6 +59,8 @@ static inline int otl_em_scale(int32_t v, int64_t mult)
 
 typedef struct {
     tab classes, attach, sets;
+    tab var_store; /* the item variation store of version 1.3 (GPOS's
+                    * VariationIndex device tables name its delta sets) */
     uint16_t n_sets;
     bool has_classes;
 } gdef;
@@ -256,6 +258,14 @@ typedef struct {
                          * (the stretch feature; the shaper's pass after
                          * the lookup then tells the tiles apart) */
     otl_scale k;        /* font units to 26.6 px (GPOS) */
+    /* GPOS device tables: GDEF's variation store and the font's variable
+     * state (NULL for a static font), and the pixel size the hinting
+     * device tables are keyed by */
+    const uint8_t *store;
+    uint32_t store_len;
+    const struct fdk_var *var;
+    int ppem;
+    const fdk_sfnt *sf; /* the font: its outlines (contour point anchors) */
     int *chain;         /* cursive links of the lookup running (GPOS) */
     /* the lookup running: the glyphs it applies to and how it matches */
     uint32_t mask;
