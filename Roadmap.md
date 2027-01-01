@@ -1379,8 +1379,14 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     an independent evaluation and with littlecms when it is installed
     (184 of 184 identical). Profiles of other shapes (lookup tables,
     CMYK, grey) are reported, not applied (KNOWN.md gap 5)
-  - [ ] high bit depths in the canvas, incremental decoding, vector
-    export
+  - [x] vector export — a record as an SVG 1.1 document
+    (`fdk_record_export_svg`: shapes, paths with stroke styles,
+    gradients, images as PNG data, text, transforms, clips, masks,
+    layers with their compositing; src/svg_export.c);
+    [export_regression](tests/export_regression.c) checks the document
+    of a scene with every command, and cairosvg renders a second scene
+    within anti-aliasing of FDK's own pixels when it is installed
+  - [ ] high bit depths in the canvas, incremental decoding
 - [ ] Expose grapheme and word boundaries, script runs, glyph clusters,
   font variation axes, language features, bidi caret affinity, selection
   rectangles, hit testing, hyphenation, elision and precise font metrics.

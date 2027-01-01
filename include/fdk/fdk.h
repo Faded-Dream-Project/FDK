@@ -5426,4 +5426,31 @@ FDK_API bool fdk_canvas_attach_record(fdk_canvas *cv, fdk_record *record);
 FDK_API void fdk_canvas_detach_record(fdk_canvas *cv);
 FDK_API bool fdk_canvas_replay(fdk_canvas *cv, const fdk_record *record);
 
+/* --------------------------------------------------------------- vector export ---
+ * A record as an SVG 1.1 document that other programs draw as FDK drew
+ * the record: the shapes and paths with their stroke styles, gradients,
+ * images (embedded as PNG data), text (the font's family, style and
+ * weight, its pixel height and the baseline), the transform, the clip,
+ * masks, layers with their opacity and blend mode. The opacity and the
+ * blend mode of the canvas are per paint (fill-opacity, stroke-opacity,
+ * mix-blend-mode). `width` and `height` are the size of the canvas the
+ * record was drawn on (the viewBox); the document asks for linear sRGB
+ * colour interpolation, the space FDK interpolates and composites in (a
+ * renderer without the property draws gradients in sRGB). Differences
+ * SVG cannot express: FDK interpolates gradient stops in premultiplied
+ * linear sRGB, so stops that differ in colour and alpha interpolate
+ * differently; a Porter-Duff blend mode (clear, copy, in, out, atop,
+ * xor) has
+ * no SVG equivalent and is named in a data-fdk-blend attribute while
+ * the element blends normally; a shadow is a Gaussian filter of the
+ * standard deviation sqrt(r^2 + r) for FDK's box blur of radius r; a
+ * clear, which ignores the clip and the transform, ends every open
+ * group and opens them again after it.
+ */
+/* The document as a NUL-terminated string malloc'd for the caller
+ * (free it); NULL and fdk_last_error() on failure. */
+FDK_API char *fdk_record_to_svg(const fdk_record *record, int width, int height);
+/* The document written to a file. */
+FDK_API bool fdk_record_export_svg(const fdk_record *record, int width, int height, const char *path);
+
 #endif /* FDK_H */

@@ -81,7 +81,9 @@ GPU presentation uses optional GL drivers.
   matrix/TRC RGB ICC profile converts the pixels to sRGB at load
   (icc.c, byte-exact with littlecms on the suite's 184 reference
   pixels) and a file's profile and text metadata are read
-  (image_meta.c)
+  (image_meta.c); a recorded picture exports as SVG 1.1
+  (svg_export.c; cairosvg draws it within anti-aliasing of FDK's
+  pixels)
 
 ### Widgets (widget.c, widget_*.c — 52 kinds, all in the suite)
 container, button, label, entry, textedit, textview, list, table

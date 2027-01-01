@@ -1796,6 +1796,49 @@ primitives (a replay under another transform draws the same picture
 transformed). A shape helper that draws through the path engine records
 itself once, not its parts.
 
+**Vector export** (`fdk_record_export_svg`, `fdk_record_to_svg`) writes a
+record as an SVG 1.1 document that other programs draw as FDK drew the
+record (src/svg_export.c). The commands become elements in their order:
+rectangles, the one-pixel outlines as paths through the pixel centres,
+circles, lines, paths with their fill rule and stroke style (width,
+caps, joins, miter limit, dashes), gradients as `linearGradient` and
+`radialGradient` definitions in the user space of the group that uses
+them, images as PNG data URLs, text as `<text>` with the font's family,
+weight and style, its pixel height and FDK's baseline, and a shadow as
+a Gaussian filter (the standard deviation √(r² + r) of FDK's three box
+passes of radius r). Every change of the transform, the clip, a mask or
+a layer opens a group carrying it, nested as the canvas's state was, so
+a restore, a clip's or a mask's pop and a layer's pop close the groups
+opened since; a layer composites with its opacity, its blend mode and
+its mask image; the canvas's opacity and blend mode are per paint
+(`fill-opacity`, `stroke-opacity`, `mix-blend-mode`). The document asks
+for `color-interpolation="linearRGB"`, the space FDK interpolates and
+composites in. What SVG cannot say is kept honest: FDK interpolates
+stops in premultiplied linear sRGB, so stops that differ in colour and
+alpha still interpolate differently; a Porter-Duff blend mode has no
+SVG equivalent and is named in a `data-fdk-blend` attribute while the
+element blends normally; a clear, which ignores the clip and the
+transform, ends every open group and opens them again after it.
+
+Verification: [export_regression](../tests/export_regression.c) exports
+a scene with every recorded command and checks the document — balanced
+tags, the viewBox, every element and attribute the scene needs, the
+image's data URL decoding to the image's PNG, the text's escaping, the
+layer's compositing attributes, a clear inside groups — and that a
+missing record, a size of zero and an unwritable path fail. A second
+scene of what cairo draws (shapes, a dashed stroke, a gradient, a
+transformed path, a clip, a rounded clip, a mask, an image, an opacity
+and a layer) is rendered by cairosvg in
+[export_reference.py](../tests/export_reference.py), when cairosvg is
+installed, and compared with FDK's own pixels: 121 of the 3 872 pixels
+outside the gradient box differ by more than 40 levels (3.1%, all on
+anti-aliased edges of circles, lines and the one-pixel outlines, where
+FDK's aliased lines and its coverage differ from cairo's), and the
+gradient's mid-tones by up to 73 levels because cairo does not honour
+linearRGB interpolation. The regression runs clean under the
+sanitizers; the `vector_export` example writes the document of a
+picture with a title.
+
 ## Animation
 
 The animation API has three layers: the frame clock that paces a window's

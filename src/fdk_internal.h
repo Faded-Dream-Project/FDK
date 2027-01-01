@@ -182,6 +182,9 @@ bool fdk__xform_shadow(fdk_canvas *cv, fdk_round_box b, int dx, int dy,
 /* a user-space rounded box as a closed path (radii clamped); false on
  * allocation failure */
 bool fdk__path_round_box(fdk_path *p, fdk_round_box b);
+/* command i (0 <= i < the command count): its kind (0 move, 1 line,
+ * 2 quadratic, 3 cubic, 4 close) and up to six of its points */
+void fdk__path_command(const fdk_path *p, int i, int *kind, double *pt);
 bool fdk__path_copy(fdk_path *dst, const fdk_path *src);
 /* the device rectangle a transformed box touches, clipped to the
  * canvas clip (w == 0 when nothing is visible) */

@@ -665,6 +665,8 @@ false and both calls return -1 naming the backend. See
 - [`int fdk_record_count(const fdk_record *record)`](../include/fdk/fdk.h#L5422)
 - [`fdk_record *fdk_record_create(void)`](../include/fdk/fdk.h#L5419)
 - [`void fdk_record_destroy(fdk_record *record)`](../include/fdk/fdk.h#L5420)
+- [`bool fdk_record_export_svg(const fdk_record *record, int width, int height, const char *path)`](../include/fdk/fdk.h#L5454)
+- [`char *fdk_record_to_svg(const fdk_record *record, int width, int height)`](../include/fdk/fdk.h#L5452)
 - [`void fdk_region_bounds(const fdk_region *region, int *x, int *y, int *w, int *h)`](../include/fdk/fdk.h#L5287)
 - [`bool fdk_region_contains_point(const fdk_region *region, int x, int y)`](../include/fdk/fdk.h#L5281)
 - [`fdk_region *fdk_region_create(int x, int y, int w, int h)`](../include/fdk/fdk.h#L5268)

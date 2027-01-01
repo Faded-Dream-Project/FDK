@@ -86,9 +86,16 @@ Phase 3, done and ticked in this order of work:
 
 Open under Phase 3, in order (the exact next item first):
 
-5. (second half, next) High bit depths in the canvas, incremental
-   decoding, vector export — the three remaining sub-items of the
-   image line of Roadmap.md; then the parent box of that line.
+5. (second half) Vector export: a record as SVG 1.1
+   (`fdk_record_export_svg`, src/svg_export.c, `tests/export_regression.c`
+   with `tests/export_reference.py` (cairosvg, when installed); the
+   `vector_export` example).
+5. (next) Incremental decoding (a push-based stream: rows as the bytes
+   arrive for PNG, the whole picture for the other formats), then high
+   bit depths (16-bit PNG/TIFF at full depth as `fdk_image16`, drawn by
+   the canvas with 16-bit resampling; the canvas's own storage stays
+   8-bit — say so in KNOWN.md) — the last two sub-items of the image
+   line of Roadmap.md; then the parent box of that line.
 6. Canvas speed: the gradient's vector kernel, strokes, layers, scaled
    images; before/after against Qt (recreate the PyQt5 venv in
    /tmp/qtvenv and set `FDK_QT_PATH`).

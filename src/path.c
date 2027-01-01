@@ -355,6 +355,23 @@ int fdk_path_command_count(const fdk_path *p)
     return p ? p->cmd_n : 0;
 }
 
+void fdk__path_command(const fdk_path *p, int i, int *kind, double *pt)
+{
+    static const uint8_t points[5] = { 2, 2, 4, 6, 0 };
+    *kind = 0;
+    if (!p || i < 0 || i >= p->cmd_n) {
+        pt[0] = pt[1] = 0;
+        return;
+    }
+    int at = 0;
+    for (int k = 0; k < i; k++)
+        at += points[p->cmd[k] < 5 ? p->cmd[k] : 4];
+    *kind = p->cmd[i] < 5 ? p->cmd[i] : 4;
+    int n = points[*kind];
+    for (int k = 0; k < n && k < 6; k++)
+        pt[k] = p->pt[at + k];
+}
+
 /* ------------------------------------------------------------- flattening */
 
 typedef struct {

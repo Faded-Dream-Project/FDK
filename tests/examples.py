@@ -166,13 +166,19 @@ def check(tmp):
     OUTPUT.mkdir(exist_ok=True)
     names = {p.stem for p in (ROOT / "examples").glob("*.c")}
     if names != TITLES.keys() | {"typography", "gl_surface",
-                                 "shortcuts"}:
+                                 "shortcuts", "vector_export"}:
         raise RuntimeError("Update the example list in tests/examples.py")
     run(APPS / "typography")
     image = OUTPUT / "typography.ppm"
     image.write_bytes(Path("typography.ppm").read_bytes())
     print(run(APPS / "gl_surface").strip())
     print(run(APPS / "shortcuts").strip())
+    print(run(APPS / "vector_export", str(OUTPUT / "vector_export.svg"),
+              str(OUTPUT / "vector_export.png")).strip())
+    document = (OUTPUT / "vector_export.svg").read_text()
+    if not document.startswith("<?xml") or "<svg" not in document or document.count("<") != document.count("</") + \
+            document.count("/>"):
+        raise RuntimeError("vector_export wrote no balanced SVG document")
     files = Path("files")
     files.mkdir()
     for i in range(30):
