@@ -480,6 +480,46 @@ bool fdk__outline_load(const fdk_sfnt *t, uint16_t gid, fdk_outline *o)
     return fdk__glyf_outline(t, gid, o);
 }
 
+/* the box of a TrueType glyph as HarfBuzz reports its extents, in font
+ * units (xmin, ymin, xmax, ymax): the header's box, its left edge at
+ * the left side bearing of hmtx (an empty glyph has the box of zero,
+ * the way every renderer shifts the points). False when the font has
+ * no 'glyf' outlines or the glyph is out of range. */
+bool fdk__glyf_header_box(const fdk_sfnt *t, uint16_t gid, int32_t box[4])
+{
+    if (!t->glyf || !t->loca || gid >= t->num_glyphs)
+        return false;
+    uint32_t off, end;
+    if (t->loca_long) {
+        if ((size_t)gid * 4 + 8 > t->loca_len)
+            return false;
+        off = fdk__be_u32(t->loca + (size_t)gid * 4);
+        end = fdk__be_u32(t->loca + (size_t)gid * 4 + 4);
+    } else {
+        if ((size_t)gid * 2 + 4 > t->loca_len)
+            return false;
+        off = (uint32_t)fdk__be_u16(t->loca + (size_t)gid * 2) * 2u;
+        end = (uint32_t)fdk__be_u16(t->loca + (size_t)gid * 2 + 2) * 2u;
+    }
+    box[0] = box[1] = box[2] = box[3] = 0;
+    if (end < off || end > t->glyf_len || end == off || t->glyf_len - off < 10)
+        return true;
+    const uint8_t *h = t->glyf + off;
+    if (fdk__be_i16(h) == 0)
+        return true; /* no contours: an empty glyph */
+    int16_t xmin = fdk__be_i16(h + 2), ymin = fdk__be_i16(h + 4);
+    int16_t xmax = fdk__be_i16(h + 6), ymax = fdk__be_i16(h + 8);
+    int16_t lsb = xmin < xmax ? xmin : xmax;
+    (void)hmtx_lsb(t, gid, &lsb);
+    /* as HarfBuzz reports a TrueType glyph: from its left side bearing,
+     * as wide as its ink is */
+    box[0] = lsb;
+    box[1] = ymin < ymax ? ymin : ymax;
+    box[2] = xmin < xmax ? lsb + (xmax - xmin) : lsb;
+    box[3] = ymin < ymax ? ymax : ymin;
+    return true;
+}
+
 /* ----------------------------------------------------------- rasterizer --- */
 
 /* fixed point: PB fractional bits per pixel */

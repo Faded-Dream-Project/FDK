@@ -18,10 +18,13 @@
  */
 #include "fdk_internal.h"
 #include "fdk_font.h"
+#include "otlayout.h"
+
+#include <limits.h>
+#include <stdio.h>
 
 #include <dirent.h>
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -428,57 +431,33 @@ int fdk_font_features(const fdk_font *font, uint32_t script, uint32_t *tags, int
 
 static uint32_t utf8_next(const char **p, const char *end);
 
-/* the OpenType script tag of a run, from its letters: the first script
- * other than Latin and Common decides */
-static uint32_t script_tag_of(const char *utf8, int len)
+/* the script of a run, from its letters (an ISO 15924 code packed
+ * big-endian, as the layout engine maps it to the font's script tags):
+ * the first character that belongs to a script decides, as HarfBuzz
+ * guesses it (the Common and Inherited characters belong to none) */
+#define ISO(a, b, c, d) FDK_OT_TAG(a, b, c, d)
+#include "script_ranges.inc"
+
+static uint32_t script_of_text(const char *utf8, int len)
 {
     const char *p = utf8, *end = utf8 + len;
     while (p < end) {
         uint32_t cp = utf8_next(&p, end);
         if (cp == 0)
             break;
-        if ((cp >= 0x0600 && cp <= 0x06ff) || (cp >= 0x0750 && cp <= 0x077f) ||
-            (cp >= 0x08a0 && cp <= 0x08ff) || (cp >= 0xfb50 && cp <= 0xfdff) ||
-            (cp >= 0xfe70 && cp <= 0xfeff))
-            return FDK_OT_TAG('a', 'r', 'a', 'b');
-        if (cp >= 0x0900 && cp <= 0x097f)
-            return FDK_OT_TAG('d', 'e', 'v', 'a');
-        if (cp >= 0x0980 && cp <= 0x09ff)
-            return FDK_OT_TAG('b', 'e', 'n', 'g');
-        if (cp >= 0x0a00 && cp <= 0x0a7f)
-            return FDK_OT_TAG('g', 'u', 'r', 'u');
-        if (cp >= 0x0a80 && cp <= 0x0aff)
-            return FDK_OT_TAG('g', 'u', 'j', 'r');
-        if (cp >= 0x0b00 && cp <= 0x0b7f)
-            return FDK_OT_TAG('o', 'r', 'y', 'a');
-        if (cp >= 0x0b80 && cp <= 0x0bff)
-            return FDK_OT_TAG('t', 'a', 'm', 'l');
-        if (cp >= 0x0c00 && cp <= 0x0c7f)
-            return FDK_OT_TAG('t', 'e', 'l', 'u');
-        if (cp >= 0x0c80 && cp <= 0x0cff)
-            return FDK_OT_TAG('k', 'n', 'd', 'a');
-        if (cp >= 0x0d00 && cp <= 0x0d7f)
-            return FDK_OT_TAG('m', 'l', 'y', 'm');
-        if (cp >= 0x0e00 && cp <= 0x0e7f)
-            return FDK_OT_TAG('t', 'h', 'a', 'i');
-        if (cp >= 0x0e80 && cp <= 0x0eff)
-            return FDK_OT_TAG('l', 'a', 'o', ' ');
-        if (cp >= 0x0590 && cp <= 0x05ff)
-            return FDK_OT_TAG('h', 'e', 'b', 'r');
-        if (cp >= 0x0370 && cp <= 0x03ff)
-            return FDK_OT_TAG('g', 'r', 'e', 'k');
-        if (cp >= 0x0400 && cp <= 0x04ff)
-            return FDK_OT_TAG('c', 'y', 'r', 'l');
-        if ((cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0x1100 && cp <= 0x11ff))
-            return FDK_OT_TAG('h', 'a', 'n', 'g');
-        if ((cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x31f0 && cp <= 0x31ff))
-            return FDK_OT_TAG('k', 'a', 'n', 'a');
-        if (cp >= 0x2e80 && cp <= 0x9fff)
-            return FDK_OT_TAG('h', 'a', 'n', 'i');
-        if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a))
-            return FDK_OT_TAG('l', 'a', 't', 'n');
+        /* the ranges are by code point */
+        size_t lo = 0, hi = sizeof script_ranges / sizeof script_ranges[0];
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (cp < script_ranges[mid].first)
+                hi = mid;
+            else if (cp > script_ranges[mid].last)
+                lo = mid + 1;
+            else
+                return script_ranges[mid].iso;
+        }
     }
-    return FDK_OT_TAG('l', 'a', 't', 'n');
+    return ISO('L', 'a', 't', 'n');
 }
 
 static void font_clear_cache(fdk_font *f)
@@ -574,8 +553,11 @@ static int font_kern(const fdk_font *f, uint32_t left, uint32_t right)
             else if (k > key)
                 hi = mid;
             else {
-                double d = f->scale * 64.0 * (double)fdk__be_i16(p + 4);
-                return (int)(d >= 0 ? d + 0.5 : d - 0.5);
+                /* scaled as HarfBuzz scales it: through its truncated
+                 * fixed-point multiplier, rounded half up */
+                int64_t mult =
+                    otl_scale_at((int)(f->px * 64.0 + 0.5), f->sf.units_per_em).mult;
+                return otl_em_scale(fdk__be_i16(p + 4), mult);
             }
         }
         kt += length;
@@ -1039,6 +1021,492 @@ bool fdk_harfbuzz_available(void)
     return false;
 }
 
+/* the box of a glyph in font units (xmin, ymin, xmax, ymax) as
+ * HarfBuzz's glyph extents describe it: a TrueType glyph's header box
+ * (the points, when the glyph is drawn at variable-font coordinates),
+ * a CFF glyph's smallest box around its points, the off-curve ones
+ * included; false when the font has no such glyph. `user` is the font
+ * (NULL for none) */
+static bool font_extents(const fdk_sfnt *sf, uint16_t gid, int32_t *box, void *user)
+{
+    const fdk_font *f = user;
+    bool points = sf->is_cff || (f && var_active(f));
+    if (!points)
+        return fdk__glyf_header_box(sf, gid, box);
+    fdk_outline o;
+    memset(&o, 0, sizeof o);
+    double xmin = 0, ymin = 0, xmax = 0, ymax = 0;
+    bool any = false;
+    if (fdk__outline_load((fdk_sfnt *)sf, gid, &o)) {
+        for (int c = 0; c < o.n; c++) {
+            for (int k = 0; k < o.c[c].n; k++) {
+                fdk_gpoint *pt = &o.c[c].pts[k];
+                if (!any || pt->x < xmin) xmin = pt->x;
+                if (!any || pt->y < ymin) ymin = pt->y;
+                if (!any || pt->x > xmax) xmax = pt->x;
+                if (!any || pt->y > ymax) ymax = pt->y;
+                any = true;
+            }
+        }
+    }
+    fdk__outline_free(&o);
+    /* a glyph without extent in an axis has none at all in it */
+    box[0] = any && xmin < xmax ? (int32_t)round(xmin) : 0;
+    box[2] = any && xmin < xmax ? (int32_t)round(xmax) : 0;
+    box[1] = any && ymin < ymax ? (int32_t)round(ymin) : 0;
+    box[3] = any && ymin < ymax ? (int32_t)round(ymax) : 0;
+    return true;
+}
+
+/* does the character join the cluster of the glyph before it? A mark
+ * does, so does a ZWJ, a Hangul vowel or final after its consonant or
+ * syllable, and the second of two regional indicators. */
+static bool joins_cluster(uint32_t cp, uint32_t prev, bool prev_paired)
+{
+    if (fdk__mark_category(cp) || cp == 0x200D)
+        return true;
+    bool l = (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0xA960 && cp <= 0xA97F);
+    bool v = (cp >= 0x1160 && cp <= 0x11A7) || (cp >= 0xD7B0 && cp <= 0xD7C6);
+    bool t = (cp >= 0x11A8 && cp <= 0x11FF) || (cp >= 0xD7CB && cp <= 0xD7FB);
+    if (v) /* after a leading consonant, a vowel or an LV syllable */
+        return (prev >= 0x1100 && prev <= 0x115F) || (prev >= 0xA960 && prev <= 0xA97F) ||
+               (prev >= 0x1160 && prev <= 0x11A7) || (prev >= 0xD7B0 && prev <= 0xD7C6) ||
+               (prev >= 0xAC00 && prev <= 0xD7A3 && (prev - 0xAC00) % 28 == 0);
+    if (t) /* after an LVT syllable or a final */
+        return (prev >= 0x11A8 && prev <= 0x11FF) || (prev >= 0xD7CB && prev <= 0xD7FB) ||
+               (prev >= 0xAC00 && prev <= 0xD7A3 && (prev - 0xAC00) % 28 != 0);
+    if (cp >= 0x1F1E6 && cp <= 0x1F1FF) /* a regional indicator pairs with an odd one */
+        return prev >= 0x1F1E6 && prev <= 0x1F1FF && !prev_paired;
+    (void)l;
+    return false;
+}
+
+/* Thai and Lao: an above-base mark, which the nikhahit of a decomposed
+ * sara am passes over (Thai and Lao code points differ by 0x80) */
+static bool thai_above_mark(uint32_t cp)
+{
+    cp &= ~0x80u;
+    return cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E37) || (cp >= 0x0E47 && cp <= 0x0E4E) ||
+           cp == 0x0E3B;
+}
+
+/* A Thai font without GSUB for the script shapes through the PUA
+ * glyphs the platform encodings defined (th-otf shaping): a tone mark
+ * or a below vowel moved off a tall or a low consonant's stack, the
+ * descender of yo ying or tho than removed under a below vowel. The
+ * mapped character, or `u` when the font has none of them. */
+static uint32_t thai_pua(const fdk_font *f, uint32_t u, int action)
+{
+    /* action, character, the Windows and the Mac PUA code points */
+    static const uint16_t map[][4] = {
+        { 1, 0x0E48, 0xF70A, 0xF88B }, /* mai ek, shifted down */
+        { 1, 0x0E49, 0xF70B, 0xF88E }, /* mai tho */
+        { 1, 0x0E4A, 0xF70C, 0xF891 }, /* mai tri */
+        { 1, 0x0E4B, 0xF70D, 0xF894 }, /* mai chattawa */
+        { 1, 0x0E4C, 0xF70E, 0xF897 }, /* thanthakhat */
+        { 1, 0x0E38, 0xF718, 0xF89B }, /* sara u */
+        { 1, 0x0E39, 0xF719, 0xF89C }, /* sara uu */
+        { 1, 0x0E3A, 0xF71A, 0xF89D }, /* phinthu */
+        { 3, 0x0E48, 0xF705, 0xF88C }, /* mai ek, down and left */
+        { 3, 0x0E49, 0xF706, 0xF88F }, /* mai tho */
+        { 3, 0x0E4A, 0xF707, 0xF892 }, /* mai tri */
+        { 3, 0x0E4B, 0xF708, 0xF895 }, /* mai chattawa */
+        { 3, 0x0E4C, 0xF709, 0xF898 }, /* thanthakhat */
+        { 2, 0x0E48, 0xF713, 0xF88A }, /* mai ek, shifted left */
+        { 2, 0x0E49, 0xF714, 0xF88D }, /* mai tho */
+        { 2, 0x0E4A, 0xF715, 0xF890 }, /* mai tri */
+        { 2, 0x0E4B, 0xF716, 0xF893 }, /* mai chattawa */
+        { 2, 0x0E4C, 0xF717, 0xF896 }, /* thanthakhat */
+        { 2, 0x0E31, 0xF710, 0xF884 }, /* mai han-akat */
+        { 2, 0x0E34, 0xF701, 0xF885 }, /* sara i */
+        { 2, 0x0E35, 0xF702, 0xF886 }, /* sara ii */
+        { 2, 0x0E36, 0xF703, 0xF887 }, /* sara ue */
+        { 2, 0x0E37, 0xF704, 0xF888 }, /* sara uee */
+        { 2, 0x0E47, 0xF712, 0xF889 }, /* maitaikhu */
+        { 2, 0x0E4D, 0xF711, 0xF899 }, /* nikhahit */
+        { 4, 0x0E0D, 0xF70F, 0xF89A }, /* yo ying, descender removed */
+        { 4, 0x0E10, 0xF700, 0xF89E }, /* tho than */
+        { 0, 0, 0, 0 },
+    };
+    for (int i = 0; map[i][0]; i++) {
+        if (map[i][0] != (uint16_t)action || map[i][1] != (uint16_t)u)
+            continue;
+        for (int k = 2; k < 4; k++) {
+            uint32_t gid = fdk__cmap_lookup(&f->sf, map[i][k]);
+            if (gid < f->sf.num_glyphs)
+                return map[i][k];
+        }
+        break;
+    }
+    return u;
+}
+
+/* the PUA shaping over the glyphs laid out so far (the font has no
+ * GSUB script for Thai): two small machines, one for the marks above
+ * the base and one for those below, walk the marks after each
+ * consonant; the type of the consonant starts them */
+static void thai_pua_shaping(const fdk_font *f, fdk_shaped_glyph *out, uint32_t *cps, size_t count)
+{
+    /* the consonant types: plain, above-base, removable descender,
+     * strict descender, none */
+    static const uint8_t start_above[] = { 0, 1, 0, 0, 3 };
+    static const uint8_t start_below[] = { 0, 0, 1, 2, 2 };
+    /* the edges by state and mark type (above, below, tone): the
+     * action (0 none, 1 down, 2 left, 3 down-left, 4 remove the
+     * descender) and the next state */
+    static const uint8_t above[4][3][2] = {
+        { { 0, 3 }, { 0, 0 }, { 1, 3 } },
+        { { 2, 2 }, { 0, 1 }, { 3, 2 } },
+        { { 0, 3 }, { 0, 2 }, { 2, 3 } },
+        { { 0, 3 }, { 0, 3 }, { 0, 3 } },
+    };
+    static const uint8_t below[3][3][2] = {
+        { { 0, 0 }, { 0, 2 }, { 0, 0 } },
+        { { 0, 1 }, { 4, 2 }, { 0, 1 } },
+        { { 0, 2 }, { 1, 2 }, { 0, 2 } },
+    };
+    int a = start_above[4], b = start_below[4];
+    size_t base = 0;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t u = cps[i];
+        int mt = -1;
+        if (u == 0x0E31 || (u >= 0x0E34 && u <= 0x0E37) || (u >= 0x0E47 && u <= 0x0E4E))
+            mt = 0;
+        else if (u >= 0x0E38 && u <= 0x0E3A)
+            mt = 1;
+        else if (u >= 0x0E48 && u <= 0x0E4C)
+            mt = 2;
+        if (mt < 0) {
+            int ct = u == 0x0E1B || u == 0x0E1D || u == 0x0E1F   ? 1
+                     : u == 0x0E0D || u == 0x0E10              ? 2
+                     : u == 0x0E0E || u == 0x0E0F              ? 3
+                     : u >= 0x0E01 && u <= 0x0E2E              ? 0
+                                                              : 4;
+            a = start_above[ct];
+            b = start_below[ct];
+            base = i;
+            continue;
+        }
+        int action = above[a][mt][0] ? above[a][mt][0] : below[b][mt][0];
+        a = above[a][mt][1];
+        b = below[b][mt][1];
+        size_t at = action == 4 ? base : i;
+        uint32_t mapped = thai_pua(f, cps[at], action);
+        if (mapped != cps[at]) {
+            cps[at] = mapped;
+            uint32_t gid = fdk__cmap_lookup(&f->sf, mapped);
+            out[at].gid = gid < f->sf.num_glyphs ? (uint16_t)gid : 0;
+        }
+    }
+}
+
+/* one step of the canonical decomposition (Hangul by arithmetic, else
+ * the table); the shapers that keep a character as it is (the Indic
+ * ones never decompose Rra, Yyy and the Tamil Au) pass `indic` */
+static bool decompose_step(bool indic, uint32_t cp, uint32_t *a, uint32_t *b)
+{
+    if (indic && (cp == 0x0931 || cp == 0x09DC || cp == 0x09DD || cp == 0x0B94))
+        return false;
+    /* the Khmer split matras Unicode gives no decomposition: the
+     * vowel sign E and the sign (the Khmer shaper then moves the E) */
+    if (cp == 0x17BE || cp == 0x17BF || cp == 0x17C0 || cp == 0x17C4 || cp == 0x17C5) {
+        *a = 0x17C1;
+        *b = cp;
+        return true;
+    }
+    if (cp >= 0xAC00 && cp <= 0xD7A3) {
+        int s = (int)(cp - 0xAC00);
+        if (s % 28) {
+            *a = cp - (uint32_t)(s % 28);
+            *b = 0x11A7 + (uint32_t)(s % 28);
+        } else {
+            *a = 0x1100 + (uint32_t)(s / (21 * 28));
+            *b = 0x1161 + (uint32_t)((s / 28) % 21);
+        }
+        return true;
+    }
+    return fdk__decompose_pair(cp, a, b);
+}
+
+/* HarfBuzz's normalization: the characters `ab` becomes when the font
+ * maps them (its last part, and its first or that part's own
+ * decomposition), in output order; 0 when it stays as it is (the
+ * font maps none of that, so it is drawn as .notdef once) */
+static int font_decompose(const fdk_font *f, bool indic, uint32_t ab, uint32_t *out, int depth)
+{
+    uint32_t a, b;
+    if (depth >= 4 || !decompose_step(indic, ab, &a, &b) || (b && !font_maps(f, b)))
+        return 0;
+    bool has_a = font_maps(f, a);
+    int n = font_decompose(f, indic, a, out, depth + 1);
+    if (n) {
+        if (b)
+            out[n++] = b;
+        return n;
+    }
+    if (!has_a)
+        return 0;
+    out[0] = a;
+    if (b)
+        out[1] = b;
+    return b ? 2 : 1;
+}
+
+/* the composition of `a` + `b` (0 when they do not compose): the
+ * canonical composition, except that the Indic scripts (`indic`) never
+ * compose a mark with a mark and compose Bengali ya + nukta to yya */
+/* The Hebrew presentation forms a letter and a mark compose to when the
+ * font has no mark positioning (they are excluded from the standard
+ * normalization): the letters with a dagesh, yod with hiriq, yod yod
+ * with patach, alef with patach or qamats, vav with holam, bet, kaf and
+ * pe with rafe, shin with its dots in either order. */
+static bool hebrew_compose(uint32_t a, uint32_t b, uint32_t *ab)
+{
+    static const uint16_t dagesh[0x1B] = {
+        0xFB30, 0xFB31, 0xFB32, 0xFB33, 0xFB34, 0xFB35, 0xFB36, 0, 0xFB38, 0xFB39, 0xFB3A, 0xFB3B,
+        0xFB3C, 0, 0xFB3E, 0, 0xFB40, 0xFB41, 0, 0xFB43, 0xFB44, 0, 0xFB46, 0xFB47, 0xFB48, 0xFB49,
+        0xFB4A
+    };
+    switch (b) {
+    case 0x05B4: /* hiriq */
+        if (a == 0x05D9) { *ab = 0xFB1D; return true; }
+        break;
+    case 0x05B7: /* patach */
+        if (a == 0x05F2) { *ab = 0xFB1F; return true; }
+        if (a == 0x05D0) { *ab = 0xFB2E; return true; }
+        break;
+    case 0x05B8: /* qamats */
+        if (a == 0x05D0) { *ab = 0xFB2F; return true; }
+        break;
+    case 0x05B9: /* holam */
+        if (a == 0x05D5) { *ab = 0xFB4B; return true; }
+        break;
+    case 0x05BC: /* dagesh */
+        if (a >= 0x05D0 && a <= 0x05EA) { *ab = dagesh[a - 0x05D0]; return *ab != 0; }
+        if (a == 0xFB2A) { *ab = 0xFB2C; return true; }
+        if (a == 0xFB2B) { *ab = 0xFB2D; return true; }
+        break;
+    case 0x05BF: /* rafe */
+        if (a == 0x05D1) { *ab = 0xFB4C; return true; }
+        if (a == 0x05DB) { *ab = 0xFB4D; return true; }
+        if (a == 0x05E4) { *ab = 0xFB4E; return true; }
+        break;
+    case 0x05C1: /* shin dot */
+        if (a == 0x05E9) { *ab = 0xFB2A; return true; }
+        if (a == 0xFB49) { *ab = 0xFB2C; return true; }
+        break;
+    case 0x05C2: /* sin dot */
+        if (a == 0x05E9) { *ab = 0xFB2B; return true; }
+        if (a == 0xFB49) { *ab = 0xFB2D; return true; }
+        break;
+    default:
+        break;
+    }
+    return false;
+}
+
+static uint32_t compose_pair(uint32_t a, uint32_t b, bool indic, uint32_t *composed)
+{
+    if (indic) {
+        if (fdk__mark_category(a))
+            return 0;
+        if (a == 0x09AF && b == 0x09BC) {
+            *composed = 0x09DF;
+            return 1;
+        }
+    }
+    char pair[16], out[16];
+    size_t n = utf8_put(pair, a);
+    n += utf8_put(pair + n, b);
+    pair[n] = 0;
+    if (fdk_utf8_normalize(pair, out, sizeof out, FDK_NFC) <= 0)
+        return 0;
+    const char *q = out;
+    uint32_t c = utf8_next(&q, out + strlen(out));
+    if (*q != 0 || c == a)
+        return 0;
+    *composed = c;
+    return 1;
+}
+
+/* ------------------------------------------------------------- Hangul ---
+ * The Hangul shaper's preprocessing (HarfBuzz's): a leading jamo, a
+ * vowel and a final compose to the syllable when the font has it, else
+ * they stay jamo (the font's ljmo, vjmo and tjmo features shape them);
+ * a syllable the font lacks, or one without a final that a final jamo
+ * follows (so that tjmo can shape the final), comes out as jamo too; a
+ * syllable takes the combining final after it when the font has the
+ * result. The characters of a syllable share one cluster. A tone mark
+ * (U+302E, U+302F) that follows a syllable and has a width of its own
+ * moves before the syllable; one that stands alone gets a dotted circle
+ * after it (before it, when it has no width), when the font has one. */
+
+typedef struct {
+    uint32_t cp;
+    uint32_t cluster;
+} hangul_char;
+
+#define HANGUL_L(u) (((u) >= 0x1100 && (u) <= 0x115F) || ((u) >= 0xA960 && (u) <= 0xA97C))
+#define HANGUL_V(u) (((u) >= 0x1160 && (u) <= 0x11A7) || ((u) >= 0xD7B0 && (u) <= 0xD7C6))
+#define HANGUL_T(u) (((u) >= 0x11A8 && (u) <= 0x11FF) || ((u) >= 0xD7CB && (u) <= 0xD7FB))
+#define HANGUL_COMBINING_L(u) ((u) >= 0x1100 && (u) <= 0x1112)
+#define HANGUL_COMBINING_V(u) ((u) >= 0x1161 && (u) <= 0x1175)
+#define HANGUL_COMBINING_T(u) ((u) >= 0x11A8 && (u) <= 0x11C2)
+#define HANGUL_SYLLABLE(u) ((u) >= 0xAC00 && (u) <= 0xD7A3)
+#define HANGUL_TONE(u) ((u) == 0x302E || (u) == 0x302F)
+
+/* a glyph the font draws without width */
+static bool hangul_zero_width(const fdk_font *f, uint32_t u)
+{
+    uint32_t gid = fdk__cmap_lookup(&f->sf, u);
+    return gid && gid < f->sf.num_glyphs && advance_266(f, gid) == 0;
+}
+
+static void hangul_merge(hangul_char *g, size_t start, size_t end)
+{
+    uint32_t cluster = g[start].cluster;
+    for (size_t i = start + 1; i < end; i++)
+        if (g[i].cluster < cluster)
+            cluster = g[i].cluster;
+    for (size_t i = start; i < end; i++)
+        g[i].cluster = cluster;
+}
+
+/* the text's characters after the preprocessing, into `out` (at most
+ * `cap`); their number */
+static size_t hangul_preprocess(const fdk_font *f, const char *utf8, int len, hangul_char *out,
+                                size_t cap)
+{
+    hangul_char *u = malloc(((size_t)len / 2 + 2) * sizeof *u);
+    if (!u)
+        return 0;
+    size_t n = 0;
+    {
+        const char *p = utf8, *end = utf8 + len;
+        while (p < end && n < (size_t)len / 2 + 2) {
+            const char *at = p;
+            uint32_t cp = utf8_next(&p, end);
+            if (!cp)
+                break;
+            u[n].cp = cp;
+            u[n].cluster = (uint32_t)(at - utf8);
+            n++;
+        }
+    }
+    uint32_t circle = fdk__cmap_lookup(&f->sf, 0x25CC);
+    if (circle >= f->sf.num_glyphs)
+        circle = 0;
+    size_t m = 0, start = 0, end = 0;
+    for (size_t i = 0; i < n && m < cap;) {
+        uint32_t c = u[i].cp;
+        if (HANGUL_TONE(c)) {
+            if (start < end && end == m) {
+                /* a syllable just ended: the tone mark goes before it
+                 * when it is not zero-width */
+                out[m].cp = c;
+                out[m].cluster = u[i].cluster;
+                m++;
+                if (!hangul_zero_width(f, c)) {
+                    hangul_char tone = out[m - 1];
+                    memmove(&out[start + 1], &out[start], (end - start) * sizeof out[0]);
+                    out[start] = tone;
+                    hangul_merge(out, start, end + 1);
+                }
+            } else if (circle) {
+                /* a lone tone mark on a dotted circle */
+                bool first = !hangul_zero_width(f, c);
+                out[m].cp = first ? c : 0x25CC;
+                out[m].cluster = u[i].cluster;
+                out[m + 1].cp = first ? 0x25CC : c;
+                out[m + 1].cluster = u[i].cluster;
+                m += 2;
+            } else {
+                out[m].cp = c;
+                out[m].cluster = u[i].cluster;
+                m++;
+            }
+            start = end = m;
+            i++;
+            continue;
+        }
+        start = m;
+        if (HANGUL_L(c) && i + 1 < n && HANGUL_V(u[i + 1].cp)) {
+            uint32_t v = u[i + 1].cp, t = 0;
+            if (i + 2 < n && HANGUL_T(u[i + 2].cp))
+                t = u[i + 2].cp;
+            if (HANGUL_COMBINING_L(c) && HANGUL_COMBINING_V(v) && (!t || HANGUL_COMBINING_T(t))) {
+                uint32_t s = 0xAC00 + (c - 0x1100) * (21 * 28) + (v - 0x1161) * 28 + (t ? t - 0x11A7 : 0);
+                if (font_maps(f, s)) {
+                    out[m].cp = s;
+                    out[m].cluster = u[i].cluster;
+                    m++;
+                    end = start + 1;
+                    i += t ? 3 : 2;
+                    continue;
+                }
+            }
+            size_t len = t ? 3 : 2;
+            if (m + len > cap)
+                break;
+            for (size_t k = 0; k < len; k++) {
+                out[m + k].cp = u[i + k].cp;
+                out[m + k].cluster = u[i + k].cluster;
+            }
+            m += len;
+            end = start + len;
+            hangul_merge(out, start, end);
+            i += len;
+            continue;
+        }
+        if (HANGUL_SYLLABLE(c)) {
+            bool has = font_maps(f, c);
+            uint32_t s = c - 0xAC00;
+            uint32_t lindex = s / (21 * 28), vindex = (s % (21 * 28)) / 28, tindex = s % 28;
+            if (!tindex && i + 1 < n && HANGUL_COMBINING_T(u[i + 1].cp) &&
+                font_maps(f, c + (u[i + 1].cp - 0x11A7))) {
+                /* the syllable takes the combining final */
+                out[m].cp = c + (u[i + 1].cp - 0x11A7);
+                out[m].cluster = u[i].cluster;
+                m++;
+                end = start + 1;
+                i += 2;
+                continue;
+            }
+            if (!has || (!tindex && i + 1 < n && HANGUL_T(u[i + 1].cp))) {
+                /* the syllable as jamo, when the font has them */
+                uint32_t d[3] = { 0x1100 + lindex, 0x1161 + vindex, 0x11A7 + tindex };
+                if (font_maps(f, d[0]) && font_maps(f, d[1]) && (!tindex || font_maps(f, d[2]))) {
+                    size_t len = tindex ? 3 : 2;
+                    bool final_follows = has && !tindex;
+                    if (m + len + final_follows > cap)
+                        break;
+                    for (size_t k = 0; k < len; k++) {
+                        out[m + k].cp = d[k];
+                        out[m + k].cluster = u[i].cluster;
+                    }
+                    if (final_follows) {
+                        out[m + len] = u[i + 1];
+                        len++;
+                    }
+                    m += len;
+                    end = start + len;
+                    hangul_merge(out, start, end);
+                    i += final_follows ? 2 : 1;
+                    continue;
+                }
+            }
+            if (has)
+                end = start + 1;
+        }
+        out[m].cp = c;
+        out[m].cluster = u[i].cluster;
+        m++;
+        i++;
+    }
+    free(u);
+    return m;
+}
+
 size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
                       fdk_shaped_glyph *out, size_t max, int flags)
 {
@@ -1050,130 +1518,365 @@ size_t fdk_font_shape(const fdk_font *font, const char *utf8, int len,
     (void)flags;
     g_last_shaper = FDK_SHAPER_BUILTIN;
     /* the built-in engine: one glyph per code point through the cmap,
-     * then the font's GSUB substitutions and GPOS adjustments (the
-     * legacy kern table when GPOS positions nothing) */
+     * normalized as the script wants it, then the font's GSUB
+     * substitutions and GPOS adjustments (the legacy kern table when
+     * GPOS has no kerning) */
     size_t count = 0;
     const char *p = utf8;
     const char *end = utf8 + len;
-    uint32_t prev = 0; /* the code point of the last glyph (0: none) */
+    uint32_t script = script_of_text(utf8, len);
+    uint32_t chosen = fdk__otl_script_tag(&f->sf, script);
+    /* the Brahmic scripts decompose a split matra the font has a glyph
+     * for when its parts have glyphs too (the shaper then reorders the
+     * parts), and never recompose one */
+    bool split = fdk__shaper_no_short_circuit(script, chosen);
+    /* the shapers that never compose a mark with a mark (the split
+     * matras stay apart); Myanmar composes them as Unicode does */
+    bool apart = split && fdk__shaper_kind(script, chosen) != SHAPER_MYANMAR;
+    uint32_t *cps = calloc(max, sizeof *cps);
+    uint32_t *lig = calloc(max, sizeof *lig);
+    uint8_t *sflags = calloc(max, sizeof *sflags);
+    int *adv = malloc(max * sizeof *adv);
+    if (!cps || !lig || !sflags || !adv) {
+        free(cps);
+        free(lig);
+        free(sflags);
+        free(adv);
+        return 0;
+    }
+    /* every cluster of the text is a lone character (HarfBuzz's
+     * all_simple) */
+    bool all_simple = true;
+    /* Thai and Lao: the sara am decomposes and a font without GSUB for
+     * the script shapes through its PUA glyphs */
+    bool thai = script == ISO('T', 'h', 'a', 'i'), lao = script == ISO('L', 'a', 'o', 'o');
+    bool hebrew = script == ISO('H', 'e', 'b', 'r');
+    bool thai_gsub = chosen == FDK_OT_TAG('t', 'h', 'a', 'i');
+    /* Hangul: the syllables compose and decompose, and the tone marks
+     * move, before the characters map to glyphs */
+    bool hangul = script == ISO('H', 'a', 'n', 'g');
+    hangul_char *hangul_chars = NULL;
+    size_t n_hangul = 0, at_hangul = 0;
+    if (hangul) {
+        hangul_chars = malloc(max * sizeof *hangul_chars);
+        if (hangul_chars)
+            n_hangul = hangul_preprocess(f, utf8, len, hangul_chars, max);
+        else
+            hangul = false;
+    }
     /* the characters of a decomposition still to lay out, the first on
      * top (a character the font lacks is drawn through its canonical
      * decomposition, as HarfBuzz does) */
-    uint32_t pending[8];
+    uint32_t pending[16];
     int n_pending = 0;
     const char *pending_cluster = NULL; /* where the decomposed character began */
+    uint32_t circle = fdk__cmap_lookup(&f->sf, 0x25CC);
+    if (circle >= f->sf.num_glyphs)
+        circle = 0;
+    /* the byte offset a dotted circle goes at: the last character of a
+     * vowel sequence the script's specification calls invalid (the
+     * complex shapers' preprocessing); the circle is the font's glyph
+     * for U+25CC, .notdef when it has none */
+    long circle_at = -1;
+    /* (as HarfBuzz does, whether or not the font draws the circle) */
+    bool constraints = fdk__shaper_complex(script, chosen);
     while (count < max) {
         uint32_t cp;
         const char *cluster;
+        /* the parts of a decomposition are final (the decomposition
+         * went as far as it goes); only the text's own characters are
+         * decomposed */
+        bool decomposable;
         if (n_pending) {
             cp = pending[--n_pending];
             cluster = pending_cluster;
+            decomposable = false;
+        } else if (hangul) {
+            decomposable = true;
+            if (at_hangul >= n_hangul)
+                break;
+            cp = hangul_chars[at_hangul].cp;
+            cluster = utf8 + hangul_chars[at_hangul].cluster;
+            at_hangul++;
         } else {
+            decomposable = true;
             cluster = p;
             cp = utf8_next(&p, end);
             if (cp == 0)
                 break;
+            {
+                /* a character a mark follows is not a simple cluster;
+                * the composition round below runs when there is one */
+                const char *q = p;
+                all_simple &= !fdk__mark_category(utf8_next(&q, end));
+            }
+            if (constraints && circle_at == cluster - utf8) {
+                /* the circle before the character that follows the
+                 * vowel: it takes that character's cluster, which a
+                 * mark takes from the glyph before it */
+                out[count].gid = (uint16_t)circle;
+                out[count].x_advance = 0;
+                out[count].x_offset = 0;
+                out[count].y_offset = 0;
+                out[count].cluster = count > 0 ? out[count - 1].cluster
+                                              : (uint32_t)(cluster - utf8);
+                cps[count] = 0x25CC;
+                count++;
+                if (count >= max)
+                    break;
+                circle_at = -1;
+            }
+            if (constraints) {
+                const char *q = p;
+                uint32_t b = utf8_next(&q, end);
+                const char *r = q;
+                uint32_t c = b ? utf8_next(&r, end) : 0;
+                int k = fdk__indic_constraint(script, cp, b, c);
+                if (k == 2)
+                    circle_at = p - utf8;
+                else if (k == 3)
+                    circle_at = q - utf8;
+            }
         }
-        /* a combining mark composes with the glyph before it when the
-         * character exists and the font has it (á as one glyph), as
-         * HarfBuzz does; otherwise it stays a glyph of its own and is
-         * attached to its base by the font's mark positioning */
-        if (count > 0 && prev && fdk__is_combining(cp)) {
-            char pair[16], composed[16];
-            size_t n = utf8_put(pair, prev);
-            n += utf8_put(pair + n, cp);
-            pair[n] = 0;
-            if (fdk_utf8_normalize(pair, composed, sizeof composed, FDK_NFC) > 0) {
-                const char *q = composed;
-                uint32_t c1 = utf8_next(&q, composed + strlen(composed));
-                if (*q == 0 && c1 != prev && font_maps(f, c1)) {
-                    prev = c1;
-                    out[count - 1].gid = fdk__cmap_lookup(&f->sf, c1);
-                    out[count - 1].x_advance = advance_266(f, out[count - 1].gid);
-                    continue;
-                }
+        /* Thai and Lao: the sara am is a nikhahit and a sara aa (what
+         * Uniscribe does, whether or not the font has a glyph for the
+         * sara am), the nikhahit moving back over the above-base marks
+         * once the sara aa has been laid out */
+        size_t nikhahit = max;
+        if ((thai || lao) && (cp == 0x0E33 || cp == 0x0EB3)) {
+            if (count >= max)
+                break;
+            uint32_t hc = cp + 0x1A;
+            uint32_t hg = fdk__cmap_lookup(&f->sf, hc);
+            if (hg >= f->sf.num_glyphs)
+                hg = 0;
+            out[count].gid = (uint16_t)hg;
+            out[count].x_advance = 0;
+            out[count].x_offset = 0;
+            out[count].y_offset = 0;
+            out[count].cluster = (uint32_t)(cluster - utf8);
+            cps[count] = hc;
+            nikhahit = count;
+            count++;
+            cp -= 1; /* the sara aa follows */
+        }
+        /* HarfBuzz's normalization: a character the font does not map is
+         * drawn through its canonical decomposition when the font maps
+         * its parts (ế as e, circumflex and acute), and the scripts that
+         * never short-circuit (the Indic ones) decompose every such
+         * character even when the font maps it, so that the shaper can
+         * reorder a split matra's parts */
+        if (decomposable && (split || !font_maps(f, cp))) {
+            uint32_t parts[8];
+            int n_parts = font_decompose(f, split, cp, parts, 0);
+            if (n_parts > 0 && n_parts + n_pending <= (int)(sizeof pending / sizeof pending[0])) {
+                for (int k = n_parts - 1; k >= 0; k--)
+                    pending[n_pending++] = parts[k];
+                pending_cluster = cluster;
+                continue;
             }
         }
         uint32_t gid = fdk__cmap_lookup(&f->sf, cp);
-        if ((gid == 0 || gid >= f->sf.num_glyphs) && n_pending == 0) {
-            /* not in the font: its canonical decomposition, when it has
-             * one (ế as e, circumflex and acute) */
-            char one[8], decomposed[32];
-            size_t n = utf8_put(one, cp);
-            one[n] = 0;
-            if (fdk_utf8_normalize(one, decomposed, sizeof decomposed, FDK_NFD) > 0) {
-                uint32_t parts[8];
-                int n_parts = 0;
-                const char *q = decomposed;
-                while (n_parts < 8) {
-                    uint32_t c = utf8_next(&q, decomposed + strlen(decomposed));
-                    if (c == 0)
-                        break;
-                    parts[n_parts++] = c;
-                }
-                if (n_parts > 1) {
-                    for (int k = 0; k < n_parts; k++)
-                        pending[k] = parts[n_parts - 1 - k];
-                    n_pending = n_parts;
-                    pending_cluster = cluster;
-                    continue;
-                }
-            }
-        }
-        prev = cp;
         if (gid >= f->sf.num_glyphs)
             gid = 0;
         out[count].gid = gid;
-        out[count].x_advance = advance_266(f, gid);
+        out[count].x_advance = 0;
         out[count].x_offset = 0;
         out[count].y_offset = 0;
         out[count].cluster = (uint32_t)(cluster - utf8);
-        /* a mark belongs to the cluster of the glyph before it (the
-         * grapheme's first character), attached or not */
-        if (count > 0 && fdk__is_combining(cp))
+        cps[count] = cp;
+        /* the characters that join the cluster of the glyph before
+         * (the grapheme's first character) */
+        if (count > 0 && joins_cluster(cp, cps[count - 1],
+                                       count > 1 && cps[count - 1] >= 0x1F1E6 &&
+                                           cps[count - 1] <= 0x1F1FF && out[count - 1].cluster == out[count - 2].cluster))
             out[count].cluster = out[count - 1].cluster;
         count++;
+        if (nikhahit < count) {
+            /* the nikhahit (at `nikhahit`) goes back over the
+             * above-base marks before it; the glyphs it passes join
+             * its cluster */
+            size_t start = nikhahit;
+            while (start > 0 && thai_above_mark(cps[start - 1]))
+                start--;
+            /* the marks it passed join its cluster; when it passed
+             * none, it and the sara aa join the cluster before them */
+            size_t first = start < nikhahit ? start : start > 0 ? start - 1 : start;
+            uint32_t cluster = out[first].cluster;
+            fdk_shaped_glyph t = out[nikhahit];
+            uint32_t tc = cps[nikhahit];
+            memmove(&out[start + 1], &out[start], (nikhahit - start) * sizeof out[0]);
+            memmove(&cps[start + 1], &cps[start], (nikhahit - start) * sizeof cps[0]);
+            out[start] = t;
+            cps[start] = tc;
+            out[start].cluster = cluster;
+            out[count - 1].cluster = cluster;
+        }
+    }
+    if (thai && !thai_gsub)
+        thai_pua_shaping(f, out, cps, count);
+    /* the marks after a starter in canonical order (by the class the
+     * shaper orders them by), each keeping its cluster */
+    for (size_t i = 0; i < count;) {
+        if (!cps[i] || !fdk__mark_order(cps[i])) {
+            i++;
+            continue;
+        }
+        size_t e = i;
+        while (e < count && cps[e] && fdk__mark_order(cps[e]))
+            e++;
+        /* insertion sort: stable, and the runs are short */
+        for (size_t a = i + 1; a < e; a++) {
+            fdk_shaped_glyph t = out[a];
+            uint32_t cp = cps[a];
+            int order = fdk__mark_order(cp);
+            size_t b = a;
+            while (b > i && fdk__mark_order(cps[b - 1]) > order) {
+                out[b] = out[b - 1];
+                cps[b] = cps[b - 1];
+                b--;
+            }
+            out[b] = t;
+            cps[b] = cp;
+        }
+        /* Hebrew: a patach or qamats, then a sheva or hiriq, then a
+         * meteg or a mark below swap the last two (the sheva or hiriq
+         * reads before the meteg), who share one cluster */
+        if (hebrew) {
+            for (size_t k = i + 2; k < e; k++) {
+                int c0 = fdk__mark_order(cps[k - 2]);
+                int c1 = fdk__mark_order(cps[k - 1]);
+                int c2 = fdk__mark_order(cps[k]);
+                if ((c0 == 20 || c0 == 21) && (c1 == 22 || c1 == 23) &&
+                    (c2 == 25 || c2 == 220)) {
+                    fdk_shaped_glyph t = out[k - 1];
+                    uint32_t cp = cps[k - 1];
+                    out[k - 1] = out[k];
+                    cps[k - 1] = cps[k];
+                    out[k] = t;
+                    cps[k] = cp;
+                    uint32_t cluster = out[k - 1].cluster < out[k].cluster ? out[k - 1].cluster
+                                                                          : out[k].cluster;
+                    out[k - 1].cluster = cluster;
+                    out[k].cluster = cluster;
+                    break;
+                }
+            }
+        }
+        i = e;
+    }
+    /* the composition round (HarfBuzz's third, which it skips over
+     * text of simple clusters only — a character the decomposition
+     * took apart then stays apart): a mark joins the starter before it
+     * when the marks between them are all of a smaller class, the pair
+     * composes and the font has the composite (á as one glyph; a mark
+     * the font lacks through a composite it has). In the Indic scripts
+     * a mark never composes with a mark (the split matras stay apart),
+     * but Bengali ya + nukta composes to yya, a composition exclusion
+     * the Indic shaper lifts */
+    /* (Hangul never recomposes: its shaper composes the syllables
+     * before the mapping) */
+    if (!all_simple && !hangul) {
+        /* a font without mark positioning gets the Hebrew presentation
+         * forms composed (as HarfBuzz's normalizer does) */
+        bool hebrew_forms = hebrew && !fdk__otl_has_mark(&f->sf, script, f->lang_tag);
+        size_t w = 0, starter = 0;
+        int prev_order = 0;
+        for (size_t r = 0; r < count; r++) {
+            int order = cps[r] ? fdk__mark_order(cps[r]) : 0;
+            if (r > 0 && fdk__mark_category(cps[r])) {
+                uint32_t composed = 0;
+                if ((w == starter + 1 || prev_order < order) &&
+                    ((compose_pair(cps[starter], cps[r], apart, &composed) ||
+                      (hebrew_forms && hebrew_compose(cps[starter], cps[r], &composed))) &&
+                     font_maps(f, composed))) {
+                    cps[starter] = composed;
+                    out[starter].gid = fdk__cmap_lookup(&f->sf, composed);
+                    if (out[r].cluster < out[starter].cluster)
+                        out[starter].cluster = out[r].cluster;
+                    continue;
+                }
+            }
+            cps[w] = cps[r];
+            out[w] = out[r];
+            w++;
+            if (!order)
+                starter = w - 1;
+            prev_order = order;
+        }
+        count = w;
     }
     /* a single glyph gets the font's substitutions and adjustments too
      * (a localized form, a mark's position) */
     if (count > 0) {
-        uint32_t script = script_tag_of(utf8, len);
-        /* the shaper's scratch: which glyphs came from combining marks
-         * (the mark class without GDEF) and the ligature component
-         * each mark belongs to */
-        uint8_t *guess = calloc(max, 1);
-        uint8_t *joining = calloc(max, 1);
-        uint32_t *lig = calloc(max, sizeof *lig);
-        if (guess && joining && lig) {
-            for (size_t i = 0; i < count; i++) {
-                if (out[i].cluster >= (uint32_t)len)
+        count = fdk__otl_substitute(&f->sf, out, count, max, cps, lig, sflags, script, f->lang_tag,
+                                    f->feat_tag, f->feat_val, f->n_feat);
+        /* the default-ignorables left (ZWJ, ZWNJ, ...) become the
+         * space glyph, without width, or go when the font has none */
+        uint32_t space = fdk__cmap_lookup(&f->sf, ' ');
+        size_t w = 0;
+        for (size_t i = 0; i < count; i++) {
+            if (cps[i] >= 0x80 && fdk__is_ignorable(cps[i])) {
+                if (!space || space >= f->sf.num_glyphs) {
+                    /* removed: its cluster joins the glyph before it */
+                    if (w > 0 && out[i].cluster < out[w - 1].cluster)
+                        out[w - 1].cluster = out[i].cluster;
                     continue;
-                const char *q = utf8 + out[i].cluster;
-                uint32_t cp = utf8_next(&q, utf8 + len);
-                guess[i] = fdk__is_combining(cp);
-                joining[i] = (uint8_t)fdk__joining_type(cp);
+                }
+                out[i].gid = space;
             }
-            count = fdk__otl_substitute(&f->sf, out, count, max, guess, joining, lig, script,
-                                        f->lang_tag, f->feat_tag, f->feat_val, f->n_feat);
-            /* a substituted glyph has its own advance */
-            for (size_t i = 0; i < count; i++)
-                out[i].x_advance = advance_266(f, out[i].gid);
+            out[w] = out[i];
+            cps[w] = cps[i];
+            lig[w] = lig[i];
+            sflags[w] = sflags[i];
+            w++;
+        }
+        count = w;
+        for (size_t i = 0; i < count; i++) {
+            adv[i] = advance_266(f, out[i].gid);
+            out[i].x_advance = adv[i];
         }
         bool kern_off = false;
         for (int i = 0; i < f->n_feat; i++)
             kern_off |= f->feat_tag[i] == FDK_OT_TAG('k', 'e', 'r', 'n') && f->feat_val[i] == 0;
-        bool positioned = guess && lig &&
-                         fdk__otl_position(&f->sf, out, count, guess, lig, script, f->lang_tag,
-                                           f->feat_tag, f->feat_val, f->n_feat, f->scale * 64.0);
-        free(guess);
-        free(joining);
-        free(lig);
-        if (!positioned && !kern_off) {
-            /* the legacy kern table when GPOS positions nothing */
-            for (size_t i = 1; i < count; i++)
-                out[i - 1].x_advance += font_kern(f, out[i - 1].gid, out[i].gid);
+        /* the legacy kern table when GPOS has no kerning for the script:
+         * as HarfBuzz splits it, half the kerning comes off each
+         * glyph's advance and the right one is drawn back by its half;
+         * the pairs are consecutive glyphs that are not marks */
+        if (!kern_off && !fdk__otl_gpos_kern(&f->sf, script, f->lang_tag, f->feat_tag, f->feat_val,
+                                             f->n_feat)) {
+            gdef gd;
+            otl_gdef_open(&gd, &f->sf);
+            for (size_t i = 0; i + 1 < count;) {
+                size_t j = i + 1;
+                while (j < count && otl_gdef_class(&gd, out[j].gid) == GDEF_MARK)
+                    j++;
+                if (j >= count)
+                    break;
+                int kern = font_kern(f, out[i].gid, out[j].gid);
+                int half = kern >> 1, rest = kern - half;
+                out[i].x_advance += half;
+                out[j].x_advance += rest;
+                out[j].x_offset += rest;
+                i = j;
+            }
+        }
+        bool fallback = false;
+        fdk__otl_position(&f->sf, out, count, max, &count, cps, lig, adv, sflags, script, f->lang_tag,
+                          f->feat_tag, f->feat_val, f->n_feat,
+                          otl_scale_at((int)(f->px * 64.0 + 0.5), f->sf.units_per_em),
+                          font_extents, (void *)f, &fallback);
+        /* the hidden default-ignorables take no room */
+        for (size_t i = 0; i < count; i++) {
+            if (cps[i] >= 0x80 && fdk__is_ignorable(cps[i]))
+                out[i].x_advance = out[i].x_offset = out[i].y_offset = 0;
         }
     }
+    free(cps);
+    free(lig);
+    free(sflags);
+    free(adv);
+    free(hangul_chars);
     return count;
 }
 
@@ -1271,8 +1974,7 @@ static int shaped_run(fdk_canvas *cv, const fdk_font *font, int x266, int y,
             continue;
         }
         int take = end - at;
-        size_t n = fdk_font_shape(f, utf8 + at, take, gs, 256,
-                                  FDK_SHAPE_VISUAL);
+        size_t n = fdk_font_shape(f, utf8 + at, take, gs, 256, FDK_SHAPE_VISUAL);
         if (n == 0)
             break;
         pen = draw_glyph_run(cv, f, pen, y, gs, n, color);
@@ -1381,7 +2083,8 @@ bool fdk__font_vertical_form(const fdk_font *font, const char *utf8, int len, ui
     if (!font || !utf8 || len <= 0 || !gid || !advance || *gid == 0)
         return false;
     const fdk_font *f = font;
-    uint32_t script = script_tag_of(utf8, len);
+    uint32_t script = script_of_text(utf8, len);
+    uint32_t cps[1] = { 0 };
     for (int k = 0; k < 2; k++) {
         fdk_shaped_glyph g;
         uint32_t tags[1], values[1] = { 1 };
@@ -1390,7 +2093,7 @@ bool fdk__font_vertical_form(const fdk_font *font, const char *utf8, int len, ui
         g.x_offset = g.y_offset = 0;
         g.cluster = 0;
         tags[0] = k == 0 ? FDK_OT_TAG('v', 'e', 'r', 't') : FDK_OT_TAG('v', 'r', 't', '2');
-        size_t n = fdk__otl_substitute(&f->sf, &g, 1, 1, NULL, NULL, NULL, script, f->lang_tag,
+        size_t n = fdk__otl_substitute(&f->sf, &g, 1, 1, cps, NULL, NULL, script, f->lang_tag,
                                        tags, values, 1);
         if (n != 1 || g.gid == *gid || g.gid >= f->sf.num_glyphs)
             continue;
@@ -1857,6 +2560,7 @@ int fdk_font_enumerate(fdk_font_info *out, int max_out)
  * a variable font, the current coordinates (HVAR) */
 static void font_advances(fdk_font *f)
 {
+    int64_t mult = otl_scale_at((int)(f->px * 64.0 + 0.5), f->sf.units_per_em).mult;
     for (uint32_t gid = 0; gid < f->sf.num_glyphs; gid++) {
         uint32_t idx =
             gid < f->sf.num_hmetrics ? gid : (uint32_t)f->sf.num_hmetrics - 1;
@@ -1865,7 +2569,9 @@ static void font_advances(fdk_font *f)
          * HarfBuzz applies it (the reference of the variable font test) */
         double delta = fdk__var_hvar(f->var, (uint16_t)gid);
         double units = (double)aw + (delta >= 0 ? floor(delta + 0.5) : ceil(delta - 0.5));
-        f->adv[gid] = (int)(f->scale * units * 64.0 + 0.5);
+        /* scaled as HarfBuzz scales an advance: through its truncated
+         * fixed-point multiplier, rounded half up */
+        f->adv[gid] = otl_em_scale((int32_t)units, mult);
     }
 }
 

@@ -262,6 +262,24 @@ int fdk__bidi_class(uint32_t cp);
 /* a combining mark (General_Category Mn, Mc, Me; ucd ranges): zero
  * advance by nature, it belongs to the character before it */
 bool fdk__is_combining(uint32_t cp);
+/* the mark category of a code point: 1 Mn, 2 Mc, 3 Me, 0 none; a
+ * default-ignorable code point; the combining class the shaper orders
+ * marks by; the side of its base a mark goes to in a font without mark
+ * positioning (ucd.c) */
+int fdk__mark_category(uint32_t cp);
+bool fdk__is_ignorable(uint32_t cp);
+/* a letter, mark, format character or unassigned code point (no
+ * control, punctuation, symbol, number or separator) */
+bool fdk__is_word_char(uint32_t cp);
+/* a character of the word a Syriac stretch covers: a letter, a mark, a
+ * number, a symbol, an unassigned or private-use code point (no
+ * separator, control, punctuation, cased letter or format character) */
+bool fdk__is_stretch_word(uint32_t cp);
+/* the one-step canonical decomposition of a code point (ucd.c): false
+ * when it has none; `b` is 0 for a single-character mapping */
+bool fdk__decompose_pair(uint32_t cp, uint32_t *a, uint32_t *b);
+int fdk__mark_order(uint32_t cp);
+int fdk__mark_side(uint32_t cp, int order);
 /* the simple lowercase mapping of a code point (ucd.c) */
 uint32_t fdk_utf8_lower(uint32_t cp);
 /* the system fallback fonts (font.c), released by fdk_shutdown */

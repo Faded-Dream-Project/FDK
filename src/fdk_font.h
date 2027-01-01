@@ -111,25 +111,8 @@ uint32_t fdk__cmap_lookup(const fdk_sfnt *t, uint32_t cp);
  * 'T'; otlayout.c's Arabic joining table). */
 char fdk__joining_type(uint32_t cp);
 
-/* OpenType layout (otlayout.c): the built-in shaper's GSUB and GPOS.
- * Substitute rewrites `n` glyphs in a buffer of `cap` (a ligature
- * removes its components, a multiple substitution adds glyphs up to
- * the capacity) and returns the new count; `guess` marks the glyphs
- * whose character is a combining mark, `joining` holds each glyph
- * character's Unicode joining type (fdk__joining_type; NULL for none)
- * and `lig` (cap entries, or NULL) receives the ligature and component
- * each mark belongs to, which position then reads. Position applies the adjustments in 26.6 px
- * (font units times `k`) and returns true when GPOS adjusted anything;
- * features lists a script's feature tags (cap at most; the total when
- * more). */
-size_t fdk__otl_substitute(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, size_t cap,
-                           uint8_t *guess, uint8_t *joining, uint32_t *lig, uint32_t script,
-                           uint32_t lang, const uint32_t *tags, const uint32_t *values,
-                           int n_tags);
-bool fdk__otl_position(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, const uint8_t *guess,
-                       const uint32_t *lig, uint32_t script, uint32_t lang, const uint32_t *tags,
-                       const uint32_t *values, int n_tags, double k);
-int fdk__otl_features(const fdk_sfnt *sf, uint32_t script, uint32_t *tags, int cap);
+/* OpenType layout (otlayout.c): src/otlayout.h, which the font and the
+ * shapers include */
 
 /* --------------------------------------------------------------- outlines --- */
 
@@ -161,6 +144,7 @@ void fdk__outline_free(fdk_outline *o);
 bool fdk__glyf_outline(const fdk_sfnt *t, uint16_t gid, fdk_outline *o);
 bool fdk__cff_outline(const fdk_sfnt *t, uint16_t gid, fdk_outline *o);
 bool fdk__outline_load(const fdk_sfnt *t, uint16_t gid, fdk_outline *o);
+bool fdk__glyf_header_box(const fdk_sfnt *t, uint16_t gid, int32_t box[4]);
 /* an outline as canvas path commands (pathops.c): the font units scaled
  * by `scale`, y flipped to the canvas's y-down convention, the origin
  * at (0, 0) on the baseline */
