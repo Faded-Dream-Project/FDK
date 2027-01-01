@@ -1624,6 +1624,17 @@ coordinates; the named instance, a static copy (the blends collapse to
 their operands) and a blend with a wrong count (the glyph is not drawn,
 the next one is) complete it.
 
+`tests/cff_regression.c` reads the Type 2 charstrings of a generated
+OpenType/CFF font point by point ([generator](tests/gen_cff_fixture.py)),
+through libharfbuzz's extents too when it loads, and then its CID-keyed
+form (`gen_cff_fixture.py --cid`): two font DICTs chosen per glyph by an
+FDSelect of format 3, a FontMatrix, CIDs in the charset and nested local
+subrs. The second font DICT's Subrs INDEX lies 200 bytes past the end of
+its private DICT — the offset is relative to the DICT's start and is not
+bounded by the DICT's size, which is how Noto Sans CJK's font DICTs keep
+theirs; a binder that bounds the offset by the DICT's size rejects every
+font DICT with subrs and such a font draws nothing.
+
 Verification: `tests/varfont_regression.c` sets Noto Serif SC Variable
 (`wght` 200–900, eight named instances) to its extreme weight and
 compares the ink of `A`, `o`, `5` and `中` with the family's static
@@ -1785,7 +1796,10 @@ against `fdk_text_width_266`, alignment and justification, the bidi
 caret order and affinities, hit tests, selection boxes, movement, tab
 stops, elision, line breaks, attributes and decorations as ink on a
 canvas, the font metrics and vertical writing (with a CJK font when one
-is installed) and [hyphen_regression](../tests/hyphen_regression.c)
+is installed — every system font is looked through; `FDK_TEST_CJK_FONT`
+names one instead, `PATH` or `PATH,face` for a collection, and the run
+fails rather than skips when it does not load) and
+[hyphen_regression](../tests/hyphen_regression.c)
 checks hyphenation on generated pattern sets.
 
 The lines are also compared with the references when they are installed

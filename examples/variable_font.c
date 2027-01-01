@@ -20,22 +20,25 @@
 /* the first installed variable font with a weight axis */
 static fdk_font *find_variable(double px, fdk_variation_axis *axis)
 {
-    fdk_font_info infos[512];
-    int n = fdk_font_enumerate(infos, 512);
-    for (int i = 0; i < n && i < 512; i++) {
+    int n;
+    fdk_font_info *infos = fdk_example_fonts(&n);
+    fdk_font *found = NULL;
+    for (int i = 0; i < n && !found; i++) {
         fdk_font *f = fdk_font_load_px(infos[i].path, 0, px);
         if (!f)
             continue;
         fdk_variation_axis axes[FDK_VAR_AXES_MAX];
         int na = fdk_font_variation_axes(f, axes, FDK_VAR_AXES_MAX);
-        for (int a = 0; a < na; a++)
+        for (int a = 0; a < na && !found; a++)
             if (axes[a].tag == FDK_OT_TAG('w', 'g', 'h', 't')) {
                 *axis = axes[a];
-                return f;
+                found = f;
             }
-        fdk_font_destroy(f);
+        if (!found)
+            fdk_font_destroy(f);
     }
-    return NULL;
+    free(infos);
+    return found;
 }
 
 int main(int argc, char **argv)

@@ -14,6 +14,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 
 #define W 860
@@ -47,37 +48,77 @@ static fdk_caret_affinity affinity;
 static bool dragging;
 static int vertical_cjk; /* 1: a CJK font draws the vertical column */
 
-/* a bold face of the default font's family, through the system's fonts */
+/* a bold face of the default font's family, through the system's fonts
+ * (all of them: the enumeration's own count, no fixed cap) */
 static fdk_font *load_bold(const fdk_font *regular)
 {
     fdk_font_info info;
     fdk_font_get_info(regular, &info);
-    fdk_font_info infos[512];
-    int n = fdk_font_enumerate(infos, 512);
-    for (int i = 0; i < n && i < 512; i++)
+    int n;
+    fdk_font_info *infos = fdk_example_fonts(&n);
+    fdk_font *bold = NULL;
+    for (int i = 0; i < n && !bold; i++)
         if (!strcmp(infos[i].family, info.family) && infos[i].weight >= 600 &&
-            !infos[i].italic_face) {
-            fdk_font *f = fdk_font_load_px(infos[i].path, 0, BODY);
-            if (f)
-                return f;
-        }
-    return NULL;
+            !infos[i].italic_face)
+            bold = fdk_font_load_px(infos[i].path, 0, BODY);
+    free(infos);
+    return bold;
 }
 
+/* does the font cover the CJK ideographs and Latin, by its own glyphs
+ * (no system fallback: the question is about this font) */
+static bool covers_cjk(const fdk_font_info *info, fdk_font **out)
+{
+    fdk_font *f = fdk_font_load_px(info->path, 0, BODY);
+    if (!f)
+        return false;
+    fdk_font_set_system_fallback(f, false);
+    if (fdk_font_covers(f, 0x65E5) && fdk_font_covers(f, 'L')) {
+        *out = f;
+        return true;
+    }
+    fdk_font_destroy(f);
+    return false;
+}
+
+/* a family name that says the font is for CJK (the families that are
+ * not are not loaded at all: with thousands of fonts installed that
+ * is the difference between a blink and seconds) */
+static bool cjk_family(const char *family)
+{
+    static const char *const names[] = { "CJK", "Han", "Hei", "Song", "Ming", "Kai", "Gothic",
+                                         "Mincho", "WenQuanYi", "Droid Sans Fallback",
+                                         "Unifont", "AR PL", NULL };
+    for (int i = 0; names[i]; i++) {
+        /* a case-insensitive substring test (ASCII family names) */
+        size_t nl = strlen(names[i]);
+        for (const char *p = family; *p; p++) {
+            size_t k = 0;
+            while (k < nl && p[k] && toupper((unsigned char)p[k]) == names[i][k])
+                k++;
+            if (k == nl)
+                return true;
+        }
+    }
+    return false;
+}
+
+/* the first installed font that covers the CJK ideographs and Latin:
+ * the families named for CJK first, then every font (a .ttc's first
+ * face is used) */
 static fdk_font *load_cjk(void)
 {
-    fdk_font_info infos[512];
-    int n = fdk_font_enumerate(infos, 512);
-    for (int i = 0; i < n && i < 512; i++) {
-        fdk_font *f = fdk_font_load_px(infos[i].path, 0, BODY);
-        if (!f)
-            continue;
-        fdk_font_set_system_fallback(f, false);
-        if (fdk_font_covers(f, 0x65E5) && fdk_font_covers(f, 'L'))
-            return f;
-        fdk_font_destroy(f);
-    }
-    return NULL;
+    int n;
+    fdk_font_info *infos = fdk_example_fonts(&n);
+    fdk_font *cjk = NULL;
+    for (int i = 0; i < n && !cjk; i++)
+        if (cjk_family(infos[i].family))
+            covers_cjk(&infos[i], &cjk);
+    for (int i = 0; i < n && !cjk; i++)
+        if (!cjk_family(infos[i].family))
+            covers_cjk(&infos[i], &cjk);
+    free(infos);
+    return cjk;
 }
 
 static void draw_caret(fdk_canvas *cv, const placed *pl, fdk_color color)

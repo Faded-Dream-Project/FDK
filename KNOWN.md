@@ -72,7 +72,11 @@ GPU presentation uses optional GL drivers.
   stack; the width allowance is consumed once, top-level only) and
   the ok-flag that gates the run loop; verified on all 35
   urw-base35 faces in the suite; CFF2 (variable) outlines too, with
-  blends and vsindex (tests/cff2_regression.c); TrueType glyphs are
+  blends and vsindex (tests/cff2_regression.c); CID-keyed CFF (an
+  FDArray of font DICTs and an FDSelect, the local subrs of each font
+  DICT wherever its private DICT points — tests/cff_regression.c on a
+  generated CID fixture, and Noto Sans/Serif CJK's 65,535-glyph fonts
+  draw horizontally and vertically); TrueType glyphs are
   placed by their hmtx left side bearing when it differs from the
   glyph's box, as FreeType and HarfBuzz place them
 - Images: PNG (all colour types/depths, interlace, dynamic Huffman
@@ -509,6 +513,28 @@ The platform notes below provide additional context.
    `DISPLAY` set); `scene_gpu_probe` presents before pumping Wayland
    configure events; `perf_scene` reports `path=cpu`. Full native
    Wayland GL verification remains open.
+8. **CID-keyed CFF fonts drew nothing** (Noto Sans CJK, Noto Serif CJK
+   — their TTCs, every face; reported 2027-01-01 on the installed
+   fonts). The CFF binder bounded each font DICT's Subrs offset by the
+   size of the font DICT's private DICT; the offset is relative to the
+   DICT's start and is not bounded by its size — the INDEX usually
+   follows the DICT, and in Noto Sans CJK's 18 font DICTs it lies
+   hundreds of bytes to a megabyte past it — so the binder rejected
+   every font DICT that had subrs and the whole font rendered blank.
+   Fixed in src/cff.c (the table's own bounds are the limit).
+   `tests/cff_regression.c` loads a generated CID-keyed fixture whose
+   font DICT keeps its subrs 200 bytes past its private DICT (fails on
+   the old code: no outline, no ink), and `paragraph_regression` run
+   with `FDK_TEST_CJK_FONT=<path>[,face]` must pass with the installed
+   CJK fonts (checked in the sandbox against Debian's
+   `fonts-noto-cjk` 20220127: Noto Sans CJK and Noto Serif CJK, Regular
+   and Bold, faces 0–4, horizontal and vertical ink). The examples and
+   the paragraph regression enumerate every system font (the 512-font
+   cap that hid the families sorting late is gone; the scan itself
+   stops at 4,096 files). To confirm on the machine that reported it:
+   `FDK_TEST_CJK_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ./build/paragraph_regression`
+   (0 failures, 0 skips), `./build/cff_regression` (OK), and
+   `./build/examples/paragraph` shows the vertical CJK column.
 
 Closed in session 8 (for the record): CFF/OTF font loading (the
 Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get

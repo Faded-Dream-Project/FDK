@@ -394,9 +394,13 @@ $(BUILD)/mvar_regression: tests/mvar_regression.c $(LIB_A) $(BUILD)/varfix_fixtu
 # the CFF regression reads the outlines of the generated Type 2 fixture
 $(BUILD)/cff_fixture.otf: tests/gen_cff_fixture.py | $(BUILD)
 	python3 tests/gen_cff_fixture.py $@ >/dev/null
-$(BUILD)/cff_regression: tests/cff_regression.c $(LIB_A) $(BUILD)/cff_fixture.otf
+$(BUILD)/cff_cid_fixture.otf: tests/gen_cff_fixture.py | $(BUILD)
+	python3 tests/gen_cff_fixture.py --cid $@ >/dev/null
+$(BUILD)/cff_regression: tests/cff_regression.c $(LIB_A) $(BUILD)/cff_fixture.otf \
+                           $(BUILD)/cff_cid_fixture.otf
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc -Itests \
 	    -DFDK_CFF_FIXTURE="\"$(abspath $(BUILD)/cff_fixture.otf)\"" \
+	    -DFDK_CFF_CID_FIXTURE="\"$(abspath $(BUILD)/cff_cid_fixture.otf)\"" \
 	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 # the Indic regression shapes the generated Devanagari font (GSUB, GPOS
 # and GDEF tables built by hand: tests/gen_indic_font.py)

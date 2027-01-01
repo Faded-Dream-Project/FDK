@@ -117,6 +117,28 @@ static inline bool fdk_example_takes_value(const char *flag)
     return false;
 }
 
+/* Every system font, as many as the enumeration finds (a fixed cap hides
+ * the fonts that sort late: an installed CJK family is often the
+ * thousandth file). The caller frees the array; *n is its length, 0
+ * when there are none or the memory is short. */
+static inline fdk_font_info *fdk_example_fonts(int *n)
+{
+    *n = 0;
+    int total = fdk_font_enumerate(NULL, 0);
+    if (total <= 0)
+        return NULL;
+    fdk_font_info *all = malloc((size_t)total * sizeof *all);
+    if (!all)
+        return NULL;
+    int got = fdk_font_enumerate(all, total);
+    if (got <= 0) {
+        free(all);
+        return NULL;
+    }
+    *n = got;
+    return all;
+}
+
 /* the desc.csd value for the parsed flags */
 static inline fdk_csd_mode fdk_example_csd(const fdk_example_args *a)
 {

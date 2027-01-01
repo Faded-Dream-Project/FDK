@@ -1314,26 +1314,49 @@ int main(void)
     test_styles();
     test_metrics();
     test_line_gap();
-    /* a CJK font for vertical writing, through the system enumeration */
+    /* a CJK font for vertical writing. FDK_TEST_CJK_FONT names one (a
+     * path, or a path and a face index after a comma: a .ttc's); it must
+     * load and cover the ideographs, or the run fails. Otherwise every
+     * system font is looked through (the enumeration's own count: a
+     * fixed cap hides the CJK families that sort late). */
     fdk_font *cjk = NULL;
-    fdk_font_info infos[512];
-    int n = fdk_font_enumerate(infos, 512);
-    for (int i = 0; i < n && i < 512 && !cjk; i++) {
-        fdk_font *f = fdk_font_load_px(infos[i].path, 0, 16);
-        if (!f)
-            continue;
-        fdk_font_set_system_fallback(f, false);
-        if (fdk_font_covers(f, 0x4E2D) && fdk_font_covers(f, 'L'))
-            cjk = f;
-        else
-            fdk_font_destroy(f);
+    const char *forced = getenv("FDK_TEST_CJK_FONT");
+    if (forced && *forced) {
+        char path[512];
+        int face = 0;
+        snprintf(path, sizeof path, "%s", forced);
+        char *comma = strrchr(path, ',');
+        if (comma && comma[1] && strspn(comma + 1, "0123456789") == strlen(comma + 1)) {
+            face = atoi(comma + 1);
+            *comma = '\0';
+        }
+        cjk = fdk_font_load_px(path, face, 16);
+        if (cjk) {
+            fdk_font_set_system_fallback(cjk, false);
+            if (!fdk_font_covers(cjk, 0x4E2D) || !fdk_font_covers(cjk, 'L'))
+                cjk = (fdk_font_destroy(cjk), (fdk_font *)NULL);
+        }
+        CHECK(cjk != NULL, "the CJK font %s loads and covers U+4E2D and Latin (%s)", forced,
+              fdk_last_error());
+    } else {
+        int total = fdk_font_enumerate(NULL, 0);
+        fdk_font_info *infos = total > 0 ? malloc((size_t)total * sizeof *infos) : NULL;
+        int n = infos ? fdk_font_enumerate(infos, total) : 0;
+        for (int i = 0; i < n && !cjk; i++) {
+            fdk_font *f = fdk_font_load_px(infos[i].path, 0, 16);
+            if (!f)
+                continue;
+            fdk_font_set_system_fallback(f, false);
+            if (fdk_font_covers(f, 0x4E2D) && fdk_font_covers(f, 'L'))
+                cjk = f;
+            else
+                fdk_font_destroy(f);
+        }
+        free(infos);
+        if (!cjk)
+            SKIP("no CJK font installed: vertical writing checked with Latin only");
     }
-    if (cjk)
-        test_vertical(cjk);
-    else {
-        SKIP("no CJK font installed: vertical writing checked with Latin only");
-        test_vertical(NULL);
-    }
+    test_vertical(cjk);
     test_vertical_metrics();
     fdk_font_destroy(cjk);
     fdk_font_destroy(sans);

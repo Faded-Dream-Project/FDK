@@ -19,6 +19,13 @@
  *
  * The glyph extents (the control box) go through libharfbuzz's extents
  * when its library loads (tests/hbref.h).
+ *
+ * The CID-keyed fixture (gen_cff_fixture.py --cid) then loads: its font
+ * DICT 1 keeps its Subrs INDEX 200 bytes past the end of its private
+ * DICT, where real CID-keyed fonts keep theirs (the offset is relative
+ * to the DICT's start and is not bounded by the DICT's size). A binder
+ * that bounds it by the DICT's size rejects every font DICT that has
+ * subrs and the whole font draws nothing, as Noto Sans CJK did.
  */
 #include <fdk/fdk.h>
 
@@ -31,6 +38,9 @@
 
 #ifndef FDK_CFF_FIXTURE
 #define FDK_CFF_FIXTURE "build/cff_fixture.otf"
+#endif
+#ifndef FDK_CFF_CID_FIXTURE
+#define FDK_CFF_CID_FIXTURE "build/cff_cid_fixture.otf"
 #endif
 
 static int fails;
@@ -55,12 +65,14 @@ typedef struct {
 
 static fdk_sfnt sf;
 static uint8_t *data;
+static const char *fixture;
 
-static void load(void)
+static void load(const char *path)
 {
-    FILE *fp = fopen(FDK_CFF_FIXTURE, "rb");
+    fixture = path;
+    FILE *fp = fopen(path, "rb");
     if (!fp) {
-        printf("cff_regression: FAIL %s does not open\n", FDK_CFF_FIXTURE);
+        printf("cff_regression: FAIL %s does not open\n", path);
         exit(1);
     }
     fseek(fp, 0, SEEK_END);
@@ -68,12 +80,12 @@ static void load(void)
     fseek(fp, 0, SEEK_SET);
     data = malloc((size_t)size);
     if (!data || fread(data, 1, (size_t)size, fp) != (size_t)size) {
-        printf("cff_regression: FAIL %s does not read\n", FDK_CFF_FIXTURE);
+        printf("cff_regression: FAIL %s does not read\n", path);
         exit(1);
     }
     fclose(fp);
     if (fdk__sfnt_parse(&sf, data, (size_t)size, 0) != 0) {
-        printf("cff_regression: FAIL %s does not parse\n", FDK_CFF_FIXTURE);
+        printf("cff_regression: FAIL %s does not parse\n", path);
         exit(1);
     }
 }
@@ -111,7 +123,7 @@ static void outline(int gid, const char *what, const point *p, int n)
         if (p[i].y > y1)
             y1 = p[i].y;
     }
-    if (hbref_glyph_extents(FDK_CFF_FIXTURE, 0, 1000, NULL, 0, gid, ext)) {
+    if (hbref_glyph_extents(fixture, 0, 1000, NULL, 0, gid, ext)) {
         CHECK(ext[0] == (int)x0 * 64 && ext[2] == (int)(x1 - x0) * 64 && ext[1] == (int)y1 * 64 &&
                   ext[3] == (int)(y0 - y1) * 64,
               "%s: extents (%d, %d, %d, %d) against HarfBuzz's (%d, %d, %d, %d)", what, ext[0],
@@ -120,9 +132,37 @@ static void outline(int gid, const char *what, const point *p, int n)
     }
 }
 
+/* the CID-keyed fixture through the public API too: its three mapped
+ * characters draw ink at a size where the square is a few hundredths
+ * of the canvas */
+static void cid_ink(void)
+{
+    fdk_font *font = fdk_font_load_px(FDK_CFF_CID_FIXTURE, 0, 64);
+    if (!font) {
+        CHECK(false, "the CID-keyed font loads (%s)", fdk_last_error());
+        return;
+    }
+    for (uint32_t cp = 0xE101; cp <= 0xE103; cp++) {
+        char utf8[4] = { (char)0xEE, (char)0x84, (char)(0x80 + (cp - 0xE100)), 0 };
+        fdk_canvas *cv = fdk_canvas_create(80, 80);
+        fdk_canvas_clear(cv, 0xFFFFFFFF);
+        fdk_canvas_draw_text(cv, font, 4, 60, utf8, 3, 0xFF000000);
+        int ink = 0;
+        const fdk_color *px = fdk_canvas_pixels(cv);
+        for (int i = 0; i < 80 * 80; i++)
+            if ((px[i] & 0xFFFFFF) != 0xFFFFFF)
+                ink++;
+        /* a 400-unit square at 64 px: about 26 x 26 pixels of ink */
+        CHECK(ink > 500 && ink < 900, "U+%04X of the CID-keyed font draws a square (%d ink pixels)",
+              cp, ink);
+        fdk_canvas_destroy(cv);
+    }
+    fdk_font_destroy(font);
+}
+
 int main(void)
 {
-    load();
+    load(FDK_CFF_FIXTURE);
     CHECK(sf.num_glyphs == 6, "six glyphs (got %u)", sf.num_glyphs);
     for (uint32_t cp = 0xE101; cp <= 0xE105; cp++)
         CHECK(fdk__cmap_lookup(&sf, cp) == cp - 0xE100, "U+%04X maps to glyph %u", cp,
@@ -153,6 +193,28 @@ int main(void)
     /* the width and six stems in the subroutine, three in the charstring,
      * a two-byte mask for the nine */
     outline(5, "hints", (point[]){ ON(100, 100), ON(300, 100), ON(300, 300), ON(100, 300) }, 4);
+
+    /* the CID-keyed font: the private DICT's Subrs lie past its end */
+    fdk__cff_done(&sf);
+    free(data);
+    load(FDK_CFF_CID_FIXTURE);
+    CHECK(sf.num_glyphs == 4, "the CID-keyed font has four glyphs (got %u)", sf.num_glyphs);
+    for (uint32_t cp = 0xE101; cp <= 0xE103; cp++)
+        CHECK(fdk__cmap_lookup(&sf, cp) == cp - 0xE100, "CID font: U+%04X maps to glyph %u", cp,
+              cp - 0xE100);
+    /* font DICT 0, which has no subrs */
+    outline(1, "cid direct", (point[]){ ON(50, 50), ON(450, 50), ON(450, 450), ON(50, 450) }, 4);
+    /* font DICT 1: its subr 0, 200 bytes past the private DICT's end */
+    outline(2, "cid subr", (point[]){ ON(50, 50), ON(450, 50), ON(450, 450), ON(50, 450) }, 4);
+    /* font DICT 1: subr 1 moves the pen and calls subr 0 */
+    outline(3, "cid nested", (point[]){ ON(100, 100), ON(500, 100), ON(500, 500), ON(100, 500) }, 4);
+    {
+        fdk_outline o;
+        memset(&o, 0, sizeof o);
+        CHECK(fdk__outline_load(&sf, 0, &o) && o.n == 0, "CID font: notdef is empty");
+        fdk__outline_free(&o);
+    }
+    cid_ink();
 
     free(data);
     if (!fails)

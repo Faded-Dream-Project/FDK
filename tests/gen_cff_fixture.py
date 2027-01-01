@@ -22,12 +22,29 @@ every point with the values computed here):
 
 Units per em 1000, the advances 1000; the cmap maps U+E101..U+E105.
 Usage: python3 tests/gen_cff_fixture.py OUT.otf
+
+    python3 tests/gen_cff_fixture.py --cid OUT.otf
+
+writes the CID-keyed fixture instead: a font DICT array of two DICTs
+chosen per glyph by an FDSelect of format 3, the second font DICT's
+Subrs INDEX placed well past its private DICT (the offset is relative
+to the DICT's start and is not bounded by the DICT's size — Noto Sans
+CJK's 18 font DICTs keep their subrs hundreds of bytes to a megabyte
+beyond a 20-40 byte DICT), a FontMatrix, nested local subrs and CIDs
+in the charset (tests/cff_regression.c reads every point):
+
+  gid 1    font DICT 0, which has no subrs: a square drawn directly
+  gid 2    font DICT 1: a square drawn by its local subr 0
+  gid 3    font DICT 1: local subr 1 moves the pen and calls subr 0
+
+The cmap maps U+E101..U+E103.
 """
 import struct
 import sys
 
 UPEM = 1000
 N_GLYPHS = 6
+CID_N_GLYPHS = 4
 
 
 def be16(v):
@@ -192,7 +209,95 @@ def build():
            + charset + private + index(subrs) + index(strings))
 
     # the OpenType wrapper
-    segs = [(0xE101, 0xE105, 1), (0xFFFF, 0xFFFF, 0)]
+    segs = [(0xE101, 0xE101 + N_GLYPHS - 2, 1), (0xFFFF, 0xFFFF, 0)]
+    return otf(cff, segs, N_GLYPHS)
+
+
+def dict_real(v):
+    """a DICT real number operand (the nibble encoding)"""
+    text = ("%g" % v).upper()
+    nibbles = {"0": 0x0, "1": 0x1, "2": 0x2, "3": 0x3, "4": 0x4, "5": 0x5, "6": 0x6, "7": 0x7,
+               "8": 0x8, "9": 0x9, ".": 0xA, "E": 0xB, "-": 0xE}
+    out = b"\x1e"
+    ns = [nibbles[c] for c in text] + [0xF]
+    if len(ns) % 2:
+        ns.append(0xF)
+    for i in range(0, len(ns), 2):
+        out += bytes([(ns[i] << 4) | ns[i + 1]])
+    return out
+
+
+def build_cid():
+    """a CID-keyed CFF (ROS, FDArray, FDSelect)"""
+    notdef = ENDCHAR
+    # font DICT 0 has no subrs: the square is drawn directly
+    direct = cs_num(50) + cs_num(50) + RMOVETO
+    direct += b"".join(cs_num(v) for v in (400, 0, 0, 400, -400, 0)) + RLINETO
+    direct += ENDCHAR
+    # two local subrs: the bias of 107 or fewer subrs is 107
+    bias = 107
+    subr_square = (b"".join(cs_num(v) for v in (400, 0, 0, 400, -400, 0)) + RLINETO + RETURN)
+    subr_move = cs_num(100) + cs_num(100) + RMOVETO + cs_num(-bias) + CALLSUBR + RETURN
+    via_subr = cs_num(50) + cs_num(50) + RMOVETO + cs_num(-bias) + CALLSUBR + ENDCHAR
+    nested = cs_num(1 - bias) + CALLSUBR + ENDCHAR
+    charstrings_ = [notdef, direct, via_subr, nested]
+
+    # the layout: header, Name INDEX, Top DICT, String INDEX, global
+    # subrs, charset, FDSelect, FDArray, the private DICTs, a gap, the
+    # local subrs of font DICT 1, the charstrings
+    ros = dict_int(0) + dict_int(391) + dict_int(392) + dict_op(1230)  # Adobe Identity
+    matrix = dict_real(0.001) + bytes([139]) * 5 + dict_op(1207)
+    top_len = (len(ros) + len(matrix)
+               + 2 * (5 + 1)  # charset, CharStrings: one operand, one byte of operator
+               + 2 * (5 + 2))  # FDArray, FDSelect: an escape operator's two bytes
+    at = 4
+    at += len(index([b"FDKCID"]))
+    at += len(index([b"\0" * top_len]))
+    at += len(index([]))
+    at += len(index([]))
+    charset_at = at
+    # charset format 0: the CID of every glyph but notdef
+    charset = b"\0" + b"".join(be16(gid) for gid in range(1, CID_N_GLYPHS))
+    at += len(charset)
+    fdselect_at = at
+    # FDSelect format 3: glyphs 0-1 are font DICT 0's, 2-3 font DICT 1's
+    fdselect = b"\x03" + be16(2) + be16(0) + b"\0" + be16(2) + b"\x01" + be16(CID_N_GLYPHS)
+    at += len(fdselect)
+    # the font DICTs hold only their Private [size, offset]
+    fd_len = 2 * 5 + 1
+    fda_at = at
+    at += len(index([b"\0" * fd_len, b"\0" * fd_len]))
+    private0_at = at
+    # private DICT 0: nominalWidthX only
+    private0 = dict_int(0) + dict_op(21)
+    at += len(private0)
+    private1_at = at
+    # private DICT 1: its Subrs INDEX lies SUBR_GAP bytes past the DICT's end
+    private1 = b"\0" * (5 + 1 + 5 + 1)  # Subrs, nominalWidthX
+    subr_gap = 200
+    subrs_at = private1_at + len(private1) + subr_gap
+    private1 = dict_int(subrs_at - private1_at) + dict_op(19) + dict_int(0) + dict_op(21)
+    assert len(private1) == 12
+    at = subrs_at
+    at += len(index([subr_square, subr_move]))
+    cs_at = at
+    top = (ros + matrix + dict_int(charset_at) + dict_op(15) + dict_int(cs_at) + dict_op(17)
+           + dict_int(fdselect_at) + dict_op(1237) + dict_int(fda_at) + dict_op(1236))
+    assert len(top) == top_len, (len(top), top_len)
+    fd0 = dict_int(len(private0)) + dict_int(private0_at) + dict_op(18)
+    fd1 = dict_int(len(private1)) + dict_int(private1_at) + dict_op(18)
+    assert len(fd0) == len(fd1) == fd_len
+    cff = (bytes([1, 0, 4, 4]) + index([b"FDKCID"]) + index([top]) + index([]) + index([])
+           + charset + fdselect + index([fd0, fd1]) + private0 + private1 + b"\0" * subr_gap
+           + index([subr_square, subr_move]) + index(charstrings_))
+
+    # the OpenType wrapper
+    segs = [(0xE101, 0xE103, 1), (0xFFFF, 0xFFFF, 0)]
+    return otf(cff, segs, CID_N_GLYPHS)
+
+
+def otf(cff, segs, n_glyphs):
+    """wrap a 'CFF' table into an OpenType font ('OTTO')"""
     n = len(segs)
     sub = (be16(4) + be16(16 + 8 * n) + be16(0) + be16(2 * n) + be16(4) + be16(1) + be16(0)
            + b"".join(be16(e) for _, e, _ in segs) + be16(0)
@@ -203,9 +308,10 @@ def build():
     head = (be32(0x00010000) + be32(0) + be32(0) + be32(0x5F0F3CF5) + be16(0) + be16(UPEM)
             + b"\0" * 16 + struct.pack(">hhhh", -100, -100, 700, 700) + be16(0) + be16(8) + be16(2)
             + be16(0) + be16(0))
-    hhea = be32(0x00010000) + struct.pack(">hhh", 900, -100, 0) + be16(1000) + b"\0" * 22 + be16(N_GLYPHS)
-    hmtx = b"".join(be16(1000) + be16(0) for _ in range(N_GLYPHS))
-    maxp = be32(0x00005000) + be16(N_GLYPHS)  # version 0.5: CFF outlines
+    hhea = (be32(0x00010000) + struct.pack(">hhh", 900, -100, 0) + be16(1000) + b"\0" * 22
+            + be16(n_glyphs))
+    hmtx = b"".join(be16(1000) + be16(0) for _ in range(n_glyphs))
+    maxp = be32(0x00005000) + be16(n_glyphs)  # version 0.5: CFF outlines
     tables = {b"CFF ": cff, b"cmap": cmap, b"head": head, b"hhea": hhea, b"hmtx": hmtx,
               b"maxp": maxp}
     tags = sorted(tables)
@@ -227,11 +333,13 @@ def build():
 
 
 def main():
-    if len(sys.argv) != 2:
+    cid = len(sys.argv) == 3 and sys.argv[1] == "--cid"
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and not cid):
         sys.stderr.write(__doc__)
         return 2
-    with open(sys.argv[1], "wb") as f:
-        f.write(build())
+    path = sys.argv[2] if cid else sys.argv[1]
+    with open(path, "wb") as f:
+        f.write(build_cid() if cid else build())
     return 0
 
 

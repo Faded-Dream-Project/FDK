@@ -243,8 +243,12 @@ static bool parse_private(const cff_t *cff, const cff_args *priv, cff_index *lsu
         subs.v[0] >= 0 && subs.v[0] <= 65535)
         *ivs = (int)subs.v[0];
     if (dict_get(pd, plen, OP_Subrs, &subs) && subs.n >= 1) {
+        /* the offset is relative to the private DICT's start and is not
+         * bounded by the DICT's size: the INDEX usually follows the DICT
+         * and in CID-keyed fonts lies far past it (Noto Sans CJK: a
+         * 31-byte DICT, its Subrs 526 bytes on). Only the table bounds it */
         double so = subs.v[0];
-        if (so < 0 || so > plen)
+        if (so < 0 || so > cff->size)
             return false;
         uint32_t abs = (uint32_t)(pd - cff->data) + (uint32_t)so;
         if (abs > cff->size ||
