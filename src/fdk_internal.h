@@ -555,6 +555,16 @@ bool fdk__png_decode(const unsigned char *, size_t, fdk_image *);
  * src/exif.c) and the turn that makes a loaded image upright. */
 int fdk__image_orientation(const uint8_t *p, size_t n);
 bool fdk__image_orient(fdk_image *img, int orientation);
+/* The ICC profile of an image file's bytes (PNG, JPEG, WebP or TIFF):
+ * a copy the caller frees, NULL without one. */
+uint8_t *fdk__image_profile(const uint8_t *p, size_t n, size_t *len);
+/* An ICC profile's header and tags (icc.c). */
+bool fdk__icc_summary(const uint8_t *p, size_t n, fdk_icc_summary *out);
+bool fdk__icc_description(const uint8_t *p, size_t n, char *out, size_t cap);
+/* Is it a matrix/TRC RGB profile, one fdk__icc_apply converts through? */
+bool fdk__icc_matrix_rgb(const uint8_t *p, size_t n);
+/* Convert an image's pixels from the profile to sRGB. */
+bool fdk__icc_apply(const uint8_t *profile, size_t n, fdk_image *img);
 bool fdk__jpeg_decode(const uint8_t *p, size_t n, fdk_image *out);
 
 /* Animated pictures (src/anim_image.c): frames of straight ARGB pixels

@@ -4428,6 +4428,57 @@ FDK_API void fdk_image_free(fdk_image *img);
  * file): 0 on success, -1 with fdk_last_error() set. The data is copied,
  * so the buffer may be released afterwards. */
 FDK_API int fdk_image_load_mem(const void *data, size_t size, fdk_image *out);
+/* A loading flag (fdk_image_load_ex). */
+#define FDK_IMAGE_KEEP_PROFILE 1 /* leave the samples as the file has them, even when it carries a colour profile */
+/* fdk_image_load and fdk_image_load_mem with flags. */
+FDK_API int fdk_image_load_ex(const char *path, fdk_image *out, int flags);
+FDK_API int fdk_image_load_mem_ex(const void *data, size_t size, fdk_image *out, int flags);
+
+/* Colour profiles and text. A PNG (an iCCP chunk), JPEG (APP2
+ * ICC_PROFILE markers), WebP (an ICCP chunk) or TIFF (the profile tag)
+ * with an embedded ICC profile of the common matrix/TRC RGB shape (sRGB,
+ * Adobe RGB, Display P3, Rec. 2020, most camera and display profiles)
+ * loads converted to sRGB — through the tone reproduction curves, the
+ * matrix to XYZ and a Bradford adaptation of the white point, as
+ * colour-managed viewers show it — so that the canvas keeps its sRGB
+ * blending space. FDK_IMAGE_KEEP_PROFILE loads the samples as they are.
+ * A profile of another shape (lookup tables, grey, CMYK) is reported by
+ * the functions below but not applied; an image without a profile loads
+ * as it is. fdk_image_info holds what a file says about itself besides
+ * its pixels; it is loaded from the file again, independently of the
+ * image. */
+typedef struct fdk_image_info fdk_image_info;
+/* What an ICC profile says of itself. */
+typedef struct {
+    uint32_t size;             /* the profile's size in bytes */
+    uint32_t version;          /* 0x02100000 is version 2.1 */
+    uint32_t device_class;     /* 'mntr' a display, 'scnr' an input, 'prtr' an output, 'spac' a working space */
+    uint32_t colour_space;     /* the data colour space: 'RGB ', 'CMYK', 'GRAY' */
+    uint32_t pcs;              /* the connection space: 'XYZ ' or 'Lab ' */
+    uint32_t rendering_intent; /* 0 perceptual, 1 relative colorimetric, 2 saturation, 3 absolute colorimetric */
+    char description[64];      /* the profile's name, when it has one */
+    bool has_primaries;        /* the three colours below were read */
+    double red[3], green[3], blue[3]; /* the primaries, XYZ at the profile's D50 */
+    bool has_white;            /* the white point below was read (else sRGB's is given) */
+    double white[3];           /* the white point, XYZ */
+    bool matrix_rgb;           /* a matrix/TRC RGB profile: loading converts through it */
+} fdk_icc_summary;
+/* The file's metadata (NULL with fdk_last_error() set when it cannot be
+ * read; a file of no known kind gives an empty info). */
+FDK_API fdk_image_info *fdk_image_info_load(const char *path);
+FDK_API void fdk_image_info_free(fdk_image_info *info);
+/* The embedded ICC profile (NULL and 0 without one); it stays the
+ * info's. */
+FDK_API const uint8_t *fdk_image_info_icc(const fdk_image_info *info, size_t *len);
+/* The profile's description; false without a profile or with a broken one. */
+FDK_API bool fdk_image_info_icc_summary(const fdk_image_info *info, fdk_icc_summary *out);
+/* The text of the file in its order: PNG's text chunks (the keyword and
+ * the text), JPEG's comments ("Comment"), the TIFF and EXIF description,
+ * title, author, copyright, software and dates (in a TIFF, or in the
+ * EXIF of a JPEG, a PNG or a WebP). */
+FDK_API int fdk_image_info_text_count(const fdk_image_info *info);
+FDK_API bool fdk_image_info_text(const fdk_image_info *info, int index, const char **key,
+                                 const char **value);
 FDK_API fdk_font *fdk_font_load_mem(const void *data, size_t size, int face_index,
                                     double pixel_height);
 /* An animated GIF or WebP from memory (NULL with fdk_last_error() set). */

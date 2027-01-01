@@ -192,8 +192,9 @@ libraries show them: 1 is as stored, 2 mirrors left to right, 3 turns
 transpose), 6 turns 90° clockwise, 7 mirrors and turns 90° clockwise, 8
 turns 270° clockwise; the turned image's width and height swap. An
 orientation outside 1..8, a structure that is not a TIFF or a chunk cut
-short leaves the image as stored. No other metadata is read; the
-animated loaders (GIF, WebP) do not turn their frames.
+short leaves the image as stored. The loaders read no other metadata
+for the pixels (the colour profile and the text are read separately,
+below); the animated loaders (GIF, WebP) do not turn their frames.
 
 Verification: [exif_regression](../tests/exif_regression.c) loads a
 generated set ([generator](../tests/gen_test_images.py), `exif_*`): the
@@ -205,6 +206,60 @@ corners the EXIF descriptions name. The self test compares the PNG, TIFF
 and JPEG files with Pillow when it is installed (its TIFF reader applies
 the tag itself; `exif_transpose` does it for the others): 24 of 24 files
 identical, the JPEG within four levels.
+
+### Colour profiles and metadata
+
+An image carries an ICC profile — the `iCCP` chunk of a PNG (deflate
+compressed), the `ICC_PROFILE\0` APP2 markers of a JPEG (numbered,
+joined in order), the `ICCP` chunk of a WebP, the tag 34675 of a TIFF —
+and `fdk_image_load` converts the pixels to sRGB when the profile is a
+matrix/TRC RGB profile, the shape of sRGB, Adobe RGB, Display P3,
+Rec. 2020 and nearly every display profile: each sample through its
+tone reproduction curve to linear light (a gamma `curv`, a sampled
+`curv` table, or a `para` function of any of the five types, with
+their 1, 3, 4, 5 and 7 parameters), the colourant matrix (`rXYZ`,
+`gXYZ`, `bXYZ`) to XYZ, a Bradford adaptation of the profile's white
+point (`wtpt`) to sRGB's, the inverse sRGB matrix and the sRGB encoding;
+the alpha is kept. `fdk_image_load_ex` with `FDK_IMAGE_KEEP_PROFILE`
+loads the stored samples instead. A profile of another shape (a
+lookup-table profile such as a camera or a CMYK one, or a grey one) is
+reported but not applied: the picture loads as stored, as without
+colour management. The conversion is 8-bit to 8-bit (src/icc.c).
+
+`fdk_image_info_load` reads a file's profile and text without decoding
+its pixels: `fdk_image_info_icc` the profile's bytes,
+`fdk_image_info_icc_summary` the header (the class, the colour space,
+the PCS, the rendering intent, the version, the description as UTF-8
+from a `desc` or a `mluc` tag, the primaries and the white point, and
+whether loading converts through the profile), and
+`fdk_image_info_text_count` with `fdk_image_info_text` the text
+entries, each a keyword and a value: the `tEXt`, `zTXt` and `iTXt`
+chunks of a PNG (the keyword is the key), the comments of a JPEG
+(`Comment`) and the description and artist of its EXIF, the `EXIF`
+chunk of a WebP, and the Description, Title, Author, Copyright,
+Software, DateTime and DateTimeOriginal tags of a TIFF (src/image_meta.c).
+The image viewer example shows them in its status line.
+
+Verification: [icc_regression](../tests/icc_regression.c) loads the
+fixtures of [gen_icc_images.py](../tests/gen_icc_images.py), which
+needs no library beyond Python's own: nine hand-written profiles —
+Adobe RGB's primaries with a gamma 2.2 curve, Display P3's with the
+sRGB parametric curve and a version 4 multi-language description, the
+other four parametric function types (each with a breakpoint among the
+samples), a 256-entry table curve, the sRGB profile itself (which must
+convert to itself) and a grey profile (which must not be applied) —
+each in a PNG, a TIFF, a JPEG (its profile split over two markers) and
+a WebP around the same eight colours. Every loaded pixel is compared
+with an independent Python evaluation of the conversion (144 colours:
+137 identical, the rest one level apart) and, when Pillow with its
+littlecms binding is installed, with littlecms (184 pixels, all
+identical; the reference file is written into the build directory and
+is not committed). The stored samples come back with
+`FDK_IMAGE_KEEP_PROFILE`; the sRGB-like and the grey profiles leave the
+picture as stored and the others change it. The eleven text entries of
+the four containers are compared with the generator's list, and a
+missing file, a file without a profile and a profile cut short fail
+cleanly. The regression runs clean under the sanitizers.
 
 ### JPEG decoding
 

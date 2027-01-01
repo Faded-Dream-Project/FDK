@@ -1369,8 +1369,18 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     allocated and the 1 GiB limit on an input; the fuzzers and the OOM
     regressions exercise the paths. Linear compositing is the canvas's
     blending space
-  - [ ] colour profiles (ICC), metadata beyond the orientation, high bit
-    depths in the canvas, incremental decoding, vector export
+  - [x] colour profiles (ICC) and the metadata beyond the orientation —
+    an embedded matrix/TRC RGB profile (PNG, JPEG, WebP, TIFF) converts
+    the pixels to sRGB at load, or is kept with
+    `FDK_IMAGE_KEEP_PROFILE`; `fdk_image_info_load` reads the profile
+    (header, description, primaries) and the text of the four
+    containers (src/icc.c, src/image_meta.c);
+    [icc_regression](tests/icc_regression.c) compares every pixel with
+    an independent evaluation and with littlecms when it is installed
+    (184 of 184 identical). Profiles of other shapes (lookup tables,
+    CMYK, grey) are reported, not applied (KNOWN.md gap 5)
+  - [ ] high bit depths in the canvas, incremental decoding, vector
+    export
 - [ ] Expose grapheme and word boundaries, script runs, glyph clusters,
   font variation axes, language features, bidi caret affinity, selection
   rectangles, hit testing, hyphenation, elision and precise font metrics.

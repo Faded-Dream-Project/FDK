@@ -2,7 +2,10 @@
  * image_viewer — load an image with FDK's own decoders (PNG/JPEG/GIF/WebP/TIFF/ICO/BMP/TGA/
  * PPM/PGM), show it in an FDK_W_IMAGE widget, scale to fit the window,
  * and offer +/- zoom and fit.
- * The status bar (a label) shows the file, its size and the zoom.
+ * The status bar (a label) shows the file, its size and the zoom, and
+ * what the file says about itself: an embedded ICC profile (which the
+ * loader converted the pixels through when it is a matrix/TRC RGB one)
+ * and the text metadata, through fdk_image_info_load.
  * Every pixel on screen went through fdk_canvas_draw_image_scaled.
  */
 #include <stdio.h>
@@ -27,9 +30,27 @@ static const char *base_name(const char *p)
 
 static void set_status(const char *path)
 {
-    snprintf(status_text, sizeof status_text, "%s  %dx%d  zoom %.0f%% %s",
+    char extra[192] = "";
+    size_t used = 0;
+    fdk_image_info *info = fdk_image_info_load(path);
+    if (info) {
+        size_t icc_len = 0;
+        fdk_icc_summary sum;
+        if (fdk_image_info_icc(info, &icc_len) && fdk_image_info_icc_summary(info, &sum))
+            used = (size_t)snprintf(extra, sizeof extra, "  %s: %s", sum.matrix_rgb ? "converted through" : "profile",
+                                    sum.description);
+        int n = fdk_image_info_text_count(info);
+        if (n) {
+            const char *key, *value;
+            fdk_image_info_text(info, 0, &key, &value);
+            used += (size_t)snprintf(extra + used, sizeof extra - used, "%s%s: %s%s", used ? ", " : "  ", key, value,
+                                     n > 1 ? ", ..." : "");
+        }
+        fdk_image_info_free(info);
+    }
+    snprintf(status_text, sizeof status_text, "%s  %dx%d  zoom %.0f%% %s%s",
              base_name(path), loaded.w, loaded.h, zoom * 100,
-             fit ? "(fit)" : "");
+             fit ? "(fit)" : "", extra);
     fdk_widget_set_text(status, status_text);
 }
 

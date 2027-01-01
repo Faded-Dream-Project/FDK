@@ -77,7 +77,11 @@ GPU presentation uses optional GL drivers.
 - Images: PNG (all colour types/depths, interlace, dynamic Huffman
   blocks; corrupt inputs rejected cleanly — the generator emits five
   corrupt fixtures and the suite asserts all five rejections), BMP,
-  PPM, TGA, save (PPM), PNG encoder round-trip exact
+  PPM, TGA, save (PPM), PNG encoder round-trip exact; an embedded
+  matrix/TRC RGB ICC profile converts the pixels to sRGB at load
+  (icc.c, byte-exact with littlecms on the suite's 184 reference
+  pixels) and a file's profile and text metadata are read
+  (image_meta.c)
 
 ### Widgets (widget.c, widget_*.c — 52 kinds, all in the suite)
 container, button, label, entry, textedit, textview, list, table
@@ -440,6 +444,12 @@ The platform notes below provide additional context.
    cursive attachment chain, not traced yet. The Zawgyi fonts of the
    `mm` sample directory are not Unicode fonts (their cmaps are the
    Zawgyi code points) and are not counted.
+5. **Profiles of other shapes**: the loader converts through
+   matrix/TRC RGB profiles only. A lookup-table profile (`A2B0`,
+   the usual shape of camera and printer profiles), a CMYK one and a
+   grey one are reported by `fdk_image_info_icc_summary` but not
+   applied, so such a picture shows as stored. The conversion is
+   8-bit to 8-bit; nothing is dithered.
 
 Closed in session 8 (for the record): CFF/OTF font loading (the
 Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get

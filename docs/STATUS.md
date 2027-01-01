@@ -75,11 +75,20 @@ Phase 3, done and ticked in this order of work:
    Two shaper faults found by the new corpus string: a `ccmp`
    decomposition lost the joining form (Noto Naskh Arabic's hamza
    alefs), and mark advances were shifted back in right-to-left runs.
+5. (first half) Colour profiles and metadata: an embedded matrix/TRC
+   RGB ICC profile converts the pixels to sRGB at load
+   (`fdk_image_load_ex` with `FDK_IMAGE_KEEP_PROFILE` keeps them),
+   `fdk_image_info_load` reads a file's profile and text (src/icc.c,
+   src/image_meta.c, `tests/icc_regression.c` with
+   `tests/gen_icc_images.py`; byte-exact with littlecms on the 184
+   reference pixels; the image viewer example shows the profile and
+   the texts).
 
 Open under Phase 3, in order (the exact next item first):
 
-5. ICC colour profiles, the remaining metadata, high bit depths in the
-   canvas, incremental decoding, vector export.
+5. (second half, next) High bit depths in the canvas, incremental
+   decoding, vector export — the three remaining sub-items of the
+   image line of Roadmap.md; then the parent box of that line.
 6. Canvas speed: the gradient's vector kernel, strokes, layers, scaled
    images; before/after against Qt (recreate the PyQt5 venv in
    /tmp/qtvenv and set `FDK_QT_PATH`).

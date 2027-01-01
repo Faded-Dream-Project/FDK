@@ -1366,7 +1366,7 @@ fdk_anim_image *fdk_anim_image_load_mem(const void *data, size_t size)
 }
 
 /* decode a buffer (freed here); path names the file in error messages */
-static int image_decode(unsigned char *buf, size_t n, fdk_image *out, const char *path)
+static int image_decode(unsigned char *buf, size_t n, fdk_image *out, const char *path, int flags)
 {
     bool ok = false;
     /* a format whose decoder names the damage in its error */
@@ -1401,9 +1401,20 @@ static int image_decode(unsigned char *buf, size_t n, fdk_image *out, const char
     else if (n >= 18)
         ok = tga_decode(buf, n, out); /* TGA has no magic; try it last */
     /* upright, as every image viewer shows it: the EXIF orientation of
-     * the file turns the pixels (the other metadata is not read) */
+     * the file turns the pixels; an embedded ICC profile of the common
+     * matrix/TRC RGB shape converts them to sRGB, as colour-managed
+     * viewers show them (unless asked to keep the profile's samples) */
     int orientation = ok && out->pixels ? fdk__image_orientation(buf, n) : 0;
+    size_t profile_len = 0;
+    uint8_t *profile = ok && out->pixels && !(flags & FDK_IMAGE_KEEP_PROFILE)
+                           ? fdk__image_profile(buf, n, &profile_len)
+                           : NULL;
     free(buf);
+    if (profile) {
+        if (fdk__icc_matrix_rgb(profile, profile_len))
+            fdk__icc_apply(profile, profile_len, out);
+        free(profile);
+    }
     if (!ok || !out->pixels) {
         if (named) {
             /* the decoder says what is wrong with the file; keep that */
@@ -1437,7 +1448,21 @@ int fdk_image_load(const char *path, fdk_image *out)
         fdk__set_error("image: cannot read %s", path);
         return -1;
     }
-    return image_decode(buf, n, out, path);
+    return image_decode(buf, n, out, path, 0);
+}
+
+int fdk_image_load_ex(const char *path, fdk_image *out, int flags)
+{
+    if (!path || !out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    size_t n = 0;
+    unsigned char *buf = read_file(path, &n);
+    if (!buf) {
+        fdk__set_error("image: cannot read %s", path);
+        return -1;
+    }
+    return image_decode(buf, n, out, path, flags);
 }
 
 int fdk_image_load_mem(const void *data, size_t size, fdk_image *out)
@@ -1455,7 +1480,25 @@ int fdk_image_load_mem(const void *data, size_t size, fdk_image *out)
         return -1;
     }
     memcpy(buf, data, size);
-    return image_decode(buf, size, out, "<memory>");
+    return image_decode(buf, size, out, "<memory>", 0);
+}
+
+int fdk_image_load_mem_ex(const void *data, size_t size, fdk_image *out, int flags)
+{
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    if (!data || !size || size > (size_t)(1u << 30)) { /* the file reader's limit */
+        fdk__set_error("image: %s", !data || !size ? "no data to decode" : "the data is too large");
+        return -1;
+    }
+    unsigned char *buf = malloc(size);
+    if (!buf) {
+        fdk__set_error("image: out of memory for %zu bytes", size);
+        return -1;
+    }
+    memcpy(buf, data, size);
+    return image_decode(buf, size, out, "<memory>", flags);
 }
 
 void fdk_image_free(fdk_image *img)

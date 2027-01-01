@@ -280,7 +280,7 @@ the next example in the same terminal.
 | `./build/examples/bidi_sample` | Edit mixed-direction text and change the base direction. Launch without test flags for the interactive view. |
 | `./build/examples/i18n_sample` | Switch between Russian and English with `r` and `e`. Use `+` and `-` to change plural counts. |
 | `./build/examples/typography` | Write `typography.ppm` in the current directory. Optionally pass a color emoji font path. |
-| `./build/examples/image_viewer typography.ppm` | Run typography first, or supply your own image. Zoom with `+` and `-`, press `f` to fit and `q` to quit. |
+| `./build/examples/image_viewer typography.ppm` | Run typography first, or supply your own image. Zoom with `+` and `-`, press `f` to fit and `q` to quit. An image with an ICC profile loads converted to sRGB, and the status line names the profile and the text metadata. |
 | `./build/examples/embedded` | A logo and a font compiled in by `tools/fdkres`, decoded from memory. |
 | `./build/examples/async_image typography.ppm` | Load one or more images on worker threads: the window shows the progress, then the pictures. |
 | `./build/examples/svg_click` | Move over the shapes (the pointer cursor follows the hit test) and click one to select its id. |
