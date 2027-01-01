@@ -4628,6 +4628,13 @@ def suite_wayland():
                  "RESULT: FAIL" not in rc.stdout and
                  ("RESULT: SKIPPED: no GL context for an area here" in rc.stdout or
                   rc.stdout.count("RESULT: PASS") >= 38), rc.stdout[-3000:] + rc.stderr[-2000:])
+    # the scene benchmark through the backend: the frames are committed
+    # and the reported rate is the compositor's
+    rc = run_scenario([sys.executable, mock, "--scenario", "perf"],
+                      capture_output=True, text=True, timeout=180)
+    ok &= report("wayland scene benchmark (frames committed, paced rate above zero)",
+                 rc.returncode == 0 and "ALL CHECKS PASSED" in rc.stdout and
+                 "fps=0.0" not in rc.stdout, rc.stdout[-3000:] + rc.stderr[-2000:])
     # the gl_area example's button pauses and resumes the animation
     # (its loop dispatches every event to the widgets)
     rc = run_scenario([sys.executable, mock, "--scenario", "glarea"],

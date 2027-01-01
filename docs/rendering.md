@@ -901,7 +901,9 @@ the depth and layer limits, refused arguments), bounds, change tracking
 and damage, and the canvas drawing against layer compositing done by
 hand. `examples/scene_gallery.c` animates a scene on either path and
 `tests/clients/perf_scene.c` measures both (400 nodes: whole frames with
-every node moving, partial frames with 20). The GL path was verified
+every node moving, partial frames with 20; on Wayland it settles each
+present and its rate is the compositor's, `pacing=frame-callback` on the
+perf line, while X11 measures the drawing alone, `pacing=none`). The GL path was verified
 under Xvfb with Mesa llvmpipe only (software rendering); hardware GPU
 output and performance remain unverified. On 2027-01-01 a native Wayland
 session (labwc 0.8.3 on wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti,

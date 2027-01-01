@@ -39,8 +39,9 @@ session (labwc 0.8.3, wlroots 0.18.2) on the same GPU passed the
 CPU-presented paths and short GL-presented GL-area runs, but repeated GPU
 presents stalled after a few frames; `gl_area_probe` failed only its X11
 capture, `scene_gpu_probe` lost its first frame (presented before the
-Wayland configure), and `perf_scene` reported the CPU path. The stall
-and the lost first frame are fixed in code and checked against the mock
+Wayland configure), and `perf_scene` reported the CPU path and zero
+timings (its loop never processed an event). The stall, the lost first
+frame and the benchmark are fixed in code and checked against the mock
 compositor only (no GPU here); Wayland GL remains not fully verified.
 
 ## Session notes (2027-01-01)

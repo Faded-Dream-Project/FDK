@@ -508,8 +508,16 @@ The platform notes below provide additional context.
    still exit on its own, and its frame count must not run ahead of the
    compositor (`FDK_GPU_DEBUG=1` shows one `swapped=1` per answered
    frame).
-   Harness limits: `perf_scene` reports `path=cpu` on Wayland. Full
-   native Wayland GL verification remains open. (`gl_area_probe` read
+   `perf_scene` on Wayland reported `path=cpu` and zero timings: its
+   loop never processed an event, so the configure never came and
+   every present was dropped or kept, none drawn. It now settles each
+   present (waits, without presenting again, until nothing is pending),
+   so its frames are committed and its rate is the rate the compositor
+   shows them at (`pacing=frame-callback` on the perf line; X11 is
+   unchanged, `pacing=none`); the mock's `perf` scenario checks it
+   against the old loop. Whether the frames go through GL there
+   (`path=gpu`) needs the GPU.
+   Full native Wayland GL verification remains open. (`gl_area_probe` read
    its GL window back through X11 `XGetImage` whatever the backend —
    on Wayland that asked X for a window that is not one (a failed
    capture, or `BadDrawable`/`BadWindow` with `DISPLAY` set); it now

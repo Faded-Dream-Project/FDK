@@ -2069,6 +2069,11 @@ def main():
         # the gl_area example: its button pauses and resumes the
         # animation, which takes fdk_widget_dispatch in its loop
         example = os.path.join(root, "build", "examples", "gl_area")
+    elif scenario == "perf":
+        # the scene benchmark through the backend: every frame must be
+        # drawn and committed (the client settles each present), so the
+        # rate it reports is the rate frames reach the compositor at
+        example = os.path.join(root, "build", "clients", "perf_scene")
 
     log_lines = []
 
@@ -2100,7 +2105,7 @@ def main():
                                           "constraint", "relative",
                                           "inputrate", "fractional",
                                           "icon", "icon-none", "scene", "gl_area",
-                                          "firstframe", "glarea") else None
+                                          "firstframe", "glarea", "perf") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -2154,6 +2159,7 @@ def main():
     # compositor paces frames, the mock only answers callbacks — so
     # run frame-limited instead of blocking for input forever
     scale_args = (["--frames", "4"] if scenario == "scale" else
+                  ["--frames", "30"] if scenario == "perf" else
                   ["--wait-close"])
     proc = subprocess.Popen(
         [example, "--backend", "wayland"] + scale_args
@@ -2315,6 +2321,26 @@ def main():
               skipped or client_out.count("RESULT: PASS") >= 38)
         check("gl_area: no check failed", "RESULT: FAIL" not in client_out)
         check("gl_area: the client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "perf":
+        import re as _re
+        lines = [l for l in client_out.splitlines() if l.startswith("perf: scene")]
+        check("perf: two measurements (every node moving, twenty)", len(lines) == 2)
+        fps = [_re.search(r"fps=([0-9.]+)", l) for l in lines]
+        check("perf: each measurement has a rate above zero",
+              all(f and float(f.group(1)) > 0.0 for f in fps)
+              and "fps=0.0" not in client_out)
+        # 60 moving frames and the first whole frame of each pass, one of
+        # which has nothing to show (nothing changed since the frame before)
+        check("perf: the frames were committed to the compositor (60 presents)",
+              server.buf_frames >= 61)
+        check("perf: the rate is the compositor's (paced by the frame callback)",
+              all("pacing=frame-callback" in l for l in lines))
+        check("perf: no GL context against the mock, said as the CPU path",
+              all("path=cpu" in l for l in lines))
+        check("perf: the client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 
