@@ -99,20 +99,27 @@ Open under Phase 3, in order (the exact next item first):
    the `depth16` example). The canvas's own storage stays 8-bit
    (KNOWN.md gap 6, an open sub-item of the image line, so the parent
    box stays unticked).
-   Next under Phase 3: item 6 (canvas speed against Qt: recreate the
-   PyQt5 venv in /tmp/qtvenv and set `FDK_QT_PATH`), then items 7–10.
-6. Canvas speed: the gradient's vector kernel, strokes, layers, scaled
-   images; before/after against Qt (recreate the PyQt5 venv in
-   /tmp/qtvenv and set `FDK_QT_PATH`).
-7. Retained render nodes / GPU on software GL or the CPU path.
-8. Wide gamut and HDR on the platform side, on the mock compositor.
-9. The reference comparisons still open: signals, accessibility trees,
-   failure paths, counts (and the four positions of one string in Noto
-   Nastaliq Urdu Bold, KNOWN.md gap 4; the Zawgyi fonts of the `mm`
-   samples are not Unicode fonts and are not counted).
-10. Tick the parent boxes only where every sub-item is complete.
-
-Phase 4: items 11–20 (Lists first: in-place editing — the branch at
+6. (next) Canvas speed against Qt. Where it stands: the gradient
+   (`gradient_round_box`) 67.5 ms against Qt's 5.2 — the per-pixel colour
+   in `fdk_canvas_gradient` (src/effects.c) is scalar; strokes
+   (`stroke_500segs`) 17.4 against 6.9; layers (`layer_opacity`) 20.9
+   against 6.8; scaled images are ahead (77.7 against 90). The plan:
+   (a) the gradient's vector kernel in src/simd.c (an AVX2 span kernel
+   selected like the fill kernels): for a linear gradient t is affine in
+   x, so evaluate `round(4096 * (lf + (lt - lf) t))` per channel in
+   doubles four pixels at a time and gather from the srgb table; a radial
+   gradient takes the vector square root; the pixels must stay identical
+   (compare a gradient canvas before and after, byte for byte, and run
+   the art, scene and composite regressions); (b) profile the stroke
+   (`perf_canvas`, `stroke_500segs`) and the layer pop; (c) recreate the
+   PyQt5 venv in /tmp/qtvenv, set `FDK_QT_PATH`, run
+   tests/qt_canvas.py and tests/clients/perf_canvas.c, and update the two
+   tables of docs/rendering.md (Canvas performance, Against Qt's
+   painter) with before/after. Then items 7–10.
+Items 7–10 of Phase 3 and Phase 4 items 11–20 are not started
+(see Roadmap.md for their lines; every parent box stays unticked
+until all of its sub-items are). Phase 4 would start with the Lists
+(item 11, in-place editing first — the branch at
 the end of the TABLE case of `fdk__data_click` in `src/widget_data.c`,
 which already reports `on_activate`, opens an FDK_W_ENTRY over the
 cell; the table is not a container, so its absolutely positioned child
@@ -123,5 +130,3 @@ column views), then item 21 (the history cleanup: bundle backup
 outside the repo, git filter-repo for the two identities and the
 Co-Authored-By lines, `--force-with-lease`, the hashes in the docs).
 
-Housekeeping: `/tmp/fdk-base` is a worktree at `2a43e29` (remove it
-with `git worktree remove /tmp/fdk-base --force` when done with it).
