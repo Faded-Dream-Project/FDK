@@ -94,36 +94,25 @@ static long sum_abs(const unsigned char *p, int n)
 
 /* the filtered scanlines with the per-row best filter, one byte of
  * filter tag each: the classic heuristic */
-static unsigned char *filter_image(const fdk_image *img)
+/* the rows are RGBA bytes (8 bits) or big-endian RGBA samples (16) */
+static unsigned char *filter_rows(const unsigned char *rows, int rowbytes, int h, int bpp)
 {
-    int w = img->w, h = img->h;
-    int bpp = 4; /* colour type 6 */
-    size_t rowbytes = (size_t)w * 4;
-    unsigned char *out = fdk__mem_alloc(rowbytes + 1, (size_t)h);
+    unsigned char *out = fdk__mem_alloc((size_t)rowbytes + 1, (size_t)h);
     if (!out)
         return NULL;
-    unsigned char *prev = calloc(rowbytes, 1);
-    unsigned char *cur = malloc(rowbytes);
+    unsigned char *prev = calloc((size_t)rowbytes, 1);
     unsigned char *cand[4]; /* sub, up, avg, paeth candidates */
     for (int k = 0; k < 4; k++)
-        cand[k] = malloc(rowbytes);
-    if (!prev || !cur || !cand[0] || !cand[1] || !cand[2] || !cand[3]) {
+        cand[k] = malloc((size_t)rowbytes);
+    if (!prev || !cand[0] || !cand[1] || !cand[2] || !cand[3]) {
         free(prev);
-        free(cur);
         for (int k = 0; k < 4; k++)
             free(cand[k]);
         free(out);
         return NULL;
     }
     for (int y = 0; y < h; y++) {
-        /* ARGB byte order per pixel: PNG wants RGBA */
-        for (int x = 0; x < w; x++) {
-            uint32_t p = img->pixels[(size_t)y * w + x];
-            cur[x * 4 + 0] = (unsigned char)(p >> 16);
-            cur[x * 4 + 1] = (unsigned char)(p >> 8);
-            cur[x * 4 + 2] = (unsigned char)p;
-            cur[x * 4 + 3] = (unsigned char)(p >> 24);
-        }
+        const unsigned char *cur = rows + (size_t)y * (size_t)rowbytes;
         int n = (int)rowbytes;
         filter_sub(cur, cand[0], n, bpp);
         filter_up(cur, prev, cand[1], n);
@@ -147,7 +136,6 @@ static unsigned char *filter_image(const fdk_image *img)
         memcpy(prev, cur, rowbytes);
     }
     free(prev);
-    free(cur);
     for (int k = 0; k < 4; k++)
         free(cand[k]);
     return out;
@@ -203,19 +191,12 @@ static size_t chunk(unsigned char *dst, const char *type,
 
 /* PUBLIC: encode a straight-ARGB image as PNG into out (malloc'd);
  * returns the byte count or 0 on failure. */
-size_t fdk_png_encode(const fdk_image *img, unsigned char **out)
+/* the document around filtered rows of `depth` bits per sample (colour
+ * type 6) */
+static size_t encode_rows(unsigned char *filtered, int w, int h, int rowbytes, int depth,
+                          unsigned char **out)
 {
-    if (!img || !img->pixels || img->w <= 0 || img->h <= 0 || !out) {
-        fdk__set_error("png_encode: empty image");
-        return 0;
-    }
-    *out = NULL;
-    unsigned char *filtered = filter_image(img);
-    if (!filtered) {
-        fdk__set_error("png_encode: out of memory (filters)");
-        return 0;
-    }
-    size_t raw_n = (size_t)img->h * ((size_t)img->w * 4 + 1);
+    size_t raw_n = (size_t)h * ((size_t)rowbytes + 1);
     size_t z_n = 0;
     unsigned char *z = zlib_store(filtered, raw_n, &z_n);
     free(filtered);
@@ -233,9 +214,9 @@ size_t fdk_png_encode(const fdk_image *img, unsigned char **out)
     static const unsigned char sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
     memcpy(png, sig, 8);
     unsigned char ihdr[13];
-    put_be32(ihdr + 0, (uint32_t)img->w);
-    put_be32(ihdr + 4, (uint32_t)img->h);
-    ihdr[8] = 8;  /* bit depth */
+    put_be32(ihdr + 0, (uint32_t)w);
+    put_be32(ihdr + 4, (uint32_t)h);
+    ihdr[8] = (unsigned char)depth;
     ihdr[9] = 6;  /* colour type: RGBA */
     ihdr[10] = 0; /* deflate */
     ihdr[11] = 0; /* adaptive filtering (per-row heuristic used) */
@@ -247,6 +228,92 @@ size_t fdk_png_encode(const fdk_image *img, unsigned char **out)
     free(z);
     *out = png;
     return o;
+}
+
+size_t fdk_png_encode(const fdk_image *img, unsigned char **out)
+{
+    if (!img || !img->pixels || img->w <= 0 || img->h <= 0 || !out) {
+        fdk__set_error("png_encode: empty image");
+        return 0;
+    }
+    *out = NULL;
+    int w = img->w, h = img->h, rowbytes = w * 4;
+    /* ARGB words per pixel: PNG wants RGBA bytes */
+    unsigned char *rows = malloc((size_t)rowbytes * (size_t)h);
+    if (!rows) {
+        fdk__set_error("png_encode: out of memory");
+        return 0;
+    }
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            uint32_t p = img->pixels[(size_t)y * w + x];
+            unsigned char *r = rows + (size_t)y * rowbytes + x * 4;
+            r[0] = (unsigned char)(p >> 16);
+            r[1] = (unsigned char)(p >> 8);
+            r[2] = (unsigned char)p;
+            r[3] = (unsigned char)(p >> 24);
+        }
+    }
+    unsigned char *filtered = filter_rows(rows, rowbytes, h, 4);
+    free(rows);
+    if (!filtered) {
+        fdk__set_error("png_encode: out of memory (filters)");
+        return 0;
+    }
+    return encode_rows(filtered, w, h, rowbytes, 8, out);
+}
+
+size_t fdk_png_encode16(const fdk_image16 *img, unsigned char **out)
+{
+    if (!img || !img->pixels || img->w <= 0 || img->h <= 0 || !out) {
+        fdk__set_error("png_encode: empty image");
+        return 0;
+    }
+    *out = NULL;
+    int w = img->w, h = img->h, rowbytes = w * 8;
+    unsigned char *rows = malloc((size_t)rowbytes * (size_t)h);
+    if (!rows) {
+        fdk__set_error("png_encode: out of memory");
+        return 0;
+    }
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const uint16_t *p = img->pixels + ((size_t)y * w + x) * 4;
+            unsigned char *r = rows + (size_t)y * rowbytes + x * 8;
+            for (int c = 0; c < 4; c++) {
+                r[c * 2] = (unsigned char)(p[c] >> 8);
+                r[c * 2 + 1] = (unsigned char)p[c];
+            }
+        }
+    }
+    unsigned char *filtered = filter_rows(rows, rowbytes, h, 8);
+    free(rows);
+    if (!filtered) {
+        fdk__set_error("png_encode: out of memory (filters)");
+        return 0;
+    }
+    return encode_rows(filtered, w, h, rowbytes, 16, out);
+}
+
+int fdk_image16_save_png(const fdk_image16 *img, const char *path)
+{
+    unsigned char *png = NULL;
+    size_t n = fdk_png_encode16(img, &png);
+    if (!n)
+        return -1;
+    FILE *fp = fopen(path, "wb");
+    if (!fp) {
+        fdk__set_error("png_encode: cannot open %s", path);
+        free(png);
+        return -1;
+    }
+    bool ok = fwrite(png, 1, n, fp) == n;
+    if (fclose(fp) != 0)
+        ok = false;
+    free(png);
+    if (!ok)
+        fdk__set_error("png_encode: cannot write %s", path);
+    return ok ? 0 : -1;
 }
 
 int fdk_image_save(const fdk_image *img, const char *path)

@@ -4535,6 +4535,41 @@ FDK_API fdk_stream_status fdk_image_stream_status(const fdk_image_stream *stream
  * width the header gave and the rows decoded so far. */
 FDK_API const fdk_image *fdk_image_stream_image(const fdk_image_stream *stream);
 
+/* ------------------------------------------------------------ 16-bit pictures ---
+ * A picture with 16 bits per channel: the full depth of a PNG with
+ * 16-bit samples (every colour type, interlaced too). Pictures with
+ * fewer bits — a PNG of another depth, or any other format — load at
+ * 8 bits scaled to 16 (each sample v becomes v * 257). The pixels are
+ * R, G, B, A per pixel, straight alpha, 0..65535, in sRGB.
+ */
+typedef struct {
+    int w, h;
+    uint16_t *pixels; /* 4 samples per pixel: R, G, B, A */
+} fdk_image16;
+/* As fdk_image_load and fdk_image_load_mem, at 16 bits: the picture is
+ * turned as its EXIF orientation says; a colour profile is not applied
+ * (the conversion is 8-bit). */
+FDK_API int fdk_image_load16(const char *path, fdk_image16 *out);
+FDK_API int fdk_image_load_mem16(const void *data, size_t size, fdk_image16 *out);
+FDK_API void fdk_image16_free(fdk_image16 *img);
+/* The picture at 8 bits per channel, each sample rounded to v / 257
+ * ((v + 128) / 257, so 65535 is 255); out->pixels is allocated
+ * (fdk_image_free it). */
+FDK_API int fdk_image16_to_image(const fdk_image16 *img, fdk_image *out);
+/* The picture as a PNG with 16-bit samples (colour type 6). */
+FDK_API int fdk_image16_save_png(const fdk_image16 *img, const char *path);
+/* Draw the picture into the w x h pixels at (x, y): the samples are
+ * resampled at 16 bits (bilinear for enlargements, the average of the
+ * pixels under the destination for reductions), blended over the canvas
+ * at 16 bits per channel under the canvas's opacity, and quantized to
+ * the canvas's 8 bits once. The clip applies. Under a transform other
+ * than a whole-pixel translation, or with a blend mode other than
+ * source-over, the picture is drawn through the 8-bit path, rounded. A
+ * record attached to the canvas receives the 8-bit picture. */
+FDK_API void fdk_canvas_draw_image16_at(fdk_canvas *cv, const fdk_image16 *img,
+                                        double x, double y, double w, double h);
+FDK_API void fdk_canvas_draw_image16(fdk_canvas *cv, const fdk_image16 *img, int x, int y);
+
 /* Asynchronous loading: fdk_image_load_async decodes the file on a
  * thread of its own and reports on the main thread, from the event loop
  * (fdk_wait_event and fdk_next_event poll; fdk_async_poll runs the

@@ -185,6 +185,9 @@ bool fdk__path_round_box(fdk_path *p, fdk_round_box b);
 /* command i (0 <= i < the command count): its kind (0 move, 1 line,
  * 2 quadratic, 3 cubic, 4 close) and up to six of its points */
 void fdk__path_command(const fdk_path *p, int i, int *kind, double *pt);
+bool fdk__pixels_orient(const void *pixels, int w, int h, int orientation, size_t pixel_size,
+                        void **out_pixels, int *out_w, int *out_h);
+size_t fdk_png_encode16(const fdk_image16 *img, unsigned char **out);
 bool fdk__path_copy(fdk_path *dst, const fdk_path *src);
 /* the device rectangle a transformed box touches, clipped to the
  * canvas clip (w == 0 when nothing is visible) */
@@ -554,6 +557,7 @@ void fdk__fill_span(fdk_color *dst, fdk_color c, int n);
 /* ------------------------------------------------------------------ events */
 
 bool fdk__png_decode(const unsigned char *, size_t, fdk_image *);
+bool fdk__png_decode16(const unsigned char *, size_t, fdk_image16 *);
 /* The EXIF orientation of an image file (1..8, 0 when it has none;
  * src/exif.c) and the turn that makes a loaded image upright. */
 int fdk__image_orientation(const uint8_t *p, size_t n);

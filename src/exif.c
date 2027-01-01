@@ -135,16 +135,20 @@ int fdk__image_orientation(const uint8_t *p, size_t n)
     return 0;
 }
 
-bool fdk__image_orient(fdk_image *img, int orientation)
+/* the pixels of a picture turned as the orientation says, whatever
+ * their pixel size (a new allocation; the old one is not freed) */
+bool fdk__pixels_orient(const void *pixels, int w, int h, int orientation, size_t pixel_size, void **out_pixels,
+                        int *out_w, int *out_h)
 {
-    if (!img || !img->pixels || orientation < 2 || orientation > 8)
-        return true;
-    int w = img->w, h = img->h;
+    *out_pixels = NULL;
+    if (!pixels || orientation < 2 || orientation > 8)
+        return false;
     bool turn = orientation >= 5; /* the axes swap */
     int ow = turn ? h : w, oh = turn ? w : h;
-    uint32_t *out = malloc(sizeof(uint32_t) * (size_t)ow * (size_t)oh);
+    unsigned char *out = malloc(pixel_size * (size_t)ow * (size_t)oh);
     if (!out)
         return false;
+    const unsigned char *src = pixels;
     for (int y = 0; y < oh; y++) {
         for (int x = 0; x < ow; x++) {
             int sx, sy;
@@ -157,9 +161,24 @@ bool fdk__image_orient(fdk_image *img, int orientation)
             case 7: sx = w - 1 - y; sy = h - 1 - x; break;     /* the other diagonal */
             default: sx = w - 1 - y; sy = x; break;            /* turned 90 counter-clockwise */
             }
-            out[(size_t)y * ow + x] = img->pixels[(size_t)sy * w + sx];
+            memcpy(out + ((size_t)y * ow + x) * pixel_size, src + ((size_t)sy * w + sx) * pixel_size,
+                   pixel_size);
         }
     }
+    *out_pixels = out;
+    *out_w = ow;
+    *out_h = oh;
+    return true;
+}
+
+bool fdk__image_orient(fdk_image *img, int orientation)
+{
+    if (!img || !img->pixels || orientation < 2 || orientation > 8)
+        return true;
+    void *out;
+    int ow, oh;
+    if (!fdk__pixels_orient(img->pixels, img->w, img->h, orientation, sizeof(uint32_t), &out, &ow, &oh))
+        return false;
     free(img->pixels);
     img->pixels = out;
     img->w = ow;

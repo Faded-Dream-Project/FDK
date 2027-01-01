@@ -261,6 +261,52 @@ the four containers are compared with the generator's list, and a
 missing file, a file without a profile and a profile cut short fail
 cleanly. The regression runs clean under the sanitizers.
 
+### 16-bit pictures
+
+`fdk_image16` is a picture with 16 bits per channel (R, G, B, A,
+straight alpha, 0..65535). A PNG with 16-bit samples decodes at its
+full depth — every colour type, a colour key or a grey level in
+`tRNS`, interlaced or not — through the same decoder as the 8-bit
+picture (src/image.c: the samples of a pixel are computed once at 16
+bits and the 8-bit pixels are their high bytes, so the two loads of one
+file agree). A picture with fewer bits — a PNG of another depth or any
+other format — loads at 8 bits scaled to 16 (each sample v becomes
+v·257), because the other decoders keep 8-bit samples. The EXIF
+orientation turns a 16-bit picture as it turns an 8-bit one; a colour
+profile is not applied to it (the conversion is 8-bit). The picture
+converts to 8 bits by rounding each sample to v/257
+(`fdk_image16_to_image`) and saves as a PNG with 16-bit samples
+(`fdk_image16_save_png`, FDK's encoder).
+
+The canvas draws a 16-bit picture with the resampling of the 8-bit
+path — bilinear for enlargements, the average of the texels under a
+destination pixel for reductions — but the samples are averaged at 16
+bits (premultiplied by their alpha) and the blend over the canvas pixel
+is computed in 16-bit arithmetic under the canvas's opacity; the one
+quantization to the canvas's 8 bits comes last (`fdk_canvas_draw_image16`).
+Under a transform other than a whole-pixel translation, or with a blend
+mode other than source-over, the picture goes through the 8-bit path,
+rounded; a record attached to the canvas receives the rounded 8-bit
+picture.
+
+Verification: [depth_regression](../tests/depth_regression.c) loads the
+fixtures of [gen_depth_images.py](../tests/gen_depth_images.py) — PNGs
+with 16-bit samples of every colour type and an interlaced one, with
+neighbouring samples that differ in their low bytes only and values
+next to 0 and 65535 — and compares every sample with the generator's
+own evaluation of the format (96 pixels of six files and a PPM), the
+8-bit load's bytes and the 16-bit grey samples with Pillow's decode
+when it is installed (48 colour pixels, 12 grey samples), the saved
+PNG with the loaded picture, the rounding to 8 bits, and the canvas's
+1:1, reduced, enlarged and translated draws with a reference of the
+resampling and the blend written in the test. Two faults found on the
+way are fixed: the footprint of the last pixel of an enlargement read
+one texel past the row (in the 8-bit path too), and the quantization of
+16 bits to 8 is v/257 rounded (a shift by 8 overflowed to 256 for the
+brightest values). The regression runs clean under the sanitizers; the
+`depth16` example writes a ramp of one 16-bit step per pixel and draws
+it reduced.
+
 ### JPEG decoding
 
 `fdk_image_load` decodes JPEG in-tree (ISO/IEC 10918-1): baseline and

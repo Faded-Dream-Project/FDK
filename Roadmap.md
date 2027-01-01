@@ -1391,7 +1391,16 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     preview), every format's complete picture at its end (src/image.c);
     [stream_regression](tests/stream_regression.c) checks a PNG in
     pieces row by row and every format byte by byte
-  - [ ] high bit depths in the canvas
+  - [x] high bit depths — 16-bit pictures (`fdk_image16`): a PNG with
+    16-bit samples decodes at full depth, other pictures scale to 16
+    bits, the canvas resamples and blends them at 16 bits before one
+    quantization (`fdk_canvas_draw_image16`), and they save as 16-bit
+    PNG; [depth_regression](tests/depth_regression.c) compares every
+    sample with an independent evaluation and with Pillow
+  - [ ] the canvas's own storage and compositing at 16 bits (HDR
+    pictures kept at depth through layers and effects) — the canvas
+    stores 8 bits per channel; a 16-bit TIFF loads through its 8-bit
+    decoder scaled to 16 (KNOWN.md gap 6)
 - [ ] Expose grapheme and word boundaries, script runs, glyph clusters,
   font variation axes, language features, bidi caret affinity, selection
   rectangles, hit testing, hyphenation, elision and precise font metrics.

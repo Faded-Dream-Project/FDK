@@ -93,11 +93,14 @@ Open under Phase 3, in order (the exact next item first):
 5. (done) Incremental decoding: `fdk_image_stream` (PNG rows as the
    bytes arrive, every format's complete picture at its end;
    `tests/stream_regression.c`, the `stream_image` example).
-5. (next) High bit depths: 16-bit PNG and TIFF decoded at full depth
-   as an `fdk_image16`, drawn by the canvas with 16-bit resampling, and
-   saved as 16-bit PNG; the canvas's own storage stays 8-bit (say so in
-   KNOWN.md) — the last sub-item of the image line of Roadmap.md; then
-   the parent box of that line.
+5. (done) High bit depths: `fdk_image16` (PNG at full depth, other
+   formats scaled, 16-bit resampling and blending on the canvas, 16-bit
+   PNG; `tests/depth_regression.c` with `tests/gen_depth_images.py`,
+   the `depth16` example). The canvas's own storage stays 8-bit
+   (KNOWN.md gap 6, an open sub-item of the image line, so the parent
+   box stays unticked).
+   Next under Phase 3: item 6 (canvas speed against Qt: recreate the
+   PyQt5 venv in /tmp/qtvenv and set `FDK_QT_PATH`), then items 7–10.
 6. Canvas speed: the gradient's vector kernel, strokes, layers, scaled
    images; before/after against Qt (recreate the PyQt5 venv in
    /tmp/qtvenv and set `FDK_QT_PATH`).

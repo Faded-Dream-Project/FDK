@@ -85,7 +85,9 @@ GPU presentation uses optional GL drivers.
   (svg_export.c; cairosvg draws it within anti-aliasing of FDK's
   pixels); an image whose bytes arrive in pieces decodes through
   fdk_image_stream (a PNG's rows as they arrive, every format's
-  complete picture at its end)
+  complete picture at its end); 16-bit pictures load at full depth from
+  PNG (image.c's png_decode16), convert, save as 16-bit PNG and are
+  drawn with 16-bit resampling and blending
 
 ### Widgets (widget.c, widget_*.c — 52 kinds, all in the suite)
 container, button, label, entry, textedit, textview, list, table
@@ -454,6 +456,13 @@ The platform notes below provide additional context.
    grey one are reported by `fdk_image_info_icc_summary` but not
    applied, so such a picture shows as stored. The conversion is
    8-bit to 8-bit; nothing is dithered.
+6. **The canvas stores 8 bits per channel.** A 16-bit picture
+   (`fdk_image16`) is resampled and blended at 16 bits and quantized
+   once as it is drawn, but everything the canvas composes afterwards
+   — layers, effects, gradients, further draws — happens in its 8-bit
+   pixels, so an HDR or wide-gamut picture does not keep its depth
+   through a composition. A 16-bit TIFF loads at 8 bits scaled to 16
+   (its decoder keeps the high byte); only PNG decodes at full depth.
 
 Closed in session 8 (for the record): CFF/OTF font loading (the
 Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get

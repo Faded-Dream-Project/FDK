@@ -167,7 +167,7 @@ def check(tmp):
     OUTPUT.mkdir(exist_ok=True)
     names = {p.stem for p in (ROOT / "examples").glob("*.c")}
     if names != TITLES.keys() | {"typography", "gl_surface",
-                                 "shortcuts", "vector_export"}:
+                                 "shortcuts", "vector_export", "depth16"}:
         raise RuntimeError("Update the example list in tests/examples.py")
     run(APPS / "typography")
     image = OUTPUT / "typography.ppm"
@@ -176,6 +176,9 @@ def check(tmp):
     print(run(APPS / "shortcuts").strip())
     print(run(APPS / "vector_export", str(OUTPUT / "vector_export.svg"),
               str(OUTPUT / "vector_export.png")).strip())
+    print(run(APPS / "depth16", str(OUTPUT / "depth16_ramp.png"), str(OUTPUT / "depth16_canvas.png")).strip())
+    if not (OUTPUT / "depth16_canvas.png").exists():
+        raise RuntimeError("depth16 wrote no canvas")
     document = (OUTPUT / "vector_export.svg").read_text()
     if not document.startswith("<?xml") or "<svg" not in document or document.count("<") != document.count("</") + \
             document.count("/>"):
