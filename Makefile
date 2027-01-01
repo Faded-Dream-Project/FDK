@@ -260,14 +260,14 @@ install: $(LIB_A) $(LIB_SO)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(FDK_VERSION)|' \
 	    -e 's|@PRIVATE_LIBS@|$(BACKEND_LIBS) $(if $(HAVE_THREADS),-pthread)|' fdk.pc.in > $(DESTDIR)$(PREFIX)/lib/pkgconfig/fdk.pc
 
-REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression scene_regression color_regression otlayout_regression fallback_regression varfont_regression textseg_regression paragraph_regression pathops_regression emoji_layouts_regression varfix_regression mvar_regression cff2_regression hyphen_regression avar2_regression exif_regression
+REGRESSIONS := desktop_regression keyboard_regression input_regression model_regression contact_regression animation_regression art_regression custom_layout_regression object_regression property_regression table_oom_regression menu_oom_regression oom_regression parser_oom_regression shortcut_regression path_regression transform_regression composite_regression jpeg_regression gif_regression webp_regression tiff_regression ico_regression icon_theme_regression svg_anim_regression image_async_regression scene_regression color_regression otlayout_regression fallback_regression varfont_regression textseg_regression paragraph_regression pathops_regression emoji_layouts_regression varfix_regression mvar_regression cff2_regression hyphen_regression avar2_regression exif_regression indic_regression use_regression cff_regression
 .PHONY: regressions
 # resource_regression needs the generated images and font (its rule below)
 regressions: $(REGRESSIONS:%=$(BUILD)/%) $(BUILD)/resource_regression
 	@set -e; for test in $^; do echo "Running $$test"; "$$test"; done
 
 # (the paragraph regression has its own rule below: the test font path)
-$(filter-out $(BUILD)/paragraph_regression $(BUILD)/emoji_layouts_regression $(BUILD)/varfix_regression $(BUILD)/mvar_regression $(BUILD)/cff2_regression $(BUILD)/hyphen_regression $(BUILD)/avar2_regression $(BUILD)/exif_regression,$(REGRESSIONS:%=$(BUILD)/%)): $(BUILD)/%: tests/%.c $(LIB_A)
+$(filter-out $(BUILD)/paragraph_regression $(BUILD)/emoji_layouts_regression $(BUILD)/varfix_regression $(BUILD)/mvar_regression $(BUILD)/cff2_regression $(BUILD)/hyphen_regression $(BUILD)/avar2_regression $(BUILD)/exif_regression $(BUILD)/indic_regression $(BUILD)/use_regression $(BUILD)/cff_regression,$(REGRESSIONS:%=$(BUILD)/%)): $(BUILD)/%: tests/%.c $(LIB_A)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc $< $(TEST_EXTRA) $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # the resource regression compares every loader's memory and file paths
@@ -335,6 +335,29 @@ $(BUILD)/cff_fixture.otf: tests/gen_cff_fixture.py | $(BUILD)
 $(BUILD)/cff_regression: tests/cff_regression.c $(LIB_A) $(BUILD)/cff_fixture.otf
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc -Itests \
 	    -DFDK_CFF_FIXTURE="\"$(abspath $(BUILD)/cff_fixture.otf)\"" \
+	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+# the Indic regression shapes the generated Devanagari font (GSUB, GPOS
+# and GDEF tables built by hand: tests/gen_indic_font.py)
+$(BUILD)/indic.ttf: tests/gen_indic_font.py | $(BUILD)
+	python3 tests/gen_indic_font.py $@ >/dev/null
+$(BUILD)/indic_regression: tests/indic_regression.c $(LIB_A) $(BUILD)/indic.ttf
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc -Itests \
+	    -DFDK_INDIC_FIXTURE="\"$(abspath $(BUILD)/indic.ttf)\"" \
+	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
+# the complex-script regression shapes the generated USE font (the
+# Hangul, Sogdian, Mongolian, Khudawadi, Sundanese, Hebrew, Arabic and
+# Syriac glyphs and layout tables: tests/gen_use_font.py)
+$(BUILD)/use.ttf: tests/gen_use_font.py tests/gen_indic_font.py | $(BUILD)
+	python3 tests/gen_use_font.py $@ >/dev/null
+# ... and the Arabic fallback font (tests/gen_arabic_fallback_font.py,
+# its letter forms from src/arabic_fallback.inc)
+$(BUILD)/fallback.ttf: tests/gen_arabic_fallback_font.py tests/gen_indic_font.py \
+                        tests/gen_use_font.py src/arabic_fallback.inc | $(BUILD)
+	python3 tests/gen_arabic_fallback_font.py $@ >/dev/null
+$(BUILD)/use_regression: tests/use_regression.c $(LIB_A) $(BUILD)/use.ttf $(BUILD)/fallback.ttf
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc -Itests \
+	    -DFDK_USE_FIXTURE="\"$(abspath $(BUILD)/use.ttf)\"" \
+	    -DFDK_FALLBACK_FIXTURE="\"$(abspath $(BUILD)/fallback.ttf)\"" \
 	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 $(BUILD)/paragraph_regression: tests/paragraph_regression.c $(LIB_A) $(BUILD)/examples/fixture.ttf
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc \
