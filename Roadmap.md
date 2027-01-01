@@ -859,7 +859,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   no EGL), are unverified; see [retained scenes](docs/rendering.md#retained-scenes).
 - [x] Render directly into a [dedicated GL window](examples/gl_surface.c)
   and read back cyan pixels on Xvfb and Weston with Mesa llvmpipe.
-- [ ] Add an embeddable GL area alongside the dedicated GL window. Keep Vulkan optional
+- [x] Add an embeddable GL area alongside the dedicated GL window. Keep Vulkan optional
   - [x] embeddable GL area (`fdk_gl_area_create`: a widget whose content the
     application draws with OpenGL, rendered into an offscreen framebuffer on
     a per-window GL context — sharing objects with the presentation context
@@ -870,12 +870,16 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     [gl_area_probe](tests/clients/gl_area_probe.c) and
     [gl_area.c](examples/gl_area.c); verified under Xvfb with Mesa llvmpipe
     on both present paths, with the X server's pixels checked on the GL
-    window, and under ASan+UBSan+LSan. Each render reads the framebuffer
-    back, the price of compositing with the widgets around it. Hardware GPU
-    output and speed are unverified; the mock Wayland compositor offers no
-    EGL, so the Wayland path is unverified as well; see
-    [GL areas](docs/rendering.md#gl-areas). Vulkan is not involved: it stays
-    optional and is not implemented.)
+    window, and under ASan+UBSan+LSan. Hardware GPU output was verified on
+    X11 with an NVIDIA GeForce GTX 1050 Ti (driver 550.163.01, OpenGL
+    4.6.0): the example's GL-presented window ran with `FDK_GPU=1` and
+    rendered the rotating triangle, and the probe passed when its window
+    was raised above the live desktop. Speed is unverified; the mock
+    Wayland compositor offers no EGL, so the Wayland path is unverified
+    as well; see
+    [GL areas](docs/rendering.md#gl-areas). Open: the example's pause/resume
+    button is inert because its loop never calls `fdk_widget_dispatch`.
+    Vulkan is not involved: it stays optional and is not implemented.)
   - [x] Vulkan stays optional (an additional backend, never required) —
     nothing in FDK requires it: the GL backend is loaded at runtime and
     every window falls back to the CPU canvas without it, the public API
@@ -968,9 +972,14 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       cursive attachment (`curs`) with the chain reversal that keeps
       its attachments a tree (Noto Nastaliq Urdu's line).
   The [sweep](tests/clients/otl_compare.c) over the installed fonts —
-  1,927 fonts here, 86 script groups with several strings each —
-  agrees with libharfbuzz on every string of every script group: the
-  same glyph ids, clusters, advances and offsets. The regressions:
+  2,466 fonts here, 86 script groups with several strings each —
+  agrees with libharfbuzz on every string of every script group for
+  2,427 of them: the same glyph ids, clusters, advances and offsets.
+  The 39 that differ are 36 Noto Looped Thai UI faces (one Thai string,
+  a glyph id: 0 against HarfBuzz's 69), the two DejaVu Sans Bold
+  Oblique faces (two Hebrew strings each, mark positions two units
+  apart) and Noto Nastaliq Urdu Bold (four positions of one string). The
+  regressions:
   [otlayout_regression](tests/otlayout_regression.c),
   [indic_regression](tests/indic_regression.c) on a generated font,
   [use_regression](tests/use_regression.c) on two generated fonts
@@ -979,7 +988,8 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   [win1256_regression](tests/win1256_regression.c) on a font laid out
   like the Windows-1256 Arabic fonts (the hand-coded table HarfBuzz
   applies on Windows, compared with a build of libharfbuzz that has
-  it). Open: four positions of one string in Noto Nastaliq Urdu Bold
+  it). Open: the sweep's 39 differing fonts — Noto Nastaliq Urdu
+  Bold's cursive attachment and the Thai and Hebrew differences
   (KNOWN.md).
 - [x] The device tables of GPOS: the VariationIndex tables (the deltas
   of the item variation store of GDEF 1.3 at the font's coordinates)
@@ -993,7 +1003,9 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   compares every glyph with libharfbuzz at three pixel sizes and six
   coordinates (kerning, placements, marks);
   [otl_compare](tests/clients/otl_compare.c) also shapes every
-  variable font at its instances (15 of the two installed fonts agree).
+  variable font at its instances; no variable font was installed in
+  the 2027-01-01 run (0 fonts, 0 instances), while an earlier run's
+  installed two-axis Inconsolata agreed on all ten.
 - [x] Font fallback across scripts, verified with CJK and emoji: an explicit
   list (`fdk_font_set_fallbacks`) and the system's fonts (probed once per
   file for the scripts they cover, the closest family first, colour emoji
@@ -1048,13 +1060,17 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     in their run format, whatever their length. The
     [regression](tests/varfont_regression.c) sets Noto Serif SC Variable
     to weight 900 and matches the family's static Black face (ink within
-    3 %, identical here) and libharfbuzz's advances at four coordinates;
+    3 %, identical in that run) and libharfbuzz's advances at four
+    coordinates when the font is installed (on this machine it skipped:
+    Noto Serif SC was not installed);
     [otl_compare](tests/clients/otl_compare.c) shapes every variable
     font at its instances (each axis alone at its ends and middle, all
-    the axes and each pair at their ends): the installed two-axis
-    Inconsolata agrees with libharfbuzz on all ten, which is how the
+    the axes and each pair at their ends): an earlier run's two-axis
+    Inconsolata agreed with libharfbuzz on all ten, which is how the
     region evaluation of the item variation stores was corrected (an
-    axis without a peak had dropped its region at other coordinates);
+    axis without a peak had dropped its region at other coordinates),
+    while no variable font was installed on this machine (the sweep
+    reported 0 variable fonts and 0 instances);
     [varfix_regression](tests/varfix_regression.c) draws a generated
     font ([generator](tests/gen_varfont_fixture.py), plain struct and
     zlib-free) whose tuples name only some points and checks the
@@ -1134,8 +1150,10 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       Greek, Cyrillic, Vietnamese and Arabic strings with identical
       glyphs and positions within 1/64 px. The
       [sweep](tests/clients/otl_compare.c) over the installed fonts:
-      60 of 119 agree on the whole corpus, 55 differ only in
-      Devanagari (the Indic shaper), 4 lack the mark glyphs.
+      2,427 of 2,466 agree on the whole corpus; 36 Noto Looped Thai UI
+      faces differ on one Thai glyph, the two DejaVu Sans Bold Oblique
+      faces on two Hebrew mark positions each, and Noto Nastaliq Urdu
+      Bold on four positions of one string.
 - [x] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
   - [x] rich paragraphs with per-run attributes — `fdk_paragraph` lays
     UTF-8 text out at a wrap width (lazily, after any setting changes):

@@ -35,11 +35,12 @@ GPU presentation uses optional GL drivers.
 - Font stack: TrueType + CFF parsing, glyph rasterisation, OpenType
   shaping (otlayout.c and the shapers beside it: Arabic and Syriac,
   Indic, the Universal Shaping Engine, Khmer, Myanmar, Thai and Lao,
-  Hangul, Hebrew — matching libharfbuzz 10.2 on every installed font
-  and corpus string but one font's one string (gap 4 below), and on
-  the instances of the installed variable fonts; libharfbuzz is the
-  test suite's reference only, tests/hbref.h — the library loads
-  nothing).
+  Hangul, Hebrew — matching libharfbuzz 10.2 on 2,427 of the 2,466
+  installed font files on the 2027-01-01 machine; the 39 that differ
+  are recorded in gap 4; no variable font was installed there, so the
+  sweep's instance check reported 0 fonts and 0 instances, while the
+  generated variable-font regressions pass; libharfbuzz is the test
+  suite's reference only, tests/hbref.h — the library loads nothing).
 - Wayland via libwayland-client (the protocol
   is marshalled by hand in platform_wayland.c/wayland_client.h —
   including the xdg_toplevel_icon_v1 tables for window icons).
@@ -449,7 +450,11 @@ The platform notes below provide additional context.
    and `mkmk` lookups only and no hinting tables; the cause is in the
    cursive attachment chain, not traced yet. The Zawgyi fonts of the
    `mm` sample directory are not Unicode fonts (their cmaps are the
-   Zawgyi code points) and are not counted.
+   Zawgyi code points) and are not counted. The 2027-01-01 sweep over
+   2,466 fonts also found 36 Noto Looped Thai UI faces differing on
+   one Thai string (glyph 10 is 0 against HarfBuzz's 69) and the two
+   DejaVu Sans Bold Oblique faces on two Hebrew strings each (mark
+   positions two units apart); all other covering fonts agree.
 5. **Profiles of other shapes**: the loader converts through
    matrix/TRC RGB profiles only. A lookup-table profile (`A2B0`,
    the usual shape of camera and printer profiles), a CMYK one and a

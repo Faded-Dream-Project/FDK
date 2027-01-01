@@ -96,8 +96,10 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
 - [GL surface](../examples/gl_surface.c) uses a dedicated GPU window.
   The Wayland EGL platform constant was wrong. Mesa llvmpipe now
   returns a cyan pixel (0, 255, 255) under Xvfb and nested Weston.
-  This tests software rendering. A composited GL child widget and
-  context recovery after driver reset remain separate work.
+  This tests software rendering. The embeddable GL area is now
+  implemented and was run on X11 with a physical NVIDIA GPU (GTX 1050
+  Ti, driver 550.163.01); context recovery after driver reset remains
+  separate work.
 - X11 drag-and-drop file promises (`XdndDirectSave0`) are implemented
   for both source and target through `fdk_drag_set_filename` and
   `fdk_drop_set_save_dir`. `tests/selftest.py` runs two-process Xvfb
@@ -196,6 +198,9 @@ Some older APIs still need individual error and ownership contracts.
 - MinGW linked the library and 58 Windows-capable examples. No Windows
   runtime was available to exercise clipboard, shell integration, DPI,
   keyboard or GPU behaviour. macOS remains a stub because AppKit and a
-  macOS runtime were unavailable. Physical Mesa and NVIDIA testing,
+  macOS runtime were unavailable. On 2027-01-01 the embeddable GL area
+  was run on X11 with a physical NVIDIA GeForce GTX 1050 Ti (driver
+  550.163.01, OpenGL 4.6.0): a GL-presented window and the GL area
+  probe both rendered on the GPU. Wayland GL, physical Mesa testing,
   real touch and pen devices, mixed-DPI displays and live desktop input
   methods remain necessary before release.

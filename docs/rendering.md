@@ -955,9 +955,16 @@ pixels (both halves, the top and bottom rows, the rectangle's bounds, a
 half-transparent clear composited un-premultiplied within ±2), the X
 server's own pixels on the GL window, animation, idle frames, a size change,
 error reporting, two areas, the input hook and the release in either order;
-it is part of the self-test with ASan+UBSan+LSan. The Wayland mock compositor
-offers no EGL, so the probe reports a skip there. Hardware GPU output and
-performance are unverified.
+it is part of the self-test with ASan+UBSan+LSan. Hardware GPU output was
+verified on X11 with an NVIDIA GeForce GTX 1050 Ti (driver 550.163.01,
+OpenGL 4.6.0): the example rendered a GL-presented window through OpenGL
+with `FDK_GPU=1`, and the probe passed once its window was raised (the
+probe's `XGetImage` check reads what is on screen, and the probe does not
+raise its window on a live desktop). Performance on hardware is unverified.
+The Wayland mock compositor offers no EGL, so the probe reports a skip there;
+the Wayland GL path is unverified. Open: the example's pause/resume button
+does not fire because its event loop does not call `fdk_widget_dispatch`;
+the area's input hook itself passes in the probe.
 
 ## Colour spaces
 
@@ -1279,19 +1286,23 @@ pseudo-random, a counter) still shapes glyphs inside the font. The
 probe `tests/clients/otl_compare.c` runs the corpus of 86 script
 groups (several strings each: letters with every vowel sign and
 consonant sign, words, the marks stacked) over every installed font
-and prints the fonts that differ: on this machine's 1,967 fonts all
-but one agree with libharfbuzz on every string of every script they
-cover — glyph ids, clusters, advances and offsets — including the
+and prints the fonts that differ: on this machine's 2,466 TTF and OTF
+files, 2,427 agree with libharfbuzz on every string of every script
+they cover — glyph ids, clusters, advances and offsets — including the
 unifont samples (the presentation forms), Noto Nastaliq Urdu Regular
 (cursive attachment with vertical offsets) and FreeSans (the Syriac
-stretch). The exception is Noto Nastaliq Urdu Bold, whose positions
-differ on one of the twelve strings of the first group (KNOWN.md). A
-variable font is also shaped at its instances (every axis alone at
-its ends and in the middle, all the axes at their ends, each pair of
-axes at its ends): the two installed variable fonts agree on all of
-their 15 instances. The probe shapes at the pixel size set in
-libharfbuzz too (`hb_font_set_ppem`), as the toolkits set it from
-FreeType's size, so the hinting device tables are compared.
+stretch). The 39 that differ are 36 Noto Looped Thai UI faces (one Thai
+string, a glyph id: 0 against HarfBuzz's 69), the two DejaVu Sans Bold
+Oblique faces (two Hebrew strings each, mark positions two units
+apart), and Noto Nastaliq Urdu Bold, whose four positions differ on one
+of the twelve strings of the first group (KNOWN.md). A variable font is
+also shaped at its instances (every axis alone at its ends and in the
+middle, all the axes at their ends, each pair of axes at its ends):
+no variable font is installed on this machine, so the sweep reported
+0 variable fonts and 0 instances (an earlier run's two installed
+variable fonts agreed on all 15 instances). The probe shapes at the
+pixel size set in libharfbuzz too (`hb_font_set_ppem`), as the toolkits
+set it from FreeType's size, so the hinting device tables are compared.
 The shapers without a reference font on the machine are checked
 against generated fonts: [indic_regression](tests/indic_regression.c)
 on `tests/gen_indic_font.py`'s (the reordering and ligatures of the
@@ -2037,5 +2048,7 @@ the pixels at the start, half the way and the end.
 checks gradient stops, transparency, clipped groups and shadow profiles,
 and compares canvas RGB with the actual X11 drawable and mock Wayland
 buffer. On machines with libGL it also reads back the swapped GLX window.
-The Xvfb GLX check used Mesa llvmpipe. No physical GPU or Wayland EGL
-readback was tested.
+The Xvfb GLX check used Mesa llvmpipe. No physical GPU was used for that
+effects check and no Wayland EGL readback was tested; the GL area was
+separately run on X11 with an NVIDIA GeForce GTX 1050 Ti (see
+[GL areas](#gl-areas)).
