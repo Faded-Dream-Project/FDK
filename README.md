@@ -290,6 +290,7 @@ the next example in the same terminal.
 | `./build/examples/color_spaces` | Swatches and gradients described in sRGB, Display P3, Adobe RGB, Rec. 2020 and Rec. 2100 PQ, each brought into the canvas's sRGB; the terminal lists the conversions. |
 | `./build/examples/variable_font` | One variable font drawn at every coordinate of its weight axis; the terminal names the axes and the named instances. |
 | `./build/examples/font_fallback` | One default font drawing Latin, Chinese, Japanese, Korean, Greek, Cyrillic, shaped Arabic and Devanagari, and colour emoji: the characters the font lacks come from the system's fonts, named per row. |
+| `./build/examples/bitmap_font` | A generated font with embedded bitmap strikes (EBLC/EBDT): its glyphs at the strike's pixel size (the bitmaps, with the bitmap advances), at a size with no strike (the outlines), through a scaled strike of EBSC, and with `fdk_font_set_embedded_bitmaps` off. |
 | `./build/examples/gl_area` | A rotating, depth-tested triangle drawn with OpenGL inside a widget window, between a label and a button that pauses it; the terminal names the GL renderer, or says that the canvas fallback drew the picture. |
 | `./build/examples/gl_surface` | Look for `GL pixel 0 255 255` in the terminal. The GL window closes after readback. |
 

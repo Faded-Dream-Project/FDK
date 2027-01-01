@@ -1210,19 +1210,63 @@ a code point; `fdk_font_for` names the font that draws it.
 Colour bitmap glyphs come from the font's `CBLC` (the index) and `CBDT`
 (the PNG data): the strike whose pixel size is nearest the font's (the
 larger one on a tie) is chosen, the index subtable covering the glyph
-is read in its format — 1 and 7 (32-bit offsets), 2 (one size and one
-set of big metrics for every glyph), 3 (16-bit offsets), 4 (sparse
-glyphs with a 19-bit offset and a 13-bit length) or 5 (one size, big
-metrics and a scaled offset per glyph) — and the image in its format:
-17 (small metrics then a length-prefixed PNG), 18 (the PNG alone, the
-metrics from the index subtable) or 19 (big metrics then the PNG). The
-metrics place the bitmap relative to the pen and the baseline and the
-PNG is decoded once per glyph and strike and kept (64 images). A glyph
-the font has no bitmap for draws its outline. The bitmapped `EBDT`
-image formats (1 to 8) are not drawn. `emoji_layouts_regression` checks
-every format combination pixel by pixel on a generated fixture in
-`make check`; `tests/emoji_test.c` (with Noto Color Emoji installed)
-checks a real one.
+is read in its format — 1 (32-bit offsets), 2 (one size and one set of
+big metrics for every glyph), 3 (16-bit offsets), 4 (sparse glyphs:
+glyph id and 16-bit offset pairs, one more pair for the last glyph's
+end) or 5 (one size, big metrics and sparse glyph ids) — and the image
+in its format: 17 (small metrics then a length-prefixed PNG), 18 (the
+PNG alone, the metrics from the index subtable) or 19 (big metrics then
+the PNG). The metrics place the bitmap relative to the pen and the
+baseline and the PNG is decoded once per glyph and strike and kept (64
+images). A glyph the font has no bitmap for draws its outline.
+`emoji_layouts_regression` checks every format combination pixel by
+pixel on a generated fixture in `make check`; `tests/emoji_test.c`
+(with Noto Color Emoji installed) checks a real one.
+
+Embedded bitmaps — grey ones, the `EBLC` index and `EBDT` data — are
+read as FreeType reads them, since every desktop rasterizer draws them
+through FreeType (`src/sbit.c`). Which strike draws follows FreeType's
+size request: a font with outlines takes a strike only when the font's
+pixel size (rounded) is the strike's; a bitmap-only font (no `glyf`,
+`loca` or `CFF `) takes the strike nearest its size (the larger one on a
+tie) and scales its bitmaps between strikes; a variable font away from
+its default coordinates always draws its outlines. A glyph of the
+selected strike draws its bitmap in the text colour at whole pixels
+(its values are coverage: 1 bit, a set bit is ink; 2, 4 and 8 bits, the
+value over the range), placed by its bearing from the pen position and
+the baseline, and takes the bitmap's advance in place of the outline's.
+The index subtables 1 to 5 (as above) and the image formats are read:
+1 (small metrics, byte-aligned rows), 2 (small metrics, bit-aligned),
+5 (bit-aligned, the metrics in the index subtable), 6 and 7 (big
+metrics, byte- and bit-aligned; format 7 data with the size of
+byte-aligned data is read byte-aligned, as some fonts are written), 8
+(small metrics, components) and 9 (big metrics, components) — a
+component's top left sits at its offset from the composite's top left
+and its pixels are OR-ed in; a composite of composites works to 32
+levels; a component outside the composite's box, a record cut short or
+a glyph made of itself makes the outline draw (with the outline's
+advance), as it does when FreeType fails. An empty bitmap (no rows)
+draws nothing and keeps its advance. `EBSC` (version 2) adds strikes
+scaled from others (a strike's bitmaps drawn at `ppem/substitutePpem`
+per axis). `fdk_font_set_embedded_bitmaps` turns the strikes off: the
+outlines draw at every size (a bitmap-only font then draws nothing).
+Under a canvas transform that is not a translation a font with outlines
+draws its outline; a bitmap-only font's bitmap scales as an image.
+
+Verification: `ebdt_regression` checks the selection (exact size,
+nearest, the switch, the variable font), the bitmap advance, the
+composites' pixels, the empty bitmap and a cut record on a generated
+fixture (`tests/gen_bitmap_font.py`: every index subtable and image
+format, a strike of each depth, EBSC, a bitmap-only font), and the
+self test compares every bitmap of the fixture with FreeType's
+(`tests/ebdt_reference.py`, the system's libfreetype through ctypes:
+36 bitmaps, pixel by pixel with their places and advances, skipped
+when the library is not installed). FreeType's conversion of its 2-
+and 4-bit bitmaps to 8-bit leaves the values unscaled; FDK scales them
+to full coverage, as the 8-bit format's values are.
+[bitmap_font.c](../examples/bitmap_font.c) shows the fixture at the
+strike's size, at a size without a strike, through EBSC and with the
+bitmaps off.
 
 Verification: `tests/fallback_regression.c` finds a CJK font and a
 colour emoji font through the system enumeration (skipping what is not

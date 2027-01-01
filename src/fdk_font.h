@@ -27,6 +27,8 @@ typedef struct {
     int16_t ascender, descender, line_gap;
     const uint8_t *cblc, *cbdt;
     uint32_t cblc_len, cbdt_len;
+    const uint8_t *eblc, *ebdt, *ebsc; /* embedded bitmap strikes (sbit.c) */
+    uint32_t eblc_len, ebdt_len, ebsc_len;
     const uint8_t *glyf, *loca, *cmap, *hmtx, *kern;
     const uint8_t *cff; /* 'CFF ' or 'CFF2' table of an OpenType ('OTTO') font */
     uint32_t glyf_len, loca_len, cmap_len, hmtx_len, kern_len, cff_len;

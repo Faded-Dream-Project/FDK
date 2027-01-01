@@ -2115,6 +2115,18 @@ FDK_API double fdk_font_pixel_height(const fdk_font *font);
 FDK_API void fdk_font_set_grid_fit(fdk_font *font, bool on);
 FDK_API bool fdk_font_grid_fit(const fdk_font *font);
 
+/* Embedded bitmap strikes (the EBLC/EBDT tables, with the scaled strikes
+ * of EBSC), on by default. A font with outlines draws a glyph from a
+ * strike only when the font's pixel size (rounded) is the strike's, and
+ * takes the glyph's advance from the bitmap, as FreeType and the desktop
+ * rasterizers do; a bitmap-only font (no outlines) takes the strike
+ * nearest its size and scales its bitmaps between strikes. A variable
+ * font away from its default coordinates always draws its outlines.
+ * Off, the outlines draw at every size (a bitmap-only font then draws
+ * nothing). Setting it clears the glyph cache. */
+FDK_API void fdk_font_set_embedded_bitmaps(fdk_font *font, bool on);
+FDK_API bool fdk_font_embedded_bitmaps(const fdk_font *font);
+
 FDK_API int fdk_font_ascent(const fdk_font *font);   /* px above the baseline */
 FDK_API int fdk_font_descent(const fdk_font *font);   /* px below the baseline */
 FDK_API int fdk_font_line_height(const fdk_font *font);

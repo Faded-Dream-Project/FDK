@@ -7,8 +7,8 @@ Strike 1 (ppem 20), eight pixels per glyph bitmap:
   gids 6-7   index format 1, image format 17 (small metrics, PNG)
   gids 8-9   index format 3, image format 17 (16-bit offsets)
   gids 10-11 index format 2, image format 18 (one size and metrics for all)
-  gids 12-13 index format 4, image format 17 (sparse, 13-bit lengths)
-  gids 14-15 index format 5, image format 18 (scaled offsets, all zero)
+  gids 12-13 index format 4, image format 17 (sparse glyph ids, 16-bit offsets)
+  gids 14-15 index format 5, image format 18 (sparse glyph ids)
 Strike 2 (ppem 40): gids 6-15 index format 1, image format 19 (big
 metrics, PNG), sixteen-pixel bitmaps in other colours.
 
@@ -131,25 +131,28 @@ def build():
     sub2 = be16(2) + be16(18) + be32(off) + be32(len(p)) + big_metrics(8, 1, 7, 10)
     entries.append((10, 11, sub2))
 
-    # format 4 / image 17: sparse glyphs, (offset << 13) | length
-    glyph_array = b""
-    offset_array = b""
+    # format 4 / image 17: sparse glyphs, (glyph id, 16-bit offset) pairs
+    # with one more pair for the last glyph's end
+    pairs = b""
+    offsets = [len(image_buf[0])]
     for gid, c in ((12, COLORS[6]), (13, COLORS[7])):
         r = small_metrics(8, 1, 7, 10) + be32(len(png(8, 8, c))) + png(8, 8, c)
-        off = add(r)
-        glyph_array += be16(gid)
-        offset_array += be32((off << 13) | len(r))
-    sub4 = be16(4) + be16(17) + be32(0) + be32(2) + glyph_array + offset_array
+        add(r)
+        offsets.append(len(image_buf[0]))
+    for k, gid in enumerate((12, 13)):
+        pairs += be16(gid) + be16(offsets[k])
+    pairs += be16(0) + be16(offsets[2])
+    sub4 = be16(4) + be16(17) + be32(0) + be32(2) + pairs
     entries.append((12, 13, sub4))
 
-    # format 5 / image 18: big metrics, scaled offsets (all zero), PNG only
+    # format 5 / image 18: one size and big metrics, sparse glyph ids, PNG only
     p = be32(len(png(8, 8, COLORS[8]))) + png(8, 8, COLORS[8])
     q = be32(len(png(8, 8, COLORS[9]))) + png(8, 8, COLORS[9])
     assert len(p) == len(q)
     off = add(p)
     add(q)
     sub5 = (be16(5) + be16(18) + be32(off) + be32(len(p)) + big_metrics(8, 1, 7, 10)
-            + be32(2) + bytes([0, 0]) + bytes([0, 0]))
+            + be32(2) + be16(14) + be16(15))
     entries.append((14, 15, sub5))
 
     # the index subtable array, then the subtables after it

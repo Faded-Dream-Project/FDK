@@ -1002,8 +1002,25 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       format combination, two strikes) is checked pixel by pixel by
       [emoji_layouts_regression](tests/emoji_layouts_regression.c) in
       `make check`, under the sanitizers too, with corrupt index and
-      data tables drawn without harm. Open: the bitmapped (EBDT)
-      image formats 1–8, which are not colour.
+      data tables drawn without harm. The index formats 4 and 5 were
+      read wrongly until the embedded bitmap work below corrected them
+      to the specification (glyph id and 16-bit offset pairs; sparse
+      glyph ids).
+  - [x] embedded bitmaps (EBLC/EBDT, the grey strikes, and EBSC's scaled
+      strikes), read as FreeType reads them: index subtables 1 to 5 and
+      image formats 1, 2, 5, 6, 7, 8 and 9 (components) at 1, 2, 4 or 8
+      bits per pixel; a font with outlines draws the strike whose pixel
+      size is its own and takes the bitmap's advance, a bitmap-only font
+      the nearest strike (scaled between strikes), a variable font away
+      from its default coordinates its outlines; `fdk_font_set_embedded_bitmaps`
+      turns them off. A generated fixture
+      ([tests/gen_bitmap_font.py](tests/gen_bitmap_font.py)) is checked
+      by [ebdt_regression](tests/ebdt_regression.c) (the selection, the
+      advances, the composites, an empty bitmap, a cut record) and
+      bitmap by bitmap against FreeType's rendering of the same font
+      ([tests/ebdt_reference.py](tests/ebdt_reference.py), 36 bitmaps
+      pixel by pixel). See [bitmap_font.c](examples/bitmap_font.c) and
+      the [rendering guide](docs/rendering.md#font-fallback).
   - [x] variable fonts (named instances and axis interpolation):
     `fdk_font_variation_axes`, `fdk_font_set_variation`,
     `fdk_font_named_instances`, `fdk_font_set_named_instance`; `gvar`

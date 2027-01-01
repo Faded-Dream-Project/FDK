@@ -19,6 +19,7 @@ TITLES = {
     "anim_bounce": "FDK animation",
     "async_demo": "FDK async: timers and jobs",
     "bidi_sample": "FDK bidi sample",
+    "bitmap_font": "FDK embedded bitmaps",
     "calculator": "FDK calculator",
     "composite_gallery": "FDK composite gallery",
     "csd_demo": "CSD Demo",

@@ -18,6 +18,7 @@
  */
 #include "fdk_internal.h"
 #include "fdk_font.h"
+#include "sbit.h"
 #include "otlayout.h"
 
 #include <limits.h>
@@ -153,8 +154,14 @@ int fdk__sfnt_parse(fdk_sfnt *t, uint8_t *data, size_t size, int face)
         t->loca = fdk__find_table(t, 0x6C6F6361u, &t->loca_len); /* 'loca' */
         t->cblc = fdk__find_table(t,0x43424c43u,&t->cblc_len);
         t->cbdt = fdk__find_table(t,0x43424454u,&t->cbdt_len);
+        t->eblc = fdk__find_table(t,0x45424c43u,&t->eblc_len);
+        t->ebdt = fdk__find_table(t,0x45424454u,&t->ebdt_len);
+        t->ebsc = fdk__find_table(t,0x45425343u,&t->ebsc_len);
         if (!t->glyf || !t->loca) {
+            /* a bitmap-only font: colour (CBLC/CBDT) or grey (EBLC/EBDT) */
             if (t->cblc && t->cbdt && t->cblc_len >= 8 && t->cbdt_len >= 4)
+                return 0;
+            if (t->eblc && t->ebdt && t->eblc_len >= 8 && t->ebdt_len >= 4)
                 return 0;
             goto bad;
         }
@@ -332,6 +339,7 @@ static fdk_subpixel text_subpixel(void)
 /* ---------------------------------------------------------- font object --- */
 
 #define FDK_FONT_CACHE 4096 /* glyph slots, a power of two */
+#define FDK_SBIT_CACHE 64 /* decoded embedded bitmaps kept per font */
 #define FDK_HINT_MAX_PX 36.0 /* grid fitting is for text sizes */
 
 typedef struct {
@@ -378,6 +386,22 @@ struct fdk_font {
         fdk_image img[FDK_COLOR_CACHE];
     } *ccache;
     int ccache_next;
+    /* embedded bitmap strikes (EBLC/EBDT): the strike the font's size
+     * selects (-1 when none does; a variable font away from its default
+     * coordinates draws its outlines), whether the strikes are used at
+     * all, and the decoded bitmaps kept for a run of text */
+    fdk_sbit_strike strike;
+    int sbit;
+    bool sbit_on;
+    struct {
+        uint32_t gid[FDK_SBIT_CACHE]; /* glyph id + 1; 0 = an empty slot */
+        uint8_t *cov[FDK_SBIT_CACHE]; /* the coverage, NULL when the glyph
+                                         * has no bitmap (looked up again
+                                         * only after the slot is reused) */
+        int w[FDK_SBIT_CACHE], h[FDK_SBIT_CACHE];
+        int bx[FDK_SBIT_CACHE], by[FDK_SBIT_CACHE];
+    } *scache;
+    int scache_next;
 };
 
 #define FDK_FONT_MAX_FEATURES ((int)(sizeof ((fdk_font *)0)->feat_tag / sizeof(uint32_t)))
@@ -784,82 +808,19 @@ static bool cblc_glyph(const fdk_sfnt *sf, uint32_t gid, int px, cbmp *out)
         return false;
     const uint8_t *strike = loc + 8 + (uint32_t)best * 48;
     out->ppem = strike[45];
-    uint32_t array = fdk__be_u32(strike);
-    uint32_t tables = fdk__be_u32(strike + 8); /* numberOfIndexTables */
-    if (array > sf->cblc_len || tables > (sf->cblc_len - array) / 8)
-        return false;
-    for (uint32_t j = 0; j < tables; j++) {
-        const uint8_t *entry = loc + array + j * 8;
-        uint32_t first = fdk__be_u16(entry);
-        if (gid < first || gid > fdk__be_u16(entry + 2))
-            continue;
-        uint32_t off = fdk__be_u32(entry + 4);
-        if (off > sf->cblc_len - array || sf->cblc_len - array - off < 8)
-            return false;
-        const uint8_t *sub = loc + array + off;
-        uint32_t sub_len = sf->cblc_len - array - off;
-        uint32_t fmt = fdk__be_u16(sub);
-        uint32_t base = fdk__be_u32(sub + 4);
-        uint32_t start = 0, len = 0;
-        bool metrics = false;
-        int w = 0, h = 0, bx = 0, by = 0, adv = 0;
-        uint32_t at = (uint32_t)(gid - first);
-        if (fmt == 1 || fmt == 7) {
-            /* offsetArray: uint32 per glyph and one more */
-            if (sub_len < 12 + 4 * at + 4)
-                return false;
-            start = fdk__be_u32(sub + 8 + 4 * at);
-            len = fdk__be_u32(sub + 12 + 4 * at) - start;
-        } else if (fmt == 2) {
-            /* one size and one set of big metrics for every glyph */
-            if (sub_len < 20)
-                return false;
-            len = fdk__be_u32(sub + 8);
-            start = len * at;
-            h = sub[12], w = sub[13];
-            bx = (int8_t)sub[14], by = (int8_t)sub[15], adv = sub[16];
-            metrics = true;
-        } else if (fmt == 3) {
-            /* offsetArray: uint16 per glyph and one more */
-            if (sub_len < 12 + 2 * at + 2)
-                return false;
-            start = fdk__be_u16(sub + 8 + 2 * at);
-            len = fdk__be_u16(sub + 10 + 2 * at) - start;
-        } else if (fmt == 4) {
-            /* sparse glyphs: glyphArray, then an offset (upper 19 bits)
-             * and a length (lower 13 bits) per glyph */
-            uint32_t n = fdk__be_u32(sub + 8);
-            if (sub_len < 12 || n > (sub_len - 12) / 6)
-                return false;
-            uint32_t k = 0;
-            while (k < n && fdk__be_u16(sub + 12 + 2 * k) != gid)
-                k++;
-            if (k == n)
-                return false;
-            uint32_t e = fdk__be_u32(sub + 12 + 2 * n + 4 * k);
-            start = e >> 13;
-            len = e & 0x1FFFu;
-        } else if (fmt == 5) {
-            /* one size and big metrics, with a scaled offset per glyph */
-            uint32_t n = fdk__be_u32(sub + 20);
-            if (sub_len < 24 || at >= n || n > (sub_len - 24) / 2)
-                return false;
-            len = fdk__be_u32(sub + 8);
-            start = len * at;
-            h = sub[12], w = sub[13];
-            bx = (int8_t)sub[14], by = (int8_t)sub[15], adv = sub[16];
-            bx += (int8_t)sub[24 + at];
-            by += (int8_t)sub[24 + n + at];
-            metrics = true;
-        } else {
-            continue;
-        }
-        if (base > sf->cbdt_len || start > sf->cbdt_len - base || len > sf->cbdt_len - base - start)
-            return false;
+    /* the index subtables (formats 1 to 5, sbit.c) in turn until one
+     * gives a colour image */
+    uint32_t iter = 0;
+    fdk_sbit_image im;
+    while (fdk__sbit_index(loc, sf->cblc_len, sf->cbdt, sf->cbdt_len, strike, gid, &iter, &im)) {
+        uint32_t base = im.base, start = im.start, len = im.len;
+        uint32_t w = (uint32_t)im.w, h = (uint32_t)im.h;
+        int bx = im.bx, by = im.by, adv = im.adv;
+        bool metrics = im.metrics;
         const uint8_t *record = sf->cbdt + base + start;
         const uint8_t *png = NULL;
         uint32_t png_len = 0, head = 0;
-        if (fdk__be_u16(sub + 2) == 17) {
+        if (im.image_format == 17) {
             /* small metrics, then the PNG's length */
             if (len < 9)
                 return false;
@@ -868,14 +829,14 @@ static bool cblc_glyph(const fdk_sfnt *sf, uint32_t gid, int px, cbmp *out)
             png_len = fdk__be_u32(record + 5);
             head = 9;
             png = record + 9;
-        } else if (fdk__be_u16(sub + 2) == 18) {
+        } else if (im.image_format == 18) {
             /* the PNG alone: the index subtable carries the metrics */
             if (len < 4 || !metrics)
                 return false;
             png_len = fdk__be_u32(record);
             head = 4;
             png = record + 4;
-        } else if (fdk__be_u16(sub + 2) == 19) {
+        } else if (im.image_format == 19) {
             /* big metrics, then the PNG's length */
             if (len < 12)
                 return false;
@@ -940,6 +901,115 @@ static bool color_glyph(fdk_canvas *cv, fdk_font *f, uint32_t gid, double x, dou
     return true;
 }
 
+/* An embedded bitmap of the font's selected strike, decoded once and
+ * kept: NULL when the glyph has none (its outline draws). */
+static const fdk_sbit_metrics *sbit_glyph(fdk_font *f, uint32_t gid, uint8_t **cov,
+                                           fdk_sbit_metrics *m)
+{
+    if (gid >= f->sf.num_glyphs)
+        gid = 0;
+    if (!f->scache)
+        f->scache = calloc(1, sizeof(*f->scache));
+    if (!f->scache) {
+        /* no cache (out of memory): decode for this draw alone */
+        static fdk_sbit_metrics alone;
+        if (!fdk__sbit_decode(&f->sf, &f->strike, gid, cov, &alone))
+            return NULL;
+        *m = alone;
+        return alone.w > 0 && alone.h > 0 && !*cov ? NULL : m;
+    }
+    for (int k = 0; k < FDK_SBIT_CACHE; k++)
+        if (f->scache->gid[k] == gid + 1) {
+            /* a NULL coverage with a slot in use is an empty bitmap: a
+             * glyph that draws nothing and has the bitmap's advance */
+            if (!f->scache->gid[k])
+                return NULL;
+            *cov = f->scache->cov[k];
+            m->w = f->scache->w[k], m->h = f->scache->h[k];
+            m->bx = f->scache->bx[k], m->by = f->scache->by[k];
+            return m->w > 0 && m->h > 0 && !*cov ? NULL : m;
+        }
+    int k = f->scache_next++ % FDK_SBIT_CACHE;
+    free(f->scache->cov[k]);
+    fdk_sbit_metrics got = { 0 };
+    uint8_t *bits = NULL;
+    bool ok = fdk__sbit_decode(&f->sf, &f->strike, gid, &bits, &got);
+    f->scache->gid[k] = ok ? gid + 1 : 0;
+    f->scache->cov[k] = ok ? bits : NULL;
+    f->scache->w[k] = got.w, f->scache->h[k] = got.h;
+    f->scache->bx[k] = got.bx, f->scache->by[k] = got.by;
+    if (!ok || (got.w > 0 && got.h > 0 && !bits))
+        return NULL;
+    *cov = bits;
+    *m = got;
+    return m;
+}
+
+/* Draw a glyph's embedded bitmap at pen position gx266 (26.6 px) on the
+ * baseline y. At the strike's own size the coverage blends in the text
+ * colour at whole pixels, rounded to the nearest; at another size (a
+ * bitmap-only font between its strikes, a strike EBSC scales) the
+ * bitmap scales as an image. The canvas's transform applies. False when
+ * the glyph has no bitmap. */
+static bool draw_sbit(fdk_canvas *cv, fdk_font *f, int gx266, int y, uint32_t gid,
+                      fdk_color color)
+{
+    uint8_t *cov;
+    fdk_sbit_metrics m;
+    if (!sbit_glyph(f, gid, &cov, &m))
+        return false;
+    if (!cov)
+        return true; /* an empty bitmap */
+    double sx = f->px / f->strike.ppem_x * f->strike.scale_x;
+    double sy = f->px / f->strike.ppem_y * f->strike.scale_y;
+    /* the position in device space (the canvas's transform is a
+     * translation) for the crisp bitmap; a general transform maps the
+     * scaled one from the user position, and a font with outlines
+     * draws its outline through it instead */
+    int dx266 = gx266, dy = y;
+    if (!fdk__ctm_identity(cv)) {
+        int tx, ty;
+        if (fdk__ctm_int_translation(cv, &tx, &ty))
+            dx266 += tx * 64, dy += ty;
+        else if (sx == 1.0 && sy == 1.0 && ((f->sf.glyf && f->sf.loca) || f->sf.cff))
+            return false;
+    }
+    if (sx == 1.0 && sy == 1.0) {
+        static const uint8_t identity[256] = {
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+            22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
+            42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+            62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
+            82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100,
+            101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+            117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132,
+            133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148,
+            149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164,
+            165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180,
+            181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196,
+            197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212,
+            213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228,
+            229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244,
+            245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255
+        };
+        fdk__canvas_draw_glyph(cv, ((dx266 + 32) >> 6) + m.bx, dy - m.by, cov, m.w, m.h,
+                               color, identity);
+        return true;
+    }
+    /* scaled: the coverage becomes a picture in the text colour */
+    size_t n = (size_t)m.w * (size_t)m.h;
+    uint32_t *pixels = malloc(n * sizeof(uint32_t));
+    if (!pixels)
+        return true;
+    for (size_t i = 0; i < n; i++)
+        pixels[i] = ((uint32_t)cov[i] << 24) | (color & 0x00FFFFFFu);
+    fdk_image img = { m.w, m.h, pixels };
+    fdk_canvas_draw_image_at(cv, &img, gx266 / 64.0 + m.bx * sx, y - m.by * sy,
+                             m.w * sx, m.h * sy);
+    free(pixels);
+    return true;
+}
+
 /* a glyph under a general transform: its outline is mapped to device
  * space glyph by glyph (no hinting, no LCD filtering, grayscale
  * coverage) and rasterized there. Integer translations keep the cached
@@ -952,8 +1022,11 @@ static bool draw_one_transformed(fdk_canvas *cv, fdk_font *f, double gx,
         gid = 0;
     fdk_outline o;
     memset(&o, 0, sizeof(o));
-    if (!fdk__outline_load(&f->sf, (uint16_t)gid, &o))
-        return false;
+    if (!fdk__outline_load(&f->sf, (uint16_t)gid, &o)) {
+        /* no outline: a bitmap-only font's bitmap through the transform */
+        return f->sbit >= 0 && draw_sbit(cv, f, (int)(gx * 64.0 + 0.5),
+                                         (int)(baseline - yoff + 0.5), gid, color);
+    }
     for (int c = 0; c < o.n; c++)
         for (int i = 0; i < o.c[c].n; i++) {
             fdk_gpoint *p = &o.c[c].pts[i];
@@ -986,6 +1059,8 @@ static void draw_one(fdk_canvas *cv, fdk_font *f, int gx266, int y,
                      const uint8_t *lut)
 {
     if (f->sf.cblc && color_glyph(cv,f,gid,gx266/64.,y-yoff266/64.)) return;
+    if (f->sbit >= 0 && draw_sbit(cv, f, gx266, y - ((yoff266 + 32) >> 6), gid, color))
+        return;
     if (!fdk__ctm_identity(cv)) {
         int tx, ty;
         if (fdk__ctm_int_translation(cv, &tx, &ty)) {
@@ -2562,6 +2637,14 @@ static void font_advances(fdk_font *f)
 {
     int64_t mult = otl_scale_at((int)(f->px * 64.0 + 0.5), f->sf.units_per_em).mult;
     for (uint32_t gid = 0; gid < f->sf.num_glyphs; gid++) {
+        /* a glyph of the selected bitmap strike advances by its bitmap's
+         * advance (in the strike's pixels), as FreeType reports it */
+        fdk_sbit_metrics bm;
+        if (f->sbit >= 0 && fdk__sbit_metrics(&f->sf, &f->strike, gid, &bm) && bm.adv) {
+            double sx = f->px / f->strike.ppem_x * f->strike.scale_x;
+            f->adv[gid] = (int)(bm.adv * 64.0 * sx + 0.5);
+            continue;
+        }
         uint32_t idx =
             gid < f->sf.num_hmetrics ? gid : (uint32_t)f->sf.num_hmetrics - 1;
         uint16_t aw = fdk__be_u16(f->sf.hmtx + (size_t)idx * 4);
@@ -2606,6 +2689,50 @@ static void font_line_metrics(fdk_font *f)
         f->lineh266 = (int)(f->px * 64.0 + 0.5);
 }
 
+/* The embedded bitmap strike a font's size selects, as FreeType's size
+ * request does: a font with outlines takes a strike only at exactly its
+ * pixel size (rounded), a bitmap-only font the strike nearest its size
+ * (the larger one on a tie); none away from a variable font's default
+ * coordinates. The decoded bitmaps of the previous strike are dropped. */
+static void font_pick_strike(fdk_font *f)
+{
+    if (f->scache)
+        for (int k = 0; k < FDK_SBIT_CACHE; k++) {
+            free(f->scache->cov[k]);
+            f->scache->cov[k] = NULL;
+            f->scache->gid[k] = 0;
+        }
+    f->sbit = -1;
+    memset(&f->strike, 0, sizeof(f->strike));
+    if (!f->sbit_on || !f->sf.eblc || var_active(f))
+        return;
+    fdk_sbit_strike strikes[64];
+    int n = fdk__sbit_strikes(&f->sf, strikes, 64);
+    int px = (int)(f->px + 0.5);
+    bool outlines = (f->sf.glyf && f->sf.loca) || f->sf.cff;
+    int best = -1;
+    long best_dist = 0;
+    for (int i = 0; i < n; i++) {
+        if (outlines) {
+            if (strikes[i].ppem_x == px && strikes[i].ppem_y == px) {
+                best = i;
+                break;
+            }
+            continue;
+        }
+        long dist = (long)strikes[i].ppem_y - px;
+        if (dist < 0)
+            dist = -dist;
+        if (best < 0 || dist < best_dist ||
+            (dist == best_dist && strikes[i].ppem_y > strikes[best].ppem_y))
+            best = i, best_dist = dist;
+    }
+    if (best < 0)
+        return;
+    f->sbit = best;
+    f->strike = strikes[best];
+}
+
 static int font_apply_size(fdk_font *f, double px)
 {
     if (!(px >= 2.0 && px <= 2048.0)) {
@@ -2616,6 +2743,7 @@ static int font_apply_size(fdk_font *f, double px)
     f->scale = px / f->sf.units_per_em;
     font_line_metrics(f);
     font_clear_cache(f);
+    font_pick_strike(f);
 
     /* one advance table per size: layout never touches hmtx again */
     int *adv = fdk__mem_grow(f->adv, (size_t)f->sf.num_glyphs,
@@ -2678,6 +2806,7 @@ static fdk_font *font_from_data(uint8_t *data, size_t size, const char *path, in
     f->cache = cache;
     f->grid_fit = true;
     f->system_fallback = true;
+    f->sbit_on = true;
     f->lang_tag = lang_tag_of("");
     f->face = face_index;
     if (fdk__sfnt_parse(&f->sf, data, (size_t)size, face_index) != 0) {
@@ -2851,6 +2980,7 @@ bool fdk_font_set_variation(fdk_font *font, uint32_t tag, double value)
         return false;
     }
     font_line_metrics(font);
+    font_pick_strike(font);
     font_advances(font);
     font_clear_cache(font);
     return true;
@@ -2889,6 +3019,7 @@ bool fdk_font_set_named_instance(fdk_font *font, int index)
         return false;
     }
     font_line_metrics(font);
+    font_pick_strike(font);
     font_advances(font);
     font_clear_cache(font);
     return true;
@@ -3621,6 +3752,12 @@ void fdk_font_destroy(fdk_font *font)
         free(font->ccache);
         font->ccache = NULL;
     }
+    if (font->scache) {
+        for (int k = 0; k < FDK_SBIT_CACHE; k++)
+            free(font->scache->cov[k]);
+        free(font->scache);
+        font->scache = NULL;
+    }
     fdk__cff_done(&font->sf);
     free(font->var);
     font->var = NULL;
@@ -3629,6 +3766,21 @@ void fdk_font_destroy(fdk_font *font)
     free(font->adv);
     free(font->data);
     free(font);
+}
+
+void fdk_font_set_embedded_bitmaps(fdk_font *font, bool on)
+{
+    if (!font || font->sbit_on == on)
+        return;
+    font->sbit_on = on;
+    font_pick_strike(font);
+    font_advances(font);
+    font_clear_cache(font);
+}
+
+bool fdk_font_embedded_bitmaps(const fdk_font *font)
+{
+    return font && font->sbit_on;
 }
 
 int fdk_font_set_size(fdk_font *font, int pixel_height)

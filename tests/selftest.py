@@ -3926,6 +3926,24 @@ def suite_layout_reference():
     return ok
 
 
+def suite_bitmap_fonts():
+    """Embedded bitmap strikes (EBLC/EBDT) against FreeType, the library
+    every desktop rasterizer draws them through (tests/ebdt_reference.py,
+    libfreetype through ctypes when installed): every bitmap of the
+    generated fixture — each index subtable and image format, the four
+    bit depths, the composites, the bitmap-only font's strikes — has the
+    pixels, the place and the advance FreeType gives it."""
+    script = os.path.join(ROOT, "tests", "ebdt_reference.py")
+    dump = os.path.join(BUILD, "clients", "bitmap_dump")
+    if not os.path.exists(dump) or not os.path.exists(os.path.join(BUILD, "ebdt.ttf")):
+        return report("embedded bitmaps against FreeType", True, "no bitmap_dump or fixture: skipped")
+    rc = run_scenario([sys.executable, "-I", script, BUILD], capture_output=True, text=True,
+                      timeout=300)
+    detail = (rc.stdout + rc.stderr).strip().splitlines()
+    return report("embedded bitmaps against FreeType: " + (detail[-1] if detail else ""),
+                  rc.returncode == 0, "\n".join(detail[-12:]) if rc.returncode else "")
+
+
 # ------------------------------------------- canvas against Qt's painter
 
 def suite_qt_canvas_reference():
@@ -5004,7 +5022,7 @@ def run_all(private):
               suite_x11, suite_x11_csd, live_resize_check,
               suite_unicode, suite_shaping, suite_hyphen_reference,
               suite_layout_reference, suite_qt_canvas_reference,
-              suite_exif_reference, suite_i18n,
+              suite_exif_reference, suite_bitmap_fonts, suite_i18n,
               suite_font_speed, suite_cff_fonts, suite_wayland, suite_async_wayland,
               suite_install)
     for suite in suites:
