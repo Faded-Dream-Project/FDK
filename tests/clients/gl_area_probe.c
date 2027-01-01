@@ -147,12 +147,18 @@ static bool on_input(fdk_widget *area, const fdk_event *ev, void *user)
     return true;
 }
 
-/* what the X server shows in the window (X11 only) */
+/* what the X server shows in the window (X11 only). A Wayland window has
+ * no X window: its native id is 0, and the compositor keeps the window's
+ * pixels to itself (no screen capture protocol in this build), so the
+ * shown frame of a GL window cannot be read there — the probe says so
+ * instead of asking X for a window that is not one. */
 #ifdef FDK_HAVE_XCB
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 static bool window_pixel(fdk_window *win, int x, int y, uint32_t *out)
 {
+    if (!fdk_window_native_id(win))
+        return false; /* not an X11 window */
     Display *dpy = XOpenDisplay(NULL);
     if (!dpy)
         return false;
@@ -360,10 +366,15 @@ int main(int argc, char **argv)
             if (area_rect(garea, &gx, &gy, &gw, &gh)) {
                 check("the GL window's canvas holds the area", cpx(gcv, gx + gw / 4, gy + gh / 2) == RED);
                 uint32_t shown = 0;
-                if (gpu && window_pixel(gwin, gx + gw / 4, gy + gh / 2, &shown))
+                if (gpu && fdk_window_native_id(gwin) && window_pixel(gwin, gx + gw / 4, gy + gh / 2, &shown))
                     check("the X server shows the area on the GL window", shown == RED);
-                else if (gpu)
+                else if (gpu && fdk_window_native_id(gwin))
                     check("the GL window could be captured", false);
+                else if (gpu)
+                    printf("RESULT: SKIPPED: the compositor's copy of the GL window cannot be read on "
+                           "%s (no screen capture protocol there); the canvas holds the area, which is "
+                           "checked above\n",
+                           fdk_backend_name());
                 else
                     printf("INFO: the GL window presents on the CPU here; its GPU present path is not verified\n");
             } else {

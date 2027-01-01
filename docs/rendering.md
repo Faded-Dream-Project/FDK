@@ -983,7 +983,10 @@ on the NVIDIA renderer, the example rendered short GL-presented runs and
 `grim` captured the rotating triangle and angle label, and
 `gl_area_probe` passed 36 checks and failed only its X11 `XGetImage`
 capture (`the GL window could be captured`; with `DISPLAY=:0` it fails
-in Xlib `BadDrawable` from `XGetImage` on resource `0x0`). Repeated GPU
+in Xlib `BadDrawable` from `XGetImage` on resource `0x0` — the probe
+asked X for a Wayland window; it now captures X11 windows only and
+reports on Wayland that the compositor's copy of the window cannot be
+read). Repeated GPU
 frames (five or more in `gl_area` and `hello_window`) intermittently
 timed out; a debug trace of a hung `hello_window` run showed five EGL
 swaps followed by an unanswered Wayland frame callback for the next

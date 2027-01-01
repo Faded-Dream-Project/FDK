@@ -508,10 +508,14 @@ The platform notes below provide additional context.
    still exit on its own, and its frame count must not run ahead of the
    compositor (`FDK_GPU_DEBUG=1` shows one `swapped=1` per answered
    frame).
-   Harness limits: `gl_area_probe` captures its GL window through X11
-   `XGetImage` (fails capture on Wayland, or `BadDrawable` with
-   `DISPLAY` set); `perf_scene` reports `path=cpu`. Full native
-   Wayland GL verification remains open.
+   Harness limits: `perf_scene` reports `path=cpu` on Wayland. Full
+   native Wayland GL verification remains open. (`gl_area_probe` read
+   its GL window back through X11 `XGetImage` whatever the backend —
+   on Wayland that asked X for a window that is not one (a failed
+   capture, or `BadDrawable`/`BadWindow` with `DISPLAY` set); it now
+   captures X11 windows only and reports on Wayland that the
+   compositor's copy of the window cannot be read, there being no
+   screen capture protocol in this build.)
    The first frame: a present made before the compositor's first
    configure was dropped (nothing may be committed before it), so
    `scene_gpu_probe` — which presents before it processes an event —
