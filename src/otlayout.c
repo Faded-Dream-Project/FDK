@@ -2771,6 +2771,7 @@ int fdk__otl_features(const fdk_sfnt *sf, uint32_t script, uint32_t *tags, int c
  * apply the plan above. The glyph ids in the buffer are the cmap's, the
  * advances are refreshed by the caller. */
 #include "arabic_fallback.inc"
+#include "arabic_win1256.inc"
 
 /* the glyph ids of a fallback table's characters: a row counts only
  * when the font's cmap has its first character, its components and its
@@ -2845,7 +2846,7 @@ static bool fallback_ligate(buf *b, const uint16_t gids[][4], const uint8_t n_co
  * in the order init, medi, fina, isol, rlig. The forms come first, each
  * over the glyphs of its form, then the ligatures of three letters, of
  * two and of shadda with a vowel mark (which pass no marks over). */
-static void arabic_fallback(buf *b, const fdk_sfnt *sf, uint8_t missing)
+static bool arabic_fallback(buf *b, const fdk_sfnt *sf, uint8_t missing)
 {
     static const uint8_t forms_of[4] = { FORM_INIT, FORM_MEDI, FORM_FINA, FORM_ISOL };
     enum { N_LETTERS = 0x6D4 - 0x621 };
@@ -2889,6 +2890,82 @@ static void arabic_fallback(buf *b, const fdk_sfnt *sf, uint8_t missing)
     }
     if (any)
         otl_buf_reclass(b);
+    return any;
+}
+
+/* The Windows-1256 Arabic fonts (HarfBuzz's arabic_fallback_plan_init_win1256,
+ * which it builds on Windows only): the fonts Windows shipped before
+ * Unicode cmaps number their glyphs after the code page and carry no
+ * GSUB, so alef is glyph 199, lam 225, alef maksura 236, yeh 237 and
+ * sukun 250. Their positional forms and ligatures are the table's
+ * (arabic_win1256.inc), applied in the order of HarfBuzz's manifest:
+ * the lam-alef ligatures, the initial, medial and final forms over the
+ * glyphs of each form (marks passed over), then the ligatures of shadda
+ * with a vowel mark (which pass none over). A form beyond the font's
+ * glyphs is not substituted. */
+static bool win1256_font(const fdk_sfnt *sf)
+{
+    for (int i = 0; i < WIN1256_DETECTION_N; i++) {
+        uint32_t gid = fdk__cmap_lookup(sf, win1256_detection[i][0]);
+        if (gid != win1256_detection[i][1] || gid >= sf->num_glyphs)
+            return false;
+    }
+    return true;
+}
+
+static bool win1256_forms(buf *b, const fdk_sfnt *sf, uint8_t form, const uint16_t rows[][2],
+                          int n)
+{
+    bool any = false;
+    for (size_t i = 0; i < b->n; i++) {
+        if (b->form[i] != form || otl_buf_is_mark(b, i))
+            continue;
+        for (int r = 0; r < n; r++) {
+            if (rows[r][0] == b->g[i].gid && rows[r][1] < sf->num_glyphs) {
+                b->g[i].gid = rows[r][1];
+                b->flags[i] |= OTL_SUBSTITUTED;
+                any = true;
+                break;
+            }
+        }
+    }
+    return any;
+}
+
+static bool win1256_ligatures(buf *b, const fdk_sfnt *sf, const uint16_t rows[][3], int n,
+                              bool skip_marks)
+{
+    uint16_t gids[8][4];
+    uint8_t n_comp[8];
+    int m = 0;
+    for (int r = 0; r < n && m < 8; r++) {
+        if (rows[r][2] >= sf->num_glyphs)
+            continue;
+        gids[m][0] = rows[r][1];
+        gids[m][2] = rows[r][0];
+        gids[m][3] = rows[r][2];
+        n_comp[m] = 1;
+        m++;
+    }
+    return fallback_ligate(b, gids, n_comp, m, skip_marks);
+}
+
+static bool arabic_fallback_win1256(buf *b, const fdk_sfnt *sf)
+{
+    if (!win1256_font(sf))
+        return false;
+    bool any = win1256_ligatures(b, sf, win1256_lam_alef, WIN1256_LAM_ALEF_N, true);
+    any |= win1256_forms(b, sf, FORM_INIT, win1256_init_medi, WIN1256_INIT_MEDI_N);
+    any |= win1256_forms(b, sf, FORM_INIT, win1256_init, WIN1256_INIT_N);
+    any |= win1256_forms(b, sf, FORM_MEDI, win1256_init_medi, WIN1256_INIT_MEDI_N);
+    any |= win1256_forms(b, sf, FORM_MEDI, win1256_medi, WIN1256_MEDI_N);
+    any |= win1256_forms(b, sf, FORM_MEDI, win1256_medi_fina_lam_alef, WIN1256_MEDI_FINA_LAM_ALEF_N);
+    any |= win1256_forms(b, sf, FORM_FINA, win1256_fina, WIN1256_FINA_N);
+    any |= win1256_forms(b, sf, FORM_FINA, win1256_medi_fina_lam_alef, WIN1256_MEDI_FINA_LAM_ALEF_N);
+    any |= win1256_ligatures(b, sf, win1256_shadda, WIN1256_SHADDA_N, false);
+    if (any)
+        otl_buf_reclass(b);
+    return any;
 }
 
 size_t fdk__otl_substitute(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, size_t cap,
@@ -2963,11 +3040,12 @@ size_t fdk__otl_substitute(const fdk_sfnt *sf, fdk_shaped_glyph *g, size_t n, si
         c.stch = false;
         /* the Arabic fallback after the required ligatures: a font
          * without any of the joining features shapes through the
-         * presentation forms (HarfBuzz runs it only when every one of
-         * them is missing) */
+         * presentation forms, or — when its cmap has none — through the
+         * glyph table of the Windows-1256 fonts (HarfBuzz runs the
+         * fallback only when every joining feature is missing) */
         if (shaper == SIMPLE_ARABIC && s == 9 && p.missing == 31 &&
-            script == TAG('A', 'r', 'a', 'b'))
-            arabic_fallback(&b, sf, p.missing);
+            script == TAG('A', 'r', 'a', 'b') && !arabic_fallback(&b, sf, p.missing))
+            arabic_fallback_win1256(&b, sf);
 
     }
     /* the user's features, in their order */
