@@ -160,7 +160,8 @@ int main(void)
         set_coords(f, 900, 75);
         CHECK(fdk__font_v_advance_266(f, 4) == -1472, "wght 900 and wdth 75, gid 4: advance %d",
               fdk__font_v_advance_266(f, 4));
-        CHECK(fdk__font_v_advance_266(f, 1) == -1536, "wght 900 and wdth 75, gid 1: advance %d",
+        /* gid 1: the weight's region and the shared one both apply */
+        CHECK(fdk__font_v_advance_266(f, 1) == -1792, "wght 900 and wdth 75, gid 1: advance %d",
               fdk__font_v_advance_266(f, 1));
         /* halfway: the region's scalar scales the delta */
         set_coords(f, 650, 100);

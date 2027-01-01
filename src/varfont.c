@@ -754,13 +754,17 @@ static double region_scalar(const fdk_var *v, const double *coords, const uint8_
         double n = i < v->n_axes ? (coords ? coords[i] : v->axes[i].norm) : 0;
         double s = bes16(region) / 16384.0, p = bes16(region + 2) / 16384.0,
                e = bes16(region + 4) / 16384.0;
-        if (p == 0) {
-            if (n < s || n > e)
-                return 0;
+        /* an axis without a peak (start = peak = end = 0) leaves the
+         * region alone whatever the coordinate, as in HarfBuzz and
+         * FreeType; so does the coordinate at the peak */
+        if (p == 0 || n == p)
             continue;
-        }
-        if (n == p)
-            continue; /* 1 */
+        if (n == 0)
+            return 0;
+        /* a malformed axis (the peak outside its span, or a span across
+         * zero around a peak) counts for 1, as in HarfBuzz */
+        if (s > p || p > e || (s < 0 && e > 0))
+            continue;
         if (n <= s || n >= e)
             return 0;
         double axis = n < p ? (p == s ? 1 : (n - s) / (p - s))

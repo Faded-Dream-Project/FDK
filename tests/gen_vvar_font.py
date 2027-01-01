@@ -133,7 +133,7 @@ def build():
     maxp = be32(0x00010000) + be16(N_GLYPHS) + b"\0" * 26
 
     # ---- the axes
-    fvar = (be32(0x00010000) + be16(16) + be16(2) + be16(N_AXES) + be16(20) + be16(0) + be16(8)
+    fvar = (be32(0x00010000) + be16(16) + be16(2) + be16(N_AXES) + be16(20) + be16(0) + be16(4 + 4 * N_AXES)
             + b"wght" + be32(400 << 16) + be32(400 << 16) + be32(900 << 16) + be16(0) + be16(256)
             + b"wdth" + be32(75 << 16) + be32(100 << 16) + be32(100 << 16) + be16(0) + be16(257))
     gvar = (be32(0x00010000) + be16(N_AXES) + be16(0) + be32(20 + 2 * (N_GLYPHS + 1)) + be16(N_GLYPHS)
