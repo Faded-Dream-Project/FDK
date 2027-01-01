@@ -924,23 +924,62 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
 
 **Text**
 - [x] TrueType/CFF, system font discovery, bidi, Arabic shaping, basic Indic
-- [ ] Own full shaping engine (HarfBuzz is outside the dependency rule).
-  Ticked only when every complex script of the corpus matches
-  libharfbuzz; until then its sub-items record what matches and what
-  does not. `src/otlayout.c` reads GSUB (types 1–8) and GPOS (types 1–9) with
-  GDEF, the lookup flags, the Unicode joining of the cursive scripts
-  and the features by language system; the HarfBuzz bridge
-  (`src/hbshape.c`, libharfbuzz dlopen'd) is retired — the API keeps
-  `fdk_set_shaper` and `fdk_harfbuzz_available` (always false), every
-  shaper value selects the built-in engine — and libharfbuzz shapes
-  the reference in the tests only (`tests/hbref.h`): the layout
-  regression and the variable font regression compare against it, and
-  the [sweep](tests/clients/otl_compare.c) over the installed fonts
-  agrees with it on every Latin, Greek, Cyrillic, Vietnamese and
-  Arabic string of the corpus for the fonts that have the glyphs (60 of
-  119 here; the rest differ in Devanagari only or lack the marks).
-  Open: the Indic and other complex-script shapers, the fallback mark
-  placement of fonts without mark positioning.
+- [x] Own full shaping engine (HarfBuzz is outside the dependency rule).
+  `src/otlayout.c` reads GSUB (types 1–8) and GPOS (types 1–9) with
+  GDEF, the lookup flags and the features by language system; the
+  HarfBuzz bridge (`src/hbshape.c`, libharfbuzz dlopen'd) is retired —
+  the API keeps `fdk_set_shaper` and `fdk_harfbuzz_available` (always
+  false), every shaper value selects the built-in engine — and
+  libharfbuzz shapes the reference in the tests only (`tests/hbref.h`).
+  The shapers follow HarfBuzz 10.2 script by script:
+  - [x] the Arabic and Syriac shaper: the Unicode joining (the joining
+      types of `src/arabic_joining.inc`, the state machine with the
+      alaph and dalath rish groups), the Syriac `fin2`, `fin3` and
+      `med2`, the Mongolian variation selectors, each joining feature
+      in its own stage before the ligatures, the presentation-form
+      fallback of a font without the joining features
+      (`src/arabic_fallback.inc`: the letter forms and the mandatory
+      ligatures, as Unifont shapes), and the Syriac stretch (`stch`)
+      spread over the word after it (FreeSans).
+  - [x] the Indic shaper (`src/shaper_indic.c`) for Devanagari,
+      Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada,
+      Malayalam and Sinhala: the syllable grammar, the reordering of
+      the pre-base matras and the reph, the dead-consonant features in
+      their stages, the vowel constraints with their dotted circle,
+      the marks zeroed by GDEF early.
+  - [x] the Universal Shaping Engine (`src/shaper_use.c`, 84 scripts)
+      with the Arabic joining of the scripts that have it, the Khmer
+      and Myanmar syllable machines, Thai and Lao (the sara am
+      decomposed, the PUA glyphs of a font without GSUB for the
+      script), Hangul (the jamo composed to the syllables the font
+      has, the tone marks kept with their syllable, the `ljmo`,
+      `vjmo` and `tjmo` features of the jamo left apart) and Hebrew
+      (the patach or qamats, sheva and meteg order, the presentation
+      forms with dagesh composed when the font has no mark
+      positioning, GPOS taken from a script system of its own only).
+  - [x] the script of a run from its letters (`src/script_ranges.inc`,
+      generated from Unicode's `Scripts.txt`) and the OpenType script
+      tags chosen as HarfBuzz chooses them; the general categories
+      and combining classes from `tests/ucd/UnicodeData.txt` (Unicode
+      17.0.0, libharfbuzz's).
+  - [x] the fallback placement of marks in fonts without mark
+      positioning (`src/mark_fallback.c`), by the combining classes as
+      HarfBuzz modifies them, in the reading direction of the run; the
+      cursive attachment (`curs`) with the chain reversal that keeps
+      its attachments a tree (Noto Nastaliq Urdu's line).
+  The [sweep](tests/clients/otl_compare.c) over the installed fonts —
+  1,927 fonts here, 86 script groups with several strings each —
+  agrees with libharfbuzz on every string of every script group: the
+  same glyph ids, clusters, advances and offsets. The regressions:
+  [otlayout_regression](tests/otlayout_regression.c),
+  [indic_regression](tests/indic_regression.c) on a generated font,
+  [use_regression](tests/use_regression.c) on two generated fonts
+  (`tests/gen_use_font.py`, `tests/gen_arabic_fallback_font.py`),
+  [fallback_regression](tests/fallback_regression.c). Open: the device
+  tables of GPOS (a variable font's positioning deltas at other
+  coordinates than the default; `HVAR` covers the advances and `gvar`
+  the outlines), HarfBuzz's Windows-1256 fallback for fonts whose
+  cmap is that code page, vertical text.
 - [x] Font fallback across scripts, verified with CJK and emoji: an explicit
   list (`fdk_font_set_fallbacks`) and the system's fonts (probed once per
   file for the scripts they cover, the closest family first, colour emoji

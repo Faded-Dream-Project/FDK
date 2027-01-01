@@ -996,8 +996,10 @@ bidi reordering of the text pipeline run before the shaper.
 
 The built-in engine applies the font's default features — `ccmp`,
 `locl`, `rlig`, `liga`, `clig`, `calt`, and `isol`, `fina`, `medi`,
-`init` for Arabic scripts; `kern` and `dist` in GPOS — and the features
-set with `fdk_font_set_feature`: a value of 0 switches a default off, 1
+`init` (with `stch`, `fin2`, `fin3`, `med2`, `mset`) for the Arabic
+and Syriac shaper, each feature in a stage of its own; `mark`, `mkmk`,
+`curs`, `kern` and `dist` in GPOS — and the features set with
+`fdk_font_set_feature`: a value of 0 switches a default off, 1
 switches a feature on (`salt`, `ss01`…), a value above 1 picks that
 alternate of an alternate substitution. `fdk_font_features` lists what
 the font defines for a script. Features resolve through the script of
@@ -1025,6 +1027,13 @@ the marks of that GDEF class; a lookup with a mark filtering set only
 the marks of that set. Without GDEF classes a glyph is a mark when its
 character is a combining mark or it has no advance.
 
+The shapers follow HarfBuzz 10.2 script by script. The script of a run
+comes from its letters (`src/script_ranges.inc`, generated from
+Unicode's `Scripts.txt`), and the OpenType script tags the font's GSUB
+and GPOS are asked for follow HarfBuzz's rule (the Indic scripts'
+`dev2`-style tags before the old ones, `mymr` only as `mym2`, `lao `,
+`yi  `, `nko `, `vai ` and `kana`; then `DFLT`, `dflt`, `latn`).
+
 The cursive scripts (Arabic, Syriac and the others with Unicode joining
 types, `src/arabic_joining.inc`) take their contextual forms the way
 HarfBuzz's Arabic shaper gives them: the joining types of the
@@ -1032,11 +1041,48 @@ characters decide whether a letter is isolated, final, initial or
 medial (a dual-joining letter joins the nearest non-transparent
 character on either side when that character has a joining edge
 there; a right-joining one joins only towards the preceding character,
-a left-joining one only towards the following), and the font's `isol`,
+a left-joining one only towards the following), the Syriac alaph and
+the letters after a dalath rish take the second and third final or the
+second medial form (`fin2`, `fin3`, `med2`), and the font's `isol`,
 `fina`, `init` and `medi` lookups then apply only to the glyphs with
 that form. The forms come before the ligatures defined on them, so the
 lam-alef ligatures (`rlig`) form: DejaVu Sans shapes سلام عليكم into
-the same glyphs and advances as HarfBuzz.
+the same glyphs and advances as HarfBuzz. A font whose GSUB has none
+of the joining features shapes through the presentation forms its cmap
+has (`src/arabic_fallback.inc`, generated from the Unicode character
+names): a letter takes the glyph of its form's presentation-form
+character, lam with alef and shadda with a vowel mark ligate — Unifont
+shapes لا into one glyph as HarfBuzz does. The Syriac stretch (`stch`)
+spreads the tiles a multiple substitution makes of the abbreviation
+mark over the word after it (the fixed tiles at its ends, the repeating
+ones copied to fill the width), as HarfBuzz's Arabic shaper positions
+them (FreeSans). The Mongolian variation selectors take the form of
+the letter before them.
+
+The Indic shaper (`src/shaper_indic.c`) forms the syllables of the
+Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada,
+Malayalam and Sinhala scripts as the specification says: the dotted
+circle before a broken cluster, the dead consonants restructured
+(`rphf`, `pref`, `half`, `post`, `blws` forms in their stages), the
+pre-base matras reordered to the start of their cluster with the
+reph, the vowel constraints with their dotted circle, the marks
+zeroed by GDEF early and placed by the fallback positioner when the
+font has no mark positioning. The Universal Shaping Engine
+(`src/shaper_use.c`) covers the 84 other scripts of its
+table (from Tibetan, Mongolian and Sinhala through the Philippine,
+Torres Strait and Tai scripts to Ahom, Toto and Kirat Rai), with the
+Arabic joining of the scripts that have it (Adlam, Hanifi Rohingya,
+Mandaic, Mongolian, NKo, Old Uyghur, Phags-pa, Sogdian and the others)
+in place of the syllable positions; Khmer and Myanmar
+have their own syllable machines. Thai and Lao decompose the sara am
+and shape a font without GSUB for the script through its PUA glyphs;
+Hangul composes the jamo to the syllables the font has (the jamo left
+apart take `ljmo`, `vjmo`, `tjmo`) and keeps the tone marks with
+their syllable; Hebrew swaps a patach or qamats before a sheva or
+hiriq with the meteg that follows (the sheva reads first), composes
+the presentation forms with dagesh when the font has no mark
+positioning under `hebr`, and takes GPOS from a script system of its
+own only.
 
 Marks: a combining mark composes with the glyph before it into one
 glyph when the composed character exists and the font has it (`á`,
@@ -1055,7 +1101,20 @@ after positioning (fonts nearly always set one; a spacing mark or a
 glyph the font lacks has another); a font without mark positioning
 keeps the marks where their advances put them. An attached mark joins
 its base's cluster (the grapheme's first character), whether or not
-it attached. Device tables are read for their size only.
+it attached. A cursive attachment (`curs`) joins the exit anchor of a
+letter to the entry anchor of the next one over the glyphs the lookup
+ignores: the advance arithmetic follows the text direction, the
+attached glyph is the one the sub-table's RightToLeft flag names, and
+a glyph that hung from another one hands its old chain over, so the
+chain stays a tree (Noto Nastaliq Urdu's cascading line comes out as
+HarfBuzz places it). A font without mark positioning places its marks
+by their ink over their base (`src/mark_fallback.c`): centred, left or
+right, under or over as the mark's combining class says (the classes
+as HarfBuzz modifies them: the Hebrew points below, the Arabic vowels
+above and below, the Thai and Lao signs by their character), stacked
+by class a sixteenth of the em apart; a right-to-left run measures
+from the base's origin rightwards. Device tables are read for their
+size only.
 
 Language systems: `fdk_font_set_language` takes a BCP 47 tag ("mk",
 "tr", "zh-Hant"), maps it to the OpenType language system tags of the
@@ -1079,14 +1138,30 @@ switch, the composition of a base and a mark (`á`, `Å`), the glyphs
 under a language (`mk`, `sr`), and that a `GSUB` or `GPOS` table
 overwritten with four patterns of garbage (all ones, zeros,
 pseudo-random, a counter) still shapes glyphs inside the font. The
-probe `tests/clients/otl_compare.c` runs the corpus over every
-installed font and prints the fonts that differ: on this machine's 119
-fonts, 60 agree on the whole corpus, 55 differ only in the Devanagari
-string (the reordering and ligatures of the Indic shaper, which the
-engine does not implement) and 4 are symbol or Thai fonts that lack
-the combining marks. Open: the Indic and other complex-script
-shapers, and the fallback placement of marks in fonts without mark
-positioning.
+probe `tests/clients/otl_compare.c` runs the corpus of 86 script
+groups (several strings each: letters with every vowel sign and
+consonant sign, words, the marks stacked) over every installed font
+and prints the fonts that differ: on this machine's 1,927 fonts every
+font that covers a script agrees with libharfbuzz on every string of
+it — glyph ids, clusters, advances and offsets — including the
+unifont samples (the presentation forms), Noto Nastaliq Urdu (cursive
+attachment with vertical offsets) and FreeSans (the Syriac stretch).
+The shapers without a reference font on the machine are checked
+against generated fonts: [indic_regression](tests/indic_regression.c)
+on `tests/gen_indic_font.py`'s (the reordering and ligatures of the
+Devanagari syllables, the vowel constraints), and
+[use_regression](tests/use_regression.c) on `tests/gen_use_font.py`'s
+and `tests/gen_arabic_fallback_font.py`'s (the Hangul syllables and
+tone marks, the Sogdian joining, the Mongolian selectors, the
+Khudawadi constraint, the Sundanese spacing mark, the Hebrew mark
+order, presentation forms and fallback placement, the Arabic mark
+propagation, the Syriac forms and stretch, the Arabic fallback).
+[fallback_regression](tests/fallback_regression.c) covers the mark
+placement of fonts without mark positioning. Open: the device tables
+of GPOS (a variable font's positioning deltas at other coordinates
+than the default; `HVAR` covers the advances, `gvar` the outlines),
+HarfBuzz's Windows-1256 fallback for fonts whose cmap is that code
+page, and vertical text.
 
 ## Font fallback
 

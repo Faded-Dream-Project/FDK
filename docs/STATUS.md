@@ -46,7 +46,12 @@ change and does not link — use `3faf694` or later).
 Done and ticked: Phase 3 items 4 (animation) and 5 (drawing
 primitives), item 6 (the own shaping engine: GDEF, the lookup flags,
 the Unicode joining of the cursive scripts, GSUB 1–8, GPOS 1–9,
-libharfbuzz as the test suite's reference only, `tests/hbref.h`),
+libharfbuzz as the test suite's reference only, `tests/hbref.h`; the
+complex-script shapers of `4ddf9d4`..`5c5ae3c` — Arabic and Syriac
+with the stretch and the presentation-form fallback, Indic, the
+Universal Shaping Engine, Khmer, Myanmar, Thai and Lao, Hangul,
+Hebrew — agree with libharfbuzz 10.2 on every installed font and
+corpus string, the sweep of 1,927 fonts over 86 script groups),
 item 12 (Vulkan optional, reason recorded). The variable font code
 applies `avar` (version 1 part), rounds the HVAR delta as libharfbuzz
 does and infers the deltas of unnamed points.
@@ -150,7 +155,10 @@ Open problems:
   on the runner twice (`4046b5e`, `ee18f91`) and passed other times;
   the check now waits up to ten seconds and reports the client's state
   (`9acad66`). If it fails again, the message names the wait channel.
-- The Indic and other complex-script shapers are not implemented
-  (55 of the 119 installed fonts differ from libharfbuzz in the
-  Devanagari string only); fonts without mark positioning keep the
-  marks where their advances put them.
+- The shapers (Arabic and Syriac, Indic, the Universal Shaping
+  Engine, Khmer, Myanmar, Thai and Lao, Hangul, Hebrew) follow
+  HarfBuzz 10.2: the sweep over the 1,927 installed fonts agrees
+  with libharfbuzz on every string of every script group. Open in
+  the shaping engine: the GPOS device tables (a variable font's
+  positioning deltas away from the default coordinates), the
+  Windows-1256 fallback, vertical text.

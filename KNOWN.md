@@ -32,9 +32,12 @@ GPU presentation uses optional GL drivers.
   — walk them on their boundaries.
 - PNG decode + encode (image.c, png_encode.c): own zlib inflate
   (vendered) and deflate, own CRC, Adam7, every colour type/depth.
-- Font stack: TrueType + CFF parsing, glyph rasterisation, optional
-  OpenType shaping (otlayout.c; libharfbuzz is the test suite's reference
-  only, tests/hbref.h — the library loads nothing).
+- Font stack: TrueType + CFF parsing, glyph rasterisation, OpenType
+  shaping (otlayout.c and the shapers beside it: Arabic and Syriac,
+  Indic, the Universal Shaping Engine, Khmer, Myanmar, Thai and Lao,
+  Hangul, Hebrew — matching libharfbuzz 10.2 on every installed font
+  and corpus string; libharfbuzz is the test suite's reference only,
+  tests/hbref.h — the library loads nothing).
 - Wayland via libwayland-client (the protocol
   is marshalled by hand in platform_wayland.c/wayland_client.h —
   including the xdg_toplevel_icon_v1 tables for window icons).
