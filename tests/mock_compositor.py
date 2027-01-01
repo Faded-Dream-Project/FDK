@@ -1217,12 +1217,23 @@ class Server:
                 self.log("occlusion over: frame callbacks answered")
         if self.scenario == "hello":
             if self.buf_frames == 1:
-                # resize the window and ping on the way
+                # resize the window and ping on the way — in two separate
+                # writes with a pause: a real compositor's events reach
+                # the client in more than one read, and the client may
+                # well present again between them (a frame at the old
+                # size, committed before it has read the configure), and
+                # the close request may share a read with the configure
                 self.event_ping(self.wm_base, 999)
+                self.log("-> ping 999")
+                import time as _t
+                _t.sleep(0.05)
                 self.event_toplevel_configure(self.toplevel, 800, 600)
                 self.event_xdg_configure(self.xdg_surface, 2)
-                self.log("-> ping 999; configure 800x600 serial 2")
-            elif self.buf_frames == 2:
+                self.log("-> configure 800x600 serial 2 (in a second read)")
+            elif self.buf_frames >= 2 and self.acks[-1] == 2:
+                # a frame committed after the resize was acked: the last
+                # one is at the new size
+                self.hello_closed = True
                 self.event_toplevel_close(self.toplevel)
                 self.log("-> close")
         elif self.scenario == "keys" and self.buf_frames == 1:
@@ -1935,8 +1946,9 @@ xkb_keymap {
                     and getattr(self, "tstep", 0):
                 # a commit arrived mid-cadence: keep the 120 ms stepping
                 self.conn.settimeout(0.12)
-            if self.scenario == "hello" and self.buf_frames >= 2:
-                # hello only presents two frames; drain until it closes
+            if self.scenario == "hello" and getattr(self, "hello_closed", False):
+                # the close was sent: drain until the client goes (its
+                # last requests were decoded up to here)
                 self.conn.settimeout(0.5)
                 deadline = time.time() + 10
                 while time.time() < deadline:
@@ -3081,11 +3093,13 @@ def main():
 
     check("title received", server.title == "Hello, FDK")
     check("app_id received", server.app_id == "org.fadeddream.fdk.hello")
-    check("two frames with buffers", server.buf_frames == 2)
+    check("at least two frames with buffers", server.buf_frames >= 2)
     check("pong answered ping 999", 999 in server.pongs)
     check("resize acked (serials 1,2)", server.acks[:2] == [1, 2])
-    check("second frame is 800x600",
+    check("the last frame is 800x600",
           server.buffers[server.attaches[-1][0]][2:4] == (800, 600))
+    check("every frame carried a whole buffer of its size",
+          all(server.buffers[a[0]][2:4] in ((640, 480), (800, 600)) for a in server.attaches))
     check("two pools (resize reallocated shm)",
           len(server.pools) == 2)
     check("client exited cleanly", rc == 0)

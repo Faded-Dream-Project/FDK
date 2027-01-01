@@ -3407,6 +3407,10 @@ static void disconnect_display(void)
     for (size_t i = 0; i < sizeof proxies / sizeof proxies[0]; i++)
         if (proxies[i])
             fdk__wl_proxy_destroy(proxies[i]);
+    /* the requests still in the output buffer (the destroy requests
+     * above, an ack a late configure got) go out before the connection
+     * closes */
+    wl__flush_requests();
     fdk__wl_display_disconnect(wl.display);
 }
 
@@ -4605,6 +4609,12 @@ static void wl_pump(int timeout_ms)
         if (fdk__wl_display_dispatch(wl.display) == -1)
             goto err;
         flush_queued_all();
+        /* what the listeners asked for goes out at once: an ack of the
+         * configure they just applied, a pong — a client that exits on
+         * the close request of the same batch would otherwise take them
+         * with it */
+        wl__flush_requests();
+        return;
     }
     keyboard_repeat(fdk_time_ms());
     if (pfds[0].revents & POLLOUT) {
