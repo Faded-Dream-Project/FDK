@@ -180,8 +180,8 @@ def check(tmp):
     if not (OUTPUT / "depth16_canvas.png").exists():
         raise RuntimeError("depth16 wrote no canvas")
     document = (OUTPUT / "vector_export.svg").read_text()
-    if not document.startswith("<?xml") or "<svg" not in document or document.count("<") != document.count("</") + \
-            document.count("/>"):
+    if not document.startswith("<?xml") or not document.rstrip().endswith("</svg>") or \
+            document.count("<g") != document.count("</g>"):
         raise RuntimeError("vector_export wrote no balanced SVG document")
     files = Path("files")
     files.mkdir()
