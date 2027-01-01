@@ -64,21 +64,20 @@ Phase 3, done and ticked in this order of work:
    the item variation stores dropped single-axis regions in
    multi-axis fonts at other coordinates (fixed; real-font evidence
    in docs/rendering.md).
+4. The Windows-1256 Arabic fonts (HarfBuzz's hand-coded table for the
+   pre-Unicode fonts of Windows, with its detection;
+   `tests/win1256_regression.c` against a build of libharfbuzz with
+   the fallback on — `/tmp/hbwin/lib/libharfbuzz.so.0`, built from
+   the 10.2.0 tarball with one `#if` patched) and the vertical
+   metrics in the paragraph's vertical writing (`vmtx`, VORG, VVAR
+   advances and origins for upright glyphs, compared with
+   libharfbuzz shaped top to bottom in `tests/paragraph_regression.c`).
+   Two shaper faults found by the new corpus string: a `ccmp`
+   decomposition lost the joining form (Noto Naskh Arabic's hamza
+   alefs), and mark advances were shifted back in right-to-left runs.
 
 Open under Phase 3, in order (the exact next item first):
 
-4. Windows-1256 fallback and vertical text. Vertical text: a vertical
-   mode of the paragraph (the lines of a column laid out top to
-   bottom, columns right to left for the CJK scripts), the `vert`
-   and `vrt2` features inside the shaper (`GSUB` lookups 1 and 2 on
-   the default presentation forms), the vertical advances and origins
-   through `fdk__font_v_advance_266` / `fdk__font_v_origin_266`
-   (src/font.c, in place), U+3000 and the punctuation's vertical
-   forms; compare with libharfbuzz (`hb_buffer_set_direction` is in
-   tests/hbref.h). The Windows-1256 fallback: a font whose cmap has no
-   Unicode subtable but maps the Arabic letters at the Windows-1256
-   code points gets HarfBuzz's rule (the characters of the Arabic
-   block shifted to 0xC1.. over the font's cmap).
 5. ICC colour profiles, the remaining metadata, high bit depths in the
    canvas, incremental decoding, vector export.
 6. Canvas speed: the gradient's vector kernel, strokes, layers, scaled
@@ -88,7 +87,8 @@ Open under Phase 3, in order (the exact next item first):
 8. Wide gamut and HDR on the platform side, on the mock compositor.
 9. The reference comparisons still open: signals, accessibility trees,
    failure paths, counts (and the four positions of one string in Noto
-   Nastaliq Urdu Bold, KNOWN.md gap 4).
+   Nastaliq Urdu Bold, KNOWN.md gap 4; the Zawgyi fonts of the `mm`
+   samples are not Unicode fonts and are not counted).
 10. Tick the parent boxes only where every sub-item is complete.
 
 Phase 4: items 11–20 (Lists first: in-place editing — the branch at

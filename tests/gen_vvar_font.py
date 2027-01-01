@@ -31,6 +31,9 @@ count, 1-byte entries):
 HVAR: gid 1 +100 at R0 and gid 2 +60 at R1 through its own store (so the
 horizontal advance, and half of it the origin's x, move too).
 
+The ideographs U+4E00..U+4E03 map to the same glyphs as 'A'..'D', for
+the vertical writing of the paragraph (upright characters).
+
 Usage: python3 tests/gen_vvar_font.py OUT.ttf
 """
 import struct
@@ -73,7 +76,7 @@ def sfnt(tables):
 
 
 def cmap():
-    segs = [(0x20, 0x20, 0), (0x41, 0x44, 1), (0xFFFF, 0xFFFF, 0)]
+    segs = [(0x20, 0x20, 0), (0x41, 0x44, 1), (0x4E00, 0x4E03, 1), (0xFFFF, 0xFFFF, 0)]
     n = len(segs)
     sr = 2
     while sr * 2 <= n * 2:

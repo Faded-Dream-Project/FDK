@@ -14,6 +14,8 @@
  */
 #include <fdk/fdk.h>
 
+#include "hbref.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +45,9 @@ static int fails, skips;
  * units at 100 units per em); the Makefile passes the built path */
 #ifndef FDK_FIXTURE_FONT
 #define FDK_FIXTURE_FONT "build/examples/fixture.ttf"
+#endif
+#ifndef FDK_VVAR_FIXTURE
+#define FDK_VVAR_FIXTURE "build/vvar.ttf"
 #endif
 #define SANS_BOLD "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 #define RED 0xFFFF0000u
@@ -1070,6 +1075,73 @@ static void test_vertical(fdk_font *cjk)
     fdk_paragraph_destroy(p);
 }
 
+/* The generated font with vmtx, VORG and VVAR (tests/gen_vvar_font.py)
+ * in vertical writing: an upright glyph takes its vertical advance down
+ * the column (the glyphs 1 to 4: 1000, 1100, 1100 and 1100 units at
+ * 20 px, the first long metric being .notdef's) and its vertical origin
+ * sits on the column's center line at its place; HarfBuzz, shaped top
+ * to bottom, gives the same advances. */
+static void test_vertical_metrics(void)
+{
+    size_t size = 0;
+    uint8_t *data = hbref_read(FDK_VVAR_FIXTURE, &size);
+    CHECK(data != NULL, "the vertical fixture " FDK_VVAR_FIXTURE " reads");
+    if (!data)
+        return;
+    fdk_font *f = fdk_font_load_mem(data, size, 0, 20);
+    CHECK(f != NULL, "the vertical fixture loads");
+    if (!f) {
+        free(data);
+        return;
+    }
+    const char *t = "\xE4\xB8\x80\xE4\xB8\x81\xE4\xB8\x82\xE4\xB8\x83"; /* U+4E00..U+4E03 */
+    fdk_paragraph *p = fdk_paragraph_create(t, -1);
+    fdk_paragraph_set_font(p, f);
+    fdk_paragraph_set_vertical(p, true);
+    static const int carets[] = { 0, 1280, 2688, 4096, 5504 };
+    for (int i = 0; i <= 4; i++) {
+        fdk_rect_266 c = { 0, 0, 0, 0 };
+        CHECK(fdk_paragraph_caret_rect(p, 3 * i, FDK_AFFINITY_AFTER, &c) && c.y == carets[i] &&
+                  c.h == 64 && c.w == 1280,
+              "the caret after %d characters at y %d (height %d, width %d), expected y %d in a "
+              "column of 1280", i, c.y, c.h, c.w, carets[i]);
+    }
+    CHECK(fdk_paragraph_height_266(p) == 5504, "the column's height %d, expected 5504",
+          fdk_paragraph_height_266(p));
+    CHECK(fdk_paragraph_width_266(p) == 1280, "the paragraph is one column of 1280 wide: %d",
+          fdk_paragraph_width_266(p));
+    if (hbref_available()) {
+        fdk_shaped_glyph h[8];
+        int m = hbref_shape_vertical(data, size, 0, 20, t, NULL, 0, h, 8);
+        CHECK(m == 4, "HarfBuzz shapes %d glyphs top to bottom, expected 4", m);
+        for (int i = 0; i < m && i < 4; i++)
+            CHECK(h[i].gid == (uint32_t)(i + 1) && -h[i].x_advance == carets[i + 1] - carets[i],
+                  "HarfBuzz glyph %d: %u, advance %d, place (%d, %d); expected glyph %u, advance "
+                  "-%d", i, h[i].gid, h[i].x_advance, h[i].x_offset, h[i].y_offset, i + 1,
+                  carets[i + 1] - carets[i]);
+    }
+    /* the ink: every glyph's vertical origin is VORG's default, 880
+     * units up (the first glyph, a box x 0..500 and y 0..700, advances
+     * 600: its ink starts 700 units below the origin; the last, x 0..800
+     * and y 0..1000 with advance 900, sits 4096 down the column and
+     * reaches its origin's height) */
+    fdk_canvas *cv = fdk_canvas_create(100, 110);
+    fdk_canvas_clear(cv, WHITE);
+    fdk_canvas_draw_paragraph(cv, p, 10 * 64, 10 * 64);
+    int top, bottom, left, right;
+    CHECK(ink_bounds(cv, 0, 0, 100, 110, &top, &bottom, &left, &right), "ink in the column");
+    CHECK(abs(left - 11) <= 1 && abs(right - 27) <= 1, "the ink's x from %d to %d, expected 11 to 27",
+          left, right);
+    CHECK(abs(top - 14) <= 1 && abs(bottom - 92) <= 1, "the ink's y from %d to %d, expected 14 to 92",
+          top, bottom);
+    CHECK(colour_in(cv, 0, 0, 100, 8, INK_BLACK) == 0 && colour_in(cv, 0, 100, 100, 10, INK_BLACK) == 0,
+          "no ink above the column's top or below its end");
+    fdk_canvas_destroy(cv);
+    fdk_paragraph_destroy(p);
+    fdk_font_destroy(f);
+    free(data);
+}
+
 /* ---- attributes -------------------------------------------------------- */
 
 static void test_styles(void)
@@ -1262,6 +1334,7 @@ int main(void)
         SKIP("no CJK font installed: vertical writing checked with Latin only");
         test_vertical(NULL);
     }
+    test_vertical_metrics();
     fdk_font_destroy(cjk);
     fdk_font_destroy(sans);
     fdk_font_destroy(bold);

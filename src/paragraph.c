@@ -16,6 +16,7 @@
  * 26.6 pixels.
  */
 #include "fdk_internal.h"
+#include "fdk_font.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -345,6 +346,11 @@ static bool shape(fdk_paragraph *p)
                 gl->gid = gid;
                 gl->w = adv;
             }
+            /* an upright glyph takes its place along the column by its
+             * vertical advance (vmtx with its VVAR delta, or without
+             * vmtx the font's line height), as HarfBuzz reports it */
+            gl->gid = gid;
+            gl->w = -fdk__font_v_advance_266(gl->font, gid);
         }
     }
     /* no line break may fall inside a shaping cluster: remember the
@@ -1706,7 +1712,8 @@ static void draw_line(fdk_paragraph *p, fdk_canvas *cv, int li, int x0, int y0)
             /* vertical: a stretch turns 90 degrees clockwise with its line
              * box centered in the column (the glyphs' tops to the right,
              * the baseline left of the center); an upright character
-             * stands in the column, centered by its advance */
+             * stands in the column, its advance box centered on the
+             * column and its vertical origin at its place down it */
             int col = column_width(p);
             int col_x = (p->n_lines - 1 - li) * col;
             if (upright_char(p, gl)) {
@@ -1714,9 +1721,14 @@ static void draw_line(fdk_paragraph *p, fdk_canvas *cv, int li, int x0, int y0)
                     const pglyph *g2 = vis[i];
                     if (!upright_char(p, g2))
                         continue;
-                    int x = x0 + col_x + (col - g2->w) / 2;
-                    draw_glyphs(cv, &g2, 1, x, FDK_26_6_ROUND(y0 + g2->x + l->ascent - rise),
-                                color);
+                    /* the glyph's vertical origin sits on the column's
+                     * center line at its place down the column; the
+                     * horizontal origin the canvas draws by is below it
+                     * by the origin's height (a rise moves it left) */
+                    int vorg_x = 0;
+                    int vorg_y = fdk__font_v_origin_266(g2->font, g2->gid, &vorg_x);
+                    int x = x0 + col_x + col / 2 - vorg_x - rise;
+                    draw_glyphs(cv, &g2, 1, x, FDK_26_6_ROUND(y0 + g2->x + vorg_y), color);
                 }
             } else {
                 int tx = col_x + col / 2 - (l->ascent - (l->height - l->ascent)) / 2 + rise;

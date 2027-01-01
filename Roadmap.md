@@ -975,10 +975,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   [indic_regression](tests/indic_regression.c) on a generated font,
   [use_regression](tests/use_regression.c) on two generated fonts
   (`tests/gen_use_font.py`, `tests/gen_arabic_fallback_font.py`),
-  [fallback_regression](tests/fallback_regression.c). Open: HarfBuzz's
-  Windows-1256 fallback for fonts whose cmap is that code page,
-  vertical text, and four positions of one string in Noto Nastaliq
-  Urdu Bold (KNOWN.md).
+  [fallback_regression](tests/fallback_regression.c),
+  [win1256_regression](tests/win1256_regression.c) on a font laid out
+  like the Windows-1256 Arabic fonts (the hand-coded table HarfBuzz
+  applies on Windows, compared with a build of libharfbuzz that has
+  it). Open: four positions of one string in Noto Nastaliq Urdu Bold
+  (KNOWN.md).
 - [x] The device tables of GPOS: the VariationIndex tables (the deltas
   of the item variation store of GDEF 1.3 at the font's coordinates)
   and the hinting tables (formats 1 to 3, keyed by the pixel size) in

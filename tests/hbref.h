@@ -269,6 +269,43 @@ static inline bool hbref_glyph_extents(const char *path, int face, double px, co
  * string the caller already reordered. Returns the glyph count, -1
  * when the library is absent or the font does not load, -2 when `out`
  * is too small. */
+/* Shapes `utf8` with the buffer's direction set to top to bottom (the
+ * vertical writing of the CJK scripts): HarfBuzz's y_advance (negative,
+ * up the column) comes back as x_advance. Otherwise as
+ * hbref_shape_data. */
+static inline int hbref_shape_vertical(const uint8_t *data, size_t size, int face, double px,
+                                       const char *utf8, const double *coords, int n_coords,
+                                       fdk_shaped_glyph *out, size_t max)
+{
+    if (!hbref_font_data(data, size, face, px, coords, n_coords))
+        return -1;
+    hbref_api *api = &hbref_state.api;
+    void *buf = api->buffer_create();
+    if (!buf)
+        return -1;
+    int len = (int)strlen(utf8);
+    api->buffer_add_utf8(buf, utf8, len, 0, (unsigned int)len);
+    api->guess(buf);
+    api->set_direction(buf, 6 /* HB_DIRECTION_TTB */);
+    api->shape(hbref_state.font, buf, NULL, 0);
+    unsigned int ni = 0, np = 0;
+    const hbref_glyph_info_t *infos = api->get_infos(buf, &ni);
+    const hbref_glyph_position_t *pos = api->get_positions(buf, &np);
+    int result = ni > max ? -2 : (int)ni;
+    if (!infos || !pos || ni != np)
+        result = -1;
+    else
+        for (unsigned int i = 0; i < ni && i < max; i++) {
+            out[i].gid = infos[i].codepoint;
+            out[i].x_advance = pos[i].y_advance;
+            out[i].x_offset = pos[i].x_offset;
+            out[i].y_offset = pos[i].y_offset;
+            out[i].cluster = infos[i].cluster;
+        }
+    api->buffer_destroy(buf);
+    return result;
+}
+
 static inline int hbref_shape_data(const uint8_t *data, size_t size, int face, double px,
                                   const char *utf8, const char *language,
                                   const double *coords, int n_coords, bool visual,

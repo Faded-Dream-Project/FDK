@@ -393,9 +393,11 @@ $(BUILD)/use_regression: tests/use_regression.c $(LIB_A) $(BUILD)/use.ttf $(BUIL
 	    -DFDK_USE_FIXTURE="\"$(abspath $(BUILD)/use.ttf)\"" \
 	    -DFDK_FALLBACK_FIXTURE="\"$(abspath $(BUILD)/fallback.ttf)\"" \
 	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
-$(BUILD)/paragraph_regression: tests/paragraph_regression.c $(LIB_A) $(BUILD)/examples/fixture.ttf
-	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc \
+$(BUILD)/paragraph_regression: tests/paragraph_regression.c tests/hbref.h $(LIB_A) \
+        $(BUILD)/examples/fixture.ttf $(BUILD)/vvar.ttf
+	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc -Itests \
 	    -DFDK_FIXTURE_FONT="\"$(abspath $(BUILD)/examples/fixture.ttf)\"" \
+	    -DFDK_VVAR_FIXTURE="\"$(abspath $(BUILD)/vvar.ttf)\"" \
 	    $< $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 
 # Additional tests require a compositor, XTEST driver, external keymap

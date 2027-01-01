@@ -432,7 +432,7 @@ The platform notes below provide additional context.
    documented as such in fdk.h — not a bug, a Wayland property. Left
    in this list so nobody "fixes" what cannot be fixed.
 4. **Noto Nastaliq Urdu Bold**: `tests/clients/otl_compare.c` finds
-   four positions of one of its eleven corpus strings (`سلام لا الله`)
+   four positions of one of its twelve corpus strings (`سلام لا الله`)
    differing from libharfbuzz's (the first glyph's rise 314 against
    123, two advances and two offsets after it); the Regular weight
    and the font's other strings agree. The font has `curs`, `mark`

@@ -2487,7 +2487,10 @@ FDK_API void fdk_paragraph_set_ellipsis(fdk_paragraph *p, const char *utf8);
 FDK_API void fdk_paragraph_set_direction(fdk_paragraph *p, fdk_text_direction dir);
 FDK_API void fdk_paragraph_set_align(fdk_paragraph *p, fdk_text_align align);
 /* Vertical writing: the lines become columns from right to left;
- * ideographs and kana stand upright, the rest turns 90 degrees. */
+ * ideographs and kana stand upright (in their vertical forms where the
+ * font has them, placed by its vertical metrics — vmtx, VORG and VVAR —
+ * or, without those, centered by their horizontal advance), the rest
+ * turns 90 degrees. */
 FDK_API void fdk_paragraph_set_vertical(fdk_paragraph *p, bool vertical);
 /* Hyphenation: a word that does not fit its line is cut at the last of
  * its points (fdk_hyphenator_points) that fits, and a hyphen is drawn
