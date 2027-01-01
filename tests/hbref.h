@@ -56,6 +56,8 @@ typedef struct {
     int (*font_h_extents)(void *, int32_t *);
     int (*ot_metrics_position)(void *, uint32_t, int32_t *);
     int (*glyph_extents)(void *, uint32_t, int32_t *);
+    int32_t (*v_advance)(void *, uint32_t);
+    int (*v_origin)(void *, uint32_t, int32_t *, int32_t *);
 } hbref_api;
 
 typedef struct {
@@ -127,6 +129,8 @@ static inline bool hbref_load(void)
     HBREF_TRY(font_h_extents, "hb_font_get_h_extents");
     HBREF_TRY(ot_metrics_position, "hb_ot_metrics_get_position");
     HBREF_TRY(glyph_extents, "hb_font_get_glyph_extents");
+    HBREF_TRY(v_advance, "hb_font_get_glyph_v_advance");
+    HBREF_TRY(v_origin, "hb_font_get_glyph_v_origin_with_fallback");
 #undef HBREF_TRY
     if (!api->shape || !api->buffer_create || !api->blob_create || !api->face_create ||
         !api->font_create) {
@@ -141,20 +145,15 @@ static inline bool hbref_load(void)
  * pixels with the variable coordinates `coords` (design coordinates):
  * the font stays loaded for the next call. NULL when the library is
  * absent or the font does not load. */
-static inline void *hbref_font(const char *path, int face, double px, const double *coords,
-                               int n_coords)
+static inline void *hbref_font_data(const uint8_t *data, size_t size, int face, double px,
+                                   const double *coords, int n_coords)
 {
     if (!hbref_load())
         return NULL;
     hbref *hb = &hbref_state;
     hbref_api *api = &hb->api;
-    size_t size = 0;
-    uint8_t *data = hbref_read(path, &size);
-    if (!data)
-        return NULL;
     int same = hb->font && hb->size == size && hb->face == face &&
                !memcmp(hb->data, data, size);
-    free(data);
     if (!same) {
         if (hb->font)
             api->font_destroy(hb->font);
@@ -167,9 +166,11 @@ static inline void *hbref_font(const char *path, int face, double px, const doub
         hb->data = NULL;
         hb->size = 0;
         hb->face = -1;
-        hb->data = hbref_read(path, &hb->size);
+        hb->data = malloc(size);
         if (!hb->data)
             return NULL;
+        memcpy(hb->data, data, size);
+        hb->size = size;
         hb->blob = api->blob_create(hb->data, (unsigned int)hb->size, HBREF_MEMORY_MODE_READONLY,
                                     NULL, NULL);
         hb->face_obj = hb->blob ? api->face_create(hb->blob, (unsigned int)face) : NULL;
@@ -188,6 +189,18 @@ static inline void *hbref_font(const char *path, int face, double px, const doub
     int scale26 = (int)(px * 64.0 + 0.5);
     api->font_set_scale(hb->font, scale26, scale26);
     return hb->font;
+}
+
+static inline void *hbref_font(const char *path, int face, double px, const double *coords,
+                               int n_coords)
+{
+    size_t size = 0;
+    uint8_t *data = hbref_read(path, &size);
+    if (!data)
+        return NULL;
+    void *font = hbref_font_data(data, size, face, px, coords, n_coords);
+    free(data);
+    return font;
 }
 
 /* The font-wide metrics of a face at `px` pixels and the coordinates,

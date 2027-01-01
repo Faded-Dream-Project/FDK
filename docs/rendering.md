@@ -1303,9 +1303,28 @@ coordinates give their shared delta, or zero when the deltas differ;
 otherwise the delta of the nearer neighbour, interpolated when the
 point lies between the two); the phantom points stay at zero when they
 are unnamed. The advances come from `HVAR` (its index map, regions and
-delta sets). A varied outline is rendered without hinting (the hinting
-zones are the default instance's). The coordinates are also handed to
-libharfbuzz.
+delta sets); a delta set index map is read as the specification and
+libharfbuzz read it: a format byte, an entry format byte, then the
+count — 16-bit in format 0, 32-bit in format 1, which the large fonts
+use — and the entries of one to four bytes. A varied outline is rendered
+without hinting (the hinting zones are the default instance's). The
+coordinates are also handed to libharfbuzz.
+
+The vertical metrics come from `vmtx` (through `vhea`'s count of long
+metrics: a glyph's own, the last one for the glyphs past them, half the
+em without any), `VORG` and `VVAR`, as libharfbuzz reports them
+(`fdk__font_v_advance_266`, `fdk__font_v_origin_266` in the font
+engine, for the vertical writing of paragraphs): the advance down the
+column is the negative of the advance height with its `VVAR` delta (the
+delta rounded to font units, as `HVAR`'s), or without a `vmtx` the
+height of the horizontal extents; the origin's x is half the horizontal
+advance and its y is `VORG`'s value with its `VVAR` delta (a float
+rounding once), or without a `VORG` the glyph's top (its extent) and
+its top side bearing with its `VVAR` delta, or else the ascender.
+`vvar_regression` checks every glyph's advance and origin against
+libharfbuzz's at six coordinates of two axes and at two sizes, with
+hand-computed values, and on copies of its fixture without `VORG`,
+without long metrics and without `vmtx`.
 
 The font-wide metrics follow `MVAR`: a record maps a tag to a delta set
 of an item variation store, whose regions scale the delta at the

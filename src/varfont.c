@@ -125,6 +125,7 @@ bool fdk__var_open(fdk_var *v, fdk_sfnt *sf)
 
     v->gvar = fdk__find_table(sf, 0x67766172u /* 'gvar' */, &v->gvar_len);
     v->hvar = fdk__find_table(sf, 0x48564152u /* 'HVAR' */, &v->hvar_len);
+    v->vvar = fdk__find_table(sf, 0x56564152u /* 'VVAR' */, &v->vvar_len);
     v->mvar = fdk__find_table(sf, 0x4D564152u /* 'MVAR' */, &v->mvar_len);
     if (v->mvar && (v->mvar_len < 12 || be16(v->mvar + 6) < 8))
         v->mvar = NULL;
@@ -147,6 +148,8 @@ bool fdk__var_open(fdk_var *v, fdk_sfnt *sf)
     }
     if (v->hvar && v->hvar_len < 20)
         v->hvar = NULL;
+    if (v->vvar && v->vvar_len < 20)
+        v->vvar = NULL;
     /* the default coordinates: zero, unless a version 2 store moves them */
     var_finish(v);
     return true;
@@ -162,9 +165,10 @@ static double store_delta(const fdk_var *v, const double *coords, const uint8_t 
  * packed index of a delta set, its low inner_bits bits the row and the
  * rest the data subtable. An index past the map takes its last entry; an
  * empty map maps an index to itself; false when the map is malformed.
- * The count is 16-bit in format 0 and 32-bit in format 1; the entries
- * are 1 to 4 bytes (entryFormat bits 4-5 their size minus one, bits 0-3
- * the row index's bit count minus one) */
+ * The count follows the two header bytes, 16-bit in format 0 and
+ * 32-bit in format 1, as the specification and HarfBuzz read it; the
+ * entries are 1 to 4 bytes (entryFormat bits 4-5 their size minus one,
+ * bits 0-3 the row index's bit count minus one) */
 static bool index_map_entry(const uint8_t *m, uint32_t len, uint32_t index, uint32_t *entry,
                             uint32_t *inner_bits)
 {
@@ -176,10 +180,10 @@ static bool index_map_entry(const uint8_t *m, uint32_t len, uint32_t index, uint
         count = be16(m + 2);
         at = 4;
     } else if (m[0] == 1) {
-        if (len < 8)
+        if (len < 6)
             return false;
-        count = be32(m + 4);
-        at = 8;
+        count = be32(m + 2);
+        at = 6;
     } else {
         return false;
     }
@@ -769,33 +773,79 @@ static double region_scalar(const fdk_var *v, const double *coords, const uint8_
 static double store_delta(const fdk_var *v, const double *coords, const uint8_t *st,
                           uint32_t st_len, uint32_t outer, uint32_t inner);
 
-double fdk__var_hvar(const fdk_var *v, uint16_t gid)
+/* the delta of a glyph's metric from an HVAR or VVAR table: the store
+ * follows the header, the index map at `map_off` from the table's start
+ * names the delta set (the glyph id itself without a map) */
+static double metrics_delta(const fdk_var *v, const uint8_t *h, uint32_t h_len, uint32_t map_off,
+                            uint16_t gid)
 {
-    if (!v || !v->hvar || !v->active)
-        return 0;
-    const uint8_t *h = v->hvar;
-    uint32_t store_off = be32(h + 4), map_off = be32(h + 8);
-    if (!in_table(h, v->hvar_len, store_off, 8))
+    uint32_t store_off = be32(h + 4);
+    if (!in_table(h, h_len, store_off, 8))
         return 0;
     const uint8_t *st = h + store_off;
     uint32_t region_off = be32(st + 2);
     uint16_t n_data = be16(st + 6);
-    uint32_t st_len = v->hvar_len - store_off;
+    uint32_t st_len = h_len - store_off;
     if (!n_data || !in_table(st, st_len, region_off, 4) ||
         !in_table(st, st_len, 8, 4u * n_data))
         return 0;
     /* the delta set index: through the index map, or the glyph id */
     uint32_t entry = gid, inner_bits = 16;
     if (map_off) {
-        if (!in_table(h, v->hvar_len, map_off, 4))
+        if (!in_table(h, h_len, map_off, 4))
             return 0;
-        if (!index_map_entry(h + map_off, v->hvar_len - map_off, gid, &entry, &inner_bits))
+        if (!index_map_entry(h + map_off, h_len - map_off, gid, &entry, &inner_bits))
             return 0;
     }
     uint32_t outer = entry >> inner_bits, inner = entry & ((1u << inner_bits) - 1);
     if (outer >= n_data)
         return 0;
     return store_delta(v, NULL, st, st_len, outer, inner);
+}
+
+double fdk__var_hvar(const fdk_var *v, uint16_t gid)
+{
+    if (!v || !v->hvar || !v->active)
+        return 0;
+    return metrics_delta(v, v->hvar, v->hvar_len, be32(v->hvar + 8), gid);
+}
+
+/* --------------------------------------------------------------- VVAR --- */
+
+/* VVAR's header: the version, the store's offset, then the index maps of
+ * the advance heights (offset 8), the top side bearings (12), the
+ * bottom side bearings (16) and the vertical origins (20, in a table
+ * of 24 bytes or more) */
+
+double fdk__var_vvar_advance(const fdk_var *v, uint16_t gid)
+{
+    if (!v || !v->vvar || !v->active)
+        return 0;
+    return metrics_delta(v, v->vvar, v->vvar_len, be32(v->vvar + 8), gid);
+}
+
+double fdk__var_vvar_tsb(const fdk_var *v, uint16_t gid, bool *has)
+{
+    *has = false;
+    if (!v || !v->vvar || !v->active)
+        return 0;
+    uint32_t map_off = be32(v->vvar + 12);
+    if (!map_off)
+        return 0; /* no map: no top side bearing deltas */
+    *has = true;
+    return metrics_delta(v, v->vvar, v->vvar_len, map_off, gid);
+}
+
+double fdk__var_vvar_vorg(const fdk_var *v, uint16_t gid, bool *has)
+{
+    *has = false;
+    if (!v || !v->vvar || !v->active || v->vvar_len < 24)
+        return 0;
+    uint32_t map_off = be32(v->vvar + 20);
+    if (!map_off)
+        return 0;
+    *has = true;
+    return metrics_delta(v, v->vvar, v->vvar_len, map_off, gid);
 }
 
 /* the delta of a delta set of an item variation store (font units): the

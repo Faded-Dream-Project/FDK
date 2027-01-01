@@ -127,6 +127,17 @@ int fdk__sfnt_parse(fdk_sfnt *t, uint8_t *data, size_t size, int face)
     t->loca_long = fdk__be_i16(head + 50);
     t->num_glyphs = fdk__be_u16(maxp + 4);
     t->num_hmetrics = fdk__be_u16(hhea + 34);
+    /* the vertical header: how many long metrics vmtx has (HB reads v1.0
+     * and 1.1; a vmtx without a vhea has none) */
+    const uint8_t *vhea = fdk__find_table(t, 0x76686561u, NULL); /* 'vhea' */
+    t->vmtx = fdk__find_table(t, 0x766D7478u, &t->vmtx_len); /* 'vmtx' */
+    t->vorg = fdk__find_table(t, 0x564F5247u, &t->vorg_len); /* 'VORG' */
+    if (vhea && fdk__be_u32(vhea) >= 0x00010000u)
+        t->num_vmetrics = fdk__be_u16(vhea + 34);
+    if (t->num_vmetrics > t->num_glyphs)
+        t->num_vmetrics = t->num_glyphs;
+    if (t->vmtx_len / 4 < t->num_vmetrics)
+        t->num_vmetrics = (uint16_t)(t->vmtx_len / 4);
     t->ascender = fdk__be_i16(hhea + 4);
     t->descender = fdk__be_i16(hhea + 6);
     t->line_gap = fdk__be_i16(hhea + 8);
@@ -2662,6 +2673,124 @@ static void font_advances(fdk_font *f)
 static bool var_active(const fdk_font *f)
 {
     return f->var && f->var->active;
+}
+
+/* vmtx's advance of a glyph (font units): the glyph's long metric, the
+ * last long metric for the glyphs past them, and units per em / 2
+ * without any, as HarfBuzz reads the table; false without a vmtx */
+static bool vmtx_advance(const fdk_sfnt *sf, uint32_t gid, int32_t *adv)
+{
+    if (!sf->vmtx || sf->vmtx_len < 4)
+        return false;
+    uint32_t n = sf->num_vmetrics;
+    if (gid < n) {
+        *adv = fdk__be_u16(sf->vmtx + gid * 4);
+        return true;
+    }
+    if (n) {
+        *adv = fdk__be_u16(sf->vmtx + (n - 1) * 4);
+        return true;
+    }
+    *adv = sf->units_per_em / 2;
+    return true;
+}
+
+/* vmtx's top side bearing of a glyph: the long metric's, or the short
+ * one after the long metrics; false when the table has none for it */
+static bool vmtx_tsb(const fdk_sfnt *sf, uint32_t gid, int32_t *tsb)
+{
+    if (!sf->vmtx)
+        return false;
+    uint32_t n = sf->num_vmetrics;
+    if (gid < n) {
+        *tsb = fdk__be_i16(sf->vmtx + gid * 4 + 2);
+        return true;
+    }
+    uint32_t at = 4u * n + 2u * (gid - n);
+    if (gid - n > (sf->vmtx_len - 4u * n) / 2 || at + 2 > sf->vmtx_len)
+        return false;
+    *tsb = fdk__be_i16(sf->vmtx + at);
+    return true;
+}
+
+/* VORG's vertical origin of a glyph: its own, else the default; false
+ * without a VORG */
+static bool vorg_y(const fdk_sfnt *sf, uint32_t gid, int32_t *y)
+{
+    if (!sf->vorg || sf->vorg_len < 8)
+        return false;
+    uint32_t n = fdk__be_u16(sf->vorg + 6);
+    if (n > (sf->vorg_len - 8) / 4)
+        return false;
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        uint16_t g = fdk__be_u16(sf->vorg + 8 + 4 * mid);
+        if (g < gid)
+            lo = mid + 1;
+        else if (g > gid)
+            hi = mid;
+        else {
+            *y = fdk__be_i16(sf->vorg + 8 + 4 * mid + 2);
+            return true;
+        }
+    }
+    *y = fdk__be_i16(sf->vorg + 4);
+    return true;
+}
+
+/* a delta rounds to whole font units, away from zero at one half */
+static double round_units(double d)
+{
+    return d >= 0 ? floor(d + 0.5) : ceil(d - 0.5);
+}
+
+int fdk__font_v_advance_266(const fdk_font *f, uint32_t gid)
+{
+    if (gid >= f->sf.num_glyphs)
+        gid = 0;
+    int64_t mult = otl_scale_at((int)(f->px * 64.0 + 0.5), f->sf.units_per_em).mult;
+    int32_t adv;
+    if (vmtx_advance(&f->sf, gid, &adv)) {
+        /* the VVAR delta rounds to whole font units before it scales, as
+         * the HVAR delta does */
+        adv += (int32_t)round_units(fdk__var_vvar_advance(f->var, (uint16_t)gid));
+        return -otl_em_scale(adv, mult);
+    }
+    /* without vmtx: the height of the horizontal extents, downwards */
+    return -(f->asc266 + f->desc266);
+}
+
+int fdk__font_v_origin_266(const fdk_font *f, uint32_t gid, int *x266)
+{
+    if (gid >= f->sf.num_glyphs)
+        gid = 0;
+    const fdk_sfnt *sf = &f->sf;
+    int64_t mult = otl_scale_at((int)(f->px * 64.0 + 0.5), sf->units_per_em).mult;
+    *x266 = f->adv[gid] / 2;
+    int32_t y;
+    if (vorg_y(sf, gid, &y)) {
+        bool has = false;
+        double delta = fdk__var_vvar_vorg(f->var, (uint16_t)gid, &has);
+        /* the origin scales as a float and rounds once, as HarfBuzz
+         * scales it (the delta is not rounded to font units) */
+        double units = (double)y + delta;
+        return (int)(units * f->px * 64.0 / sf->units_per_em + (units >= 0 ? 0.5 : -0.5));
+    }
+    int32_t box[4];
+    int32_t tsb;
+    bool has = false;
+    double tsb_delta = fdk__var_vvar_tsb(f->var, (uint16_t)gid, &has);
+    if (font_extents(sf, (uint16_t)gid, box, (fdk_font *)f) && vmtx_tsb(sf, gid, &tsb)) {
+        /* the top of the glyph's extent (scaled and rounded) and the top
+         * side bearing with its delta */
+        int top = otl_em_scale(box[3], mult);
+        tsb += (int32_t)round_units(tsb_delta);
+        return top + otl_em_scale(tsb, mult);
+    }
+    (void)has;
+    /* nothing to go by: the ascender */
+    return f->asc266;
 }
 
 /* the line metrics at the font's size: the hhea values with the MVAR

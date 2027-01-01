@@ -1071,9 +1071,17 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     version 1 maps. TrueType glyphs are placed by their `hmtx` left side
     bearing when it differs from the glyph's box, as every renderer
     places them (found by the libharfbuzz comparison; a check in
-    `varfix_regression`).
-    Open: VVAR (vertical metrics are not read at all, so nothing can
-    exercise it).
+    `varfix_regression`). The vertical metrics are read with their
+    variations: `vmtx` (the long metrics and the ones past them),
+    `VORG` and the `VVAR` deltas of the advance heights, the top side
+    bearings and the vertical origins, with libharfbuzz's fallbacks
+    (no `VORG`, no long metrics, no `vmtx`); the index map of format 1
+    (a 32-bit count), which the large fonts use, was read two bytes off
+    and is now read as the specification and libharfbuzz read it.
+    [vvar_regression](tests/vvar_regression.c) compares every glyph's
+    vertical advance and origin with libharfbuzz's at six coordinates
+    and two sizes on a generated fixture
+    ([tests/gen_vvar_font.py](tests/gen_vvar_font.py)).
   - [ ] OpenType features (kern, liga, ssXX, locl...)
     - [x] the layout tables and a feature API: `fdk_font_set_feature`,
       `fdk_font_features`, `fdk_set_shaper`; the built-in engine applies
