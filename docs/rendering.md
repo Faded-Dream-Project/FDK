@@ -903,8 +903,14 @@ hand. `examples/scene_gallery.c` animates a scene on either path and
 `tests/clients/perf_scene.c` measures both (400 nodes: whole frames with
 every node moving, partial frames with 20). The GL path was verified
 under Xvfb with Mesa llvmpipe only (software rendering); hardware GPU
-output and performance are unverified, and the mock Wayland compositor
-offers no EGL, so the Wayland GL path is unverified as well.
+output and performance remain unverified. On 2027-01-01 a native Wayland
+session (labwc 0.8.3 on wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti,
+driver 550.163.01) passed the CPU canvas path (`scene_gallery` at
+`--frames 30` with a dump), but `scene_gpu_probe` fails because its
+first present runs before the Wayland surface is configured (the first
+present is dropped), and repeated GPU presents stalled after a few
+frames; the mock compositor has no EGL. The Wayland GL path for scenes
+therefore remains unverified.
 
 ## GL areas
 
@@ -961,10 +967,25 @@ OpenGL 4.6.0): the example rendered a GL-presented window through OpenGL
 with `FDK_GPU=1`, and the probe passed once its window was raised (the
 probe's `XGetImage` check reads what is on screen, and the probe does not
 raise its window on a live desktop). Performance on hardware is unverified.
-The Wayland mock compositor offers no EGL, so the probe reports a skip there;
-the Wayland GL path is unverified. Open: the example's pause/resume button
-does not fire because its event loop does not call `fdk_widget_dispatch`;
-the area's input hook itself passes in the probe.
+On 2027-01-01 a native Wayland session (labwc 0.8.3 on wlroots 0.18.2,
+NVIDIA GeForce GTX 1050 Ti, driver 550.163.01, OpenGL 4.6.0, one
+1920x1080 output at scale 1) passed the CPU-presented path
+(`gl_area_probe`: 37 PASS, 0 FAIL, reporting that the GL window presents
+on the CPU; `gl_area` ran to 100 frames and `grim` captured the window
+and its OpenGL-drawn area). With `FDK_RENDER=gpu`, surfaces initialized
+on the NVIDIA renderer, the example rendered short GL-presented runs and
+`grim` captured the rotating triangle and angle label, and
+`gl_area_probe` passed 36 checks and failed only its X11 `XGetImage`
+capture (`the GL window could be captured`; with `DISPLAY=:0` it fails
+in Xlib `BadDrawable` from `XGetImage` on resource `0x0`). Repeated GPU
+frames (five or more in `gl_area` and `hello_window`) intermittently
+timed out; a debug trace of a hung `hello_window` run showed five EGL
+swaps followed by an unanswered Wayland frame callback for the next
+swap. The Wayland GL-presented path is therefore not fully verified.
+The Wayland mock compositor offers no EGL, so the probe reports a skip
+there. Open: the example's pause/resume button does not fire because
+its event loop does not call `fdk_widget_dispatch`; the area's input
+hook itself passes in the probe.
 
 ## Colour spaces
 

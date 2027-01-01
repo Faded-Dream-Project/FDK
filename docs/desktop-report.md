@@ -96,7 +96,29 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
 - [GL surface](../examples/gl_surface.c) uses a dedicated GPU window.
   The Wayland EGL platform constant was wrong. Mesa llvmpipe now
   returns a cyan pixel (0, 255, 255) under Xvfb and nested Weston.
-  This tests software rendering. The embeddable GL area is now
+  This tests software rendering; on 2027-01-01 a native Wayland session
+  (labwc 0.8.3, wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti, driver
+  550.163.01) returned the same cyan pixel with the NVIDIA renderer.
+- On the same native Wayland session (one 1920x1080 output at scale 1,
+  OpenGL 4.6.0), explicit `--backend wayland` runs passed the
+  CPU-presented paths: `gl_area_probe` (37 PASS, 0 FAIL; it notes the
+  GL window presents on the CPU), `gl_area` with frames up to 100 and
+  a captured window, `scene_gallery` at `--frames 30`, and
+  `hello_window` frames with dumps. `gl_area_probe` with
+  `FDK_RENDER=gpu` passed 36 checks and failed only its X11
+  `XGetImage` capture (`the GL window could be captured`; with
+  `DISPLAY=:0` it fails in Xlib `BadDrawable` from `XGetImage` on
+  resource `0x0`), because the probe still captures through X11. The
+  example rendered a GL-presented window in short runs and `grim`
+  captured the OpenGL triangle and angle label, but repeated GPU frames
+  (five or more in `gl_area` and `hello_window`) intermittently timed
+  out; a debug trace of a hung `hello_window` run showed five EGL swaps
+  followed by an unanswered Wayland frame callback for the next swap.
+  `scene_gpu_probe` fails because its first present happens before the
+  Wayland surface is configured, and `perf_scene` reports `path=cpu`.
+  Wayland GPU presentation therefore remains unverified beyond short
+  single-window runs.
+- The embeddable GL area is now
   implemented and was run on X11 with a physical NVIDIA GPU (GTX 1050
   Ti, driver 550.163.01); context recovery after driver reset remains
   separate work.
@@ -201,6 +223,10 @@ Some older APIs still need individual error and ownership contracts.
   macOS runtime were unavailable. On 2027-01-01 the embeddable GL area
   was run on X11 with a physical NVIDIA GeForce GTX 1050 Ti (driver
   550.163.01, OpenGL 4.6.0): a GL-presented window and the GL area
-  probe both rendered on the GPU. Wayland GL, physical Mesa testing,
-  real touch and pen devices, mixed-DPI displays and live desktop input
-  methods remain necessary before release.
+  probe both rendered on the GPU. A later native Wayland session on
+  the same GPU passed the CPU-presented paths and short GL-presented
+  runs, but repeated GPU presents stalled and the built-in Wayland
+  probes have X11-capture and configure-pumping limits; full Wayland
+  GL verification, physical Mesa testing, real touch and pen devices,
+  mixed-DPI displays and live desktop input methods remain necessary
+  before release.

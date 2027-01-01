@@ -855,10 +855,18 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   (400 nodes: 157 whole frames/s on the canvas and 77 through software GL;
   20 moving nodes: 436 and 177 partial frames/s — Mesa llvmpipe under
   Xvfb, a software renderer). Verified under ASan+UBSan+LSan. Hardware
-  GPU output and speed, and the Wayland GL path (the mock compositor has
-  no EGL), are unverified; see [retained scenes](docs/rendering.md#retained-scenes).
+  GPU output and speed remain unverified. Native Wayland CPU scene
+  rendering was checked on 2027-01-01 (labwc 0.8.3, wlroots 0.18.2,
+  NVIDIA GeForce GTX 1050 Ti, driver 550.163.01) with `scene_gallery`
+  at `--frames 30`; the Wayland GL scene path remains unverified:
+  `scene_gpu_probe` presents before the Wayland surface is configured
+  and repeated GPU presents stalled after a few frames. The mock
+  compositor has no EGL; see
+  [retained scenes](docs/rendering.md#retained-scenes).
 - [x] Render directly into a [dedicated GL window](examples/gl_surface.c)
-  and read back cyan pixels on Xvfb and Weston with Mesa llvmpipe.
+  and read back cyan pixels on Xvfb and Weston with Mesa llvmpipe, and
+  on native Wayland (labwc 0.8.3, wlroots 0.18.2, NVIDIA GeForce GTX
+  1050 Ti, driver 550.163.01) on 2027-01-01.
 - [x] Add an embeddable GL area alongside the dedicated GL window. Keep Vulkan optional
   - [x] embeddable GL area (`fdk_gl_area_create`: a widget whose content the
     application draws with OpenGL, rendered into an offscreen framebuffer on
@@ -874,9 +882,17 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     X11 with an NVIDIA GeForce GTX 1050 Ti (driver 550.163.01, OpenGL
     4.6.0): the example's GL-presented window ran with `FDK_GPU=1` and
     rendered the rotating triangle, and the probe passed when its window
-    was raised above the live desktop. Speed is unverified; the mock
-    Wayland compositor offers no EGL, so the Wayland path is unverified
-    as well; see
+    was raised above the live desktop. On 2027-01-01 a native Wayland
+    session (labwc 0.8.3, wlroots 0.18.2, same NVIDIA GPU and driver)
+    passed the CPU-presented path (`gl_area_probe` 37 PASS, 0 FAIL;
+    `gl_area` to 100 frames with a captured window) and rendered short
+    GL-presented runs (the probe passed 36 checks and failed only its
+    X11 capture; with `DISPLAY` set it hits Xlib `BadDrawable`), but
+    repeated GPU frames intermittently timed out after a few frames; a
+    debug trace of a hung `hello_window` run showed five EGL swaps and
+    an unanswered Wayland frame callback for the next swap. The Wayland
+    GL-presented path is not fully verified. Speed is unverified; the
+    mock Wayland compositor offers no EGL; see
     [GL areas](docs/rendering.md#gl-areas). Open: the example's pause/resume
     button is inert because its loop never calls `fdk_widget_dispatch`.
     Vulkan is not involved: it stays optional and is not implemented.)

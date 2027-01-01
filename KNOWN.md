@@ -468,6 +468,19 @@ The platform notes below provide additional context.
    pixels, so an HDR or wide-gamut picture does not keep its depth
    through a composition. A 16-bit TIFF loads at 8 bits scaled to 16
    (its decoder keeps the high byte); only PNG decodes at full depth.
+7. **Native Wayland GL presentation** — on 2027-01-01 (labwc 0.8.3,
+   wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti, driver 550.163.01) CPU
+   presentation, `gl_surface`, GL areas and short GL-presented runs
+   worked, but repeated GPU presents (five or more frames in `gl_area`
+   and `hello_window`) intermittently stalled after a few frames; a
+   debug trace of a hung `hello_window` run showed five EGL swaps and an
+   unanswered Wayland frame callback for the next swap. The cause is
+   not isolated.
+   Harness limits: `gl_area_probe` captures its GL window through X11
+   `XGetImage` (fails capture on Wayland, or `BadDrawable` with
+   `DISPLAY` set); `scene_gpu_probe` presents before pumping Wayland
+   configure events; `perf_scene` reports `path=cpu`. Full native
+   Wayland GL verification remains open.
 
 Closed in session 8 (for the record): CFF/OTF font loading (the
 Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get

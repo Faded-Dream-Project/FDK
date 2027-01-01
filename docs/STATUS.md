@@ -15,7 +15,7 @@ from release gates. See the [desktop report](desktop-report.md) for scope and re
 | B0 Live settings | DONE+VERIFIED | `tests/fake_portal.py` checks fragmented replies, live colour changes, environment overrides and window pixels on Xvfb and mock Wayland. A private dbus-daemon routes a second transcript. XSETTINGS tests cover selection ownership, truncation and both byte orders. |
 | B0 Desktop integration limits | PARTIAL | The test portal implements ReadOne and SettingChanged. No real desktop portal, service restart, or visual review on a physical monitor. Automatic metric scaling and application-wide restyling remain in B2 and B5. |
 | B1 Rounded coverage, gradients, shadows, clips, images | DONE+VERIFIED | [Drawing and limits](rendering.md). `tests/effects_check.py` compares analytic coverage, gradient endpoints, mask groups, blur energy, fractional image samples and RGB readback on Xvfb CPU, llvmpipe GLX and mock Wayland. |
-| B1 Render pipeline | PARTIAL | The new samplers use premultiplied intermediates. Existing canvas storage is straight ARGB. General stroke joins and caps, a standalone image blur and hardware GPU verification beyond the X11 NVIDIA GL-area run remain outstanding. |
+| B1 Render pipeline | PARTIAL | The new samplers use premultiplied intermediates. Existing canvas storage is straight ARGB. General stroke joins and caps, a standalone image blur and hardware GPU verification beyond the X11 and partial native-Wayland NVIDIA checks remain outstanding. |
 | B1 Damage | PARTIAL | `tests/effects_check.py` counts buffer commits after repeated idle presents. Animated widget damage still needs its own checks. |
 | B1 Text, colour glyphs and markup | PARTIAL | Noto Color Emoji pixel test and styled runs. No editable rich document model. |
 | B2 Scaling | PARTIAL | XSETTINGS checks and output selection arithmetic. Mixed-DPI physical output and sharpness checks remain open. |
@@ -32,10 +32,14 @@ from release gates. See the [desktop report](desktop-report.md) for scope and re
 
 Windows cross-linking, Xvfb, the Wayland mock and nested Weston cover
 different paths. Native Windows and macOS, physical GPU drivers beyond the
-X11 NVIDIA GL-area check, mixed-DPI monitors and a screen reader still
-need testing. The 2027-01-01 X11 run used an NVIDIA GeForce GTX 1050 Ti
-(driver 550.163.01, OpenGL 4.6.0) for the GL area; Wayland GL remains
-unverified.
+X11 and native-Wayland NVIDIA checks, mixed-DPI monitors and a screen reader
+still need testing. The 2027-01-01 X11 run used an NVIDIA GeForce GTX 1050
+Ti (driver 550.163.01, OpenGL 4.6.0) for the GL area. A later native Wayland
+session (labwc 0.8.3, wlroots 0.18.2) on the same GPU passed the
+CPU-presented paths and short GL-presented GL-area runs, but repeated GPU
+presents stalled after a few frames; `gl_area_probe` failed only its X11
+capture, `scene_gpu_probe` presents before Wayland configure, and
+`perf_scene` reported the CPU path. Wayland GL remains not fully verified.
 
 ## Session notes (2027-01-01)
 
