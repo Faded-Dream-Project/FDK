@@ -159,6 +159,7 @@ static void on_click(fdk_widget *w, void *user)
     (void)w;
     (void)user;
     paused = !paused;
+    printf("gl area: %s\n", paused ? "paused" : "resumed");
 }
 
 int main(int argc, char **argv)
@@ -209,6 +210,12 @@ int main(int argc, char **argv)
     fdk_widget_set_text(button, "pause / resume");
     fdk_widget_handlers handlers = { .on_click = on_click };
     fdk_widget_set_handlers(button, &handlers, NULL);
+    fdk_widget_frame(win);
+    if (getenv("FDK_WIDGET_DEBUG")) {
+        int bx, by, bw, bh;
+        fdk_widget_rect(button, &bx, &by, &bw, &bh);
+        printf("widget: button at (%d, %d) %dx%d\n", bx, by, bw, bh);
+    }
 
     fdk_event ev;
     unsigned errors = 0;
@@ -231,6 +238,9 @@ int main(int argc, char **argv)
         if (!fdk_wait_event(&ev, 16))
             continue;
         do {
+            /* every event reaches the widgets: the button's click pauses
+             * and resumes the animation (its handler runs here) */
+            fdk_widget_dispatch(win, &ev);
             if (ev.type == FDK_EVENT_KEY && ev.as.key.down && ev.as.key.sym == FDK_KEY_ESCAPE)
                 fdk_window_request_close(win);
         } while (fdk_next_event(&ev));

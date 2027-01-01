@@ -4628,6 +4628,14 @@ def suite_wayland():
                  "RESULT: FAIL" not in rc.stdout and
                  ("RESULT: SKIPPED: no GL context for an area here" in rc.stdout or
                   rc.stdout.count("RESULT: PASS") >= 38), rc.stdout[-3000:] + rc.stderr[-2000:])
+    # the gl_area example's button pauses and resumes the animation
+    # (its loop dispatches every event to the widgets)
+    rc = run_scenario([sys.executable, mock, "--scenario", "glarea"],
+                      capture_output=True, text=True, timeout=120)
+    ok &= report("wayland gl_area example (the button pauses and resumes)",
+                 rc.returncode == 0 and "ALL CHECKS PASSED" in rc.stdout and
+                 "gl area: paused" in rc.stdout and "gl area: resumed" in rc.stdout,
+                 rc.stdout[-3000:] + rc.stderr[-2000:])
     # a frame presented before the compositor's first configure: the
     # backend keeps it and commits it on the configure
     rc = run_scenario([sys.executable, mock, "--scenario", "firstframe"],

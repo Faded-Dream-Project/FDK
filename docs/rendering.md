@@ -998,9 +998,11 @@ compositor asserts that pacing on the wire. The fix still needs the
 hardware run described in KNOWN.md gap 7, so the Wayland GL-presented
 path is still not fully verified.
 The Wayland mock compositor offers no EGL, so the probe reports a skip
-there. Open: the example's pause/resume button does not fire because
-its event loop does not call `fdk_widget_dispatch`; the area's input
-hook itself passes in the probe.
+there. The example's pause/resume button did not fire because its
+event loop never called `fdk_widget_dispatch`; it does now, and the
+mock's `glarea` scenario clicks the button twice (the example prints
+`gl area: paused` and `gl area: resumed`; the scenario fails on the
+old loop). The area's input hook itself passes in the probe.
 
 ## Colour spaces
 

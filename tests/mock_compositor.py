@@ -1121,6 +1121,25 @@ class Server:
                                   and fpx(119, 79) == 0xFFDC1E1E)
             self.log(f"first frame kept: buffer {w}x{h}, (5,5) {fpx(5, 5):#x}, "
                      f"(15,15) {fpx(15, 15):#x}")
+        if self.scenario == "glarea":
+            # the gl_area example's button (pinned font: rect (8, 380)
+            # 150x32) pauses, then resumes the animation: two clicks,
+            # each a press and a release on its own frame
+            if self.buf_frames == 1:
+                self.event_pointer_enter(83, 396)
+            elif self.buf_frames == 2:
+                self.event_pointer_button(True)
+            elif self.buf_frames == 3:
+                self.event_pointer_button(False)
+                self.log("-> click 1 on the button")
+            elif self.buf_frames == 5:
+                self.event_pointer_button(True)
+            elif self.buf_frames == 6:
+                self.event_pointer_button(False)
+                self.log("-> click 2 on the button")
+            elif self.buf_frames == 8:
+                self.event_toplevel_close(self.toplevel)
+                self.log("-> close")
         if self.scenario in ("hello", "scale"):
             self.verify_frame(self.current_buffer)
         if self.scenario == "fractional":
@@ -2046,6 +2065,10 @@ def main():
         # a frame presented before the first configure is kept and
         # committed on the configure
         example = os.path.join(root, "build", "clients", "first_frame_probe")
+    elif scenario == "glarea":
+        # the gl_area example: its button pauses and resumes the
+        # animation, which takes fdk_widget_dispatch in its loop
+        example = os.path.join(root, "build", "examples", "gl_area")
 
     log_lines = []
 
@@ -2077,7 +2100,7 @@ def main():
                                           "constraint", "relative",
                                           "inputrate", "fractional",
                                           "icon", "icon-none", "scene", "gl_area",
-                                          "firstframe") else None
+                                          "firstframe", "glarea") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -2087,7 +2110,7 @@ def main():
         subprocess.run([sys.executable, gen, ttf], check=True,
                        capture_output=True)
         extra = ["--font", ttf]
-    elif scenario in ("widgets", "calc", "theme"):
+    elif scenario in ("widgets", "calc", "theme", "glarea"):
         # widgets draw with the picker's default font: pin it to the
         # generated test font so the layout (and the click targets
         # below) are identical on every machine
@@ -2292,6 +2315,18 @@ def main():
               skipped or client_out.count("RESULT: PASS") >= 38)
         check("gl_area: no check failed", "RESULT: FAIL" not in client_out)
         check("gl_area: the client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "glarea":
+        paused = client_out.find("gl area: paused")
+        resumed = client_out.find("gl area: resumed")
+        check("glarea: the button's first click pauses the animation", paused >= 0)
+        check("glarea: its second click resumes it", resumed > paused >= 0)
+        check("glarea: the clicks were delivered", "click 2 on the button" in client_out
+              or "click 2 on the button" in "".join(log_lines))
+        check("glarea: no GL error in the render", "GL error" not in client_out)
+        check("glarea: the client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0
 
