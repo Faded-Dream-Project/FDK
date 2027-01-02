@@ -609,6 +609,20 @@ references in the docs.
    including 中文 is visible in `./build/examples/paragraph` in the
    native Wayland session.
 
+9. **Two canvas workloads stay behind Qt's painter: the gradient and
+   the layer pop** (docs/rendering.md, "Against Qt's painter";
+   `gradient_round_box` 26 against 5 ms, `layer_opacity` 20 against
+   8 ms, on 2027-01-02). Both compute each pixel's colour in double
+   precision from FDK's own formulas — a gradient interpolates its stops
+   in linear light and encodes each pixel through a 4,097-entry table; a
+   pop at an opacity applies the Porter-Duff factors with the opacity as
+   doubles, the same values a masked pop or another operator produces —
+   so a kernel can only run the same operations wider (the gradient's
+   AVX2 span does, 6.7 -> 2.6 ns a pixel), not swap them for 8-bit
+   integer arithmetic as Qt does without changing pixels. The other
+   eleven measured workloads are ahead of Qt, the stroke and the path
+   fill by 2.3 and 82 times.
+
 Closed in session 8 (for the record): CFF/OTF font loading (the
 Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get
 (X11 _NET_WM_COLOR_SCHEME), and Wayland set_icon (xdg_toplevel_icon_v1

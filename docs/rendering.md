@@ -1251,9 +1251,61 @@ scene, path, desktop and animation regressions pass):
   `gradient_round_box`, the pixels unchanged). Translucent stops keep
   the general path.
 
-Not changed: the path fill and stroke (scanline-based already), the
-translucent rectangle blend (integer, per pixel) and the text run (glyph
-cache).
+Not changed then: the path fill and stroke, the translucent rectangle
+blend (integer, per pixel) and the text run (glyph cache).
+
+Measured again on 2027-01-02 against Qt's painter (below), with "before"
+the library at `139f043` and "after" the tree of the four changes that
+follow; each value is the best median of three runs under Xvfb with the
+AVX2 kernels selected:
+
+| Workload | Before (ms) | After (ms) | Speed-up |
+|---|---|---|---|
+| `path_fill_2000pts` | 24.60 | 8.87 | 2.77x |
+| `stroke_500segs` | 16.84 | 2.97 | 5.67x |
+| `image_scaled` | 77.14 | 47.47 | 1.62x |
+| `gradient_round_box` | 70.93 | 25.89 | 2.74x |
+| `layer_opacity` | 19.81 | 19.62 | 1.01x |
+| `shadow_blur16` | 24.55 | 24.52 | 1.00x |
+| `rects_opacity_half` | 20.92 | 20.77 | 1.01x |
+
+The other seven workloads are within a tenth of a millisecond of their
+values above. What changed, with the pixels unchanged (a gallery of
+random fills and strokes with curves, every join and cap, a
+3,000-segment star and a 4,000-segment spiral; one of gradients; one of
+scaled draws — each byte-identical to the library before the change —
+and the path, pathops, transform, art, scene, composite, canvas16 and
+image_async regressions, under the sanitizers too):
+
+* **The gradient's span kernel** (src/simd.c). A gradient with opaque
+  stops over fully covered pixels takes its colour from a kernel
+  selected like the fill kernels: the scalar operations (multiply, add,
+  divide, clamp, lerp, scale, truncate, the table read) four lanes at a
+  time under AVX2, so the result is identical; a radial gradient squares,
+  adds and takes the vector square root. The rim of the box, translucent
+  stops, a compositing layer and the 16-bit canvas's edge keep their
+  paths. The kernel went from 6.7 to 2.6 ns a pixel; what remains is the
+  exact double division and the three table reads per pixel.
+* **The path fill's active edge table** (src/path.c). The scanline fill
+  examined every edge on each of the four sample lines of every scanline
+  and sorted each line's crossings with `qsort`. The edges are now
+  bucketed by the sample line that first reaches them, join an active
+  list as the lines advance and leave it once a line has passed their
+  lower end; the list stays sorted by the crossing of the line before,
+  so an insertion sort with a few moves orders each line. A span's wholly
+  covered pixels take their quarter directly. A stroke's cost was its
+  outline's fill (16.5 of 16.9 ms; the outline itself takes 0.4 ms).
+* **Scaled images** (src/image.c): the horizontal weight of each tap is
+  computed once per column (as the vertical ones were per row), the
+  compositing state is read once per draw, and an opaque pixel with no
+  compositing state is stored as it is.
+* **Layer pops** (src/composite.c): under the operators that keep the
+  backdrop where the layer is transparent, a pop walks the bounding box
+  of the layer's damaged pixels instead of the whole layer, and keeps
+  the layer's buffer for the next layer (zeroed when it is taken). An
+  empty 700×500 layer pushed and popped went from 0.23 to 0.03 ms; the
+  `layer_opacity` workload damages most of its layers, and its cost is
+  the pop's exact double blend at half opacity (about 3 ns a pixel).
 
 ### Against Qt's painter
 
@@ -1274,19 +1326,29 @@ AVX2 kernels; Qt's calls go through Python, under 10 ms of a workload):
 
 | Workload | FDK (ms) | Qt (ms) | FDK / Qt |
 |---|---|---|---|
-| `rects_opaque` | 0.91 | 41.7 | 46x faster |
-| `rects_alpha` | 6.6 | 44.4 | 6.7x |
-| `rects_blend_multiply` | 12.1 | 51.3 | 4.2x |
-| `rects_clipped` | 0.28 | 37.4 | 134x |
-| `big_rects` | 9.9 | 21.6 | 2.2x |
-| `path_fill_2000pts` | 25.1 | 727 | 29x |
-| `stroke_500segs` | 17.4 | 6.9 | 2.5x slower |
-| `repeated_round_boxes` | 4.8 | 7.2 | 1.5x |
-| `text_100runs` | 2.0 | 4.1 | 2.1x |
-| `image_scaled` | 77.7 | 90.0 | 1.2x |
-| `gradient_round_box` | 67.5 | 5.2 | 13x slower |
-| `layer_opacity` | 20.9 | 6.8 | 3.1x slower |
-| `rects_opacity_half` | 21.1 | 48.7 | 2.3x |
+| `rects_opaque` | 0.9 | 41.8 | 46x faster |
+| `rects_alpha` | 7.1 | 44.9 | 6.3x faster |
+| `rects_blend_multiply` | 11.6 | 51.5 | 4.4x faster |
+| `rects_clipped` | 0.3 | 37.1 | 135x faster |
+| `big_rects` | 8.9 | 23.2 | 2.6x faster |
+| `path_fill_2000pts` | 8.9 | 726.8 | 82x faster |
+| `stroke_500segs` | 3.0 | 6.7 | 2.3x faster |
+| `repeated_round_boxes` | 4.6 | 7.4 | 1.6x faster |
+| `text_100runs` | 2.1 | 4.2 | 2.0x faster |
+| `image_scaled` | 47.5 | 88.4 | 1.9x faster |
+| `gradient_round_box` | 25.9 | 5.0 | 5.1x slower |
+| `layer_opacity` | 19.6 | 7.6 | 2.6x slower |
+| `rects_opacity_half` | 20.8 | 49.0 | 2.4x faster |
+
+(Qt has no shadow primitive; both sides measured on 2027-01-02, Qt
+through Python with under 10 ms of a workload in calls.) Two workloads
+stay behind Qt. The gradient: Qt interpolates 8-bit sRGB from a
+1,024-entry colour table, one index and one load a pixel, where FDK
+interpolates the stops in linear light and evaluates every pixel in
+double precision exactly (the vector kernel above is what keeps it at
+five times rather than fourteen). The layer pop: Qt blends 8-bit
+integers, FDK its exact double formula, which a pop with a mask or
+another operator uses too (KNOWN.md gap 9).
 
 (Qt has no shadow primitive.) The gradient gap led to the fast path
 above; what remains is the per-pixel colour in scalar code where Qt

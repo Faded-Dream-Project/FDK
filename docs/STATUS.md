@@ -148,23 +148,29 @@ Open under Phase 3, in order (the exact next item first):
    sanitizer build of `perf_scene`, whose frames draw for longer than
    the refresh interval, drew every second frame for nothing); the
    benchmark now presents only when its own frame callback ran.
-6. (next) Canvas speed against Qt. Where it stands: the gradient
-   (`gradient_round_box`) 67.5 ms against Qt's 5.2 — the per-pixel colour
-   in `fdk_canvas_gradient` (src/effects.c) is scalar; strokes
-   (`stroke_500segs`) 17.4 against 6.9; layers (`layer_opacity`) 20.9
-   against 6.8; scaled images are ahead (77.7 against 90). The plan:
-   (a) the gradient's vector kernel in src/simd.c (an AVX2 span kernel
-   selected like the fill kernels): for a linear gradient t is affine in
-   x, so evaluate `round(4096 * (lf + (lt - lf) t))` per channel in
-   doubles four pixels at a time and gather from the srgb table; a radial
-   gradient takes the vector square root; the pixels must stay identical
-   (compare a gradient canvas before and after, byte for byte, and run
-   the art, scene and composite regressions); (b) profile the stroke
-   (`perf_canvas`, `stroke_500segs`) and the layer pop; (c) recreate the
-   PyQt5 venv in /tmp/qtvenv, set `FDK_QT_PATH`, run
-   tests/qt_canvas.py and tests/clients/perf_canvas.c, and update the two
-   tables of docs/rendering.md (Canvas performance, Against Qt's
-   painter) with before/after. Then items 7–10.
+6. Canvas speed against Qt (PyQt5 5.15.13 in /tmp/qtvenv,
+   `FDK_QT_PATH=/tmp/qtvenv/lib/python3.12/site-packages python3
+   tests/qt_canvas.py bench`; FDK under Xvfb with the AVX2 kernels). The
+   four commits `8a48b14`, `56fdebd`, `d3a0d94` and `46883ce` changed no
+   pixel (galleries byte-identical to the library before them; the
+   drawing regressions pass under the sanitizers). Best medians of three
+   runs, before -> after, against Qt: gradient 70.9 -> 25.9 ms (Qt 5.0;
+   the AVX2 span kernel runs the scalar double operations four lanes at
+   a time), stroke 16.8 -> 3.0 ms (Qt 6.7; the path fill's active edge
+   table replaced the per-line scan of every edge and the qsort), the
+   2,000-point fill 24.6 -> 8.9 ms (Qt 726.8), scaled image 77.1 ->
+   47.5 ms (Qt 88.4; the horizontal tap weights once per column, the
+   compositing state once per draw), the layer workload 19.8 -> 19.6 ms
+   (Qt 7.6; an empty 700x500 layer push and pop 0.23 -> 0.03 ms, but the
+   workload's layers damage most of their area and the pop's exact
+   double blend at half opacity stays at about 3 ns a pixel). What
+   remains behind Qt is recorded as KNOWN.md gap 9 (the exact double
+   formulas against Qt's 8-bit integers); the two tables of
+   docs/rendering.md are updated.
+7. (next) Retained render nodes, invalidation, batching, atlases,
+   render-thread sync, offscreen effects, shared contexts, texture
+   import/export, DMA-BUF, fences, device loss and readback — everything
+   software GL or the CPU can test; the hardware boxes stay unticked.
 The hardware follow-up (2027-01-01/02, after the labwc report; the code
 fixes had been checked against the mock compositor and Xvfb, which have
 no EGL). In the native labwc session on the GTX 1050 Ti (labwc 0.8.3,

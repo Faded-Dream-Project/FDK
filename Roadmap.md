@@ -943,12 +943,13 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     colours and extents in both (a half-transparent box over white, a
     stroke, a 2,000-point star, text within a pixel, a circular clip);
     the gradient differs by design (linear light against sRGB). The
-    workloads timed on both: FDK is ahead on small rectangles (46x),
-    clipped fills (134x), the star fill (29x) and text (2x), behind on
-    strokes (2.5x), layers (3x), scaled images (1.2x) and gradients
-    (13x, Qt's vectorized spans). The comparison halved the gradient
-    fill (opaque stops need no per-pixel blend; pixels unchanged).
-    Open: the gradient's vector kernel
+    workloads timed on both (2027-01-02, after the gradient's AVX2 span
+    kernel, the path fill's active edge table and the scaled image's
+    hoisted weights, no pixel changed): FDK is ahead on small rectangles
+    (46x), clipped fills (135x), the star fill (82x), strokes (2.3x),
+    scaled images (1.9x) and text (2x), behind on layers (2.6x) and
+    gradients (5.1x) — both compute every pixel in double precision from
+    FDK's own formulas where Qt blends 8-bit integers (KNOWN.md gap 9).
 
 **Text**
 - [x] TrueType/CFF, system font discovery, bidi, Arabic shaping, basic Indic
