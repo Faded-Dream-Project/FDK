@@ -25,7 +25,6 @@
 #define FC_MIN_REFRESH_US 4000       /* 250 Hz: below this a gap is noise */
 #define FC_MAX_REFRESH_US 100000     /* 10 Hz */
 #define FC_PRESENT_WAIT_US 250000    /* a present the compositor never acked */
-#define FC_POLL_US 2000              /* re-check while a present is outstanding */
 
 typedef struct fc_cb {
     uint64_t id;
@@ -141,14 +140,23 @@ static void fire(void *user)
         return;
     int64_t now = (int64_t)fdk_time_us();
     if (fdk_window_frame_pending(win)) {
+        /* The compositor's answer runs the frame (fdk__frameclock_presented
+         * re-arms the clock for it), so this fire only leaves one timer
+         * behind: the way out when no answer comes — a present that was
+         * never committed, or a compositor that withholds its frames.
+         * It is not a poll: a timer that fired and ran no frame would
+         * still be reported to the loop as a tick, and a loop drawing on
+         * every tick would present frames the compositor has not asked
+         * for (a slow frame — one drawn for longer than the refresh
+         * interval — made that happen on every second frame). */
         if (!c->pending_since_us)
             c->pending_since_us = now ? now : 1;
         if (now - c->pending_since_us < FC_PRESENT_WAIT_US) {
-            arm(c, now + FC_POLL_US); /* the answer runs the frame */
+            arm(c, c->pending_since_us + FC_PRESENT_WAIT_US);
             return;
         }
-        /* nobody answers: frames at the refresh rate from now on */
-        c->pending_since_us = now ? now : 1;
+        /* nobody answers: frames at the refresh rate from now on, until
+         * a presentation is reported (that starts the wait anew) */
     } else {
         c->pending_since_us = 0;
     }

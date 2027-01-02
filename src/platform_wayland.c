@@ -4440,6 +4440,10 @@ static void cancel_frame(fdk_window *win)
     fdk__wl_proxy_destroy((struct wl_proxy *)st->frame_cb);
     st->frame_cb = NULL;
     st->frame_cb_us = 0;
+    /* the frame clock waited for the answer that will not come: the
+     * present is over as far as it is concerned (its scheduled frame, or
+     * the one the answer would have run, goes on) */
+    fdk__frameclock_presented(win, 0);
 }
 
 /* the damage of a present made while the compositor still owes a frame:

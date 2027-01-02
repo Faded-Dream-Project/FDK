@@ -59,12 +59,15 @@ static void move_nodes(void)
 }
 
 /* the frame clock's callback: the nodes move before the frame is drawn */
+static bool frame_due; /* the clock's callback ran: the frame is to be drawn */
+
 static bool on_frame(fdk_window *win, const fdk_frame_times *times, void *user)
 {
     (void)win;
     (void)times;
     (void)user;
     move_nodes();
+    frame_due = true;
     return true;
 }
 
@@ -169,15 +172,18 @@ int main(int argc, char **argv)
             /* the clock wakes the loop with a tick once the frame's
              * callback ran; a compositor that answers nothing for two
              * seconds is counted as a missed frame and the clock goes on
-             * at the refresh rate by itself */
+             * at the refresh rate by itself. A tick of another timer (or
+             * an input or platform event) is not a frame: the frame is
+             * still due */
             if (!fdk_wait_event(&ev, 2000)) {
                 missed++;
                 continue;
             }
-            if (ev.type != FDK_EVENT_TICK) {
-                f--; /* an input or platform event: the frame is still due */
+            if (ev.type != FDK_EVENT_TICK || !frame_due) {
+                f--;
                 continue;
             }
+            frame_due = false;
             double t0 = fdk_time_us() / 1000.0;
             fdk_window_present(win);
             draw_ms += fdk_time_us() / 1000.0 - t0;
