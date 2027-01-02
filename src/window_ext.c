@@ -540,6 +540,21 @@ int fdk_window_output_count(const fdk_window *win)
     return -1;
 }
 
+int fdk_window_output_color(const fdk_window *win, int index, fdk_output_color *out)
+{
+#ifdef FDK_HAVE_WAYLAND
+    extern int fdk__wl_output_color(int index, fdk_output_color *out);
+    if (win && win->backend_name && strcmp(win->backend_name, "wayland") == 0)
+        return fdk__wl_output_color(index, out);
+#else
+    (void)win;
+    (void)index;
+    (void)out;
+#endif
+    fdk__set_error("output colour space: not reported on this backend");
+    return -1;
+}
+
 int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out)
 {
 #ifdef FDK_HAVE_WAYLAND

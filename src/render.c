@@ -526,6 +526,83 @@ void fdk_canvas_fill_rect(fdk_canvas *cv, int x, int y, int w, int h,
 }
 
 
+bool fdk_canvas_fill16(fdk_canvas *cv, int x, int y, int w, int h,
+                       fdk_color_space from, double r, double g, double b, double a)
+{
+    return fdk__canvas_fill16(cv, x, y, w, h, from, r, g, b, a);
+}
+
+/* a fill given as components of a colour space (fdk_canvas_fill16): the
+ * samples of the colour in the canvas's space go onto a 16-bit canvas
+ * directly, under its operator; an 8-bit canvas (sRGB) or a transform
+ * other than a translation takes the colour rounded to 8 bits, as a
+ * record does */
+bool fdk__canvas_fill16(fdk_canvas *cv, int x, int y, int w, int h,
+                        fdk_color_space from, double r, double g, double b, double a)
+{
+    if (!cv || !cv->pixels) {
+        fdk__set_error("fdk_canvas_fill16: bad canvas");
+        return false;
+    }
+    if (from < 0 || from >= FDK_COLOR_COUNT) {
+        fdk__set_error("fdk_canvas_fill16: unknown colour space %d", (int)from);
+        return false;
+    }
+    if (isnan(a))
+        a = 0.0;
+    fdk_color_space space = fdk_canvas_get_color_space(cv);
+    uint16_t s[4];
+    fdk__color_components_to_space(from, r, g, b, a, space, s);
+    /* the colour as an 8-bit sRGB fill: the record and the 8-bit paths */
+    fdk_color c8;
+    fdk__color_space_to_srgb8(space, s, &c8);
+    if (cv->rec) {
+        FDK_REC(cv, FDK_REC_FILL_RECT, rect, x, y, w, h, c8);
+        cv->rec_guard++;
+    }
+    bool deep = cv->deep && (fdk__ctm_identity(cv) || fdk__shift_ints(cv, &x, &y));
+    if (!deep) {
+        fill_rect_body(cv, x, y, w, h, c8);
+        if (cv->rec)
+            cv->rec_guard--;
+        return true;
+    }
+    int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (x0 < cv->clip_x) x0 = cv->clip_x;
+    if (y0 < cv->clip_y) y0 = cv->clip_y;
+    if (x1 > cv->clip_x + cv->clip_w) x1 = cv->clip_x + cv->clip_w;
+    if (y1 > cv->clip_y + cv->clip_h) y1 = cv->clip_y + cv->clip_h;
+    if (x1 > cv->w) x1 = cv->w;
+    if (y1 > cv->h) y1 = cv->h;
+    if (x0 < x1 && y0 < y1) {
+        fdk__deep_promote(cv, 0, 0, 0, 0); /* what the primitives before left in the scratch */
+        fdk_blend_mode mode = (fdk_blend_mode)cv->blend;
+        double opacity = cv->opacity;
+        bool plain = mode == FDK_BLEND_SOURCE_OVER && opacity >= 1 && s[3] == 65535;
+        bool nothing = !(opacity > 0) && fdk__transparent_source_keeps_backdrop(mode);
+        if (!nothing)
+            for (int yy = y0; yy < y1; yy++) {
+                uint16_t *line = cv->deep + ((size_t)yy * cv->w + (size_t)x0) * 4;
+                for (int xx = x0; xx < x1; xx++, line += 4) {
+                    if (plain) {
+                        line[0] = s[0];
+                        line[1] = s[1];
+                        line[2] = s[2];
+                        line[3] = s[3];
+                    } else {
+                        fdk__deep_composite16(mode, opacity, line, s[0], s[1], s[2], s[3]);
+                    }
+                }
+            }
+        fdk__deep_view_dirty(cv, x0, y0, x1 - x0, y1 - y0);
+        fdk__canvas_damage(cv, x0, y0, x1 - x0, y1 - y0);
+    }
+    if (cv->rec)
+        cv->rec_guard--;
+    return true;
+}
+
+
 void fdk_canvas_draw_rect(fdk_canvas *cv, int x, int y, int w, int h,
                           fdk_color color)
 {

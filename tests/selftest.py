@@ -4708,6 +4708,12 @@ def suite_wayland():
                  "rendered detail at the scaled position, a live "
                  "change to 2.0 re-buffers an open window)",
                  rc.returncode == 0, rc.stdout + rc.stderr)
+    rc = run_scenario([sys.executable, mock, "--scenario", "color"],
+                         capture_output=True, text=True, timeout=120)
+    ok &= report("wayland colour management (a Display P3 window's "
+                 "surface described to the compositor and its buffer in "
+                 "P3, an sRGB window's, the outputs' colour spaces)",
+                 rc.returncode == 0, rc.stdout + rc.stderr)
     rc = run_scenario([sys.executable, mock, "--scenario",
                        "inputrate"],
                          capture_output=True, text=True, timeout=120)

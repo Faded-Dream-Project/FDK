@@ -1925,7 +1925,39 @@ static fdk_color composite16(const fdk_canvas *cv, fdk_color dst, const uint32_t
            ((uint32_t)((g + 128) / 257) << 8) | (uint32_t)((b + 128) / 257);
 }
 
+/* the picture at 8 bits in sRGB from the samples of `from` (sRGB: each
+ * sample rounded to v / 257; another space: converted, clipped) */
+static int image16_to_image_as(const fdk_image16 *img, fdk_color_space from, fdk_image *out)
+{
+    if (from == FDK_COLOR_SRGB)
+        return fdk_image16_to_image(img, out);
+    if (!img || !img->pixels || img->w <= 0 || img->h <= 0)
+        return -1;
+    size_t n = (size_t)img->w * (size_t)img->h;
+    fdk_image conv;
+    conv.w = img->w;
+    conv.h = img->h;
+    conv.pixels = malloc(n * sizeof *conv.pixels);
+    if (!conv.pixels) {
+        fdk__set_error("image: out of memory");
+        return -1;
+    }
+    for (size_t i = 0; i < n; i++)
+        fdk__color_space_to_srgb8(from, img->pixels + 4 * i, &conv.pixels[i]);
+    *out = conv;
+    return 0;
+}
+
+static void draw_image16(fdk_canvas *cv, const fdk_image16 *img, double x, double y,
+                         double w, double h, fdk_color_space from);
+
 void fdk_canvas_draw_image16_at(fdk_canvas *cv, const fdk_image16 *img, double x, double y, double w, double h)
+{
+    draw_image16(cv, img, x, y, w, h, FDK_COLOR_SRGB);
+}
+
+static void draw_image16(fdk_canvas *cv, const fdk_image16 *img, double x, double y,
+                         double w, double h, fdk_color_space from)
 {
     if (!cv || !cv->pixels || !img || !img->pixels || img->w <= 0 || img->h <= 0 || !(w > 0) || !(h > 0) ||
         !isfinite(x) || !isfinite(y) || !isfinite(x + w) || !isfinite(y + h))
@@ -1937,12 +1969,19 @@ void fdk_canvas_draw_image16_at(fdk_canvas *cv, const fdk_image16 *img, double x
     if (!direct16 || !blend16 || cv->rec) {
         /* the 8-bit path: rounded, recorded, transformed or blended */
         fdk_image img8;
-        if (fdk_image16_to_image(img, &img8) != 0)
+        if (image16_to_image_as(img, from, &img8) != 0)
             return;
         fdk_canvas_draw_image_at(cv, &img8, x, y, w, h);
         fdk_image_free(&img8);
         return;
     }
+    /* the source samples reach the canvas in its space: a picture of
+     * another space is converted per pixel (an sRGB picture on an sRGB
+     * canvas, the common case, is not touched) */
+    fdk_color_space to = fdk_canvas_get_color_space(cv);
+    bool convert = from != to;
+    if (!cv->deep)
+        to = FDK_COLOR_SRGB, convert = from != FDK_COLOR_SRGB;
     double l = fmax(cv->clip_x, floor(x)), t = fmax(cv->clip_y, floor(y));
     double r = fmin(cv->clip_x + cv->clip_w, ceil(x + w));
     double b = fmin(cv->clip_y + cv->clip_h, ceil(y + h));
@@ -1981,6 +2020,13 @@ void fdk_canvas_draw_image16_at(fdk_canvas *cv, const fdk_image16 *img, double x
                 filtered16(img, fx[px - (int)l], fy, dyv, s);
             }
             if (s[3] || !skip) {
+                if (convert) {
+                    uint16_t c[4], in[4] = { (uint16_t)s[0], (uint16_t)s[1],
+                                             (uint16_t)s[2], (uint16_t)s[3] };
+                    fdk__color_space_to_space(from, in, to, c);
+                    for (int k = 0; k < 4; k++)
+                        s[k] = c[k];
+                }
                 if (drow)
                     fdk__deep_composite16((fdk_blend_mode)cv->blend, cv->opacity,
                                           drow + 4 * px, s[0], s[1], s[2], s[3]);
@@ -2000,6 +2046,13 @@ void fdk_canvas_draw_image16(fdk_canvas *cv, const fdk_image16 *img, int x, int 
 {
     if (img)
         fdk_canvas_draw_image16_at(cv, img, x, y, img->w, img->h);
+}
+
+void fdk_canvas_draw_image16_as(fdk_canvas *cv, const fdk_image16 *img, int x, int y,
+                                fdk_color_space from)
+{
+    if (img && from >= 0 && from < FDK_COLOR_COUNT)
+        draw_image16(cv, img, x, y, img->w, img->h, from);
 }
 
 /* ------------------------------------------------------------- streams ---

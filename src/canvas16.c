@@ -102,16 +102,19 @@ void fdk__deep_view_dirty(fdk_canvas *cv, int x, int y, int w, int h)
     cv->vdmg_n = 0;
 }
 
-fdk_color *fdk__canvas_view(fdk_canvas *cv)
+static void refresh_view(fdk_canvas *cv)
 {
-    if (!cv || !cv->pixels)
-        return NULL;
-    if (!cv->deep)
-        return cv->pixels;
     size_t row = cv->stride / 4;
+    bool native = cv->view_native;
+    fdk_color_space space = (fdk_color_space)cv->cspace;
     if (cv->vdmg_all) {
-        for (size_t i = 0; i < row * (size_t)cv->h; i++)
-            cv->view[i] = deep8(cv->deep + 4 * i);
+        for (size_t i = 0; i < row * (size_t)cv->h; i++) {
+            const uint16_t *s = cv->deep + 4 * i;
+            if (native)
+                cv->view[i] = deep8(s);
+            else
+                fdk__color_space_to_srgb8(space, s, &cv->view[i]);
+        }
     } else {
         for (int r = 0; r < cv->vdmg_n; r++) {
             fdk_rect d = cv->vdmg[r];
@@ -119,13 +122,41 @@ fdk_color *fdk__canvas_view(fdk_canvas *cv)
                 fdk_color *v = cv->view + (size_t)y * row + d.x;
                 const uint16_t *s = cv->deep + ((size_t)y * cv->w + d.x) * 4;
                 for (int x = 0; x < d.w; x++)
-                    v[x] = deep8(s + 4 * x);
+                    if (native)
+                        v[x] = deep8(s + 4 * x);
+                    else
+                        fdk__color_space_to_srgb8(space, s + 4 * x, &v[x]);
             }
         }
     }
     cv->vdmg_all = false;
     cv->vdmg_n = 0;
+}
+
+/* the copy of the samples in the kind asked for; a canvas in sRGB has
+ * one kind only, so the two never fight over the buffer */
+static fdk_color *canvas_view(fdk_canvas *cv, bool native)
+{
+    if (!cv || !cv->pixels)
+        return NULL;
+    if (!cv->deep)
+        return cv->pixels;
+    if (cv->view_native != native && cv->cspace != FDK_COLOR_SRGB)
+        cv->vdmg_all = true; /* the other kind: everything again */
+    cv->view_native = native;
+    if (cv->vdmg_all || cv->vdmg_n)
+        refresh_view(cv);
     return cv->view;
+}
+
+fdk_color *fdk__canvas_view(fdk_canvas *cv)
+{
+    return canvas_view(cv, false);
+}
+
+fdk_color *fdk__canvas_view_native(fdk_canvas *cv)
+{
+    return canvas_view(cv, true);
 }
 
 /* the buffers of a fresh or resized 16-bit canvas (the layers are gone
@@ -180,6 +211,21 @@ void fdk__deep_free(fdk_canvas *cv)
 
 /* ------------------------------------------------------------ promotion */
 
+/* an 8-bit sRGB source composited onto samples of the canvas's space: the
+ * samples of the colour in that space (colorspace.c) go through the
+ * 16-bit formula; in sRGB the 8-bit formula is the same value */
+static void deep_source(fdk_canvas *cv, fdk_blend_mode mode, double opacity,
+                        uint16_t dst[4], fdk_color c)
+{
+    if (cv->cspace == FDK_COLOR_SRGB) {
+        fdk__deep_composite8(mode, opacity, dst, c);
+        return;
+    }
+    uint16_t s[4];
+    fdk__color_srgb8_to_space((fdk_color_space)cv->cspace, c, s);
+    fdk__deep_composite16(mode, opacity, dst, s[0], s[1], s[2], s[3]);
+}
+
 /* The primitive that just marked (x, y, w, h) — or everything, for w or
  * h <= 0 — drew its source into the scratch. Composite it into the
  * 16-bit buffer with the canvas's blend mode and opacity, pixel by
@@ -209,6 +255,7 @@ void fdk__deep_promote(fdk_canvas *cv, int x, int y, int w, int h)
     bool nothing = !(opacity > 0) && keeps; /* nothing reaches the backdrop */
     size_t row = cv->stride / 4;
     bool any = false;
+    bool wide = cv->cspace != FDK_COLOR_SRGB;
     for (int yy = y0; yy < y1; yy++) {
         fdk_color *s = scratch + (size_t)yy * row;
         uint16_t *d = deep + (size_t)yy * cv->w * 4;
@@ -229,13 +276,17 @@ void fdk__deep_promote(fdk_canvas *cv, int x, int y, int w, int h)
             any = true;
             uint16_t *p = d + 4 * xx;
             if (plain && (c >> 24) == 255) {
-                p[0] = (uint16_t)(((c >> 16) & 255) * 257);
-                p[1] = (uint16_t)(((c >> 8) & 255) * 257);
-                p[2] = (uint16_t)((c & 255) * 257);
-                p[3] = 65535;
+                if (wide)
+                    fdk__color_srgb8_to_space((fdk_color_space)cv->cspace, c, p);
+                else {
+                    p[0] = (uint16_t)(((c >> 16) & 255) * 257);
+                    p[1] = (uint16_t)(((c >> 8) & 255) * 257);
+                    p[2] = (uint16_t)((c & 255) * 257);
+                    p[3] = 65535;
+                }
                 continue;
             }
-            fdk__deep_composite8(mode, opacity, p, c);
+            deep_source(cv, mode, opacity, p, c);
         }
     }
     if (any)
@@ -252,12 +303,13 @@ void fdk__deep_clear(fdk_canvas *cv, fdk_color color)
         uint16_t s[4] = { (uint16_t)(fdk_color_r(color) * 257),
                           (uint16_t)(fdk_color_g(color) * 257),
                           (uint16_t)(fdk_color_b(color) * 257), 65535 };
+        if (cv->cspace != FDK_COLOR_SRGB)
+            fdk__color_srgb8_to_space((fdk_color_space)cv->cspace, color, s);
         for (size_t i = 0; i < n; i++)
             memcpy(cv->deep + 4 * i, s, sizeof s);
     } else {
         for (size_t i = 0; i < n; i++)
-            fdk__deep_composite8(FDK_BLEND_SOURCE_OVER, 1, cv->deep + 4 * i,
-                                 color);
+            deep_source(cv, FDK_BLEND_SOURCE_OVER, 1, cv->deep + 4 * i, color);
     }
     memset(cv->pixels, 0, n * sizeof *cv->pixels);
     cv->vdmg_all = true;
@@ -288,11 +340,20 @@ void fdk__deep_lcd(fdk_canvas *cv, int x, int y, uint32_t r, uint32_t g,
                                  (g * ag + (255u - ag) * fdk_color_g(d8) + 127u) / 255u,
                                  (b * ab + (255u - ab) * fdk_color_b(d8) + 127u) / 255u,
                                  a);
-        fdk__deep_composite8(mode, cv->opacity, p, src);
+        deep_source(cv, mode, cv->opacity, p, src);
         return;
     }
     double da = p[3] / 65535.;
     double cr = r / 255., cg = g / 255., cb = b / 255.;
+    if (cv->cspace != FDK_COLOR_SRGB) {
+        /* the text colour in the canvas's space */
+        fdk_color c = FDK_RGBA(r, g, b, 255);
+        uint16_t s[4];
+        fdk__color_srgb8_to_space((fdk_color_space)cv->cspace, c, s);
+        cr = s[0] / 65535.;
+        cg = s[1] / 65535.;
+        cb = s[2] / 65535.;
+    }
     double qr = cr * ar + (p[0] / 65535.) * da * (255 - ar);
     double qg = cg * ag + (p[1] / 65535.) * da * (255 - ag);
     double qb = cb * ab + (p[2] / 65535.) * da * (255 - ab);
@@ -308,21 +369,11 @@ void fdk__deep_lcd(fdk_canvas *cv, int x, int y, uint32_t r, uint32_t g,
 
 /* ------------------------------------------------- gradients and shadows */
 
-/* The sRGB transfer functions, as the gradient's tables encode them */
-static double to_linear(double c)
-{
-    return c <= .04045 ? c / 12.92 : pow((c + .055) / 1.055, 2.4);
-}
-
-static double to_srgb(double l)
-{
-    return l <= .0031308 ? 12.92 * l : 1.055 * pow(l, 1 / 2.4) - .055;
-}
-
 /* A gradient's or a shadow's edge on a 16-bit canvas: the colour, of
  * weight alpha * amount, blends onto the pixel in linear light — the
  * blend of the 8-bit gradient (effects.c's over), evaluated on the
- * samples at 16 bits instead of through the 8-bit tables. Under an
+ * samples at 16 bits instead of through the 8-bit tables, in the
+ * canvas's space (an sRGB source colour is converted first). Under an
  * operator other than source-over, or an opacity below 1, the straight
  * source goes into the scratch and the promotion applies the operator,
  * as the 8-bit gradient composites its source under those states. */
@@ -344,12 +395,18 @@ void fdk__deep_gradient_edge(fdk_canvas *cv, int x, int y, fdk_color color,
         p[0] = p[1] = p[2] = p[3] = 0;
         return;
     }
-    const unsigned ch[3] = { fdk_color_r(color), fdk_color_g(color),
-                             fdk_color_b(color) };
+    unsigned ch[3] = { fdk_color_r(color), fdk_color_g(color),
+                       fdk_color_b(color) };
+    if (cv->cspace != FDK_COLOR_SRGB) {
+        uint16_t s[4];
+        fdk__color_srgb8_to_space((fdk_color_space)cv->cspace, color, s);
+        for (int k = 0; k < 3; k++)
+            ch[k] = s[k];
+    }
     for (int k = 0; k < 3; k++) {
-        double v = to_linear(ch[k] / 255.) * a +
-                   to_linear(p[k] / 65535.) * da * (1 - a);
-        p[k] = (uint16_t)fdk__unit16(to_srgb(v / oa));
+        double v = fdk__color_decode16((fdk_color_space)cv->cspace, ch[k] / (cv->cspace == FDK_COLOR_SRGB ? 255. : 65535.)) * a +
+                   fdk__color_decode16((fdk_color_space)cv->cspace, p[k] / 65535.) * da * (1 - a);
+        p[k] = (uint16_t)fdk__unit16(fdk__color_encode16((fdk_color_space)cv->cspace, v / oa));
     }
     p[3] = (uint16_t)fdk__unit16(oa);
 }
@@ -373,6 +430,26 @@ fdk_canvas *fdk_canvas_create16(int width, int height)
         return NULL;
     }
     return cv;
+}
+
+fdk_canvas *fdk_canvas_create16_space(int width, int height, fdk_color_space space)
+{
+    if (space <= FDK_COLOR_SRGB || space >= FDK_COLOR_COUNT) {
+        if (space == FDK_COLOR_SRGB)
+            return fdk_canvas_create16(width, height);
+        fdk__set_error("fdk_canvas_create16_space: unknown colour space %d", (int)space);
+        return NULL;
+    }
+    fdk_canvas *cv = fdk_canvas_create16(width, height);
+    if (cv)
+        cv->cspace = (int)space;
+    return cv;
+}
+
+fdk_color_space fdk_canvas_get_color_space(const fdk_canvas *cv)
+{
+    return cv && cv->cspace > 0 && cv->cspace < FDK_COLOR_COUNT
+               ? (fdk_color_space)cv->cspace : FDK_COLOR_SRGB;
 }
 
 int fdk_canvas_get_depth(const fdk_canvas *cv)

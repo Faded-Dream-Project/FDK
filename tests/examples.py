@@ -168,7 +168,7 @@ def check(tmp):
     names = {p.stem for p in (ROOT / "examples").glob("*.c")}
     if names != TITLES.keys() | {"typography", "gl_surface",
                                  "shortcuts", "vector_export", "depth16",
-                                 "canvas16"}:
+                                 "canvas16", "wide_canvas"}:
         raise RuntimeError("Update the example list in tests/examples.py")
     run(APPS / "typography")
     image = OUTPUT / "typography.ppm"
@@ -185,6 +185,9 @@ def check(tmp):
     for name in ("canvas16.png", "canvas16_view.png", "canvas8.png"):
         if not (OUTPUT / name).exists():
             raise RuntimeError(f"canvas16 wrote no {name}")
+    print(run(APPS / "wide_canvas", str(OUTPUT / "wide_canvas.ppm")).strip())
+    if not (OUTPUT / "wide_canvas.ppm").exists():
+        raise RuntimeError("wide_canvas wrote no picture")
     document = (OUTPUT / "vector_export.svg").read_text()
     if not document.startswith("<?xml") or not document.rstrip().endswith("</svg>") or \
             document.count("<g") != document.count("</g>"):

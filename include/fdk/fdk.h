@@ -960,6 +960,16 @@ typedef struct {
      * are parent surface logical pixels, measured from its top left. */
     fdk_window *popup_parent;
     int anchor_x, anchor_y, anchor_width, anchor_height;
+    /* The colour space of the window's canvas: FDK_COLOR_SRGB (the
+     * default) or a wider one. On a Wayland compositor with the colour
+     * management protocol that supports the space, the canvas then
+     * stores its samples in that space (16 bits per channel, see the
+     * canvases in a space section) and the compositor is told so; it
+     * tone maps and maps to each output. Anywhere else the canvas is
+     * the sRGB one and a colour outside its gamut clips: ask
+     * fdk_window_color_space what the window got. Such a window draws
+     * through the canvas, never through GL. */
+    fdk_color_space color_space;
 } fdk_window_desc;
 
 /*
@@ -1078,6 +1088,28 @@ typedef struct {
 FDK_API int fdk_window_on_output(const fdk_window *win, int index);
 FDK_API int fdk_window_output_count(const fdk_window *win);
 FDK_API int fdk_window_output_at(const fdk_window *win, int index, fdk_output *out);
+/* The colour space of the window's canvas: the one it was created in
+ * (fdk_window_desc) when the compositor took it, otherwise
+ * FDK_COLOR_SRGB. */
+FDK_API fdk_color_space fdk_window_color_space(const fdk_window *win);
+
+typedef struct {
+    size_t size;            /* sizeof(fdk_output_color); set it before the call */
+    fdk_color_space space;  /* the output's space when it is one FDK knows
+                             * (sRGB, Display P3, Adobe RGB, Rec. 2020,
+                             * Rec. 2100 PQ); FDK_COLOR_COUNT otherwise or
+                             * when the compositor tells nothing */
+    uint32_t primaries, transfer; /* the compositor's own names (the Wayland
+                             * colour management protocol's enums; 0 when
+                             * unnamed or unknown) */
+    double min_luminance, max_luminance; /* cd/m²; 0 when not reported */
+    bool hdr;               /* the transfer function is PQ or HLG */
+} fdk_output_color;
+/* The colour space of an output, as the compositor reports it through
+ * Wayland's colour management protocol: 0 with the fields filled, -1
+ * (and fdk_last_error) when the backend or compositor does not tell. */
+FDK_API int fdk_window_output_color(const fdk_window *win, int index,
+                                    fdk_output_color *out);
 
 /* B8 — window management beyond the D2 set. Everything that needs a
  * cooperating party returns -1 with fdk_last_error when the platform
@@ -4641,6 +4673,48 @@ FDK_API void fdk_canvas_draw_image16(fdk_canvas *cv, const fdk_image16 *img, int
 typedef enum { FDK_CANVAS_8 = 8, FDK_CANVAS_16 = 16 } fdk_canvas_depth;
 /* As fdk_canvas_create, with 16 bits per channel. */
 FDK_API fdk_canvas *fdk_canvas_create16(int width, int height);
+/* ------------------------------------------------------- canvases in a space ---
+ * A canvas in a colour space other than sRGB stores its samples in that
+ * space (16 bits per channel), and every sRGB source drawn into it — an
+ * fdk_color fill, stroke or gradient, text, an 8-bit picture, the
+ * samples of a 16-bit picture — is converted into the space as it is
+ * drawn. The same drawing therefore has the same colours on a display
+ * of that space, and the canvas can hold what sRGB cannot: a colour of
+ * the space outside the sRGB gamut, given as components
+ * (fdk_canvas_fill16) or as the samples of a picture in that space
+ * (fdk_canvas_draw_image16_as). Blends, layers, opacity and the blur act
+ * on the samples in the space; the non-separable blend modes keep their
+ * sRGB luminance coefficients, and a blur on a PQ canvas runs on the
+ * encoded samples. fdk_canvas_pixels returns the samples converted to
+ * sRGB — clipped channel by channel, PQ tone mapped as fdk_color_in
+ * does — and the file writers write that; fdk_canvas_pixels16,
+ * fdk_canvas_to_image16 and fdk_canvas_save_png16 give the samples in
+ * the canvas's space (fdk_canvas_get_color_space). A window created in
+ * the space (fdk_window_desc) shows the samples as they are on a
+ * compositor that manages colour; anything else shows the sRGB view.
+ * Converting a source costs per pixel: text and pictures draw several
+ * times slower than on an sRGB canvas. */
+FDK_API fdk_canvas *fdk_canvas_create16_space(int width, int height,
+                                              fdk_color_space space);
+/* The space of the canvas's samples: FDK_COLOR_SRGB unless it was made
+ * by fdk_canvas_create16_space (or is a window's canvas in a space). */
+FDK_API fdk_color_space fdk_canvas_get_color_space(const fdk_canvas *cv);
+/* Fill a rectangle with a colour given as its components (0..1, values
+ * outside clipped) in `from`, with straight alpha: converted into the
+ * canvas's space, so a canvas in a wide space keeps a colour sRGB
+ * cannot hold and a canvas in sRGB clips to its gamut and rounds to 8
+ * bits, as fdk_color_in does. The clip applies; under a transform other
+ * than a whole-pixel translation the 8-bit colour is drawn. A record
+ * attached to the canvas receives the 8-bit colour. Returns false (and
+ * fdk_last_error) for a bad canvas or an unknown space. */
+FDK_API bool fdk_canvas_fill16(fdk_canvas *cv, int x, int y, int w, int h,
+                               fdk_color_space from, double r, double g,
+                               double b, double a);
+/* As fdk_canvas_draw_image16, with the picture's samples read as
+ * components of `from` and converted into the canvas's space (an sRGB
+ * canvas clips to its gamut). The picture is drawn whole, at (x, y). */
+FDK_API void fdk_canvas_draw_image16_as(fdk_canvas *cv, const fdk_image16 *img,
+                                        int x, int y, fdk_color_space from);
 /* FDK_CANVAS_16 for a canvas made by fdk_canvas_create16, else FDK_CANVAS_8. */
 FDK_API int fdk_canvas_get_depth(const fdk_canvas *cv);
 /* The samples themselves: 4 per pixel (R, G, B, A), w * h pixels of the

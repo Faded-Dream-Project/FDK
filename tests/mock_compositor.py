@@ -123,6 +123,16 @@ class Server:
         self.ime_surrounding = None
         self.log = log
         self.scenario = scenario
+        # the colour management protocol's objects (the color scenario)
+        self.color_manager = None
+        self.color_outputs = {}          # wl_output id -> global name
+        self.color_output_objects = {}   # wp_color_management_output id -> wl_output id
+        self.color_surface_objects = {}  # wp_color_management_surface id -> wl_surface id
+        self.color_surface_desc = {}     # wl_surface id -> its description
+        self.color_creators = {}
+        self.color_descs = {}
+        self.color_identity = 0
+        self.color_pixels_ok = None
         self.roles = {1: "display"}  # object id -> interface role
         self.pools = {}             # pool id -> (mmap, fd, size)
         self.buffers = {}           # buffer id -> (pool_id, offset, w, h, stride)
@@ -329,6 +339,13 @@ class Server:
                                       1)
                     self.event_global(self.registry, 16,
                                       "wp_viewporter", 1)
+                if self.scenario == "color":
+                    # the colour management protocol: a Display P3 SDR
+                    # output (61) and a Rec. 2100 PQ HDR one (62)
+                    self.event_global(self.registry, 61, "wl_output", 2)
+                    self.event_global(self.registry, 62, "wl_output", 2)
+                    self.event_global(self.registry, 17,
+                                      "wp_color_manager_v1", 1)
                 if self.scenario == "seats":
                     # B11: a second seat exists; the client must bind
                     # it too and tag its events
@@ -368,8 +385,28 @@ class Server:
             self.log(f"bind {iface} v{version} name={name} -> id {new_id}")
             if iface == "xdg_wm_base":
                 self.wm_base = new_id
+            elif iface == "wp_color_manager_v1":
+                # what a compositor supports: perceptual, the parametric
+                # creators and set_luminances, the gamma 2.2 / sRGB / PQ
+                # curves and the sRGB / BT.2020 / Display P3 / Adobe RGB
+                # primaries, then done (no BT.1886: Rec. 2020 cannot be
+                # described here)
+                self.color_manager = new_id
+                self.send(new_id, 0, struct.pack("<I", 0))
+                for feature in (1, 4):
+                    self.send(new_id, 1, struct.pack("<I", feature))
+                for tf in (2, 9, 11):
+                    self.send(new_id, 2, struct.pack("<I", tf))
+                for primaries in (1, 6, 9, 10):
+                    self.send(new_id, 3, struct.pack("<I", primaries))
+                self.send(new_id, 4, b"")
+                self.log(f"color manager {new_id}: perceptual, parametric, "
+                         "tf 2 9 11, primaries 1 6 9 10")
             elif iface == "wl_output":
                 self.output = new_id
+                if self.scenario == "color":
+                    # the first output bound is the Display P3 one
+                    self.color_outputs.setdefault(new_id, name)
                 if self.scenario == "fractional":
                     self.outputs[name] = new_id
                     self.send(new_id, 3, struct.pack("<i", name - 60))
@@ -634,6 +671,97 @@ class Server:
                          f" {(x, y, w, h)}")
             # destroy(0): the object goes away; adopted regions keep
             # their effect
+        elif role == "wp_color_manager_v1":
+            # get_output(1): new object + wl_output; get_surface(2):
+            # new object + wl_surface; create_parametric_creator(5)
+            if opcode == 1:
+                nid, oid = u32(payload, 0), u32(payload, 4)
+                self.roles[nid] = "wp_color_management_output_v1"
+                self.color_output_objects[nid] = oid
+                self.log(f"output object {nid} for output {oid}")
+            elif opcode == 2:
+                nid, sid = u32(payload, 0), u32(payload, 4)
+                self.roles[nid] = "wp_color_management_surface_v1"
+                self.color_surface_objects[nid] = sid
+                self.log(f"surface object {nid} for surface {sid}")
+            elif opcode == 5:
+                nid = u32(payload, 0)
+                self.roles[nid] = "wp_image_description_creator_params_v1"
+                self.color_creators[nid] = {"tf": 0, "primaries": 0, "luminances": None}
+            elif opcode == 0:
+                pass  # destroy
+            else:
+                raise ProtocolError(f"color manager opcode {opcode}")
+        elif role == "wp_image_description_creator_params_v1":
+            # set_tf_named(1), set_primaries_named(3), set_luminances(5),
+            # create(0): the new description is ready at once
+            creator = self.color_creators.get(obj)
+            if creator is None:
+                raise ProtocolError("creator request on an unknown object")
+            if opcode == 1:
+                creator["tf"] = u32(payload, 0)
+            elif opcode == 3:
+                creator["primaries"] = u32(payload, 0)
+            elif opcode == 5:
+                creator["luminances"] = struct.unpack_from("<III", payload, 0)
+            elif opcode == 0:
+                nid = u32(payload, 0)
+                self.roles[nid] = "wp_image_description_v1"
+                self.color_descs[nid] = dict(creator)
+                del self.color_creators[obj]
+                self.color_identity += 1
+                self.send(nid, 1, struct.pack("<I", self.color_identity))
+                self.log(f"description {nid}: tf {creator['tf']} primaries "
+                         f"{creator['primaries']} luminances {creator['luminances']} -> ready")
+            else:
+                raise ProtocolError(f"creator opcode {opcode}")
+        elif role == "wp_color_management_output_v1":
+            # get_image_description(1): ready, and its information tells
+            # the output's space when asked
+            if opcode == 1:
+                nid = u32(payload, 0)
+                self.roles[nid] = "wp_image_description_v1"
+                name = self.color_outputs.get(self.color_output_objects.get(obj))
+                self.color_descs[nid] = {"output": name}
+                self.color_identity += 1
+                self.send(nid, 1, struct.pack("<I", self.color_identity))
+                self.log(f"description {nid} of output {name} -> ready")
+            elif opcode != 0:
+                raise ProtocolError(f"color output opcode {opcode}")
+        elif role == "wp_image_description_v1":
+            # get_information(1): the information events, then done
+            if opcode == 1:
+                nid = u32(payload, 0)
+                self.roles[nid] = "wp_image_description_info_v1"
+                desc = self.color_descs.get(obj, {})
+                if "output" in desc:
+                    # 61: Display P3, sRGB curve, 0.5..600 cd/m², 203 white;
+                    # 62: BT.2020 with PQ, 0.005..1,000 cd/m², 203 white
+                    if desc["output"] == 61:
+                        tf, primaries, luminances = 9, 9, (5000, 600, 2030000)
+                    else:
+                        tf, primaries, luminances = 11, 6, (50, 1000, 2030000)
+                    self.send(nid, 5, struct.pack("<I", tf))
+                    self.send(nid, 3, struct.pack("<I", primaries))
+                    self.send(nid, 6, struct.pack("<III", *luminances))
+                    self.send(nid, 0, b"")
+                    self.log(f"output {desc['output']}: tf {tf} primaries "
+                             f"{primaries} luminances {luminances}")
+            elif opcode != 0:
+                raise ProtocolError(f"image description opcode {opcode}")
+        elif role == "wp_color_management_surface_v1":
+            # set_image_description(1): the description and the intent
+            if opcode == 1:
+                did, intent = u32(payload, 0), u32(payload, 4)
+                desc = self.color_descs.get(did)
+                if desc is None or "output" in desc:
+                    raise ProtocolError("set_image_description of an unknown description")
+                sid = self.color_surface_objects.get(obj)
+                self.color_surface_desc[sid] = desc
+                self.log(f"surface {sid}: description tf={desc['tf']} "
+                         f"primaries={desc['primaries']} intent={intent}")
+            elif opcode not in (0, 2):
+                raise ProtocolError(f"color surface opcode {opcode}")
         elif role == "wl_surface":
             if opcode == WL_SURFACE_ATTACH:
                 bid, x, y = struct.unpack_from("<Iii", payload, 0)
@@ -1140,6 +1268,31 @@ class Server:
             elif self.buf_frames == 8:
                 self.event_toplevel_close(self.toplevel)
                 self.log("-> close")
+        if self.scenario == "color":
+            # the window is described as Display P3: its buffer holds the
+            # P3 red (255, 0, 0) sRGB cannot show, the sRGB red converted
+            # (234, 51, 35) and a grey unchanged
+            pool_id, off, w, h, stride = self.buffers[self.current_buffer]
+            mem, f, _ = self.pools[pool_id]
+
+            def cpx(x, y):
+                o = off + y * stride + x * 4
+                return u32(mem[o:o + 4], 0)
+
+            desc = self.color_surface_desc.get(sid)
+            got = (cpx(5, 5), cpx(35, 5), cpx(65, 5))
+            want = (0xFFFF0000, 0xFFEA3323, 0xFF808080)
+            self.log(f"color frame: {got[0]:#010x} {got[1]:#010x} {got[2]:#010x} "
+                     f"(want {want[0]:#010x} {want[1]:#010x} {want[2]:#010x})")
+            if self.color_pixels_ok is None:
+                self.color_pixels_ok = (got == want and desc is not None
+                                        and desc["tf"] == 9 and desc["primaries"] == 9)
+            self.buf_frames += 1
+            if self.buf_frames == 1:
+                self.send(self.frame_cbs.pop(0), 0, struct.pack("<I", 0))
+                self.event_toplevel_close(self.toplevel)
+                self.log("-> close")
+            return
         if self.scenario in ("hello", "scale"):
             self.verify_frame(self.current_buffer)
         if self.scenario == "fractional":
@@ -1996,6 +2149,10 @@ def main():
         # B12: fractional sharpness and a live scale change
         example = os.path.join(root, "build", "clients",
                                "fractional_demo")
+    elif scenario == "color":
+        # the colour management protocol: a window in Display P3 and
+        # the outputs' colour spaces
+        example = os.path.join(root, "build", "clients", "color_probe")
     elif scenario == "inputrate":
         # B11: high-rate input and gesture cancellation
         example = os.path.join(root, "build", "clients",
@@ -2117,7 +2274,7 @@ def main():
                                           "constraint", "relative",
                                           "inputrate", "fractional",
                                           "icon", "icon-none", "scene", "gl_area",
-                                          "firstframe", "glarea", "perf") else None
+                                          "firstframe", "glarea", "perf", "color") else None
     extra = []
     if scenario in ("text", "text_lcd"):
         import tempfile as _tf
@@ -2423,6 +2580,32 @@ def main():
               and "ime rect (30, 15, 2, 9)" in wire)
         check("fractional: A, A+B at 1.5, then B at 2", "membership: 1 3 2" in client_out)
         check("fractional: RESULT PASS", "RESULT: PASS" in client_out)
+        check("client exited cleanly", rc == 0)
+        print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
+        return 0
+
+    if scenario == "color":
+        wire = "\n".join(log_lines)
+        check("color: the manager was bound and its sets arrived",
+              "bind wp_color_manager_v1 v1 name=17" in wire
+              and "color manager" in wire)
+        space_descs = [l for l in log_lines
+                       if l.startswith("description ") and " of output " not in l]
+        check("color: one parametric description per space (Display P3, sRGB)",
+              len(space_descs) == 2
+              and any("tf 9 primaries 9 luminances None -> ready" in l for l in space_descs)
+              and any("tf 9 primaries 1 luminances None -> ready" in l for l in space_descs))
+        check("color: the window's surface is Display P3, perceptual",
+              "surface object" in wire and "primaries=9 intent=0" in wire)
+        check("color: an sRGB window's surface is sRGB",
+              "primaries=1 intent=0" in wire)
+        check("color: the outputs' colour spaces were read",
+              "output 61: tf 9 primaries 9" in wire
+              and "output 62: tf 11 primaries 6" in wire)
+        check("color: the buffer holds the P3 samples (the P3 red, the "
+              "sRGB red converted, a grey)",
+              getattr(server, "color_pixels_ok", False) if server else False)
+        check("color: the probe's own checks passed", "RESULT: PASS" in client_out)
         check("client exited cleanly", rc == 0)
         print("WAYLAND MOCK COMPOSITOR: ALL CHECKS PASSED")
         return 0

@@ -953,6 +953,9 @@ typedef struct wl_window {
     struct xdg_toplevel *toplevel;
     struct wl_proxy *popup, *blur;
     struct zxdg_toplevel_decoration_v1 *decoration; /* CSD mode request */
+    struct wl_proxy *cm_surface; /* the surface's colour object */
+    bool color_native;           /* the canvas is in a space the compositor shows: its own view is presented */
+
     uint32_t pending_decoration; /* applied with xdg_surface.configure */
     struct wl_callback *frame_cb; /* pending frame callback or NULL */
     int64_t frame_cb_us;  /* when it was requested; 0 = none pending */
@@ -1012,8 +1015,20 @@ static struct {
         struct wl_output *proxy;
         int x, y, w, h, scale;
         uint32_t name;
+        /* the output's image description (wayland_color.inc) */
+        struct wl_proxy *cm, *cm_desc;
+        uint32_t cm_primaries, cm_tf;
+        double cm_min_lum, cm_max_lum;
+        bool cm_known;
     } outputs[8];
     int n_outputs;
+    /* the colour management protocol (wayland_color.inc) */
+    struct wl_proxy *color_manager;
+    uint32_t color_manager_name;
+    struct wl_proxy *color_desc[FDK_COLOR_COUNT];
+    uint8_t color_desc_state[FDK_COLOR_COUNT];
+    uint32_t color_intents, color_tfs, color_primaries_set;
+    bool color_done, color_parametric, color_luminances;
     struct wl_proxy *effects;
     bool can_blur;
     uint32_t effects_name;
@@ -1435,8 +1450,8 @@ static void queue_damage(wl_window *st, const fdk_rect *rects, int n);
 static void request_frame(fdk_window *win);
 static void cancel_frame(fdk_window *win);
 static void copy_retire(void);
-static bool copy_enqueue(fdk_window *win, const fdk_rect *rects, int n,
-                         int buf_idx);
+static bool copy_enqueue(fdk_window *win, const fdk_color *pixels,
+                         const fdk_rect *rects, int n, int buf_idx);
 static void copy_retire_if_done(void);
 static void commit_staged(fdk_window *win, int idx, const fdk_rect *rects,
                           int n);
@@ -2139,6 +2154,8 @@ static const struct wl_seat_listener {
 
 #include "wayland_desktop.inc"
 
+#include "wayland_color.inc"
+
 static int output_slot(struct wl_output *proxy)
 {
     for (int i = 0; i < wl.n_outputs; i++)
@@ -2248,6 +2265,10 @@ static void registry_global(void *data, struct wl_registry *proxy,
                                         &wl_data_device_manager_interface,
                                         name, "wl_data_device_manager", 1u,
                                         NULL);
+    } else if (!strcmp(interface,"wp_color_manager_v1") && !wl.color_manager) {
+        color_manager_bind(name);
+        for (int i = 0; i < wl.n_outputs; i++)
+            color_output_attach(i);
     } else if (!strcmp(interface,"wp_fractional_scale_manager_v1") && !wl.scale_manager) {
         wl.scale_manager = fdk__wl_proxy_marshal_constructor((struct wl_proxy *)wl.registry,
             WL_REGISTRY_BIND,&scale_manager_iface,name,interface,1u,NULL);
@@ -2267,7 +2288,10 @@ static void registry_global(void *data, struct wl_registry *proxy,
         if (out) {
             if (!wl.output) wl.output = out;
             int slot = output_slot(out);
-            if (slot >= 0) wl.outputs[slot].name = name;
+            if (slot >= 0) {
+                wl.outputs[slot].name = name;
+                color_output_attach(slot);
+            }
             fdk__wl_proxy_add_listener((struct wl_proxy *)out,
                                       (void (**)(void))&wl_output_listener_impl,NULL);
         }
@@ -2497,8 +2521,14 @@ static void registry_global_remove(void *data, struct wl_registry *proxy,
         wl.effects=NULL;
         wl.can_blur=false;
     }
+    if (wl.color_manager && wl.color_manager_name == name)
+        color_manager_drop();
     for (int i = 0; i < wl.n_outputs; i++) {
         if (wl.outputs[i].name != name) continue;
+        if (wl.outputs[i].cm)
+            fdk__wl_proxy_destroy(wl.outputs[i].cm);
+        if (wl.outputs[i].cm_desc)
+            fdk__wl_proxy_destroy(wl.outputs[i].cm_desc);
         fdk__wl_proxy_destroy((struct wl_proxy *)wl.outputs[i].proxy);
         int last = --wl.n_outputs;
         push_event(NULL,FDK_EVENT_MONITORS_CHANGED);
@@ -3386,6 +3416,7 @@ static void disconnect_display(void)
         free(devices);
         devices = next;
     }
+    color_manager_drop();
     for (int i = 0; i < wl.n_outputs; i++)
         fdk__wl_proxy_destroy((struct wl_proxy *)wl.outputs[i].proxy);
     void *proxies[] = {
@@ -3885,8 +3916,9 @@ static int wl_window_create(fdk_window *win, const fdk_window_desc *desc)
     /* Phase 6: when the GPU is requested, EGL takes the surface now —
      * the CPU path stays as the fallback whenever no context comes up
      * (the mock compositor, headless machines, missing libEGL) */
-    if (fdk__gpu_requested())
+    if (fdk__gpu_requested() && win->canvas.cspace == FDK_COLOR_SRGB)
         fdk_gl_init_wayland(win, wl.display, st->surface);
+    color_surface_attach(win, st);
 
     /* the XML order is (id: new_id, surface: object) — a real weston
      * rejected the old swapped order with "invalid arguments for
@@ -4025,6 +4057,7 @@ static void wl_window_destroy(fdk_window *win)
         scale_destroy_window(st);
         if (st->icon)
             fdk__wl_proxy_destroy((struct wl_proxy *)st->icon);
+        color_surface_detach(st);
         if (st->decoration) {
             fdk__wl_proxy_marshal((struct wl_proxy *)st->decoration,
                              0 /* destroy */);
@@ -4137,7 +4170,7 @@ static void wl_maximize(fdk_window *win, bool maximize)
 /* copy the damaged rectangles of the canvas into the pool buffer
  * `idx` (the rows of each rect; the rest of the buffer keeps the frame
  * it already holds) */
-static void copy_damage(wl_window *st, fdk_canvas *cv, int idx,
+static void copy_damage(wl_window *st, const fdk_color *pixels, fdk_canvas *cv, int idx,
                         const fdk_rect *rects, int n)
 {
     size_t bufbytes = cv->stride * (size_t)cv->h;
@@ -4145,7 +4178,7 @@ static void copy_damage(wl_window *st, fdk_canvas *cv, int idx,
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     for (int i = 0; i < n; i++) {
         const uint8_t *src =
-            (const uint8_t *)cv->pixels + (size_t)rects[i].y * cv->stride +
+            (const uint8_t *)pixels + (size_t)rects[i].y * cv->stride +
             (size_t)rects[i].x * 4;
         uint8_t *d = dst + (size_t)rects[i].y * cv->stride +
                      (size_t)rects[i].x * 4;
@@ -4161,7 +4194,7 @@ static void copy_damage(wl_window *st, fdk_canvas *cv, int idx,
     (void)rects;
     (void)n;
     for (size_t i = 0; i < bufbytes / 4; i++)
-        ((uint32_t *)dst)[i] = __builtin_bswap32(cv->pixels[i]);
+        ((uint32_t *)dst)[i] = __builtin_bswap32(pixels[i]);
 #endif
 }
 
@@ -4263,12 +4296,16 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
         idx = !st->bufs[0]->busy ? 0 : (!st->bufs[1]->busy ? 1 : 0);
     }
 
-    if (pipelined && copy_enqueue(win, rects, n, idx)) {
+    /* an 8-bit canvas is its own pixels; a canvas in a colour space
+     * gives the view the compositor is told about */
+    const fdk_color *pixels = st->color_native ? fdk__canvas_view_native(&win->canvas)
+                                                : fdk__canvas_view(&win->canvas);
+    if (pipelined && copy_enqueue(win, pixels, rects, n, idx)) {
         st->bufs[idx]->busy = true; /* the worker fills it */
         return;                     /* commit lands on retire */
     }
 
-    copy_damage(st, &win->canvas, idx, rects, n);
+    copy_damage(st, pixels, &win->canvas, idx, rects, n);
     commit_staged(win, idx, rects, n);
 }
 
@@ -4296,6 +4333,7 @@ static bool wl_frame_pending(fdk_window *win)
 
 struct copy_job {
     fdk_window *win;
+    const fdk_color *pixels; /* the canvas's 8-bit view to copy */
     fdk_rect rects[64];
     int n;
     int buf_idx;
@@ -4320,7 +4358,7 @@ static int copy_worker(void *arg)
             cnd_wait(&job_cv, &job_mtx);
         wl_window *st = wl_state(g_job.win);
         if (st && st->pool) {
-            copy_damage(st, &g_job.win->canvas, g_job.buf_idx, g_job.rects,
+            copy_damage(st, g_job.pixels, &g_job.win->canvas, g_job.buf_idx, g_job.rects,
                         g_job.n);
         }
         g_job.done = true;
@@ -4371,14 +4409,15 @@ static void copy_retire(void)
 /* enqueue the damaged rects of this present: the worker copies them
  * into buf idx while the application draws on; the commit happens when
  * the copy retires */
-static bool copy_enqueue(fdk_window *win, const fdk_rect *rects, int n,
-                         int buf_idx)
+static bool copy_enqueue(fdk_window *win, const fdk_color *pixels,
+                         const fdk_rect *rects, int n, int buf_idx)
 {
     copy_sync_init();
     if (!copy_thread_up)
         return false; /* no worker: copy inline instead (caller handles) */
     mtx_lock(&job_mtx);
     g_job.win = win;
+    g_job.pixels = pixels;
     int cn = n < 64 ? n : 64;
     for (int i = 0; i < cn; i++)
         g_job.rects[i] = rects[i];
@@ -4705,6 +4744,7 @@ static const fdk_backend wayland_backend = {
     .subpixel = wl_subpixel,
     .gl_area_init = wl_gl_area_init,
     .gl_reinit = wl_gl_reinit,
+    .color_space_supported = wl_color_space_supported,
 };
 
 const fdk_backend *fdk__wayland_backend(void)

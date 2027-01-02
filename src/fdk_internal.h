@@ -65,6 +65,13 @@ struct fdk_canvas {
     int vdmg_n;
     bool vdmg_all;
     fdk_rect vdmg[64];
+    /* the space the samples are in (FDK_COLOR_SRGB unless the canvas
+     * was made in another: colorspace.c converts every sRGB source into
+     * it); `view_native` says which 8-bit copy `view` holds: the samples
+     * rounded to 8 bits in their own space (what a colour-managed
+     * compositor is shown) or the same converted to sRGB (fdk_canvas_pixels) */
+    int cspace;
+    bool view_native;
 };
 
 /* ---- 16-bit canvases (canvas16.c) ---- */
@@ -79,6 +86,23 @@ void fdk__deep_lcd(fdk_canvas *cv, int x, int y, uint32_t r, uint32_t g,
 void fdk__deep_gradient_edge(fdk_canvas *cv, int x, int y, fdk_color color,
                              double amount);
 fdk_color *fdk__canvas_view(fdk_canvas *cv);
+/* the view in the samples' own space (a wide canvas on a compositor that
+ * knows the space); the same buffer as fdk__canvas_view */
+fdk_color *fdk__canvas_view_native(fdk_canvas *cv);
+/* a fill given as components of a space, on any canvas (render.c) */
+bool fdk__canvas_fill16(fdk_canvas *cv, int x, int y, int w, int h,
+                        fdk_color_space from, double r, double g, double b, double a);
+/* ---- wide canvases (colorspace.c): 16-bit samples in a space and the
+ * sRGB colours every source carries ---- */
+void fdk__color_srgb8_to_space(fdk_color_space space, fdk_color c, uint16_t out[4]);
+void fdk__color_srgb16_to_space(fdk_color_space space, const uint16_t in[4], uint16_t out[4]);
+void fdk__color_space_to_srgb8(fdk_color_space space, const uint16_t in[4], fdk_color *out);
+void fdk__color_space_to_space(fdk_color_space from, const uint16_t in[4],
+                               fdk_color_space to, uint16_t out[4]);
+void fdk__color_components_to_space(fdk_color_space from, double r, double g, double b,
+                                    double a, fdk_color_space to, uint16_t out[4]);
+double fdk__color_decode16(fdk_color_space space, double v);
+double fdk__color_encode16(fdk_color_space space, double l);
 /* the compositing formulas on 16-bit samples (composite.c) */
 void fdk__deep_composite8(fdk_blend_mode mode, double opacity, uint16_t dst[4],
                           fdk_color src);
@@ -869,6 +893,9 @@ typedef struct fdk_backend {
     bool (*gl_area_init)(fdk_window *win);
     bool (*gl_reinit)(fdk_window *win); /* the presentation context again after
                                          * a loss (NULL: no GL presentation) */
+    /* the compositor shows a canvas in this colour space (Wayland's colour
+     * management; NULL or false: the window's canvas stays sRGB) */
+    bool (*color_space_supported)(fdk_color_space space);
 } fdk_backend;
 
 extern const fdk_backend *fdk__backend;

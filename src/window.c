@@ -133,6 +133,15 @@ fdk_window *fdk_window_create(const fdk_window_desc *desc)
      * Wayland backend re-fits the canvas when its scale is known) */
     int title_h, edge_w;
     fdk__deco_metrics(win, &title_h, &edge_w);
+    /* a canvas in a colour space the compositor shows (fdk_window_desc):
+     * 16-bit samples in that space from the start; fdk__canvas_alloc
+     * keeps the kind through resizes */
+    if (d.color_space > FDK_COLOR_SRGB && d.color_space < FDK_COLOR_COUNT &&
+        fdk__backend->color_space_supported &&
+        fdk__backend->color_space_supported(d.color_space)) {
+        win->canvas.deep16 = true;
+        win->canvas.cspace = (int)d.color_space;
+    }
     if (fdk__canvas_alloc(&win->canvas, d.width + 2 * edge_w,
                           d.height + title_h + edge_w) != 0) {
         free(win->title);
@@ -403,6 +412,11 @@ bool fdk__gpu_requested(void)
         return fdk__xcb_direct_rendering();
 #endif
     return false;
+}
+
+fdk_color_space fdk_window_color_space(const fdk_window *win)
+{
+    return win ? fdk_canvas_get_color_space(&win->canvas) : FDK_COLOR_SRGB;
 }
 
 int fdk__window_resized(fdk_window *win, int new_w, int new_h)
