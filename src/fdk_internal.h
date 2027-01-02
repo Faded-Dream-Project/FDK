@@ -453,6 +453,11 @@ struct fdk_window {
                               * frame buffer after GPU frames, so a
                               * change of path redraws everything */
     void *scene_gl;          /* scene_gl.c: the GPU resources of the scene */
+    bool gl_lost;            /* the GL context was lost and is not made anew yet */
+    bool gl_had_present, gl_had_area; /* what the window had before the loss */
+    unsigned gl_generation;  /* counts the recoveries: GL objects of this
+                              * window made before one are gone (GL areas
+                              * compare their framebuffer's with it) */
     void *widgets;           /* widget.c: per-window tree state */
     void *frameclock;        /* frameclock.c: the window's frame clock */
 };
@@ -862,6 +867,8 @@ typedef struct fdk_backend {
     /* Optional: a GL context for GL areas on this window when it
      * presents on the CPU (gl_backend.c); false = none could be made */
     bool (*gl_area_init)(fdk_window *win);
+    bool (*gl_reinit)(fdk_window *win); /* the presentation context again after
+                                         * a loss (NULL: no GL presentation) */
 } fdk_backend;
 
 extern const fdk_backend *fdk__backend;
@@ -987,6 +994,10 @@ void fdk__scene_gl_capabilities(fdk_window *win, fdk_scene_caps *caps);
 /* releases the window's GPU resources of its scene (GL objects while
  * the context can still be made current) */
 void fdk__scene_gl_free(fdk_window *win);
+void fdk__scene_gl_reset(fdk_window *win);
+bool fdk__gl_sync(int timeout_ms);
+void fdk__gl_simulate_loss_at(long at);
+bool fdk__gl_recover(fdk_window *win); /* tests: the at-th context made current fails */
 /* Drop whatever the window's GL caches hold for the node of this serial
  * (it is being destroyed). */
 void fdk__scene_gl_forget_node(fdk_window *win, uint64_t serial);

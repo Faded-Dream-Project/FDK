@@ -978,6 +978,43 @@ gap. `fdk_scene_capabilities` reports what a window's GL does for a
 scene and `fdk_scene_last_path` which way the last frame went;
 `fdk_scene_readback` gives a window's picture after either kind of frame.
 
+**Statistics.** `fdk_scene_get_stats` reports what a window's GL did
+for its scene since the context was made or the last read (reading starts
+the counters again): the frames drawn by GL and by the canvas, the shape
+batches flushed and the quads in them (rectangles and circles of a frame
+are a few batches whatever their number), the textures made and the
+image uploads, the bytes the textures hold (images, rasterised paths and
+the layer buffers), and the passes into a layer's or a blended node's
+offscreen buffer. A partial frame with nothing changed in a picture makes
+and uploads no texture: the probe checks it, and the `scene_gallery`
+example prints the line at the end of a run (its pulsing glow is a path
+re-rasterised on every frame, which the upload count shows).
+
+**The fence.** `fdk_window_gl_sync` (and `fdk_gl_area_sync` on an area's
+context) waits for the GPU to finish everything drawn before the call:
+a fence after the last command and a wait of at most the given time
+(−1: as long as it takes; 0: a poll), true when the commands are done.
+A driver without sync objects — Mesa's llvmpipe refuses `glFenceSync` —
+finishes the commands instead (`glFinish`), whatever the timeout.
+
+**A lost context.** When the context cannot be made current any more
+(the GPU reset, the driver reloaded, the display reconnected), the
+window drops its contexts and everything made on them — the scene's
+textures and programs, its GL areas' framebuffers — reports
+`FDK_EVENT_GL_CONTEXT_LOST` (`as.gl.areas` says whether the window has
+GL areas), and draws through the canvas. Before its next frame it makes
+the context again, and when one is current it reports
+`FDK_EVENT_GL_CONTEXT_REGAINED`: the scene's next frame is whole, with
+its textures made anew, a GL area renders again on a new framebuffer,
+and an application recreates its own GL objects then (before drawing on
+them). A window that presents on the CPU and has GL areas makes the area
+context again when an area next draws. `fdk_gpu_active` and
+`fdk_gl_area_available` are false between the two events. The
+environment variable `FDK_GL_SIMULATE_LOSS=n` (for tests) makes the n-th
+attempt to make a context current fail as a lost one would; the probes
+use it to check the fallback, the two events and the frame after the
+recovery.
+
 **Tolerances between the two paths.** Interior pixels agree exactly up to
 rounding (one level, from premultiplication in 8 bits). Along
 anti-aliased edges the canvas quantises coverage to 16 levels while GL
@@ -991,7 +1028,12 @@ three levels). It also verifies through the X server that the window
 shows the frame pixel for pixel, partial frames, the fallback and the
 return to GL, a second window sharing the scene, a decorated window, and
 the lifecycles (a scene destroyed while shown, a window destroyed while
-showing one, detaching, idle frames).
+showing one, detaching, idle frames); the statistics (a partial frame
+uploads nothing), the fence, and a simulated loss with its two events
+and the frame after the recovery against the canvas (0 of 48,000 pixels
+differ under llvmpipe). `gl_area_probe` checks the area's fence, the
+loss of an area's context (the area is unavailable until the context is
+back) and the same picture on the recovered one.
 
 `tests/scene_regression.c` covers the tree (ownership, removal, cycles,
 the depth and layer limits, refused arguments), bounds, change tracking

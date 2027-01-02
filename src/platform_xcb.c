@@ -434,6 +434,11 @@ static int create_xcb(fdk_window *win,const fdk_window_desc *desc)
 }
 
 /* a GL area on a CPU-presented window: EGL's own context (pbuffer) */
+static bool gl_reinit_xcb(fdk_window *win)
+{
+    return fdk_gl_init_xcb(win,server.c,&state(win)->id);
+}
+
 static bool gl_area_init_xcb(fdk_window *win)
 {
     native *st=state(win);
@@ -469,7 +474,7 @@ void fdk__xcb_frame_swapped(fdk_window *win)
 
 static void damage_xcb(fdk_window *win,const fdk_rect *rects,int n)
 {
-    if (win->gpu) {
+    if (fdk__gl_recover(win)) {
         /* a scene draws itself through GL, or into the canvas when the
          * frame needs the CPU, and is presented from the canvas then */
         if (win->scene && fdk__scene_gl_present(win,rects,n)) {
@@ -1535,7 +1540,7 @@ static const fdk_backend backend={
     .button_map=button_map_xcb,
     .button_map_set=button_map_set_xcb,
     .primary_set=set_primary, .primary_get=get_primary,
-    .pump=pump_xcb, .set_wake_fd=wake_fd, .gl_area_init=gl_area_init_xcb
+    .pump=pump_xcb, .set_wake_fd=wake_fd, .gl_area_init=gl_area_init_xcb, .gl_reinit=gl_reinit_xcb
 };
 const fdk_backend *fdk__x11_backend(void) { return &backend; }
 

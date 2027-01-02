@@ -225,6 +225,8 @@ typedef struct {
     int n_textures, cap_textures;
     scene_layer *layers;
     int n_layers, cap_layers;
+    /* what the context did: fdk_scene_stats (read: reset) */
+    uint64_t st_frames, st_batches, st_quads, st_textures, st_uploads, st_offscreen;
     /* the draw in progress */
     float *verts;
     int n_verts, cap_verts;
@@ -828,6 +830,8 @@ static void flush_batch(scene_gl *g)
     pVertexAttribPointer(g->shape_color, 4, GL_FLOAT_, 0, stride,
                          (const GLvoid_ *)(11 * sizeof(float)));
     pDrawArrays(GL_TRIANGLES, 0, g->n_verts);
+    g->st_batches++;
+    g->st_quads += (uint64_t)g->n_verts / 6;
     g->n_verts = 0;
 }
 
@@ -982,6 +986,7 @@ static unsigned image_texture(scene_gl *g, fdk_node *n)
             if (g->textures[i].version == version)
                 return g->textures[i].tex;
             upload_texture(g->textures[i].tex, &n->image, 1);
+            g->st_uploads++;
             g->textures[i].version = version;
             return g->textures[i].tex;
         }
@@ -991,8 +996,11 @@ static unsigned image_texture(scene_gl *g, fdk_node *n)
     if (!tex)
         return 0;
     upload_texture(tex, &n->image, 1);
+    g->st_uploads++;
+    g->st_textures++;
     g->textures[g->n_textures] =
-        (scene_texture){ .node = n, .serial = n->serial, .version = version, .tex = tex };
+        (scene_texture){ .node = n, .serial = n->serial, .version = version, .tex = tex,
+                         .w = n->image.w, .h = n->image.h };
     g->n_textures++;
     return tex;
 }
@@ -1079,9 +1087,11 @@ static scene_texture *raster_texture(scene_gl *g, fdk_node *n, const fdk_matrix 
         }
         t = &g->textures[g->n_textures++];
         *t = (scene_texture){ .node = n, .serial = n->serial, .raster = 1, .tex = tex };
+        g->st_textures++;
     }
     fdk_image img = { tw, th, fdk_canvas_pixels(cv) };
     upload_texture(t->tex, &img, 1);
+    g->st_uploads++;
     fdk_canvas_destroy(cv);
     t->version = version;
     t->m = *m;
@@ -1541,6 +1551,7 @@ bool fdk__scene_gl_present(fdk_window *win, const fdk_rect *rects, int n)
     fdk_matrix id = fdk_matrix_identity();
     tex_quad(g, g->frame_tex, 1, &id, 0, 0, cv->w, cv->h, 0, 0, 1, 1, 1, false);
     pFlush();
+    g->st_frames++;
     win->scene_path = FDK_SCENE_GPU;
     fdk__scene_frame_path(sc, FDK_SCENE_GPU);
     return fdk_window_gl_swap(win);
@@ -1585,4 +1596,47 @@ bool fdk__scene_gl_readback(fdk_window *win, fdk_image *out)
     out->h = h;
     out->pixels = pixels;
     return true;
+}
+
+bool fdk_scene_get_stats(const fdk_window *win, fdk_scene_stats *out)
+{
+    if (!out)
+        return false;
+    memset(out, 0, sizeof *out);
+    if (!win)
+        return false;
+    if (win->scene)
+        out->frames_cpu = win->scene->frames_cpu;
+    scene_gl *g = win->scene_gl;
+    if (!g || !g->loaded)
+        return true;
+    out->frames_gl = g->st_frames;
+    out->batches = g->st_batches;
+    out->quads = g->st_quads;
+    out->textures_created = g->st_textures;
+    out->texture_uploads = g->st_uploads;
+    out->offscreen_passes = g->st_offscreen;
+    for (int i = 0; i < g->n_textures; i++)
+        out->texture_bytes += (uint64_t)g->textures[i].w * (uint64_t)g->textures[i].h * 4;
+    for (int i = 0; i < g->n_layers; i++)
+        out->texture_bytes += ((uint64_t)g->layers[i].w * (uint64_t)g->layers[i].h * 4) * 2;
+    /* read: the counters start again, the held bytes stay what they are */
+    g->st_frames = g->st_batches = g->st_quads = g->st_textures = g->st_uploads = g->st_offscreen = 0;
+    win->scene->frames_cpu = 0;
+    return true;
+}
+
+/* The window's context was lost and made anew: the names held here
+ * belong to the old one. They are dropped without GL calls; the next
+ * frame makes everything again. */
+void fdk__scene_gl_reset(fdk_window *win)
+{
+    scene_gl *g = win->scene_gl;
+    if (!g)
+        return;
+    free(g->textures);
+    free(g->layers);
+    free(g->verts);
+    free(g);
+    win->scene_gl = NULL;
 }

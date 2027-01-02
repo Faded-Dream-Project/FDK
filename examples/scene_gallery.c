@@ -12,6 +12,13 @@
  * clip, a group with a blend mode, and the animated group. With
  * --dump the window's final picture is written as a PPM (read back from
  * GL after a GPU frame, taken from the canvas after a CPU one).
+ *
+ * At the end the window's GL statistics are printed (fdk_scene_get_stats:
+ * the frames by path, the shape batches, the textures). A GL context the
+ * display loses is reported by FDK_EVENT_GL_CONTEXT_LOST and made again
+ * by the window on its own (FDK_EVENT_GL_CONTEXT_REGAINED); the loop
+ * prints both. FDK_GL_SIMULATE_LOSS=n makes the n-th context current
+ * fail, to see it.
  */
 #include "args.h"
 
@@ -245,8 +252,21 @@ int main(int argc, char **argv)
                 layout(&g, ev.as.resize.width, ev.as.resize.height);
             if (ev.type == FDK_EVENT_KEY && ev.as.key.down && ev.as.key.sym == FDK_KEY_ESCAPE)
                 fdk_window_request_close(win);
+            if (ev.type == FDK_EVENT_GL_CONTEXT_LOST)
+                printf("scene: the GL context was lost%s; the canvas draws until it is back\n",
+                       ev.as.gl.areas ? " (with the window's GL areas)" : "");
+            if (ev.type == FDK_EVENT_GL_CONTEXT_REGAINED)
+                printf("scene: the GL context is back\n");
         } while (fdk_next_event(&ev));
     }
+    fdk_scene_stats st;
+    if (fdk_scene_get_stats(win, &st))
+        printf("scene: %llu GL frames, %llu canvas frames; %llu batches of %llu quads; "
+               "%llu textures (%llu uploads, %llu bytes held); %llu offscreen passes\n",
+               (unsigned long long)st.frames_gl, (unsigned long long)st.frames_cpu,
+               (unsigned long long)st.batches, (unsigned long long)st.quads,
+               (unsigned long long)st.textures_created, (unsigned long long)st.texture_uploads,
+               (unsigned long long)st.texture_bytes, (unsigned long long)st.offscreen_passes);
     /* the final picture: the canvas after a CPU frame, the frame read
      * back from GL after a GPU one */
     if (args.dump) {

@@ -136,6 +136,10 @@ typedef struct fdk_gl {
     int tex_w, tex_h;
     bool stale; /* the canvas changed wholesale (resize, first present) */
     unsigned char *swz; /* RGBA scratch the canvas uploads swizzle into */
+    /* what the context was made of, to make it again after a loss */
+    int init_platform, init_pbuffer;
+    void *init_display, *init_surface;
+    unsigned long x11_window;
 } fdk_gl;
 
 
@@ -324,6 +328,12 @@ static bool init_egl(fdk_window *win, void *display, void *surface, unsigned pla
     g->egl_surf = surf;
     g->egl_ctx = ctx;
     g->wl_egl_window = wlew;
+    g->init_platform = platform;
+    g->init_pbuffer = pbuffer;
+    g->init_display = display;
+    g->init_surface = surface;
+    if (x11 && surface)
+        g->x11_window = *(const unsigned long *)surface;
     if (pbuffer) {
         /* a GL area's context: the window keeps presenting on the CPU */
         win->gl_area_ctx = g;
@@ -589,15 +599,140 @@ void fdk__gl_area_teardown(fdk_window *win)
     free(g);
 }
 
-bool fdk_window_gl_make_current(fdk_window *win)
+/* ------------------------------------------------------ loss and recovery */
+
+/* FDK_GL_SIMULATE_LOSS=n (tests): the n-th attempt to make a context
+ * current fails as a lost context would. */
+static long loss_counter, loss_at = -2;
+
+void fdk__gl_simulate_loss_at(long at)
 {
-    fdk_gl *g = win ? win->gl_ctx : NULL;
-    if (!g) return false;
+    loss_at = at;
+    loss_counter = 0;
+}
+
+static bool simulate_loss(void)
+{
+    if (loss_at == -2) {
+        const char *v = getenv("FDK_GL_SIMULATE_LOSS");
+        loss_at = v ? atol(v) : -1;
+    }
+    return loss_at > 0 && ++loss_counter == loss_at;
+}
+
+static void post(fdk_window *win, int type)
+{
+    fdk_event ev = { .type = (fdk_event_type)type, .window = win };
+    ev.as.gl.areas = win->gl_had_area;
+    fdk__push_event(&ev);
+}
+
+/* The window's contexts are gone: their names are dropped, the scene's
+ * GPU resources and the GL areas' framebuffers with them, and the
+ * window draws through the CPU until a context can be made again. */
+static void gl_lose(fdk_window *win)
+{
+    if (!win->gl_lost) {
+        win->gl_had_present = win->gl_ctx != NULL;
+        win->gl_had_area = win->gl_area_ctx != NULL;
+        win->gl_lost = true;
+        post(win, FDK_EVENT_GL_CONTEXT_LOST);
+    }
+    fdk_gl *ctxs[2] = { (fdk_gl *)win->gl_ctx, (fdk_gl *)win->gl_area_ctx };
+    win->gl_ctx = NULL;
+    win->gl_area_ctx = NULL;
+    win->gpu = false;
+    for (int i = 0; i < 2; i++) {
+        fdk_gl *g = ctxs[i];
+        if (!g)
+            continue;
 #ifdef FDK_HAVE_WAYLAND
-    if (g->egl_dpy)
-        return egl.eglMakeCurrent(g->egl_dpy, g->egl_surf, g->egl_surf, g->egl_ctx);
+        /* a display that is not lost frees these; one that is ignores */
+        if (g->egl_dpy) {
+            egl.eglMakeCurrent(g->egl_dpy, NULL, NULL, NULL);
+            if (g->egl_ctx)
+                egl.eglDestroyContext(g->egl_dpy, g->egl_ctx);
+            if (g->egl_surf)
+                egl.eglDestroySurface(g->egl_dpy, g->egl_surf);
+            if (g->wl_egl_window && egl.wl_egl_window_destroy)
+                egl.wl_egl_window_destroy(g->wl_egl_window);
+            if (!--egl_users)
+                egl.eglTerminate(g->egl_dpy);
+        }
+#endif
+        free(g->swz);
+        free(g);
+    }
+    fdk__scene_gl_reset(win);
+}
+
+/* A context is current again after a loss: the window's GL objects are
+ * made anew from here (the scene's on its next frame, an application's
+ * on the event). */
+static void gl_regained(fdk_window *win)
+{
+    win->gl_lost = false;
+    win->gl_generation++;
+    post(win, FDK_EVENT_GL_CONTEXT_REGAINED);
+}
+
+/* The presentation context again after a loss; false while the display
+ * offers none. The area context is made again on demand, as at first. */
+static bool gl_recover(fdk_window *win)
+{
+    /* a window without a presentation context keeps presenting on the
+     * CPU; its area context is made again when an area draws, and that
+     * is the recovery */
+    if (!win->gl_had_present)
+        return false;
+    if (!fdk__backend || !fdk__backend->gl_reinit || !fdk__backend->gl_reinit(win))
+        return false;
+    return win->gl_ctx != NULL;
+}
+
+/* Before a frame: a lost context is made again here, so the frame takes
+ * the GL path as soon as there is one (true: the window presents by GL). */
+bool fdk__gl_recover(fdk_window *win)
+{
+    if (!win->gl_lost)
+        return win->gpu;
+    if (!gl_recover(win))
+        return false;
+    gl_regained(win);
+    return win->gpu;
+}
+
+static bool make_current(fdk_window *win, fdk_gl *g)
+{
+    if (!g)
+        return false;
+#ifdef FDK_HAVE_WAYLAND
+    if (g->egl_dpy) {
+        if (simulate_loss()) {
+            gl_lose(win);
+            return false;
+        }
+        if (!egl.eglMakeCurrent(g->egl_dpy, g->egl_surf, g->egl_surf, g->egl_ctx)) {
+            gl_lose(win);
+            return false;
+        }
+        return true;
+    }
 #endif
     return false;
+}
+
+bool fdk_window_gl_make_current(fdk_window *win)
+{
+    if (!win)
+        return false;
+    if (win->gl_lost && !gl_recover(win))
+        return false;
+    if (!make_current(win, win->gl_ctx))
+        return false;
+    if (win->gl_lost)
+        gl_regained(win);
+    return true;
 }
 
 fdk_gl_proc fdk_window_gl_proc(fdk_window *win, const char *name)
@@ -622,14 +757,51 @@ fdk_gl_proc fdk__gl_lookup(const char *name)
 
 bool fdk__gl_area_make_current(fdk_window *win)
 {
-#ifdef FDK_HAVE_WAYLAND
-    fdk_gl *g = win ? win->gl_area_ctx : NULL;
-    if (g && g->egl_dpy)
-        return egl.eglMakeCurrent(g->egl_dpy, g->egl_surf, g->egl_surf, g->egl_ctx);
-#else
-    (void)win;
-#endif
-    return false;
+    if (!win)
+        return false;
+    if (win->gl_lost && win->gl_had_present && !gl_recover(win))
+        return false;
+    if (!make_current(win, win->gl_area_ctx))
+        return false;
+    if (win->gl_lost)
+        gl_regained(win);
+    return true;
+}
+
+/* ------------------------------------------------------------ the fence */
+
+bool fdk__gl_sync(int timeout_ms)
+{
+    typedef void *GLsync_;
+    GLsync_ (*fence)(unsigned, unsigned) = (void *)fdk__gl_lookup("glFenceSync");
+    unsigned (*wait)(GLsync_, unsigned, unsigned long long) = (void *)fdk__gl_lookup("glClientWaitSync");
+    void (*del)(GLsync_) = (void *)fdk__gl_lookup("glDeleteSync");
+    void (*flush)(void) = (void *)fdk__gl_lookup("glFlush");
+    if (!fence || !wait || !del || !flush)
+        return false;
+    GLsync_ sync = fence(0x9118u /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
+    if (sync) {
+        flush();
+        unsigned long long ns = timeout_ms < 0 ? ~0ull : (unsigned long long)timeout_ms * 1000000ull;
+        unsigned r = wait(sync, 0, ns);
+        del(sync);
+        return r == 0x911Cu /* GL_CONDITION_SATISFIED */ || r == 0x911Au /* GL_ALREADY_SIGNALED */;
+    }
+    /* a driver without sync objects (llvmpipe here refuses glFenceSync):
+     * its error is cleared and the commands are finished, whatever the
+     * timeout */
+    unsigned (*get_error)(void) = (void *)fdk__gl_lookup("glGetError");
+    if (get_error)
+        get_error();
+    flush();
+    return true;
+}
+
+bool fdk_window_gl_sync(fdk_window *win, int timeout_ms)
+{
+    if (!fdk_window_gl_make_current(win))
+        return false;
+    return fdk__gl_sync(timeout_ms);
 }
 
 void fdk__gl_area_release(fdk_window *win)

@@ -1234,6 +1234,16 @@ typedef enum {
     FDK_EVENT_TABLET_PAD,
     FDK_EVENT_WINDOW_STATE, FDK_EVENT_MONITORS_CHANGED,
     FDK_EVENT_SESSION_SAVE,
+    /* The window's GL context was lost (the GPU reset, the driver was
+     * reloaded, the display server reconnected): every GL object made
+     * through fdk_window_gl_proc or fdk_gl_area_proc is gone. The
+     * window draws through the CPU until FDK could make a new context,
+     * which it reports with FDK_EVENT_GL_CONTEXT_REGAINED (the window's
+     * GL areas render again on it; an application recreates its own
+     * objects then, before drawing). as.gl.areas says whether the
+     * window has GL areas. Without GL the events never come. */
+    FDK_EVENT_GL_CONTEXT_LOST,
+    FDK_EVENT_GL_CONTEXT_REGAINED,
 } fdk_event_type;
 
 /* Linux input node metadata. Snapshot only, no event stream is opened.
@@ -1353,6 +1363,7 @@ typedef struct {
                                           * characters around the
                                           * caret to delete */ } ime;
         struct { bool cancelled; } drag; /* FDK_EVENT_DRAG_END */
+        struct { bool areas; } gl; /* FDK_EVENT_GL_CONTEXT_LOST, _REGAINED */
         struct { unsigned flags, changed; } state;
         struct { bool occluded; } occlusion; /* FDK_EVENT_WINDOW_OCCLUSION */
         /* fractional notches, positive up/right. source: what
@@ -3486,6 +3497,13 @@ typedef void (*fdk_gl_proc)(void);
 FDK_API bool fdk_window_gl_make_current(fdk_window *);
 FDK_API fdk_gl_proc fdk_window_gl_proc(fdk_window *, const char *name);
 FDK_API bool fdk_window_gl_swap(fdk_window *);
+/* Wait for the GPU to finish everything drawn before the call: a fence
+ * after the last command, then a wait of at most timeout_ms (-1: as
+ * long as it takes; 0: a poll). Returns true when the commands are
+ * done, false on a timeout, a lost context or without one. A readback
+ * (fdk_scene_readback, a GL area's pixels) already waits for its own
+ * frame; the fence is for drawing the application adds itself. */
+FDK_API bool fdk_window_gl_sync(fdk_window *, int timeout_ms);
 
 /* GL areas: OpenGL content inside a widget window, on any presentation
  * path (CPU or GL presented; X11, Wayland). An area is a widget
@@ -3537,6 +3555,8 @@ FDK_API fdk_gl_proc fdk_gl_area_proc(const fdk_widget *area, const char *name);
 FDK_API unsigned fdk_gl_area_last_error(const fdk_widget *area);
 /* render on the window's next frame */
 FDK_API void fdk_gl_area_render(fdk_widget *area);
+/* the fence of fdk_window_gl_sync on the area's context */
+FDK_API bool fdk_gl_area_sync(const fdk_widget *area, int timeout_ms);
 
 /* ------------------------------------------------------- scene graph ---
  * A retained scene graph: the application builds a tree of nodes once
@@ -3721,6 +3741,22 @@ FDK_API bool fdk_scene_readback(const fdk_scene *scene, fdk_window *win, fdk_ima
 FDK_API fdk_scene_path fdk_scene_last_path(const fdk_scene *scene);
 FDK_API void fdk_scene_capabilities(const fdk_scene *scene, fdk_window *win,
                                     fdk_scene_caps *caps);
+
+/* What a window's GL did for its scene since the context was made (or
+ * since the last read: reading resets the counters): frames by path,
+ * the shape batches flushed and the quads in them (rectangles and
+ * circles of one frame are few batches whatever their number), the
+ * textures made and the image uploads, the bytes of the textures held
+ * (images and rasterised paths), and the passes into a layer's or a
+ * blended node's offscreen buffer. frames_cpu counts since the scene
+ * was attached. Without GL the counters are zero. */
+typedef struct {
+    uint64_t frames_gl, frames_cpu;
+    uint64_t batches, quads;
+    uint64_t textures_created, texture_uploads, texture_bytes;
+    uint64_t offscreen_passes;
+} fdk_scene_stats;
+FDK_API bool fdk_scene_get_stats(const fdk_window *, fdk_scene_stats *out);
 
 /* Attach the scene to a window: from now on every fdk_window_present of
  * the window draws the scene first (into its canvas, or through GL).

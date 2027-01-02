@@ -14,6 +14,7 @@
  * release of everything.
  */
 #include "args.h"
+#include "../src/fdk_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -379,6 +380,69 @@ static int compare(const fdk_image *gpu, const fdk_image *ref, const char *what)
     return worse;
 }
 
+/* The statistics, the fence and a lost context: a partial frame makes
+ * and uploads no texture, the fence is signalled after a frame, a
+ * context that fails to be made current sends the frame to the CPU and
+ * the two events, and the frame after the recovery is the picture again
+ * with its textures made anew. */
+static void context_checks(fdk_window *win, fdk_scene *sc, const fdk_image *expect)
+{
+    fdk_scene_stats st;
+    bool lost = false, regained = false;
+    fdk_event ev;
+    check("the statistics read", fdk_scene_get_stats(win, &st) && st.frames_gl >= 2 && st.frames_cpu >= 1 &&
+          st.batches >= st.frames_gl && st.quads >= st.batches && st.textures_created >= 2 &&
+          st.texture_uploads == st.textures_created && st.texture_bytes > 0);
+    printf("INFO: frames %llu/%llu batches %llu quads %llu textures %llu uploads %llu bytes %llu offscreen %llu\n",
+               (unsigned long long)st.frames_gl, (unsigned long long)st.frames_cpu, (unsigned long long)st.batches,
+               (unsigned long long)st.quads, (unsigned long long)st.textures_created,
+               (unsigned long long)st.texture_uploads, (unsigned long long)st.texture_bytes,
+               (unsigned long long)st.offscreen_passes);
+    check("the statistics refuse a NULL window or buffer",
+          !fdk_scene_get_stats(NULL, &st) && !fdk_scene_get_stats(win, NULL));
+    /* a partial frame: the first node is redrawn where it is; nothing
+     * is made or uploaded again */
+    fdk_node *first = fdk_node_first_child(fdk_scene_root(sc));
+    fdk_scene_get_stats(win, &st);
+    fdk_node_invalidate(first);
+    present(win);
+    check("a partial frame after the statistics were read", fdk_scene_get_stats(win, &st) && st.frames_gl == 1);
+    if (st.frames_gl == 1)
+        check("the partial frame made and uploaded no texture",
+              st.textures_created == 0 && st.texture_uploads == 0 && st.offscreen_passes <= 1);
+    /* the fence: polled and waited, signalled after a frame */
+    check("the fence is signalled after a frame",
+          fdk_window_gl_sync(win, 0) && fdk_window_gl_sync(win, -1) && !fdk_window_gl_sync(NULL, 0));
+    /* the loss: the next attempt to make the context current fails */
+    fdk__gl_simulate_loss_at(1);
+    fdk_node_invalidate(first); /* the frame is drawn, and its context fails */
+    present(win);
+    check("a lost context sends the frame to the CPU",
+          fdk_scene_last_path(sc) == FDK_SCENE_CPU && !fdk_gpu_active(win));
+    while (fdk_next_event(&ev))
+        if (ev.window == win && ev.type == FDK_EVENT_GL_CONTEXT_LOST)
+            lost = true;
+        else if (ev.window == win && ev.type == FDK_EVENT_GL_CONTEXT_REGAINED)
+            regained = true;
+    check("the loss is reported once, the recovery not yet", lost && !regained);
+    fdk_node_invalidate(first);
+    present(win);
+    check("the context is made again and the GPU draws", fdk_scene_last_path(sc) == FDK_SCENE_GPU &&
+                                                             fdk_gpu_active(win));
+    while (fdk_next_event(&ev))
+        if (ev.window == win && ev.type == FDK_EVENT_GL_CONTEXT_REGAINED)
+            regained = true;
+    check("the recovery is reported", regained);
+    fdk_image again;
+    check("readback after the recovery", fdk_scene_readback(sc, win, &again));
+    if (fails == 0)
+        compare(&again, expect, "the frame after the recovery against the canvas");
+    fdk_image_free(&again);
+    check("the statistics count the textures made again",
+          fdk_scene_get_stats(win, &st) && st.frames_gl == 1 && st.textures_created >= 2 &&
+          st.texture_uploads == st.textures_created);
+}
+
 int main(int argc, char **argv)
 {
     fdk_example_args args;
@@ -595,6 +659,7 @@ int main(int argc, char **argv)
         fdk_image_free(&back);
     }
     fdk_image_free(&shot);
+    context_checks(win, sc, &after);
 
     /* a second window shares the scene: the same picture */
     fdk_window_desc desc2 = { .width = 240, .height = 200, .title = "FDK scene GPU probe 2",

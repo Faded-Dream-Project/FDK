@@ -1135,6 +1135,8 @@ fdk_color fdk_scene_get_background(const fdk_scene *sc)
 
 void fdk__scene_frame_path(fdk_scene *sc, fdk_scene_path path)
 {
+    if (path == FDK_SCENE_CPU)
+        sc->frames_cpu++;
     if (sc)
         sc->last_path = path;
 }

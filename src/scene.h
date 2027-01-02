@@ -49,6 +49,7 @@ struct fdk_scene {
     bool all_changed;
     fdk_window *windows; /* attached, through win->scene_next */
     fdk_scene_path last_path;
+    uint64_t frames_cpu; /* frames drawn by the canvas since the last fdk_scene_stats */
 };
 
 #endif

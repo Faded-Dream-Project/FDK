@@ -159,6 +159,8 @@ struct fdk_gl_area {
     void *input_user;
     unsigned fbo, tex, rb;   /* the offscreen framebuffer (0 = none yet) */
     int tex_w, tex_h;
+    unsigned generation;     /* the window's gl_generation the framebuffer was
+                              * made at: a recovered context has none of it */
     unsigned char *buf;      /* readback rows, RGBA, bottom row first */
     uint32_t *pixels;        /* the straight ARGB image composited */
     size_t cap;              /* pixels of both buffers */
@@ -205,7 +207,7 @@ static bool buffer_size(struct fdk_gl_area *a, int w, int h)
 /* the offscreen framebuffer at w x h (reallocated when the size changes) */
 static bool ensure_framebuffer(struct fdk_gl_area *a, int w, int h)
 {
-    if (a->fbo && a->tex_w == w && a->tex_h == h)
+    if (a->fbo && a->tex_w == w && a->tex_h == h && a->generation == a->win->gl_generation)
         return true;
     ga.DeleteFramebuffers(1, &a->fbo);
     ga.DeleteTextures(1, &a->tex);
@@ -242,6 +244,7 @@ static bool ensure_framebuffer(struct fdk_gl_area *a, int w, int h)
     }
     a->tex_w = w;
     a->tex_h = h;
+    a->generation = a->win->gl_generation;
     return true;
 }
 
@@ -441,6 +444,17 @@ void fdk_gl_area_release(fdk_widget *area)
 {
     if (area && area->gl_area)
         fdk__gl_area_release(area->gl_area->win);
+}
+
+bool fdk_gl_area_sync(const fdk_widget *area, int timeout_ms)
+{
+    if (!area || !area->gl_area || !area_context(area->gl_area->win))
+        return false;
+    if (!fdk_gl_area_make_current((fdk_widget *)area))
+        return false;
+    bool done = fdk__gl_sync(timeout_ms);
+    fdk__gl_area_release(area->gl_area->win);
+    return done;
 }
 
 fdk_gl_proc fdk_gl_area_proc(const fdk_widget *area, const char *name)

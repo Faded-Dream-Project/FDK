@@ -9,6 +9,7 @@
  * itself as skipped, honestly, and exits 0. Prints RESULT lines.
  */
 #include "args.h"
+#include "../src/fdk_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -338,6 +339,37 @@ int main(int argc, char **argv)
     }
     fdk_gl_area_set_render(area, pattern, (void *)cyan);
     fdk_widget_frame(win);
+    {
+        /* the fence on the area's context, and a lost context: the
+         * area's framebuffer is gone with it, the loss and the recovery
+         * are reported, and the picture is drawn again on the new one */
+        fdk_color before = cpx(cv, x + w / 4, y + h / 2);
+        check("the area's fence is signalled", fdk_gl_area_sync(area, 0) && !fdk_gl_area_sync(NULL, 0));
+        fdk__gl_simulate_loss_at(1);
+        fdk_gl_area_render(area);
+        fdk_widget_frame(win);
+        bool lost = false, regained = false;
+        fdk_event ev;
+        /* a window with a presentation context recovers it at its next
+         * present already; one without, when the area draws again */
+        while (fdk_next_event(&ev)) {
+            if (ev.window == win && ev.type == FDK_EVENT_GL_CONTEXT_LOST && ev.as.gl.areas)
+                lost = true;
+            if (ev.window == win && ev.type == FDK_EVENT_GL_CONTEXT_REGAINED && ev.as.gl.areas)
+                regained = true;
+        }
+        check("the loss of the area's context is reported, with the area named", lost);
+        check("the area is unavailable until the context is back", !fdk_gl_area_available(area));
+        fdk_gl_area_render(area);
+        fdk_widget_frame(win);
+        while (fdk_next_event(&ev)) {
+            if (ev.window == win && ev.type == FDK_EVENT_GL_CONTEXT_REGAINED && ev.as.gl.areas)
+                regained = true;
+        }
+        check("the recovery of the area's context is reported", regained);
+        check("the area draws the same picture on the recovered context",
+              fdk_gl_area_available(area) && cpx(cv, x + w / 4, y + h / 2) == before);
+    }
 
     /* bad arguments */
     check("a NULL parent is refused", fdk_gl_area_create(NULL, 10, 10) == NULL);

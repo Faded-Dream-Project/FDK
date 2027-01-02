@@ -3986,6 +3986,11 @@ fail:
 }
 
 /* a GL area on a CPU-presented window: EGL's own context (pbuffer) */
+static bool wl_gl_reinit(fdk_window *win)
+{
+    return fdk_gl_init_wayland(win, wl.display, ((wl_window *)win->backend)->surface);
+}
+
 static bool wl_gl_area_init(fdk_window *win)
 {
     return fdk_gl_area_init_wayland(win, wl.display);
@@ -4196,7 +4201,7 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
         st->frame_queued = false;
         rects = merged;
     }
-    if (win->gl_ctx) {
+    if (win->gl_ctx || fdk__gl_recover(win)) {
         /* EGL owns the buffers and the swap is the commit. The frame
          * callback paces the swaps as it paces the CPU path's commits:
          * asked for before the commit that shows the frame, and while
@@ -4699,6 +4704,7 @@ static const fdk_backend wayland_backend = {
     .drag_start = wl_drag_start,
     .subpixel = wl_subpixel,
     .gl_area_init = wl_gl_area_init,
+    .gl_reinit = wl_gl_reinit,
 };
 
 const fdk_backend *fdk__wayland_backend(void)
