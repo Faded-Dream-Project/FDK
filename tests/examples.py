@@ -185,7 +185,8 @@ def check(tmp):
     for name in ("canvas16.png", "canvas16_view.png", "canvas8.png"):
         if not (OUTPUT / name).exists():
             raise RuntimeError(f"canvas16 wrote no {name}")
-    print(run(APPS / "wide_canvas", str(OUTPUT / "wide_canvas.ppm")).strip())
+    print(run(APPS / "wide_canvas", "--frames", "2", "--dump",
+              str(OUTPUT / "wide_canvas.ppm")).strip())
     if not (OUTPUT / "wide_canvas.ppm").exists():
         raise RuntimeError("wide_canvas wrote no picture")
     document = (OUTPUT / "vector_export.svg").read_text()
