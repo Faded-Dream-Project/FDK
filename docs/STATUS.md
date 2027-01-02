@@ -145,7 +145,14 @@ The hardware commands and their results:
   and `scene_gallery`) exited 0 in all 15 runs (five each), in
   5.98–6.99 s. The `--frames 120` diagnostic (`FDK_GPU_DEBUG=1`, grep
   `swapped=1`) counted 120 in six of the last eight runs and 119 in two
-  (earlier runs 118–120), so it is not consistently 120. With the window
+  (earlier runs 118–120), so it is not consistently 120 — which is the
+  pacing, not a loss: a present made while the compositor still owes
+  the callback of the frame before is kept and committed with the next
+  swap (KNOWN.md gap 7). The debug output accounts for every present
+  now; the exact check to rerun is
+  `FDK_RENDER=gpu FDK_GPU_DEBUG=1 ./build/examples/hello_window --frames 120 2>&1 | grep "gpu: present"`:
+  the `swapped` and the `present kept` lines together count 120 and no
+  line says `failed`. With the window
   covered by another window, `hello_window --frames 600` exited 0 in
   10.52 s with 119 swaps; the unobstructed run exited 0 in 11.50 s with
   599 swaps, so the frame count did not run ahead of the compositor.

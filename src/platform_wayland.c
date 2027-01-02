@@ -958,6 +958,7 @@ typedef struct wl_window {
     int64_t frame_cb_us;  /* when it was requested; 0 = none pending */
     bool occluded;        /* inferred: frames stopped arriving */
     bool frame_queued;   /* a present waiting for the pending frame */
+    bool flushing;       /* a kept frame is being committed now (not a present) */
     fdk_rect queued_rects[64]; /* the queued present's damage */
     int queued_n;
     unsigned frames_committed; /* 0 until the first attach: the surface
@@ -1280,6 +1281,7 @@ static void copy_retire(void);
 static void fit_surface(fdk_window *win);
 /* forward: the first configure sends the frame a present made before it */
 static void wl_present_damage(fdk_window *win, const fdk_rect *rects, int n);
+static void commit_kept(fdk_window *win, const fdk_rect *rects, int n);
 #include "wayland_scale.inc"
 
 static void apply_configure(fdk_window *win, uint32_t serial)
@@ -1337,7 +1339,7 @@ static void fit_surface(fdk_window *win)
              * that changes the size reallocates the canvas, which no
              * longer holds the frame: the expose asks for it again */
             fdk_rect all = { 0, 0, win->canvas.w, win->canvas.h };
-            wl_present_damage(win, &all, 1);
+            commit_kept(win, &all, 1);
         }
     }
     push_event(win, FDK_EVENT_WINDOW_EXPOSE);
@@ -4177,6 +4179,8 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
          * the configure (fit_surface), whole, without the application
          * presenting again */
         queue_damage(st, rects, n);
+        if (getenv("FDK_GPU_DEBUG"))
+            fprintf(stderr, "gpu: present kept (waiting for the configure)\n");
         return;
     }
     fdk_rect merged[64];
@@ -4205,6 +4209,8 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
          * GL, or into the canvas when the frame needs the CPU. */
         if (st->frame_cb) {
             queue_damage(st, rects, n);
+            if (getenv("FDK_GPU_DEBUG"))
+                fprintf(stderr, "gpu: present kept (waiting for the compositor's answer)\n");
             return;
         }
         request_frame(win);
@@ -4220,6 +4226,11 @@ static void wl_present_damage(fdk_window *win, const fdk_rect *rects,
         }
         if (!committed)
             cancel_frame(win); /* nothing was shown: no answer will come */
+        if (getenv("FDK_GPU_DEBUG"))
+            /* one line per present: the kept ones above, swapped or failed
+             * here; a kept frame's commit (flush_queued) says so instead */
+            fprintf(stderr, "gpu: %s %s\n", st->flushing ? "kept frame committed" : "present",
+                    committed ? "swapped" : "failed");
         return;
     }
     bool pipelined = fdk__render_threads() > 0;
@@ -4500,7 +4511,18 @@ static void flush_queued(fdk_window *win)
     fdk_rect qr[64];
     for (int i = 0; i < qn; i++)
         qr[i] = st->queued_rects[i];
-    wl_present_damage(win, qr, qn);
+    commit_kept(win, qr, qn);
+}
+
+/* a kept frame goes out: the same present path, marked as the commit of
+ * a frame the application presented earlier (FDK_GPU_DEBUG tells the
+ * two apart) */
+static void commit_kept(fdk_window *win, const fdk_rect *rects, int n)
+{
+    wl_window *st = wl_state(win);
+    st->flushing = true;
+    wl_present_damage(win, rects, n);
+    st->flushing = false;
 }
 
 /* after every event of a batch was dispatched */

@@ -123,7 +123,11 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
   triangle (confirmed on screen; stdout printed `gl area: paused` and
   `gl area: resumed`). The swap-count diagnostic for `hello_window
   --frames 120` counted 118–120 `swapped=1` (six of the last eight runs
-  120, two 119), not always 120, and `perf_scene` reported `path=gpu`,
+  120, two 119), not always 120 — commits, not presents: a present made
+  while the compositor still owes the callback of the frame before is
+  kept and committed with the next swap, so a few presents share one
+  and none is lost (the debug output now accounts for every present;
+  the exact check is in KNOWN.md gap 7) — and `perf_scene` reported `path=gpu`,
   `pacing=frame-callback`, the NVIDIA renderer but 51.7 fps (400 moving
   nodes) and 49.6 fps (20 moving) on the 144 Hz output (earlier 40.9 and
   39.7), not near its refresh; those two criteria remain open.

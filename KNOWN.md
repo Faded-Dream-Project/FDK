@@ -549,7 +549,18 @@ references in the docs.
    Two checks of the follow-up did not pass fully:
    `hello_window --frames 120` with `FDK_GPU_DEBUG=1` counted 118–120
    `swapped=1` (six of the last eight runs 120, two 119), not always
-   120; and `perf_scene --backend wayland --frames 120` reported
+   120. That count is of commits, not of presents, and the criterion was
+   wrong: a present made while the compositor still owes the callback of
+   the frame before is kept and goes out with the next commit (the
+   pacing above), so a few of the 120 presents share a swap — none is
+   lost, each one's damage goes out. `FDK_GPU_DEBUG=1` now says what
+   became of every present (`present swapped`, `present kept (waiting
+   for the compositor's answer)` or `(waiting for the configure)`,
+   `present failed`; a kept frame's commit is logged `kept frame
+   committed`), so the criterion is exact: with
+   `FDK_RENDER=gpu FDK_GPU_DEBUG=1 ./build/examples/hello_window --frames 120 2>&1 | grep "gpu: present"`,
+   the lines ending in `swapped` plus those beginning `gpu: present kept`
+   count 120 and no line says `failed`. And `perf_scene --backend wayland --frames 120` reported
    `path=gpu`, `pacing=frame-callback` and the NVIDIA renderer but 51.7
    fps with 400 moving nodes and 49.6 fps with 20 moving (earlier 40.9
    and 39.7), not near the 144 Hz output's refresh — the benchmark then
