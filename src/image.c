@@ -1617,14 +1617,14 @@ static void axis_weights(const footprint *f, double *w)
 
 /* dy: the row weights of y (axis_weights), or NULL to compute them */
 static fdk_color filtered(const fdk_image *img, footprint x, footprint y,
-                          const double *dy)
+                          const double *dy, const double *dxv)
 {
     double alpha = 0, red = 0, green = 0, blue = 0;
     for (int j = y.first; j < y.end; j++) {
         double dyj = dy ? dy[j - y.first] : fmin(j+1,y.hi) - fmax(j,y.lo);
         const fdk_color *row = img->pixels + (size_t)j*img->w;
         for (int i = x.first; i < x.end; i++) {
-            double dx = fmin(i+1,x.hi) - fmax(i,x.lo);
+            double dx = dxv ? dxv[i - x.first] : fmin(i+1,x.hi) - fmax(i,x.lo);
             fdk_color c = row[i];
             double weight = dx*dyj*fdk_color_a(c);
             alpha += weight;
@@ -1660,16 +1660,29 @@ void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
         return;
     bool direct = img->w == w && img->h == h && floor(x) == x && floor(y) == y;
     bool skip = fdk__skips_transparent(cv);
+    bool compositing = fdk__compositing(cv); /* once per draw, not per pixel */
     int span = (int)r - (int)l;
-    /* the horizontal footprints depend on the column alone: once per
-     * draw instead of once per pixel */
+    /* the horizontal footprints and their tap weights depend on the
+     * column alone: once per draw instead of once per pixel */
     footprint stack_fx[256];
     footprint *fx = span <= 256 ? stack_fx : malloc((size_t)span * sizeof *fx);
-    if (!fx)
-        return;
-    if (!direct)
+    size_t stack_fxo[257];
+    size_t *fxo = span <= 256 ? stack_fxo : malloc(((size_t)span + 1) * sizeof *fxo);
+    double *fxw = NULL;
+    if (!fx || !fxo)
+        goto out;
+    if (!direct) {
         for (int i = 0; i < span; i++)
             fx[i] = sample_axis((int)l + i, x, w, img->w);
+        fxo[0] = 0;
+        for (int i = 0; i < span; i++)
+            fxo[i + 1] = fxo[i] + (size_t)(fx[i].end - fx[i].first);
+        fxw = malloc(fxo[span] ? fxo[span] * sizeof *fxw : 1);
+        if (!fxw)
+            goto out;
+        for (int i = 0; i < span; i++)
+            axis_weights(&fx[i], fxw + fxo[i]);
+    }
     for (int py = (int)t; py < (int)b; py++) {
         fdk_color *dst = cv->pixels + (size_t)py*(cv->stride/4);
         footprint fy = sample_axis(py,y,h,img->h);
@@ -1680,15 +1693,24 @@ void fdk_canvas_draw_image_at(fdk_canvas *cv, const fdk_image *img,
             dyv = dy;
         }
         for (int px = (int)l; px < (int)r; px++) {
+            int column = px - (int)l;
             fdk_color c = direct ? img->pixels[(size_t)(py-y)*img->w+(size_t)(px-x)]
-                                 : filtered(img, fx[px - (int)l], fy, dyv);
+                                 : filtered(img, fx[column], fy, dyv, fxw + fxo[column]);
+            if (fdk_color_a(c) == 255 && !compositing && !cv->deep) {
+                dst[px] = c; /* the plain blend of an opaque source is the source */
+                continue;
+            }
             if (fdk_color_a(c) || !skip)
                 dst[px] = fdk__composite_pixel(cv, dst[px], c);
         }
     }
     fdk__canvas_damage(cv,(int)l,(int)t,(int)(r-l),(int)(b-t));
+out:
+    free(fxw);
     if (fx != stack_fx)
         free(fx);
+    if (fxo != stack_fxo)
+        free(fxo);
 }
 
 void fdk_canvas_draw_image_scaled(fdk_canvas *cv, const fdk_image *img,
