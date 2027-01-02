@@ -516,12 +516,6 @@ typedef struct {
     int dir;
 } pcross;
 
-static int pcross_cmp(const void *a, const void *b)
-{
-    double x = ((const pcross *)a)->x, y = ((const pcross *)b)->x;
-    return (x > y) - (x < y);
-}
-
 /* The scanline core of the fill. `area` (x, y, w, h in device pixels,
  * NULL for the whole clip) narrows the band. With `alpha` set nothing
  * is blended: the coverage of every pixel of `area` is stored there as
@@ -589,43 +583,162 @@ static bool fill_core(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
     size_t stride = cv->stride / 4;
     bool any = false;
     bool skip = fdk__skips_transparent(cv);
+    bool compositing = fdk__compositing(cv); /* one call per fill, not per pixel */
 
-    for (int y = row0; y < row1; y++) {
-        memset(cover, 0, (size_t)(col1 - col0) * sizeof *cover);
-        for (int sample = 0; sample < 4; sample++) {
-            double sy = y + (sample + 0.5) / 4.0;
-            int n = 0;
-            for (int i = 0; i < el.n; i++) {
-                const pedge *e = &el.e[i];
-                if ((e->y0 > sy) == (e->y1 > sy))
-                    continue;
-                double t = (sy - e->y0) / (e->y1 - e->y0);
-                cross[n].x = e->x0 + t * (e->x1 - e->x0);
-                cross[n].dir = e->y1 > e->y0 ? 1 : -1;
-                n++;
+    /* The active edge table: the edges in the order their first sample
+     * line comes up (counted into buckets of sample lines, one sample
+     * line per quarter pixel), from which they join the active list as
+     * the lines advance and leave it once a line has passed their lower
+     * end. A line examines its active edges only; the crossings, their
+     * sort and the spans are as before (the spans do not depend on the
+     * order of crossings of equal x). */
+    int lines = (row1 - row0) * 4;
+    int *bucket = fdk__mem_alloc((size_t)lines + 1, sizeof *bucket);
+    int *order = fdk__mem_alloc((size_t)el.n, sizeof *order);
+    int *active = fdk__mem_alloc((size_t)el.n, sizeof *active);
+    int *park = fdk__mem_alloc((size_t)el.n, sizeof *park);
+    if (!bucket || !order || !active || !park) {
+        free(el.e);
+        free(cross);
+        free(cover);
+        free(bucket);
+        free(order);
+        free(active);
+        free(park);
+        fdk__set_error("canvas_fill_path: out of memory");
+        return false;
+    }
+    memset(bucket, 0, ((size_t)lines + 1) * sizeof *bucket);
+    for (int i = 0; i < el.n; i++) {
+        const pedge *e = &el.e[i];
+        double ymin = e->y0 < e->y1 ? e->y0 : e->y1;
+        /* the first line that may reach the edge, rounded down: a line
+         * too early finds the edge inactive */
+        double first = floor((ymin - row0) * 4.0);
+        bucket[first <= 0 ? 0 : first >= lines ? lines : (int)first]++;
+    }
+    for (int i = 1; i <= lines; i++)
+        bucket[i] += bucket[i - 1];
+    {
+        /* bucket[s] is now the end of bucket s; fill from the ends */
+        int *fill = fdk__mem_alloc((size_t)lines + 1, sizeof *fill);
+        if (!fill) {
+            free(el.e);
+            free(cross);
+            free(cover);
+            free(bucket);
+            free(order);
+            free(active);
+            free(park);
+            fdk__set_error("canvas_fill_path: out of memory");
+            return false;
+        }
+        memcpy(fill, bucket, ((size_t)lines + 1) * sizeof *fill);
+        for (int i = 0; i < el.n; i++) {
+            const pedge *e = &el.e[i];
+            double ymin = e->y0 < e->y1 ? e->y0 : e->y1;
+            double first = floor((ymin - row0) * 4.0);
+            order[--fill[first <= 0 ? 0 : first >= lines ? lines : (int)first]] = i;
+        }
+        free(fill);
+    }
+    /* The active list stays sorted by the crossing of the line before:
+     * edges come and go, their crossings move a little, and an insertion
+     * sort puts the line's crossings in order in a few moves. */
+    int na = 0;
+    for (int s = 0; s < lines; s++) {
+        int y = row0 + s / 4, sample = s % 4;
+        if (sample == 0)
+            memset(cover, 0, (size_t)(col1 - col0) * sizeof *cover);
+        double sy = y + (sample + 0.5) / 4.0;
+        /* the edges that cross this line, in the order of the line
+         * before; those that start on a later line wait behind them */
+        int n = 0, waiting = 0;
+        for (int k = 0; k < na; k++) {
+            int index = active[k];
+            const pedge *e = &el.e[index];
+            double ymax = e->y0 > e->y1 ? e->y0 : e->y1;
+            if (ymax <= sy)
+                continue;
+            double ymin = e->y0 < e->y1 ? e->y0 : e->y1;
+            if (ymin > sy) {
+                park[waiting++] = index;
+                continue;
             }
-            qsort(cross, (size_t)n, sizeof *cross, pcross_cmp);
-            int winding = 0;
-            for (int i = 0; i + 1 < n; i++) {
-                winding += cross[i].dir;
-                bool inside = rule == FDK_FILL_NONZERO ? winding != 0
-                                                       : (winding & 1) != 0;
-                if (!inside)
-                    continue;
-                double a = cross[i].x, b = cross[i + 1].x;
-                if (b <= a)
-                    continue;
-                if (a < col0) a = col0;
-                if (b > col1) b = col1;
-                int ja = (int)floor(a), jb = (int)ceil(b);
-                for (int j = ja; j < jb && j < col1; j++) {
-                    double lo = j > a ? j : a;
-                    double hi = j + 1 < b ? j + 1 : b;
-                    if (hi > lo)
-                        cover[j - col0] += (hi - lo) * 0.25;
-                }
+            active[n] = index;
+            n++;
+        }
+        int from = s ? bucket[s - 1] : 0;
+        for (int i = from; i < bucket[s]; i++) {
+            int index = order[i];
+            const pedge *e = &el.e[index];
+            double ymax = e->y0 > e->y1 ? e->y0 : e->y1;
+            if (ymax <= sy)
+                continue; /* ended above the band */
+            double ymin = e->y0 < e->y1 ? e->y0 : e->y1;
+            if (ymin > sy) {
+                park[waiting++] = index;
+                continue;
+            }
+            active[n] = index;
+            n++;
+        }
+        /* the parked edges follow the sorted crossings */
+        for (int k = 0; k < waiting; k++)
+            active[n + k] = park[k];
+        /* the crossings of the line's edges, in the order of the line
+         * before (the parked ones have none) */
+        for (int k = 0; k < n; k++) {
+            const pedge *e = &el.e[active[k]];
+            double t = (sy - e->y0) / (e->y1 - e->y0);
+            cross[k].x = e->x0 + t * (e->x1 - e->x0);
+            cross[k].dir = e->y1 > e->y0 ? 1 : -1;
+        }
+        na = n + waiting;
+        for (int i = 1; i < n; i++) {
+            pcross c = cross[i];
+            int a = active[i], j = i - 1;
+            while (j >= 0 && cross[j].x > c.x) {
+                cross[j + 1] = cross[j];
+                active[j + 1] = active[j];
+                j--;
+            }
+            cross[j + 1] = c;
+            active[j + 1] = a;
+        }
+        int winding = 0;
+        for (int i = 0; i + 1 < n; i++) {
+            winding += cross[i].dir;
+            bool inside = rule == FDK_FILL_NONZERO ? winding != 0
+                                                   : (winding & 1) != 0;
+            if (!inside)
+                continue;
+            double a = cross[i].x, b = cross[i + 1].x;
+            if (b <= a)
+                continue;
+            if (a < col0) a = col0;
+            if (b > col1) b = col1;
+            int ja = (int)floor(a), jb = (int)ceil(b);
+            if (jb > col1)
+                jb = col1;
+            if (ja >= jb)
+                continue;
+            /* the pixels the span covers wholly take a quarter each; the
+             * first and the last take their covered part */
+            for (int j = ja + 1; j + 1 < jb; j++)
+                cover[j - col0] += 0.25;
+            for (int e = 0; e < 2; e++) {
+                int j = e ? jb - 1 : ja;
+                if (e && j == ja)
+                    break; /* a span of one pixel */
+                double lo = j > a ? j : a;
+                double hi = j + 1 < b ? j + 1 : b;
+                if (hi > lo)
+                    cover[j - col0] += (hi - lo) * 0.25;
             }
         }
+        if (sample != 3)
+            continue;
         if (alpha) {
             uint8_t *line = alpha + (size_t)(y - area[1]) * area[2];
             for (int x = col0; x < col1; x++) {
@@ -647,13 +760,17 @@ static bool fill_core(fdk_canvas *cv, const fdk_path *p, fdk_fill_rule rule,
             unsigned alpha = (unsigned)lround((double)ca * c);
             if (!alpha && skip)
                 continue;
-            line[x] = alpha == 255 && !fdk__compositing(cv)
+            line[x] = alpha == 255 && !compositing
                           ? color
                           : fdk__composite_pixel(cv, line[x],
                                                  FDK_RGBA(cr, cg, cb, alpha));
             any = true;
         }
     }
+    free(bucket);
+    free(order);
+    free(active);
+    free(park);
     free(el.e);
     free(cross);
     free(cover);
