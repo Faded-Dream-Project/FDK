@@ -371,6 +371,78 @@ int main(int argc, char **argv)
               fdk_gl_area_available(area) && cpx(cv, x + w / 4, y + h / 2) == before);
     }
 
+    {
+        /* texture import and export: a picture as a texture, read back
+         * as a picture; opaque and transparent pixels exact, the others
+         * within the premultiplied quantization */
+        fdk_image img = { 7, 5, NULL };
+        uint32_t pixels[35];
+        for (int i = 0; i < 35; i++) {
+            unsigned a = (unsigned)(i * 37 % 256), c = (unsigned)(i * 29 % 256);
+            if (i % 3 == 0)
+                a = 255;
+            if (i % 5 == 0)
+                a = 0;
+            pixels[i] = (a << 24) | (c << 16) | ((255 - c) << 8) | ((c * 3) & 255);
+        }
+        img.pixels = pixels;
+        unsigned tex = 0;
+        check("a picture becomes a texture", fdk_gl_area_texture_from_image(area, &img, &tex) && tex != 0);
+        fdk_image back;
+        check("the texture becomes a picture", fdk_gl_area_image_from_texture(area, tex, 7, 5, &back) &&
+                                                 back.w == 7 && back.h == 5);
+        if (back.pixels) {
+            int exact = 0, within = 0, off = 0, opaque = 0, transparent = 0;
+            for (int i = 0; i < 35; i++)
+                opaque += (pixels[i] >> 24) == 255, transparent += (pixels[i] >> 24) == 0;
+            for (int i = 0; i < 35; i++) {
+                uint32_t want = pixels[i], got = back.pixels[i];
+                if (got == want) {
+                    exact++;
+                    continue;
+                }
+                unsigned a = want >> 24;
+                if (a == 0) {
+                    /* a transparent pixel loses its colour, as the area's own do */
+                    if (got == 0)
+                        exact++;
+                    else
+                        off++;
+                    continue;
+                }
+                unsigned prem[3];
+                unsigned ch[3] = { want >> 16 & 255, want >> 8 & 255, want & 255 };
+                for (int k = 0; k < 3; k++)
+                    prem[k] = (ch[k] * a + 127) / 255;
+                uint32_t expect = a << 24;
+                for (int k = 0; k < 3; k++) {
+                    unsigned v = (prem[k] * 255u + a / 2) / a;
+                    expect |= (v > 255 ? 255u : v) << (16 - 8 * k);
+                }
+                if (got == expect)
+                    within++;
+                else
+                    off++;
+            }
+            /* the translucent ones that happen to survive the premultiplication
+             * come back exact as well; none may miss the quantization */
+            check("opaque and transparent pixels come back exact", exact >= opaque + transparent);
+            check("the others within the premultiplied quantization", within + exact == 35 && off == 0);
+            if (off)
+                printf("RESULT: %d pixels off\n", off);
+        }
+        fdk_image_free(&back);
+        void (*delete_textures)(int, const unsigned *) = (void *)fdk_gl_area_proc(area, "glDeleteTextures");
+        if (delete_textures)
+            delete_textures(1, &tex);
+        check("NULL arguments are refused", !fdk_gl_area_texture_from_image(NULL, &img, &tex) &&
+                                              !fdk_gl_area_texture_from_image(area, NULL, &tex) &&
+                                              !fdk_gl_area_texture_from_image(area, &img, NULL) &&
+                                              !fdk_gl_area_image_from_texture(NULL, tex, 7, 5, &back) &&
+                                              !fdk_gl_area_image_from_texture(area, 0, 7, 5, &back) &&
+                                              !fdk_gl_area_image_from_texture(area, tex, 7, 5, NULL));
+    }
+
     /* bad arguments */
     check("a NULL parent is refused", fdk_gl_area_create(NULL, 10, 10) == NULL);
     check("a zero size is refused", fdk_gl_area_create(root, 0, 10) == NULL);

@@ -3557,6 +3557,18 @@ FDK_API unsigned fdk_gl_area_last_error(const fdk_widget *area);
 FDK_API void fdk_gl_area_render(fdk_widget *area);
 /* the fence of fdk_window_gl_sync on the area's context */
 FDK_API bool fdk_gl_area_sync(const fdk_widget *area, int timeout_ms);
+/* Texture import and export on the area's context. A picture becomes a
+ * texture the application owns (premultiplied RGBA8, linear filtering,
+ * clamped to its edges; delete it with glDeleteTextures through
+ * fdk_gl_area_proc, and make it again after FDK_EVENT_GL_CONTEXT_REGAINED);
+ * a texture of the given size (RGBA8, 2D) becomes a picture, its rows
+ * un-premultiplied as the area's own pixels are (opaque and transparent
+ * pixels come back exact; the others within the premultiplied
+ * quantization). */
+FDK_API bool fdk_gl_area_texture_from_image(const fdk_widget *area, const fdk_image *img,
+                                            unsigned *name);
+FDK_API bool fdk_gl_area_image_from_texture(const fdk_widget *area, unsigned name, int w, int h,
+                                            fdk_image *out);
 
 /* ------------------------------------------------------- scene graph ---
  * A retained scene graph: the application builds a tree of nodes once

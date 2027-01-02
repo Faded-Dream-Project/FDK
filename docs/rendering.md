@@ -1110,6 +1110,18 @@ the callback's to set on every render. The context is released after the
 readback; `fdk_gl_area_make_current` makes it current outside a render (to
 create textures or shaders once) and `fdk_gl_area_release` releases it.
 
+**Texture import and export.** `fdk_gl_area_texture_from_image` makes a
+picture into a texture on the area's context — premultiplied RGBA8,
+linear filtering, clamped to its edges — that the application owns
+(deleted with `glDeleteTextures` through `fdk_gl_area_proc`, made again
+after `FDK_EVENT_GL_CONTEXT_REGAINED`); `fdk_gl_area_image_from_texture`
+reads a texture of a given size back into a picture, un-premultiplied as
+the area's own pixels are. Opaque and transparent pixels survive the
+trip exactly; a translucent one comes back within the premultiplied
+quantization (a transparent pixel loses its colour, as every
+premultiplied storage does). `gl_area_probe` checks the round trip of a
+picture with all three kinds of pixels.
+
 * Rendering happens when the widget is dirty: after `fdk_gl_area_render`
   (or `fdk_widget_invalidate`), on the next `fdk_widget_frame`, and whenever
   the tree relayouts or the window resizes. An idle frame does not render.

@@ -457,6 +457,104 @@ bool fdk_gl_area_sync(const fdk_widget *area, int timeout_ms)
     return done;
 }
 
+bool fdk_gl_area_texture_from_image(const fdk_widget *area, const fdk_image *img, unsigned *name)
+{
+    if (!area || !area->gl_area || !img || !img->pixels || img->w <= 0 || img->h <= 0 || !name ||
+        !ga_load() || !area_context(area->gl_area->win))
+        return false;
+    if (!fdk_gl_area_make_current((fdk_widget *)area))
+        return false;
+    size_t n = (size_t)img->w * (size_t)img->h;
+    unsigned char *rgba = malloc(n * 4);
+    unsigned tex = 0;
+    if (rgba) {
+        /* premultiplied RGBA rows, as the framebuffer holds them */
+        for (size_t i = 0; i < n; i++) {
+            uint32_t c = img->pixels[i];
+            unsigned a = c >> 24;
+            rgba[4 * i] = (unsigned char)(((c >> 16 & 255) * a + 127) / 255);
+            rgba[4 * i + 1] = (unsigned char)(((c >> 8 & 255) * a + 127) / 255);
+            rgba[4 * i + 2] = (unsigned char)(((c & 255) * a + 127) / 255);
+            rgba[4 * i + 3] = (unsigned char)a;
+        }
+        ga.GenTextures(1, &tex);
+        ga.BindTexture(GA_TEXTURE_2D, tex);
+        ga.TexParameteri(GA_TEXTURE_2D, GA_TEXTURE_MIN_FILTER, 0x2601u /* linear */);
+        ga.TexParameteri(GA_TEXTURE_2D, GA_TEXTURE_MAG_FILTER, 0x2601u /* linear */);
+        ga.TexParameteri(GA_TEXTURE_2D, GA_TEXTURE_WRAP_S, GA_CLAMP_TO_EDGE);
+        ga.TexParameteri(GA_TEXTURE_2D, GA_TEXTURE_WRAP_T, GA_CLAMP_TO_EDGE);
+        ga.PixelStorei(GA_PACK_ALIGNMENT, 1);
+        ga.TexImage2D(GA_TEXTURE_2D, 0, GA_RGBA8, img->w, img->h, 0, GL_RGBA, GA_UNSIGNED_BYTE, rgba);
+        if (ga.GetError() != 0) {
+            ga.DeleteTextures(1, &tex);
+            tex = 0;
+        }
+    }
+    free(rgba);
+    fdk__gl_area_release(area->gl_area->win);
+    if (!tex) {
+        fdk__set_error("GL area: the texture could not be made");
+        return false;
+    }
+    *name = tex;
+    return true;
+}
+
+bool fdk_gl_area_image_from_texture(const fdk_widget *area, unsigned name, int w, int h, fdk_image *out)
+{
+    if (!area || !area->gl_area || !name || w <= 0 || h <= 0 || !out || !ga_load() ||
+        !area_context(area->gl_area->win))
+        return false;
+    if (!fdk_gl_area_make_current((fdk_widget *)area))
+        return false;
+    unsigned char *rgba = malloc((size_t)w * h * 4);
+    uint32_t *pixels = malloc((size_t)w * h * sizeof *pixels);
+    unsigned fbo = 0;
+    bool ok = rgba && pixels;
+    if (ok) {
+        ga.GenFramebuffers(1, &fbo);
+        ga.BindFramebuffer(GA_FRAMEBUFFER, fbo);
+        ga.FramebufferTexture2D(GA_FRAMEBUFFER, GA_COLOR_ATTACHMENT0, GA_TEXTURE_2D, name, 0);
+        ok = ga.CheckFramebufferStatus(GA_FRAMEBUFFER) == GA_FRAMEBUFFER_COMPLETE;
+        if (ok) {
+            ga.PixelStorei(GA_PACK_ALIGNMENT, 1);
+            ga.ReadPixels(0, 0, w, h, GL_RGBA, GA_UNSIGNED_BYTE, rgba);
+            /* the texture's rows in its own order (a readback starts at
+             * its first row), un-premultiplied to straight ARGB */
+            for (int y = 0; y < h; y++) {
+                const unsigned char *in = rgba + (size_t)y * (size_t)w * 4u;
+                uint32_t *line = pixels + (size_t)y * (size_t)w;
+                for (int x = 0; x < w; x++, in += 4) {
+                    unsigned r = in[0], g = in[1], b = in[2], a = in[3];
+                    if (a != 255 && a != 0) {
+                        r = (r * 255u + a / 2) / a;
+                        g = (g * 255u + a / 2) / a;
+                        b = (b * 255u + a / 2) / a;
+                        if (r > 255) r = 255;
+                        if (g > 255) g = 255;
+                        if (b > 255) b = 255;
+                    }
+                    line[x] = (uint32_t)(a << 24 | r << 16 | g << 8 | b);
+                }
+            }
+        }
+        ga.BindFramebuffer(GA_FRAMEBUFFER, 0);
+        if (fbo)
+            ga.DeleteFramebuffers(1, &fbo);
+    }
+    free(rgba);
+    fdk__gl_area_release(area->gl_area->win);
+    if (!ok) {
+        free(pixels);
+        fdk__set_error("GL area: the texture could not be read back");
+        return false;
+    }
+    out->w = w;
+    out->h = h;
+    out->pixels = pixels;
+    return true;
+}
+
 fdk_gl_proc fdk_gl_area_proc(const fdk_widget *area, const char *name)
 {
     if (!area || !area->gl_area || !area->gl_area->win->gl_area_ctx)
