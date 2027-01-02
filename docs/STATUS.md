@@ -102,12 +102,13 @@ Phase 3, done and ticked in this order of work:
 
 Open under Phase 3, in order (the exact next item first):
 
-5. (next) The rest of the image line: a 16-bit TIFF at full depth
-   (src/tiff.c keeps the high byte of 16-bit samples; the decoder needs
-   a 16-bit output and `fdk_image_load16` a TIFF path), then the ICC
-   profiles of other shapes — lookup tables (`mft1`, `mft2`, `mAB`),
-   grey (`kTRC`) and CMYK — applied to sRGB at load and compared with
-   littlecms (KNOWN.md gap 5); then the parent box can be ticked.
+5. (next) The rest of the image line: the ICC profiles of other
+   shapes — lookup tables (`mft1`, `mft2`, `mAB`), grey (`kTRC`) and
+   CMYK — applied to sRGB at load and compared with littlecms
+   (KNOWN.md gap 5); then the parent box can be ticked. A 16-bit TIFF
+   decodes at full depth through `fdk_image_load16` since the canvas
+   commit (src/tiff.c's `fdk__tiff_decode16`; nine hand-written TIFFs
+   in `tests/gen_depth_images.py`).
 5. (second half, `c24e1ac`) Vector export: a record as SVG 1.1
    (`fdk_record_export_svg`, src/svg_export.c, `tests/export_regression.c`
    with `tests/export_reference.py` (cairosvg, when installed); the

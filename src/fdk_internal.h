@@ -639,6 +639,7 @@ fdk_anim_image *fdk__gif_decode(const uint8_t *p, size_t n);
 fdk_anim_image *fdk__webp_decode_anim(const uint8_t *p, size_t n);
 bool fdk__webp_decode(const uint8_t *p, size_t n, fdk_image *out);
 bool fdk__tiff_decode(const uint8_t *p, size_t n, fdk_image *out);
+bool fdk__tiff_decode16(const uint8_t *p, size_t n, fdk_image16 *out);
 /* zlib streams (RFC 1950) for decoders outside src/image.c */
 bool fdk__inflate_zlib(const unsigned char *in, size_t n, unsigned char **out, size_t *out_n);
 

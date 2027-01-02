@@ -4537,10 +4537,12 @@ FDK_API const fdk_image *fdk_image_stream_image(const fdk_image_stream *stream);
 
 /* ------------------------------------------------------------ 16-bit pictures ---
  * A picture with 16 bits per channel: the full depth of a PNG with
- * 16-bit samples (every colour type, interlaced too). Pictures with
- * fewer bits — a PNG of another depth, or any other format — load at
- * 8 bits scaled to 16 (each sample v becomes v * 257). The pixels are
- * R, G, B, A per pixel, straight alpha, 0..65535, in sRGB.
+ * 16-bit samples (every colour type, interlaced too) and of a TIFF
+ * with 16-bit samples (every layout the TIFF decoder reads). Pictures
+ * with fewer bits — a PNG of another depth, any other format, or a
+ * TIFF of another depth — load at 8 bits scaled to 16 (each sample v
+ * becomes v * 257). The pixels are R, G, B, A per pixel, straight
+ * alpha, 0..65535, in sRGB.
  */
 typedef struct {
     int w, h;

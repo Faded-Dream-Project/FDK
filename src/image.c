@@ -1740,6 +1740,32 @@ static int image_decode16(unsigned char *buf, size_t n, fdk_image16 *out, const 
         }
         return 0;
     }
+    if (n >= 8 && (!memcmp(buf, "II\x2a\x00", 4) || !memcmp(buf, "MM\x00\x2a", 4))) {
+        /* a TIFF decodes at the depth of its samples: 16-bit samples
+         * stay at 16 bits, the others scale as they load at 8 */
+        int orientation = fdk__image_orientation(buf, n);
+        if (!fdk__tiff_decode16(buf, n, out)) {
+            free(buf);
+            fdk__set_error("image: %s is not a supported/valid image (PNG, JPEG, GIF, WebP, TIFF, ICO, BMP, TGA, PPM, PGM)",
+                           path);
+            return -1;
+        }
+        free(buf);
+        if (orientation >= 2 && orientation <= 8) {
+            void *turned;
+            int w, h;
+            if (!fdk__pixels_orient(out->pixels, out->w, out->h, orientation, 4 * sizeof(uint16_t), &turned, &w, &h)) {
+                fdk_image16_free(out);
+                fdk__set_error("image: out of memory");
+                return -1;
+            }
+            free(out->pixels);
+            out->pixels = turned;
+            out->w = w;
+            out->h = h;
+        }
+        return 0;
+    }
     fdk_image img;
     memset(&img, 0, sizeof img);
     if (image_decode(buf, n, &img, path, 0) != 0)

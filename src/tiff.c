@@ -366,8 +366,29 @@ static uint8_t gray8(uint32_t v, int bits)
     }
 }
 
-/* the colour tables of a palette image, scaled to 8 bits */
-static bool read_cmap(const tiff *t, const entry *e, int bits, uint8_t cmap[3][256])
+/* a sample as 16 bits: 16-bit samples as they are, smaller ones scaled
+ * (each value v becomes v * 257 at 8 bits, and its 8-bit expansion at
+ * fewer bits) */
+static uint16_t gray16(uint32_t v, int bits)
+{
+    switch (bits) {
+    case 1:
+        return v ? 65535 : 0;
+    case 2:
+        return (uint16_t)(v * 85 * 257);
+    case 4:
+        return (uint16_t)(v * 17 * 257);
+    case 16:
+        return (uint16_t)v;
+    default:
+        return (uint16_t)(v * 257);
+    }
+}
+
+/* the colour tables of a palette image, scaled to 8 bits and kept at
+ * the 16 bits of the file */
+static bool read_cmap(const tiff *t, const entry *e, int bits, uint8_t cmap[3][256],
+                      uint16_t cmap16[3][256])
 {
     if (!e || e->type != 3 || e->count != 3u << bits)
         return false;
@@ -376,6 +397,7 @@ static bool read_cmap(const tiff *t, const entry *e, int bits, uint8_t cmap[3][2
         if (!get_uint(t, e, i, &v))
             return false;
         cmap[i >> bits][i & ((1u << bits) - 1)] = (uint8_t)(v >> 8);
+        cmap16[i >> bits][i & ((1u << bits) - 1)] = (uint16_t)v;
     }
     return true;
 }
@@ -388,6 +410,11 @@ static uint32_t pixel(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 static uint8_t clamp8(int v)
 {
     return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+static uint32_t clamp16(int64_t v)
+{
+    return (uint32_t)(v < 0 ? 0 : v > 65535 ? 65535 : v);
 }
 
 /* the alpha sample as a byte (255 without an alpha channel) */
@@ -465,6 +492,75 @@ static uint32_t to_pixel(const samples *s, int x, int y, int photo, int alpha_sa
     return 0;
 }
 
+/* The samples of one pixel as 16-bit R, G, B, A (straight), at the
+ * depth of the file: the 16-bit form of to_pixel. */
+static void to_pixel16(const samples *s, int x, int y, int photo, int alpha_sample,
+                       bool associated, const uint16_t cmap16[3][256], bool big,
+                       uint16_t out[4])
+{
+    int bits = s->bits;
+    uint32_t a = alpha_sample >= 0 ? gray16(sample_get(s, sample_pos(s, x, y, alpha_sample), big), bits)
+                                   : 65535;
+    if (photo == 0 || photo == 1) {
+        uint32_t g = gray16(sample_get(s, sample_pos(s, x, y, 0), big), bits);
+        if (photo == 0)
+            g = 65535 - g;
+        if (alpha_sample >= 0 && associated && a != 65535) {
+            uint64_t v = (uint64_t)g * 65535 / (a ? a : 1);
+            g = v > 65535 ? 65535 : (uint32_t)v;
+        }
+        out[0] = out[1] = out[2] = (uint16_t)g;
+        out[3] = (uint16_t)a;
+        return;
+    }
+    if (photo == 3) {
+        uint32_t v = sample_get(s, sample_pos(s, x, y, 0), big);
+        if (v >= 256)
+            v = 255;
+        out[0] = cmap16[0][v];
+        out[1] = cmap16[1][v];
+        out[2] = cmap16[2][v];
+        out[3] = 65535;
+        return;
+    }
+    if (photo == 2 || photo == 5 || photo == 6) {
+        uint32_t c[4];
+        for (int i = 0; i < s->spp && i < 4; i++)
+            c[i] = sample_get(s, sample_pos(s, x, y, i), big);
+        uint32_t rgb[3] = { 0, 0, 0 };
+        if (photo == 5) {
+            /* CMYK: the ink coverage times the black plate */
+            uint32_t k = gray16(c[3], bits);
+            for (int i = 0; i < 3; i++) {
+                uint32_t ink = (uint32_t)((uint64_t)gray16(c[i], bits) * k / 65535);
+                rgb[i] = 65535 - ink;
+            }
+        } else if (photo == 6) {
+            /* YCbCr with the JFIF ranges, the matrix of the 8-bit
+             * conversion on the 16-bit samples */
+            int64_t cb = (int64_t)gray16(c[1], bits) - 32768, cr = (int64_t)gray16(c[2], bits) - 32768;
+            int64_t yv = gray16(c[0], bits);
+            rgb[0] = clamp16((yv * 65536 + 91881 * cr + 32768) >> 16);
+            rgb[1] = clamp16((yv * 65536 - 22554 * cb - 46802 * cr + 32768) >> 16);
+            rgb[2] = clamp16((yv * 65536 + 116130 * cb + 32768) >> 16);
+        } else {
+            for (int i = 0; i < 3; i++)
+                rgb[i] = gray16(c[i], bits);
+        }
+        if (alpha_sample >= 0 && associated && a != 65535)
+            for (int i = 0; i < 3; i++) {
+                uint64_t v = (uint64_t)rgb[i] * 65535 / (a ? a : 1);
+                rgb[i] = v > 65535 ? 65535 : (uint32_t)v;
+            }
+        out[0] = (uint16_t)rgb[0];
+        out[1] = (uint16_t)rgb[1];
+        out[2] = (uint16_t)rgb[2];
+        out[3] = (uint16_t)a;
+        return;
+    }
+    out[0] = out[1] = out[2] = out[3] = 0;
+}
+
 /* The JPEG stream of one block, with the shared tables (if any) in
  * front of it, decoded by the JPEG decoder */
 static bool decode_jpeg_block(const unsigned char *data, size_t len, const unsigned char *tables,
@@ -497,10 +593,18 @@ static bool decode_jpeg_block(const unsigned char *data, size_t len, const unsig
 
 /* ------------------------------------------------------------ decode ---- */
 
-bool fdk__tiff_decode(const uint8_t *p, size_t n, fdk_image *img)
+/* The decode proper: into an 8-bit picture (img, img16 NULL), or into a
+ * picture with 16-bit samples (img16, img NULL) where the 16-bit
+ * samples of the file are kept as they are. */
+static bool tiff_decode(const uint8_t *p, size_t n, fdk_image *img, fdk_image16 *img16)
 {
-    img->pixels = NULL;
-    img->w = img->h = 0;
+    if (img) {
+        img->pixels = NULL;
+        img->w = img->h = 0;
+    } else {
+        img16->pixels = NULL;
+        img16->w = img16->h = 0;
+    }
     if (!p || n < 8)
         return fail("not a TIFF image");
     tiff t = { p, n, p[0] == 'M' };
@@ -510,6 +614,7 @@ bool fdk__tiff_decode(const uint8_t *p, size_t n, fdk_image *img)
         return false;
     bool ok = false;
     uint8_t cmap[3][256] = { { 0 } };
+    uint16_t cmap16[3][256] = { { 0 } };
     uint8_t *block = NULL;
     samples s = { 0 };
 
@@ -576,7 +681,7 @@ bits_ok:
         associated = kind != 2;
     }
     if (photo == 3) {
-        if (!read_cmap(&t, find(e, ne, 320), s.bits, cmap)) {
+        if (!read_cmap(&t, find(e, ne, 320), s.bits, cmap, cmap16)) {
             fail("palette image without a colour map");
             goto done;
         }
@@ -702,13 +807,23 @@ bits_ok:
         tables_data = p + tables->pos;
         tables_len = tables->count - 2; /* without the EOI marker */
     }
-    img->pixels = fdk__mem_alloc((size_t)w * h, sizeof *img->pixels);
-    if (!img->pixels) {
-        fail("out of memory");
-        goto done;
+    if (img16) {
+        img16->pixels = fdk__mem_alloc((size_t)w * h, 4 * sizeof *img16->pixels);
+        if (!img16->pixels) {
+            fail("out of memory");
+            goto done;
+        }
+        img16->w = (int)w;
+        img16->h = (int)h;
+    } else {
+        img->pixels = fdk__mem_alloc((size_t)w * h, sizeof *img->pixels);
+        if (!img->pixels) {
+            fail("out of memory");
+            goto done;
+        }
+        img->w = (int)w;
+        img->h = (int)h;
     }
-    img->w = (int)w;
-    img->h = (int)h;
 
     for (uint64_t b = 0; b < blocks; b++) {
         if (!fdk__image_progress((double)b / (double)blocks))
@@ -747,9 +862,23 @@ bits_ok:
             }
             int cols = x0 + block_w < (int)w ? block_w : (int)w - x0;
             int rows = y0 + bh < (int)h ? bh : (int)h - y0;
-            for (int r = 0; r < rows; r++)
-                memcpy(img->pixels + (size_t)(y0 + r) * w + x0, jpeg.pixels + (size_t)r * block_w,
-                       (size_t)cols * sizeof *img->pixels);
+            for (int r = 0; r < rows; r++) {
+                if (img16) {
+                    /* the JPEG's samples are 8 bits: scaled, as any
+                     * other 8-bit picture loads at 16 */
+                    uint16_t *dst = img16->pixels + ((size_t)(y0 + r) * w + x0) * 4;
+                    const fdk_color *src = jpeg.pixels + (size_t)r * block_w;
+                    for (int c = 0; c < cols; c++) {
+                        dst[4 * c] = (uint16_t)(((src[c] >> 16) & 255) * 257);
+                        dst[4 * c + 1] = (uint16_t)(((src[c] >> 8) & 255) * 257);
+                        dst[4 * c + 2] = (uint16_t)((src[c] & 255) * 257);
+                        dst[4 * c + 3] = (uint16_t)(((src[c] >> 24) & 255) * 257);
+                    }
+                } else {
+                    memcpy(img->pixels + (size_t)(y0 + r) * w + x0, jpeg.pixels + (size_t)r * block_w,
+                           (size_t)cols * sizeof *img->pixels);
+                }
+            }
             fdk_image_free(&jpeg);
             continue;
         }
@@ -807,9 +936,14 @@ bits_ok:
 
     if (compression != 7) {
         for (uint32_t y = 0; y < h; y++)
-            for (uint32_t x = 0; x < w; x++)
-                img->pixels[(size_t)y * w + x] =
-                    to_pixel(&s, (int)x, (int)y, (int)photo, alpha_sample, associated, cmap, t.big);
+            for (uint32_t x = 0; x < w; x++) {
+                if (img16)
+                    to_pixel16(&s, (int)x, (int)y, (int)photo, alpha_sample, associated, cmap16,
+                               t.big, img16->pixels + ((size_t)y * w + x) * 4);
+                else
+                    img->pixels[(size_t)y * w + x] =
+                        to_pixel(&s, (int)x, (int)y, (int)photo, alpha_sample, associated, cmap, t.big);
+            }
     }
     ok = true;
 done:
@@ -817,4 +951,14 @@ done:
     free(s.data);
     free(e);
     return ok;
+}
+
+bool fdk__tiff_decode(const uint8_t *p, size_t n, fdk_image *img)
+{
+    return tiff_decode(p, n, img, NULL);
+}
+
+bool fdk__tiff_decode16(const uint8_t *p, size_t n, fdk_image16 *img)
+{
+    return tiff_decode(p, n, NULL, img);
 }

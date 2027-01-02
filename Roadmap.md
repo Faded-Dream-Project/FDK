@@ -1446,15 +1446,17 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     quantization (`fdk_canvas_draw_image16`), and they save as 16-bit
     PNG; [depth_regression](tests/depth_regression.c) compares every
     sample with an independent evaluation and with Pillow
-  - [ ] the canvas's own storage and compositing at 16 bits (HDR
+  - [x] the canvas's own storage and compositing at 16 bits (HDR
     pictures kept at depth through layers and effects) — a 16-bit
-    canvas exists (`fdk_canvas_create16`, src/canvas16.c;
+    canvas (`fdk_canvas_create16`, src/canvas16.c;
     [canvas16_regression](tests/canvas16_regression.c), the `canvas16`
     example): a composition keeps its depth through layers, masks,
     operators, gradients, shadows and the blur, and a 16-bit picture
-    composites onto the samples unquantized; a window's canvas stays
-    8-bit and a 16-bit TIFF still loads through its 8-bit decoder
-    scaled to 16 (KNOWN.md gap 6)
+    composites onto the samples unquantized; a 16-bit TIFF decodes at
+    full depth through `fdk_image_load16` for every layout the decoder
+    reads ([depth_regression](tests/depth_regression.c) with nine
+    hand-written TIFFs, Pillow's decode where it reads them). A
+    window's canvas stays 8-bit (KNOWN.md gap 6)
 - [x] Expose grapheme and word boundaries, script runs, glyph clusters,
   font variation axes, language features, bidi caret affinity, selection
   rectangles, hit testing, hyphenation, elision and precise font metrics.

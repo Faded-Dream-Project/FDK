@@ -296,10 +296,11 @@ $(BUILD)/stream_regression: tests/stream_regression.c $(LIB_A) $(BUILD)/regress-
 # the 16-bit picture regression reads the generated fixtures
 $(BUILD)/depth_expect.txt $(BUILD)/depth_pillow.txt $(BUILD)/depth_pillow16.txt $(BUILD)/depth_rgba16.png \
 $(BUILD)/depth_rgb16.png $(BUILD)/depth_gray16.png $(BUILD)/depth_ga16.png $(BUILD)/depth_rgba16_adam7.png \
-$(BUILD)/depth_orient16.png $(BUILD)/depth_gray8.png $(BUILD)/depth_rgb8.ppm &: tests/gen_depth_images.py | $(BUILD)
+$(BUILD)/depth_orient16.png $(BUILD)/depth_gray8.png $(BUILD)/depth_rgb8.ppm \
+$(BUILD)/depth_rgba16.tiff $(BUILD)/depth_gray16_pred.tiff $(BUILD)/depth_cmyk16.tiff &: tests/gen_depth_images.py | $(BUILD)
 	@python3 tests/gen_depth_images.py $(BUILD) >/dev/null
 $(BUILD)/depth_regression: tests/depth_regression.c $(LIB_A) $(BUILD)/depth_expect.txt $(BUILD)/depth_rgba16.png \
-        $(BUILD)/depth_rgb8.ppm | $(BUILD)
+        $(BUILD)/depth_rgba16.tiff $(BUILD)/depth_rgb8.ppm | $(BUILD)
 	$(CC) $(CFLAGS) $(THREAD_FLAGS) $(BACKEND_FLAGS) -Isrc -DFDK_DEPTH_DIR="\"$(abspath $(BUILD))\"" \
 	    tests/depth_regression.c $(LIB_A) $(BACKEND_LIBS) $(LIBM) -o $@
 

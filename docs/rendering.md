@@ -294,9 +294,13 @@ fixtures of [gen_depth_images.py](../tests/gen_depth_images.py) — PNGs
 with 16-bit samples of every colour type and an interlaced one, with
 neighbouring samples that differ in their low bytes only and values
 next to 0 and 65535 — and compares every sample with the generator's
-own evaluation of the format (96 pixels of six files and a PPM), the
+own evaluation of the format (96 pixels of six PNG files, a PPM and
+nine TIFFs written by hand: RGBA, big-endian RGB in two strips, a
+deflate-compressed grey picture with the differencing predictor, grey
+with an associated alpha, an 8-bit grey, a palette with 16-bit
+colours, CMYK, deflate-compressed RGBA and an oriented one), the
 8-bit load's bytes and the 16-bit grey samples with Pillow's decode
-when it is installed (48 colour pixels, 12 grey samples), the saved
+when it is installed (108 colour pixels, 24 grey samples), the saved
 PNG with the loaded picture, the rounding to 8 bits, and the canvas's
 1:1, reduced, enlarged and translated draws with a reference of the
 resampling and the blend written in the test. Two faults found on the
@@ -596,10 +600,15 @@ uncompressed or PackBits strip that names it stores plain samples, as
 libtiff reads it), and a final pass turns them into ARGB by the
 photometric interpretation: grey with black or white zero (1, 2, 4, 8 or
 16 bits), a palette, RGB, CMYK (ink times the black plate) and YCbCr
-(the JFIF matrix, as the JPEG decoder). 16-bit samples keep their high
-byte. One extra sample is the alpha channel: an unassociated alpha is
-kept as it is, an associated (premultiplied) one scales the colour back
-up.
+(the JFIF matrix, as the JPEG decoder). At 8 bits (`fdk_image_load`)
+16-bit samples keep their high byte; `fdk_image_load16` keeps them at
+full depth, for every layout the decoder reads (strips, tiles, the
+deflate and LZW compressions with their differencing predictor, grey,
+grey with alpha, a palette whose colours are 16-bit in the file, RGB,
+CMYK and YCbCr), and the smaller depths scale as every picture does
+(v * 257 at 8 bits). One extra sample is the alpha channel: an
+unassociated alpha is kept as it is, an associated (premultiplied) one
+scales the colour back up.
 
 Not read: BigTIFF, fax and the other legacy compressions, floating point
 and signed samples, YCbCr subsampling outside JPEG, packed samples with

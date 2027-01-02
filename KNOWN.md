@@ -489,9 +489,7 @@ references in the docs.
    (`fdk_image16`) onto its samples unquantized; it is offscreen, and a
    16-bit composition reaches an 8-bit window through one quantization
    (its 8-bit view, or `fdk_canvas_draw_image16` of a picture copied
-   from it). Gradients and text are 8-bit sources. A 16-bit TIFF loads
-   at 8 bits scaled to 16 (its decoder keeps the high byte); only PNG
-   decodes at full depth.
+   from it). Gradients and text are 8-bit sources.
 7. **Native Wayland GL presentation** — open for the swap-count and
    frame-rate criteria after the 2027-01-02 hardware follow-up. On
    2027-01-01 (labwc 0.8.3, wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti,
