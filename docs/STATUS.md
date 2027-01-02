@@ -17,15 +17,15 @@ from release gates. See the [desktop report](desktop-report.md) for scope and re
 | B1 Rounded coverage, gradients, shadows, clips, images | DONE+VERIFIED | [Drawing and limits](rendering.md). `tests/effects_check.py` compares analytic coverage, gradient endpoints, mask groups, blur energy, fractional image samples and RGB readback on Xvfb CPU, llvmpipe GLX and mock Wayland. |
 | B1 Render pipeline | PARTIAL | The new samplers use premultiplied intermediates. Existing canvas storage is straight ARGB. General stroke joins and caps, a standalone image blur and hardware GPU verification beyond the X11 and partial native-Wayland NVIDIA checks remain outstanding. |
 | B1 Damage | PARTIAL | `tests/effects_check.py` counts buffer commits after repeated idle presents. Animated widget damage still needs its own checks. |
-| B1 Text, colour glyphs and markup | PARTIAL | Noto Color Emoji pixel test and styled runs. No editable rich document model. |
+| B1 Text, colour glyphs and markup | PARTIAL | CBDT/CBLC colour emoji pixel test, automatic emoji fallback and emoji sequence layouts, styled runs and wrapping rich paragraphs. COLR and sbix colour fonts are not read; there is no editable rich document model. |
 | B2 Scaling | PARTIAL | XSETTINGS checks and output selection arithmetic. Mixed-DPI physical output and sharpness checks remain open. |
 | B3 Clock, motion, keyboard and gestures | PARTIAL | Timer and reduced-motion tests, X11 layout changes and Weston repeat. Contact sequences use synthetic callbacks. |
 | B4 Chrome, menus and popups | PARTIAL | Xvfb CSD interactions and selected menu ink in three palettes. Desktop edge placement and visual review remain open. |
-| B5 Controls, editing, symbols | PARTIAL | Entry and textedit regressions, icon parser and pixel tests. XIM callbacks use simulated commits. |
+| B5 Controls, editing, symbols | PARTIAL | Entry and textedit regressions, icon parser and pixel tests. XCB has no native XIM; the IME events are checked through Wayland's text-input protocol. |
 | B5 AT-SPI bridge | PARTIAL | Private accessibility bus and registry with live queries, text and actions. Screen-reader and event coverage remain open. |
 | B6 Showcase applications | PARTIAL | Three runnable apps with file and preference tests. No reviewed per-theme screenshots. |
 | B7 CPU performance | DONE+VERIFIED | [Paired CPU comparison](performance.md) using `tools/compare_cpu.py` for the design and initial renderer slices. Repeat for each subsequent slice. |
-| B7 Parser fuzzing | PARTIAL | `make fuzz` includes theme files, XSETTINGS, portal signals and replies. Icon, markup and AT-SPI parsers remain outstanding. |
+| B7 Parser fuzzing | PARTIAL | `make fuzz` covers the image decoders, fonts, SVG documents and animations, design and icon themes, XSETTINGS and portal signals and replies (100 seeds, 35,262 accepted decodes on CI). AT-SPI messages have no fuzz target. |
 | B7 Goldens and pacing | NOT STARTED | Require reviewed images, difference statistics and a cadence test. |
 | B8 Guides and scaffolding | PARTIAL | [Guide](getting-started.md), [API index](api-reference.md) and installed prefix template build and launch. Detailed contracts still needed for some APIs. |
 | C xcb migration | PARTIAL | XCB is the only X11 backend. Native XIM remains open. |

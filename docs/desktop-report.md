@@ -4,9 +4,9 @@ Linux builds include XCB and Wayland. XCB supports Compose but lacks native XIM.
 
 ## Reproduce the checks
 
-On Linux install a C17 compiler, make, binutils, pkg-config, libxcb and
-Xlib development files, libwayland-client, Python 3, Xvfb, Mesa software
-GL and EGL, D-Bus, gdbus and the AT-SPI registry. Install MinGW-w64 for
+On Linux install a C17 compiler, make, binutils, pkg-config, libxcb
+with its shape, randr and xinput extensions, libwayland-client, Python 3,
+Xvfb, Mesa software GL and EGL, D-Bus, gdbus and the AT-SPI registry. Install MinGW-w64 for
 the cross-link check. The extended desktop target also needs Weston with
 its X11 and headless backends and kiosk shell, xdotool, xwininfo, XTEST, setxkbmap,
 xkbcli, XKB layout data and a Noto Color Emoji font. All external test
@@ -20,8 +20,9 @@ readelf -d build/libfdk.so | grep NEEDED
 ```
 
 Set `EMOJI_FONT` and `XKB_COMPILE` on the make command line if the font or
-keymap compiler is installed elsewhere. To instrument a clean tree, run
-the following once per backend, setting X11 to xcb or xlib.
+keymap compiler is installed elsewhere. (XCB is the only X11 backend; the
+Xlib one was removed, so `X11=xcb` is the default and the only choice.)
+To instrument a clean tree, run the following.
 
 ```sh
 export X11=xcb
@@ -42,10 +43,14 @@ was added. A clean run must also leave the reports directory empty.
 The early phase runs combined the full ordinary suite and fuzzing with
 instrumented C regressions (two, four and six respectively). The desktop
 pass expanded sanitizer testing to the full self-test and app runs.
-The 169 self-tests include a Wayland protocol simulator. That count
-does not measure hardware coverage. Fuzzing at 3,000 iterations per seed
-produced 5,329 accepted decodes and no crash. It covers the existing
-decoder and settings targets. SVG and AT-SPI still need fuzz targets.
+The self-test ran 277 checks on CI on 2027-01-02 (169 when this report
+was first written), none failing, and includes a Wayland protocol
+simulator. That count does not measure hardware coverage. Fuzzing at
+3,000 iterations per seed over 100 seeds produced 35,262 accepted
+decodes and no crash on the same run: the image decoders (PNG, JPEG,
+GIF, WebP, TIFF, BMP, ICO, TGA), fonts, SVG documents and their
+animations, design themes and icon themes, XSETTINGS and portal
+messages. AT-SPI messages still have no fuzz target.
 
 ## 1. Input and shortcuts
 
@@ -64,10 +69,12 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
   data-device wire layouts used by the real client.
 - Ctrl+W originally drew a label without dispatching the command.
   Menu labels now bind exact-modifier shortcuts through widget dispatch.
-  A 90-byte simulated XIM commit originally yielded no text. The Xlib
-  path now retries lookup, emits UTF-8-safe IME chunks and handles inline
-  preedit in entries and text editors. A growing event queue preserves
-  bursts of 800 events and removes pending events for destroyed windows.
+  A 90-byte simulated XIM commit originally yielded no text on the Xlib
+  backend, which has since been removed (XCB is the only X11 backend and
+  carries no native XIM transport; the IME events serve Wayland's
+  text-input protocol and the public IME API). A growing event queue
+  preserves bursts of 800 events and removes pending events for
+  destroyed windows.
 - **Open work.** The keymap interpreter handles four groups and four
   levels. It lacks arbitrary XKB type and action interpretation. XCB has
   Compose but lacks a native XIM transport. The Xlib callback test does
@@ -151,8 +158,9 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
   scrolling, touch, two-contact pan, pinch and rotation, and tablet
   pressure, tilt and buttons. Only synthetic callback sequences cover
   contacts and pen input. The implementation tracks up to 32 contacts.
-  X11 lacks XI2, so those device streams are unavailable there. Native
-  touchpad gesture protocols also remain open. A drag-source request
+  X11 receives touch and tablet frames through XInput 2.2 as well
+  (`xcb-xinput`, linked); native touchpad gesture protocols also remain
+  open. A drag-source request
   capture caught an invalid opcode and missing origin surface. The
   corrected request uses a separate source. Real Wayland drag-out and
   cancellation still need an independent target and pointer grab.
@@ -171,12 +179,18 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
 - [Typography](../examples/typography.c) shows styled text runs and
   currentColor icons. The Noto font initially failed to load. Its pixel
   test counted 2,069 coloured pixels and advance 60. The bitmap reader
-  supports CBLC index 1 and CBDT format 17 PNG. Other colour font tables,
-  automatic emoji fallback and full sequence shaping are incomplete.
-  Styled runs share one baseline. An editable, wrapping rich-text model
-  is still missing. SVG supports a bounded static subset documented in
-  the [API reference](api-reference.md). It lacks general transforms,
-  arcs, gradients, filters and full CSS.
+  supports CBLC index 1 and CBDT format 17 PNG; the COLR and sbix colour
+  tables are not read. Automatic emoji fallback through the system's
+  fonts and the layout of the emoji sequences (ZWJ sequences, flags,
+  keycaps, tag sequences) are in and tested
+  ([fallback_regression](../tests/fallback_regression.c),
+  [emoji_layouts_regression](../tests/emoji_layouts_regression.c)).
+  Styled runs share one baseline, and rich paragraphs wrap with per-run
+  attributes ([`examples/paragraph.c`](../examples/paragraph.c)); an
+  editable rich document model is still missing. SVG supports a bounded
+  static subset documented in the [API reference](api-reference.md):
+  every path command including arcs and a transform on every shape; it
+  lacks gradients, filters and CSS.
 - On 2027-01-02 the full `otl_compare` sweep over 2,466 installed fonts
   found every script in agreement with libharfbuzz (0 glyph, cluster or
   position differences; no variable fonts installed: 0 fonts, 0
@@ -203,21 +217,27 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
 
 ## 4. Backend, applications and audit
 
-Both X11 builds reached 169 passed and zero failed in the self-test.
-XCB progressed from 155 to 166 to 169. Tests use an independent Xlib
-connection for XCB pixel readback. The XCB shared object's dynamic
-dependencies from readelf were libxcb.so.1, libm.so.6 and libc.so.6.
-The archive contains platform_xcb.o and platform_wayland.o. Only test clients
-use Xlib. Dynamic metadata excludes
-runtime loads, including Wayland, driver libraries and the pre-existing
-optional HarfBuzz bridge. No new external shaping dependency was added.
-Removing that bridge without a replacement would lose existing shaping
-capabilities. Other X11 visuals beyond the tested little-endian 32-bit
-pixel path and desktop window manager interactions still need coverage.
+The X11 build (XCB) reached 277 passed and 0 failed in CI's self-test on
+2027-01-02; it was 155, then 166 and 169 when this report was first
+written. Tests use an independent Xlib connection for XCB pixel readback.
+The XCB shared object's dynamic dependencies from readelf are
+libxcb.so.1, libxcb-shape.so.0, libxcb-randr.so.0, libxcb-xinput.so.0,
+libm.so.6 and libc.so.6. The archive contains platform_xcb.o and
+platform_wayland.o. Only test clients use Xlib. Dynamic metadata excludes
+runtime loads, including Wayland and the GL and EGL driver libraries.
+The optional HarfBuzz bridge that once carried the shaping was removed:
+the built-in shaper (src/otlayout.c, src/font.c) replaced it, and
+libharfbuzz is loaded by the tests alone (tests/hbref.h) as the reference
+the shaper is compared with. Other X11 visuals beyond the tested
+little-endian 32-bit pixel path and desktop window manager interactions
+still need coverage.
 
 The [tutorial](getting-started.md) uses an installed prefix and
-[project template](../templates/desktop). The header index matched all
-368 exported fdk functions. The static template originally failed with
+[project template](../templates/desktop). The header index
+([api-reference.md](api-reference.md), regenerated by
+`scripts/fix_apiref.py`) holds 818 entries and misses none of the
+declarations it matches; fdk.h declares 1,043 functions, callbacks and
+values under FDK_API. The static template originally failed with
 an unresolved xcb_intern_atom. Private pkg-config flags now carry backend
 and thread dependencies. The index links declarations and comments.
 Some older APIs still need individual error and ownership contracts.
@@ -240,7 +260,8 @@ Some older APIs still need individual error and ownership contracts.
   byte limits, stale undo storage, multiple edit callbacks, reverse traversal
   and password disclosure through accessible names. These cases now
   have automated checks.
-- MinGW linked the library and 58 Windows-capable examples. No Windows
+- MinGW linked the library and all 48 Windows-capable examples (with
+  both the posix and the win32 thread models). No Windows
   runtime was available to exercise clipboard, shell integration, DPI,
   keyboard or GPU behaviour. macOS remains a stub because AppKit and a
   macOS runtime were unavailable. On 2027-01-01 the embeddable GL area
