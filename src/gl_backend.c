@@ -611,6 +611,7 @@ void fdk__gl_simulate_loss_at(long at)
     loss_counter = 0;
 }
 
+#ifdef FDK_HAVE_WAYLAND
 static bool simulate_loss(void)
 {
     if (loss_at == -2) {
@@ -619,6 +620,9 @@ static bool simulate_loss(void)
     }
     return loss_at > 0 && ++loss_counter == loss_at;
 }
+#else
+#define simulate_loss() 0
+#endif /* FDK_HAVE_WAYLAND */
 
 static void post(fdk_window *win, int type)
 {
@@ -630,6 +634,7 @@ static void post(fdk_window *win, int type)
 /* The window's contexts are gone: their names are dropped, the scene's
  * GPU resources and the GL areas' framebuffers with them, and the
  * window draws through the CPU until a context can be made again. */
+#ifdef FDK_HAVE_WAYLAND
 static void gl_lose(fdk_window *win)
 {
     if (!win->gl_lost) {
@@ -665,6 +670,9 @@ static void gl_lose(fdk_window *win)
     }
     fdk__scene_gl_reset(win);
 }
+#else
+#define gl_lose(win) ((void)0)
+#endif /* FDK_HAVE_WAYLAND */
 
 /* A context is current again after a loss: the window's GL objects are
  * made anew from here (the scene's on its next frame, an application's
@@ -704,6 +712,7 @@ bool fdk__gl_recover(fdk_window *win)
 
 static bool make_current(fdk_window *win, fdk_gl *g)
 {
+    (void)win;
     if (!g)
         return false;
 #ifdef FDK_HAVE_WAYLAND
