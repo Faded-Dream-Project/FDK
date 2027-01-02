@@ -182,10 +182,15 @@ Open under Phase 3, in order (the exact next item first):
    `LIBGL_ALWAYS_SOFTWARE=1`). Roadmap.md lists the sub-items done and
    open: texture atlases, a render thread, texture import/export and
    DMA-BUF (the last needs the hardware machine) stay open.
+7. (`d8d06db`) Texture import and export on a GL area:
+   `fdk_gl_area_texture_from_image` and `fdk_gl_area_image_from_texture`
+   (src/gl_area.c; `gl_area_probe` checks the round trip under llvmpipe:
+   opaque and transparent pixels exact, the translucent ones within the
+   premultiplied quantization).
 7. (next) Texture atlases for the small path rasters of a scene (the
    gallery's pulsing glow is re-rasterised and uploaded every frame, as
-   `fdk_scene_get_stats` shows), then a picture from a GL texture and a
-   canvas as a texture (texture import/export). Then Batch C.
+   `fdk_scene_get_stats` shows), then a render thread. DMA-BUF waits for
+   the hardware machine. Then Batch C.
 The hardware follow-up (2027-01-01/02, after the labwc report; the code
 fixes had been checked against the mock compositor and Xvfb, which have
 no EGL). In the native labwc session on the GTX 1050 Ti (labwc 0.8.3,
