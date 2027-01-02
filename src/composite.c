@@ -29,6 +29,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void *take_buffer(void **cache, size_t *cache_bytes, size_t bytes);
+static void keep_buffer(void **cache, size_t *cache_bytes, void *p, size_t bytes);
+
 #define LAYER_MAX 16
 
 /* the scratch mark of a transparent source written under an operator
@@ -532,17 +535,24 @@ bool fdk_canvas_push_layer(fdk_canvas *cv, double x, double y, double w,
     }
     /* an empty layer still owns a buffer so that nothing inside it can
      * reach the parent (a 1-pixel dummy with a zero clip) */
-    fdk_color *pixels = calloc(r.w && r.h ? (size_t)r.w * r.h : 1,
-                               sizeof *pixels);
+    size_t count = r.w && r.h ? (size_t)r.w * r.h : 1;
+    fdk_color *pixels = take_buffer(&cv->layer_cache[0], &cv->layer_cache_bytes[0], count * sizeof *pixels);
     if (!pixels) {
         fdk__set_error("push_layer: out of memory for %dx%d", r.w, r.h);
         return false;
     }
     uint16_t *deep = NULL;
     fdk_color *view = NULL;
-    if (cv->deep && fdk__deep_layer_buffers(r.w, r.h, &deep, &view) != 0) {
-        free(pixels);
-        return false;
+    if (cv->deep) {
+        deep = take_buffer(&cv->layer_cache[1], &cv->layer_cache_bytes[1], count * 4 * sizeof *deep);
+        view = take_buffer(&cv->layer_cache[2], &cv->layer_cache_bytes[2], count * sizeof *view);
+        if (!deep || !view) {
+            free(pixels);
+            free(deep);
+            free(view);
+            fdk__set_error("push_layer: out of memory for %dx%d", r.w, r.h);
+            return false;
+        }
     }
     struct fdk_layer *l = &cv->layers[cv->layer_n++];
     memset(l, 0, sizeof *l);
@@ -667,7 +677,26 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
      * opacity or a mask excludes) the pixel keeps its backdrop only
      * under the operators that say so; the others still write */
     bool keeps = fdk__transparent_source_keeps_backdrop(mode);
-    if (l->pixels) {
+    /* Under the operators that keep the backdrop where the layer is
+     * transparent, only the layer's damaged pixels can change: the pop
+     * walks their bounding box (the whole layer otherwise, and when
+     * everything in it is damaged) */
+    int x0 = 0, y0 = 0, x1 = l->w, y1 = l->h;
+    if (keeps && !cv->dmg_all) {
+        x0 = l->w;
+        y0 = l->h;
+        x1 = y1 = 0;
+        for (int i = 0; i < cv->dmg_n; i++) {
+            fdk_rect d = cv->dmg[i];
+            if (d.x < x0) x0 = d.x;
+            if (d.y < y0) y0 = d.y;
+            if (d.x + d.w > x1) x1 = d.x + d.w;
+            if (d.y + d.h > y1) y1 = d.y + d.h;
+        }
+        if (x1 > l->w) x1 = l->w;
+        if (y1 > l->h) y1 = l->h;
+    }
+    if (l->pixels && x0 < x1 && y0 < y1) {
         size_t prow = l->parent_stride / 4;
         bool image_mask = how->mask && how->mask->pixels;
         /* Source-over at a constant opacity below 1, without masks:
@@ -694,10 +723,10 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
             /* the 16-bit layer over the 16-bit parent, the same way */
             uint16_t *parent = l->parent_deep;
             bool plain = mode == FDK_BLEND_SOURCE_OVER && opacity >= 1;
-            for (int y = 0; y < l->h; y++) {
-                uint16_t *dst = parent + ((size_t)(l->y + y) * l->parent_w + l->x) * 4;
-                const uint16_t *src = l->deep + (size_t)y * l->w * 4;
-                for (int x = 0; x < l->w; x++, dst += 4, src += 4) {
+            for (int y = y0; y < y1; y++) {
+                uint16_t *dst = parent + ((size_t)(l->y + y) * l->parent_w + l->x + x0) * 4;
+                const uint16_t *src = l->deep + ((size_t)y * l->w + x0) * 4;
+                for (int x = x0; x < x1; x++, dst += 4, src += 4) {
                     if (!src[3] && keeps)
                         continue;
                     double op = opacity;
@@ -718,10 +747,10 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
                 }
             }
         } else
-        for (int y = 0; y < l->h; y++) {
+        for (int y = y0; y < y1; y++) {
             fdk_color *dst = l->parent_pixels + (size_t)(l->y + y) * prow + l->x;
             const fdk_color *src = l->pixels + (size_t)y * l->w;
-            for (int x = 0; x < l->w; x++) {
+            for (int x = x0; x < x1; x++) {
                 fdk_color s = src[x];
                 if (!fdk_color_a(s) && keeps)
                     continue;
@@ -776,10 +805,12 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
         memcpy(cv->vdmg, l->p_vdmg, sizeof cv->vdmg);
         if (l->w > 0)
             fdk__deep_view_dirty(cv, l->x, l->y, l->w, l->h);
-        free(l->deep);
-        free(l->view);
+        keep_buffer(&cv->layer_cache[1], &cv->layer_cache_bytes[1], l->deep,
+                    (size_t)l->w * l->h * 4 * sizeof(uint16_t));
+        keep_buffer(&cv->layer_cache[2], &cv->layer_cache_bytes[2], l->view, (size_t)l->w * l->h * sizeof(fdk_color));
     }
-    free(l->pixels);
+    keep_buffer(&cv->layer_cache[0], &cv->layer_cache_bytes[0], l->pixels,
+                l->w && l->h ? (size_t)l->w * l->h * sizeof(fdk_color) : sizeof(fdk_color));
     free(l->mask);
     cv->layer_n--;
     if (l->w > 0)
@@ -868,6 +899,39 @@ void fdk__layers_free(fdk_canvas *cv)
     free(cv->layers);
     cv->layers = NULL;
     cv->layer_n = cv->layer_cap = 0;
+    for (int i = 0; i < 3; i++) {
+        free(cv->layer_cache[i]);
+        cv->layer_cache[i] = NULL;
+        cv->layer_cache_bytes[i] = 0;
+    }
+}
+
+/* The buffers of a popped layer are kept for the next one. A push takes
+ * a kept buffer when it is large enough (zeroed as a fresh one would
+ * be); a buffer larger than what is kept replaces it. */
+static void *take_buffer(void **cache, size_t *cache_bytes, size_t bytes)
+{
+    if (*cache && *cache_bytes >= bytes) {
+        void *p = *cache;
+        *cache = NULL;
+        *cache_bytes = 0;
+        memset(p, 0, bytes);
+        return p;
+    }
+    return calloc(1, bytes ? bytes : 1);
+}
+
+static void keep_buffer(void **cache, size_t *cache_bytes, void *p, size_t bytes)
+{
+    if (!p)
+        return;
+    if (*cache && *cache_bytes >= bytes) {
+        free(p);
+        return;
+    }
+    free(*cache);
+    *cache = p;
+    *cache_bytes = bytes;
 }
 
 /* --------------------------------------------------------------- blur */

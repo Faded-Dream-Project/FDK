@@ -929,6 +929,88 @@ static void test_transparent_source_primitives(void)
 
 /* saves and layers nest: a pop that would close a layer under an open
  * save fails, changes nothing, and balancing the stacks recovers */
+/* The buffers of a popped layer are kept for the next one, and a pop
+ * under source-over walks the layer's damaged pixels alone: a layer
+ * popped empty leaves its backdrop as it was, the layer after it starts
+ * from clean samples (a kept buffer is zeroed as a fresh one is), a
+ * smaller layer reuses the buffer of a larger one, and what a layer
+ * drew outside the damage of the next one does not come back. */
+static void test_layer_buffers(void)
+{
+    fdk_canvas *cv = fdk_canvas_create(40, 30);
+    fdk_canvas *reference = fdk_canvas_create(40, 30);
+    assert(cv && reference);
+    fdk_canvas_clear(cv, 0xff334455);
+    fdk_canvas_clear(reference, 0xff334455);
+    /* empty layers of several sizes change nothing */
+    for (int i = 0; i < 3; i++) {
+        int w = i == 0 ? 40 : i == 1 ? 12 : 30, h = i == 0 ? 30 : i == 1 ? 5 : 20;
+        assert(fdk_canvas_push_layer(cv, 2, 3, w, h));
+        assert(fdk_canvas_pop_layer(cv));
+    }
+    assert(same_pixels(cv, reference));
+    /* a drawn layer, then an empty one of the same size over the same
+     * place: the second pop must not repeat the first layer's pixels */
+    assert(fdk_canvas_push_layer(cv, 5, 5, 20, 15));
+    fdk_canvas_fill_rect(cv, 5, 5, 20, 15, 0xffff0000); /* the parent's coordinates */
+    assert(fdk_canvas_pop_layer(cv));
+    assert(px(cv, 10, 10) == 0xffff0000 && px(cv, 2, 2) == 0xff334455);
+    fdk_canvas_clear(reference, 0xff334455);
+    fdk_canvas_fill_rect(reference, 5, 5, 20, 15, 0xffff0000);
+    for (int i = 0; i < 2; i++) {
+        assert(fdk_canvas_push_layer(cv, 5, 5, 20, 15));
+        assert(fdk_canvas_pop_layer(cv));
+        assert(same_pixels(cv, reference));
+    }
+    /* a smaller layer that draws one pixel inside the kept buffer of the
+     * larger one: only that pixel changes */
+    assert(fdk_canvas_push_layer(cv, 7, 6, 6, 4));
+    fdk_canvas_fill_rect(cv, 7, 6, 1, 1, 0xff00ff00);
+    assert(fdk_canvas_pop_layer(cv));
+    fdk_canvas_fill_rect(reference, 7, 6, 1, 1, 0xff00ff00);
+    assert(same_pixels(cv, reference));
+    /* a larger layer than any before it */
+    assert(fdk_canvas_push_layer(cv, 0, 0, 40, 30));
+    fdk_canvas_fill_rect(cv, 39, 29, 1, 1, 0xff0000ff);
+    assert(fdk_canvas_pop_layer(cv));
+    fdk_canvas_fill_rect(reference, 39, 29, 1, 1, 0xff0000ff);
+    assert(same_pixels(cv, reference));
+    /* at half opacity too, with the damage far from the drawn pixel */
+    fdk_composite how = { FDK_BLEND_SOURCE_OVER, 0.5, NULL, FDK_MASK_ALPHA, 0, 0 };
+    assert(fdk_canvas_push_layer(cv, 0, 0, 40, 30));
+    fdk_canvas_fill_rect(cv, 30, 3, 4, 4, 0xffffffff);
+    assert(fdk_canvas_pop_layer_ex(cv, &how));
+    assert(fdk_canvas_push_layer(reference, 0, 0, 40, 30));
+    fdk_canvas_fill_rect(reference, 30, 3, 4, 4, 0xffffffff);
+    assert(fdk_canvas_pop_layer_ex(reference, &how));
+    assert(same_pixels(cv, reference));
+    /* an operator that writes everywhere still covers the whole layer */
+    fdk_composite clear = { FDK_BLEND_CLEAR, 1, NULL, FDK_MASK_ALPHA, 0, 0 };
+    assert(fdk_canvas_push_layer(cv, 0, 0, 40, 30));
+    assert(fdk_canvas_pop_layer_ex(cv, &clear));
+    for (int y = 0; y < 30; y++)
+        for (int x = 0; x < 40; x++)
+            assert(px(cv, x, y) == 0);
+    /* the 16-bit canvas keeps its samples and view the same way */
+    fdk_canvas *deep = fdk_canvas_create16(40, 30);
+    fdk_canvas *deep_reference = fdk_canvas_create16(40, 30);
+    assert(deep && deep_reference);
+    for (int i = 0; i < 2; i++) {
+        assert(fdk_canvas_push_layer(deep, 4, 4, 20, 10));
+        if (!i)
+            fdk_canvas_fill_rect(deep, 4, 4, 20, 10, 0xff00ff00);
+        assert(fdk_canvas_pop_layer(deep));
+    }
+    fdk_canvas_fill_rect(deep_reference, 4, 4, 20, 10, 0xff00ff00);
+    assert(memcmp(fdk_canvas_pixels16(deep), fdk_canvas_pixels16(deep_reference),
+                  (size_t)40 * 30 * 4 * sizeof(uint16_t)) == 0);
+    assert(same_pixels(deep, deep_reference));
+    fdk_canvas_destroy(deep);
+    fdk_canvas_destroy(deep_reference);
+    fdk_canvas_destroy(cv);
+    fdk_canvas_destroy(reference);
+}
+
 static void test_save_layer_nesting(void)
 {
     /* save, layer, save: the pop is refused, the restore closes the
@@ -1066,6 +1148,7 @@ int main(void)
     test_transparent_source_operators();
     test_transparent_source_primitives();
     test_save_layer_nesting();
+    test_layer_buffers();
     printf("composite_regression: all checks passed\n");
     return 0;
 }

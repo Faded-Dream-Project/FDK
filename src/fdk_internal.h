@@ -35,6 +35,12 @@ struct fdk_canvas {
     double opacity;       /* 0..1, applied to every source pixel */
     struct fdk_layer *layers; /* open compositing layers (composite.c) */
     int layer_n, layer_cap;
+    /* the buffers of the last popped layer (its pixels, and the 16-bit
+     * canvas's samples and view), kept for the next layer: a push that
+     * mapped fresh pages would pay for them in faults every time. The
+     * next layer takes a kept buffer when it is large enough. */
+    void *layer_cache[3];
+    size_t layer_cache_bytes[3];
     /* damage: what changed since the last present (Phase 5). The
      * primitives mark their rectangles; present() takes the list and
      * sends only those. At most 64 rectangles — more collapse into
