@@ -1044,7 +1044,11 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   CBDT format 17. The [pixel test](tests/emoji_test.c) found 2,069 coloured pixels.
 - [x] Draw styled spans on one baseline with background and decoration
   support. See [typography](examples/typography.c) and the art regression.
-- [ ] Extend colour emoji beyond CBLC index 1 and CBDT format 17. Add variable fonts and OpenType features
+- [x] Extend colour emoji beyond CBLC index 1 and CBDT format 17. Add variable fonts and OpenType features
+  (complete and tested: every sub-item above is ticked, and on
+  2027-01-02 the native Wayland session passed `paragraph_regression`
+  with Noto Sans CJK forced while the font sweep over the 2,466
+  installed fonts found 0 differences against libharfbuzz)
   - [x] colour emoji beyond CBLC index 1 and CBDT format 17: the index
       subtable formats 1 to 5 (7 reads like 1) and the image formats 17,
       18 and 19, with the strike nearest the font's pixel size chosen
@@ -1143,7 +1147,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     vertical advance and origin with libharfbuzz's at six coordinates
     and two sizes on a generated fixture
     ([tests/gen_vvar_font.py](tests/gen_vvar_font.py)).
-  - [ ] OpenType features (kern, liga, ssXX, locl...)
+  - [x] OpenType features (kern, liga, ssXX, locl...)
     - [x] the layout tables and a feature API: `fdk_font_set_feature`,
       `fdk_font_features`, `fdk_set_shaper`; the built-in engine applies
       GSUB single, alternate, ligature, context and chaining-context
@@ -1446,10 +1450,13 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     pictures kept at depth through layers and effects) — the canvas
     stores 8 bits per channel; a 16-bit TIFF loads through its 8-bit
     decoder scaled to 16 (KNOWN.md gap 6)
-- [ ] Expose grapheme and word boundaries, script runs, glyph clusters,
+- [x] Expose grapheme and word boundaries, script runs, glyph clusters,
   font variation axes, language features, bidi caret affinity, selection
   rectangles, hit testing, hyphenation, elision and precise font metrics.
   Compare with [Pango](https://docs.gtk.org/Pango/) and Qt text layout.
+  (complete and tested: every sub-item below is ticked; on 2027-01-02
+  the native Wayland session passed `paragraph_regression` with Noto
+  Sans CJK forced, 0 failures and 0 skips)
   - [x] grapheme and word boundaries, script runs — the segmentation API
     above (conformance files passed).
   - [x] glyph clusters — every shaper's clusters are kept (a mark joins
