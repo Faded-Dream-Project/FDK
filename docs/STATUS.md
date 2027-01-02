@@ -167,10 +167,25 @@ Open under Phase 3, in order (the exact next item first):
    remains behind Qt is recorded as KNOWN.md gap 9 (the exact double
    formulas against Qt's 8-bit integers); the two tables of
    docs/rendering.md are updated.
-7. (next) Retained render nodes, invalidation, batching, atlases,
-   render-thread sync, offscreen effects, shared contexts, texture
-   import/export, DMA-BUF, fences, device loss and readback — everything
-   software GL or the CPU can test; the hardware boxes stay unticked.
+7. (`346bcc7`) Retained rendering: `fdk_scene_get_stats` (frames by
+   path, batches, quads, textures, uploads, bytes held, offscreen
+   passes), `fdk_window_gl_sync` and `fdk_gl_area_sync` (a fence after
+   the last command; llvmpipe refuses glFenceSync, so a driver without
+   sync objects finishes the commands), and GL context loss: a context
+   that cannot be made current is dropped with everything made on it,
+   FDK_EVENT_GL_CONTEXT_LOST is reported, the canvas draws, the context
+   is made again before the next frame and FDK_EVENT_GL_CONTEXT_REGAINED
+   reported (src/gl_backend.c, src/scene_gl.c, src/gl_area.c;
+   `FDK_GL_SIMULATE_LOSS=n` for tests; `scene_gpu_probe` and
+   `gl_area_probe` under Mesa llvmpipe, which now runs in the sandbox
+   too: `__EGL_VENDOR_LIBRARY_DIRS` pointed at the prefix and
+   `LIBGL_ALWAYS_SOFTWARE=1`). Roadmap.md lists the sub-items done and
+   open: texture atlases, a render thread, texture import/export and
+   DMA-BUF (the last needs the hardware machine) stay open.
+7. (next) Texture atlases for the small path rasters of a scene (the
+   gallery's pulsing glow is re-rasterised and uploaded every frame, as
+   `fdk_scene_get_stats` shows), then a picture from a GL texture and a
+   canvas as a texture (texture import/export). Then Batch C.
 The hardware follow-up (2027-01-01/02, after the labwc report; the code
 fixes had been checked against the mock compositor and Xvfb, which have
 no EGL). In the native labwc session on the GTX 1050 Ti (labwc 0.8.3,
