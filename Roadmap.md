@@ -1403,6 +1403,48 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   atlases, render-thread synchronization, shader resources, offscreen effects,
   shared contexts, texture import/export, DMA-BUF, fences, device loss and
   readback. Test CPU fallback and mixed native and rendered content.
+  (what is done is ticked below; the rest stays open and is named)
+  - [x] retained render nodes and scene invalidation — the scene graph
+    (`fdk_scene`, `fdk_node`: groups, rectangles, circles, paths, images,
+    transforms, opacity, blend modes, clips, layers), damage per change,
+    partial frames, an unchanged scene sending nothing
+    ([scene_regression](tests/scene_regression.c), `scene_gallery`)
+  - [x] batching — rectangles and circles are drawn as batches of quads
+    through one signed-distance shader; `fdk_scene_get_stats` counts the
+    batches and quads, the textures and uploads, the offscreen passes
+    (src/scene_gl.c; `scene_gpu_probe` under Mesa llvmpipe)
+  - [x] shader resources — the three programs are linked once per context
+    and made again after a lost one
+  - [x] offscreen effects — a layer or a node with a blend mode of its own
+    is drawn into an offscreen buffer and composited by a shader with every
+    blend mode of `fdk_blend_mode` (a blur or a shadow on a node is open)
+  - [x] shared contexts — a window's GL areas share one context, and its
+    objects with the presentation context when the window has one
+  - [x] readback — `fdk_scene_readback` after either kind of frame; a GL
+    area's pixels reach the canvas through one readback a render
+  - [x] fences — `fdk_window_gl_sync`, `fdk_gl_area_sync`: a fence after
+    the last command and a bounded wait (a driver without sync objects
+    finishes the commands)
+  - [x] device loss — a context that cannot be made current is dropped
+    with everything made on it, `FDK_EVENT_GL_CONTEXT_LOST` is reported,
+    the canvas draws, the context is made again before the next frame and
+    `FDK_EVENT_GL_CONTEXT_REGAINED` reported (`FDK_GL_SIMULATE_LOSS=n`
+    for tests; both probes)
+  - [x] CPU fallback and mixed content — a frame the GL path cannot draw
+    goes to the canvas and the next GL frame is whole again; the window's
+    own chrome (the canvas) is drawn over every GL frame
+    (`scene_gpu_probe`)
+  - [ ] texture atlases — small path rasters in one texture (the gallery's
+    pulsing glow is re-rasterised and uploaded every frame, which
+    `fdk_scene_get_stats` shows)
+  - [ ] render-thread synchronization — the GL scene draws on the UI
+    thread; a render thread with fences handing frames to it is open
+  - [x] texture import/export — `fdk_gl_area_texture_from_image` (a
+    picture as a premultiplied texture the application owns) and
+    `fdk_gl_area_image_from_texture` (a texture's pixels as a picture);
+    `gl_area_probe` checks the round trip under llvmpipe
+  - [ ] DMA-BUF — a Wayland buffer shared with the compositor; the mock
+    compositor has no linux-dmabuf, so this needs the hardware machine
 - [x] Cover colour profiles, linear compositing, transfer functions, alpha
   conventions, high bit depths, orientation, metadata, incremental decoding,
   animation disposal, vector export and image allocation limits.
