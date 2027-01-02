@@ -1220,10 +1220,10 @@ so their encoded mid-grey is not sRGB mid-grey.
   is sRGB white; anything brighter clips to white and its detail is
   lost — an 8-bit SDR canvas has no headroom. 100 cd/m² becomes sRGB 186.
   The map is not reversible: `fdk_color_out` refuses the PQ space.
-* **Output:** FDK tells the platform nothing about colour spaces. On a
-  wide-gamut or HDR display the system shows the canvas as sRGB; HDR
-  output through a compositor protocol (Wayland's colour management
-  protocol, Windows' advanced colour) is not implemented.
+* **Output:** on Wayland a compositor with the colour management
+  protocol is told the colour space of every window (the next section);
+  X11 and Windows show the canvas as sRGB, and Windows' advanced colour
+  is not implemented.
 
 Verification: `tests/color_regression.c` checks the sRGB identity, the
 sRGB curve's linear toe, the primaries of Display P3, Adobe RGB and
@@ -1232,8 +1232,104 @@ against values computed independently from the published primaries and
 curves (for example Display P3 (0.9, 0.5, 0.2) is sRGB (245, 121, 13)),
 the grey of each space, white and black in every space, the PQ code of
 diffuse white (0.5806) and of 100 cd/m² (sRGB 186), round trips within a
-quantisation step, image conversion with alpha preserved, and the
-refused arguments.
+quantisation step, image conversion with alpha preserved, the refused
+arguments, and the canvases in a space below.
+
+### Canvases in a colour space
+
+A canvas can store its samples in a colour space other than sRGB:
+`fdk_canvas_create16_space` makes one, and a window made with
+`fdk_window_desc.color_space` has one for its canvas when the compositor
+shows that space (`fdk_window_color_space` says which it got). The
+samples are 16 bits per channel in that space, and every sRGB source
+drawn into the canvas is converted into the space as it is drawn, through
+linear light and the primaries' matrices: an `fdk_color` fill, stroke or
+gradient stop, text (the LCD blend per channel on the converted colour),
+an 8-bit picture, the samples of a 16-bit picture, a shadow's edge (its
+linear-light blend runs in the space). The same drawing therefore has
+the same colours on a display of that space, and the canvas holds what
+sRGB cannot:
+
+* `fdk_canvas_fill16` takes a colour as components (0..1) of a space and
+  converts it into the canvas's; on a canvas in Display P3 the P3 red
+  (1, 0, 0) is stored as such, where `fdk_color_in` would clip it to the
+  sRGB red.
+* `fdk_canvas_draw_image16_as` draws a 16-bit picture whose samples are
+  read as components of a space and converted into the canvas's; a
+  Rec. 2020 picture on a Display P3 canvas keeps what the two spaces
+  share and clips the rest to P3's gamut, channel by channel.
+
+Blends, layers, opacity and the blur act on the samples in the space
+(blending is in the encoded values, as on the sRGB canvas). The
+non-separable blend modes keep their sRGB luminance coefficients, and a
+blur on a PQ canvas runs on the encoded samples, which is not a blur in
+light. Two limits, documented rather than hidden.
+
+`fdk_canvas_pixels` of such a canvas returns the samples converted to
+sRGB (clipped channel by channel; PQ tone mapped as `fdk_color_in`
+does), and `fdk_canvas_write_ppm`, `fdk_canvas_save_png` and the other
+file writers write that view. The samples themselves are
+`fdk_canvas_pixels16`, `fdk_canvas_to_image16` and
+`fdk_canvas_save_png16`, in the canvas's space. Converting a source
+costs per pixel (a decode table, a 3×3 matrix and a curve per channel),
+so text and pictures draw several times slower than on an sRGB canvas;
+fills, strokes and gradients convert their colours once per draw.
+
+Verification: `tests/color_regression.c` (`test_wide`) checks the P3
+red as samples (65535, 0, 0) and its sRGB view (the sRGB red), the sRGB
+red drawn on a Display P3 canvas (0.9175, 0.2003, 0.1386 by the
+primaries' matrices: samples 60128, 13126, 9081, the same as
+`fdk_color_out`), six sRGB colours through each of four spaces and back
+within a level, an 8-bit picture's red converted, a Display P3 and a
+Rec. 2020 picture on an sRGB canvas (both clip to red) and on a P3 one
+(the P3 red stays), `fdk_canvas_fill16` on an 8-bit canvas equalling
+`fdk_color_in`, sRGB white on a PQ canvas as the code of 203 cd/m²
+(38055), a PQ fill above diffuse white shown as white by the view, and
+the refused arguments.
+
+### Colour management on Wayland
+
+On a compositor that offers `wp_color_manager_v1` FDK binds it and
+tells it the colour space of every window's surface: an image
+description per space (parametric: the named transfer function and
+primaries), shared by the surfaces that show it, with the perceptual
+intent. An ordinary window is described as sRGB; a window created in a
+wider space (above) is described in that space and its samples are
+shown as they are, 8 bits per channel of the space, so the compositor
+maps and tone maps them for each output. The compositor must advertise
+the parametric creators and the space's names for the window to get the
+space; otherwise the window is the sRGB one and `fdk_window_color_space`
+says so — the application draws the same either way, and a colour
+outside sRGB clips. Such a window draws through the canvas, never
+through GL. The first frame of a window waits for the compositor's
+answer to its description (one round trip at creation).
+
+`fdk_window_output_color` reports an output's colour space as the
+compositor describes it: the FDK space when the description is one FDK
+knows (sRGB, linear sRGB, Display P3, Adobe RGB with a 2.2 gamma,
+Rec. 2020 with BT.1886, Rec. 2100 with PQ), the compositor's own names
+(the protocol's enums) and the luminance range it reports, and whether
+the transfer function is HDR (PQ or HLG). A description FDK does not
+know is reported with its names and `FDK_COLOR_COUNT`. Without the
+protocol the call fails, naming the reason. The description is read
+when the output is bound and again whenever the compositor says it
+changed.
+
+Verification: the mock compositor's `color` scenario
+(`tests/clients/color_probe.c`) offers the protocol with two outputs
+(Display P3, 0.5..600 cd/m²; BT. 2020 with PQ, 0.005..1,000 cd/m²) and
+checks the wire: the manager bound and its supported sets read, one
+description per space (Display P3 and sRGB, no others), the P3 window's
+surface described with primaries 9 and transfer 9 at intent 0, an sRGB
+window's with 1 and 9, the two outputs' descriptions read through
+`get_information`, and the committed buffer's bytes — the P3 red as
+(255, 0, 0), the sRGB red converted as (234, 51, 35), a grey unchanged —
+which an sRGB buffer could not hold. A window asked for Rec. 2020 on a
+compositor that does not advertise BT.1886 stays sRGB. **What this does
+not verify:** that a real compositor accepts the descriptions, and what
+a wide-gamut or HDR display shows — those need the hardware (see
+docs/STATUS.md). [wide_canvas.c](../examples/wide_canvas.c) shows a
+Display P3 window with the fallback drawn honestly on other systems.
 
 ## Canvas performance
 

@@ -923,8 +923,24 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   - [ ] wide-gamut output: the canvas in a space wider than sRGB and the
     output's space reported by the platform (needs a compositor colour
     management protocol and a wide-gamut display to verify)
+    - [x] Wayland's colour management protocol on the client side: every
+      window's surface described (sRGB, or the space the window was made
+      in), the outputs' descriptions read (`fdk_window_output_color`),
+      on the mock compositor's `color` scenario — the wire and the P3
+      bytes of the committed buffer ([color_probe](tests/clients/color_probe.c))
+    - [x] a canvas in a colour space (`fdk_canvas_create16_space`,
+      `fdk_canvas_fill16`, `fdk_canvas_draw_image16_as`,
+      `fdk_window_desc.color_space`): every sRGB source converted into
+      the space, the sRGB view clipped ([color_regression](tests/color_regression.c),
+      [wide_canvas.c](examples/wide_canvas.c))
+    - [ ] a wide-gamut display shows it (hardware: docs/STATUS.md)
   - [ ] HDR output with highlights above diffuse white (needs an HDR
     display and protocol to verify)
+    - [x] the protocol side: a Rec. 2100 PQ window is described with the
+      PQ transfer function, the BT.2020 primaries and the luminances
+      (0..10,000 cd/m², 203 cd/m² white) when the compositor offers
+      `set_luminances`; a PQ canvas keeps codes above diffuse white
+    - [ ] an HDR display shows highlights above diffuse white (hardware)
 - [ ] High-performance canvas comparable to Qt Canvas Painter
   - [x] reproducible benchmark and optimisation of the measured
     bottlenecks — [perf_canvas](tests/clients/perf_canvas.c) measures

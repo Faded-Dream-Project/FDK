@@ -492,6 +492,17 @@ references in the docs.
    Duotone or an n-colour one), a grey profile without a curve or a
    one-input table, and a CMYK profile on anything but a TIFF's inks are
    reported by `fdk_image_info_icc_summary` but not applied.
+   Wide-gamut and HDR output exists only on Wayland compositors that
+   offer `wp_color_manager_v1` (docs/rendering.md, "Colour management
+   on Wayland"): the window's surface is described to the compositor and
+   a canvas in a colour space keeps its samples in that space. It was
+   checked against the mock compositor only — no real compositor's
+   answer and no wide-gamut or HDR display has been seen (docs/STATUS.md
+   has the commands). On such a canvas the non-separable blend modes
+   keep their sRGB luminance coefficients and a blur on a PQ canvas runs
+   on the encoded samples; a window in a space draws through the canvas,
+   never through GL; X11 and Windows have no colour management and
+   Windows' advanced colour is not implemented.
 6. **A window's canvas stores 8 bits per channel.** A canvas with 16
    bits per channel (`fdk_canvas_create16`, src/canvas16.c) keeps a
    composition at depth through layers, masks, operators, gradients,

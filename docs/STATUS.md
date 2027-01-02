@@ -187,10 +187,23 @@ Open under Phase 3, in order (the exact next item first):
    (src/gl_area.c; `gl_area_probe` checks the round trip under llvmpipe:
    opaque and transparent pixels exact, the translucent ones within the
    premultiplied quantization).
-7. (next) Texture atlases for the small path rasters of a scene (the
+7. (open) Texture atlases for the small path rasters of a scene (the
    gallery's pulsing glow is re-rasterised and uploaded every frame, as
    `fdk_scene_get_stats` shows), then a render thread. DMA-BUF waits for
-   the hardware machine. Then Batch C.
+   the hardware machine.
+8. Wide gamut and HDR on Wayland: the colour management protocol
+   (`wp_color_manager_v1`, src/wayland_color.inc: every window's surface
+   described to the compositor, sRGB or the space it was made in), the
+   outputs' colour spaces (`fdk_window_output_color`) and canvases in a
+   colour space (`fdk_canvas_create16_space`, `fdk_canvas_fill16`,
+   `fdk_canvas_draw_image16_as`, `fdk_window_desc.color_space`,
+   `fdk_window_color_space`; every sRGB source converted into the space
+   as it is drawn). Checked on the mock compositor's `color` scenario
+   (the wire and the committed buffer's P3 bytes) and in
+   `color_regression`; `wide_canvas` is the example. The hardware boxes
+   stay unticked: a real compositor's answer and a wide or HDR display
+   are unverified (commands below).
+9. (next) Batch C, Phase 4.
 The hardware follow-up (2027-01-01/02, after the labwc report; the code
 fixes had been checked against the mock compositor and Xvfb, which have
 no EGL). In the native labwc session on the GTX 1050 Ti (labwc 0.8.3,
@@ -253,9 +266,33 @@ The hardware commands and their results:
   position differences; variable instances: 0 fonts, 0 instances,
   0 agree).
 
-Items 7–10 of Phase 3 and Phase 4 items 11–20 are not started
-(see Roadmap.md for their lines; every parent box stays unticked
-until all of its sub-items are). Phase 4 would start with the Lists
+The colour management follow-up for the hardware machine: it needs a
+compositor that offers the staging protocol `wp_color_manager_v1`
+(`wayland-info | grep wp_color_manager_v1` says whether yours does) and
+a wide-gamut or HDR output. From the FDK directory after
+`make clients examples`:
+
+- `./build/clients/color_probe --backend wayland` on a compositor with
+  the protocol: it prints each output's space (expect the display's,
+  e.g. `space 2 primaries 9 transfer 9` for a P3 output, `hdr 1` with
+  a PQ or HLG one) and the window's colour space; its checks that name
+  the mock's two outputs fail elsewhere, which is expected — the
+  printed lines are the result.
+- `./build/examples/wide_canvas --backend wayland`: the window must say
+  `canvas in Display P3 (16 bits per channel)` and the first row (the
+  P3 swatches) must differ from the second (the sRGB-clipped ones) on
+  a wide display; on an sRGB display the compositor maps the first row
+  into sRGB and the rows look alike.
+- `./build/examples/wide_canvas --backend wayland --dump /tmp/wide.ppm`
+  writes the sRGB view (the clipped picture) whatever the display.
+- HDR: a window made with `.color_space = FDK_COLOR_REC2100_PQ` on a PQ
+  output (`color_probe` prints `hdr 1`): a `fdk_canvas_fill16` with PQ
+  components above the diffuse-white code (0.5807) must show brighter
+  than white on the display. There is no example for it yet.
+
+Items 7 (atlases, a render thread, DMA-BUF) and 10 of Phase 3 and
+Phase 4 items 11–20 are not started (see Roadmap.md for their lines;
+every parent box stays unticked until all of its sub-items are). Phase 4 would start with the Lists
 (item 11, in-place editing first — the branch at
 the end of the TABLE case of `fdk__data_click` in `src/widget_data.c`,
 which already reports `on_activate`, opens an FDK_W_ENTRY over the

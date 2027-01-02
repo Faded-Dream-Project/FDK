@@ -381,6 +381,24 @@ components in another (non-HDR) space. See
 [color_spaces.c](../examples/color_spaces.c) and the
 [rendering guide](rendering.md#colour-spaces).
 
+To keep such colours instead, make the canvas in their space: a window
+created with `.color_space = FDK_COLOR_DISPLAY_P3` stores its samples
+in Display P3 on a Wayland compositor that manages colour (and is an
+ordinary sRGB window elsewhere — `fdk_window_color_space` says which),
+and the same drawing code runs on both. Wide colours go in as
+components:
+
+```c
+fdk_canvas *cv = fdk_window_canvas(win);
+/* the P3 red, which fdk_color_in would clip to the sRGB red */
+fdk_canvas_fill16(cv, 10, 10, 40, 40, FDK_COLOR_DISPLAY_P3, 1.0, 0.0, 0.0, 1.0);
+fdk_canvas_fill_rect(cv, 60, 10, 40, 40, FDK_RGB(200, 30, 30));  /* an sRGB colour: converted */
+```
+
+`fdk_window_output_color` reports each output's colour space as the
+compositor describes it. See [wide_canvas.c](../examples/wide_canvas.c)
+and the [rendering guide](rendering.md#canvases-in-a-colour-space).
+
 ## 6. Text
 
 ```c
