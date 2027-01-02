@@ -552,12 +552,16 @@ references in the docs.
    120; and `perf_scene --backend wayland --frames 120` reported
    `path=gpu`, `pacing=frame-callback` and the NVIDIA renderer but 51.7
    fps with 400 moving nodes and 49.6 fps with 20 moving (earlier 40.9
-   and 39.7), not near the 144 Hz output's refresh — the benchmark's
-   settle loop waits out a 16 ms FDK event timeout per frame and the
-   frame callback does not produce one. Gap 7 therefore stays open for
-   the swap-count and Wayland frame-rate criteria; the stall and
-   first-frame issues are resolved and verified, and the wrong-backend
-   capture check now skips honestly on Wayland.
+   and 39.7), not near the 144 Hz output's refresh — the benchmark then
+   waited after each present with a 16 ms event timeout, which no frame
+   callback ends. It is driven by the window's frame clock since (the
+   nodes move in the frame callback, the loop presents on the tick; the
+   perf line reports the paced rate, the drawing time apart from it and
+   the estimated refresh), and the run on that output is still to be
+   made. Gap 7 therefore stays open for the swap-count and Wayland
+   frame-rate criteria; the stall and first-frame issues are resolved
+   and verified, and the wrong-backend capture check now skips honestly
+   on Wayland.
 8. **CID-keyed CFF fonts drew nothing** (Noto Sans CJK, Noto Serif CJK
    — their TTCs, every face; reported 2027-01-01 on the installed
    fonts) — resolved 2027-01-02. The CFF binder bounded each font DICT's

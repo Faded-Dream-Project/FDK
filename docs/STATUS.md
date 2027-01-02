@@ -168,9 +168,15 @@ The hardware commands and their results:
   wayland --frames 120` reported `path=gpu`, `pacing=frame-callback`,
   `renderer=NVIDIA GeForce GTX 1050 Ti/PCIe/SSE2`, 51.7 fps (400 moving
   nodes) and 49.6 fps (20 moving) in the last run (40.9 and 39.7 earlier).
-  That is not near the 144 Hz output's refresh; the settle loop waits out
-  a 16 ms `fdk_wait_event` timeout per frame (the frame callback produces
-  no FDK event), which bounds the reported rate before drawing time.
+  That is not near the 144 Hz output's refresh; the benchmark then
+  waited after each present with a 16 ms `fdk_wait_event` timeout per
+  frame (the frame callback produces no FDK event), which bounds the
+  reported rate before drawing time. Since then the frame clock drives
+  the benchmark (no timed wait); to confirm on that output:
+  `FDK_RENDER=gpu ./build/clients/perf_scene --backend wayland --frames
+  120` must report `fps` near its `refresh_hz` (about 144) and a
+  `draw_ms` well under 7, with `draw_fps` the rate the drawing alone
+  reaches.
 - The fonts: `FDK_TEST_CJK_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
   ./build/paragraph_regression` reported 0 failures, 0 skips;
   `./build/cff_regression` reported OK; the user confirmed the vertical

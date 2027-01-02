@@ -2,22 +2,27 @@
  * perf_scene — a retained scene graph under load: N nodes (rectangles,
  * circles and stroked paths) moving in a window, presented for a number
  * of frames through the canvas, or through GL when the window has a
- * context (FDK_RENDER=gpu). Reports the frames per second, the pixels
- * presented per frame on average (a changed node presents only its two
- * places) and which path drew the frames; with GL it also names the
- * renderer, so a software renderer (llvmpipe under Xvfb) is reported as
- * what it is. The numbers say nothing about a hardware GPU.
+ * context (FDK_RENDER=gpu). Reports the frames per second, the time the
+ * drawing of one frame takes on average (apart from the pacing, with
+ * the rate that drawing alone would reach), the pixels presented per
+ * frame on average (a changed node presents only its two places) and
+ * which path drew the frames; with GL it also names the renderer, so a
+ * software renderer (llvmpipe under Xvfb) is reported as what it is.
+ * The numbers say nothing about a hardware GPU.
  *
- * On Wayland a compositor shows a window only after its first
- * configure and answers every frame with a callback; the backend keeps
- * a frame presented before the configure and queues one presented
- * while a callback is owed. A loop that never processes an event would
- * present into the void: nothing drawn, the path left the CPU's and
- * the timings zero. So after every present the benchmark waits, without
- * presenting again, until nothing is pending: on Wayland the rate it
- * reports is the rate the compositor shows frames at (its refresh, at
- * most; pacing=frame-callback), on X11 nothing is ever pending and the
- * loop measures the drawing alone (pacing=none).
+ * The window's frame clock drives the animation, as it drives any
+ * animation in FDK: the nodes move once per frame, before the frame is
+ * drawn, and the loop presents on the tick that follows. Under Wayland
+ * a frame runs right after the compositor answered the frame before
+ * (pacing=frame-callback), so the rate reported is the rate the
+ * compositor shows frames at, the output's refresh at most; under X11
+ * and Windows the clock runs on a timer at the estimated refresh
+ * (pacing=timer). The drawing time is what the pacing leaves out: a
+ * frame rate held down by the compositor says nothing about the drawing,
+ * and a drawing time above the refresh interval would show as a rate
+ * below it. The first frame is special on Wayland — nothing is
+ * committed before the compositor's configure — and its time, from the
+ * present to the compositor's answer, is reported on its own.
  */
 #include "args.h"
 
@@ -29,22 +34,55 @@
 #define NODES 400
 #define BG 0xff14141eu
 
-/* let the frame just presented be shown before the next one: the
- * events of the wayland backend are processed here (the configure, the
- * frame callbacks), nothing else is drawn */
-static int settle(fdk_window *win)
+static const fdk_color colours[] = { 0xffe0533fu, 0xff3fd068u, 0xff4f9deau, 0xffc8a44du,
+                                     0xffb06adbu, 0xff6ad4c8u };
+
+static fdk_node *nodes[NODES];
+static double px[NODES], py[NODES], vx[NODES], vy[NODES];
+static int area_w, area_h, moving = NODES;
+
+/* one step of the moving nodes: a changed node marks its two places */
+static void move_nodes(void)
 {
+    for (int i = 0; i < moving; i++) {
+        px[i] += vx[i];
+        py[i] += vy[i];
+        if (px[i] < 20 || px[i] > area_w - 20)
+            vx[i] = -vx[i];
+        if (py[i] < 20 || py[i] > area_h - 20)
+            vy[i] = -vy[i];
+        if (i % 3 == 1)
+            fdk_node_set_rect(nodes[i], px[i] - 20, py[i] - 14, 40, 28, 8, colours[i % 6]);
+        else if (i % 3 == 2)
+            fdk_node_set_circle(nodes[i], px[i], py[i], 16, colours[i % 6]);
+    }
+}
+
+/* the frame clock's callback: the nodes move before the frame is drawn */
+static bool on_frame(fdk_window *win, const fdk_frame_times *times, void *user)
+{
+    (void)win;
+    (void)times;
+    (void)user;
+    move_nodes();
+    return true;
+}
+
+/* the first frame on its way to the compositor: on Wayland the present
+ * made before the configure is kept and committed on it, and the
+ * compositor's answer to that frame ends the wait; on X11 nothing is
+ * ever pending and this returns at once */
+static double settle_first(fdk_window *win)
+{
+    double start = fdk_time_ms();
     fdk_event ev;
     int waited = 0;
     while (fdk_window_frame_pending(win) && waited < 2000) {
-        fdk_wait_event(&ev, 16);
-        waited += 16;
+        fdk_wait_event(&ev, 5);
+        waited += 5;
     }
-    return waited;
+    return fdk_time_ms() - start;
 }
-
-static const fdk_color colours[] = { 0xffe0533fu, 0xff3fd068u, 0xff4f9deau, 0xffc8a44du,
-                                     0xffb06adbu, 0xff6ad4c8u };
 
 int main(int argc, char **argv)
 {
@@ -64,16 +102,14 @@ int main(int argc, char **argv)
         fdk_shutdown();
         return 1;
     }
-    int x, y, w, h;
-    fdk_window_content_rect(win, &x, &y, &w, &h);
+    int x, y;
+    fdk_window_content_rect(win, &x, &y, &area_w, &area_h);
     fdk_scene *sc = fdk_scene_create();
     fdk_scene_set_background(sc, BG);
-    fdk_node *nodes[NODES];
-    double px[NODES], py[NODES], vx[NODES], vy[NODES];
     srand(7);
     for (int i = 0; i < NODES; i++) {
-        px[i] = 20 + (rand() % (w - 40));
-        py[i] = 20 + (rand() % (h - 40));
+        px[i] = 20 + (rand() % (area_w - 40));
+        py[i] = 20 + (rand() % (area_h - 40));
         vx[i] = ((rand() % 7) - 3) * 0.75;
         vy[i] = ((rand() % 7) - 3) * 0.75;
         if (vx[i] == 0)
@@ -116,40 +152,57 @@ int main(int argc, char **argv)
         if (r)
             renderer = (const char *)r;
     }
+    const char *pacing = strcmp(fdk_backend_name(), "wayland") == 0 ? "frame-callback" : "timer";
+    fdk_event ev;
     /* every node moving: more changed places than the damage list holds,
      * so every frame is whole; then 20 moving nodes: partial frames */
-    bool paced = fdk_window_frame_pending(win) || strcmp(fdk_backend_name(), "wayland") == 0;
     for (int pass = 0; pass < 2; pass++) {
-        int moving = pass == 0 ? NODES : 20;
+        moving = pass == 0 ? NODES : 20;
         unsigned long presented = 0;
         double start = fdk_time_ms();
         fdk_window_present(win); /* the first, whole frame */
-        settle(win);             /* shown: the configure answered, the callback back */
-        double first = fdk_time_ms() - start;
+        double first = settle_first(win);
+        uint64_t clock = fdk_window_add_frame_callback(win, on_frame, NULL);
+        double draw_ms = 0;
+        int shown = 0, missed = 0;
         for (int f = 0; f < frames; f++) {
-            for (int i = 0; i < moving; i++) {
-                px[i] += vx[i];
-                py[i] += vy[i];
-                if (px[i] < 20 || px[i] > w - 20)
-                    vx[i] = -vx[i];
-                if (py[i] < 20 || py[i] > h - 20)
-                    vy[i] = -vy[i];
-                if (i % 3 == 1)
-                    fdk_node_set_rect(nodes[i], px[i] - 20, py[i] - 14, 40, 28, 8, colours[i % 6]);
-                else if (i % 3 == 2)
-                    fdk_node_set_circle(nodes[i], px[i], py[i], 16, colours[i % 6]);
+            /* the clock wakes the loop with a tick once the frame's
+             * callback ran; a compositor that answers nothing for two
+             * seconds is counted as a missed frame and the clock goes on
+             * at the refresh rate by itself */
+            if (!fdk_wait_event(&ev, 2000)) {
+                missed++;
+                continue;
             }
+            if (ev.type != FDK_EVENT_TICK) {
+                f--; /* an input or platform event: the frame is still due */
+                continue;
+            }
+            double t0 = fdk_time_us() / 1000.0;
             fdk_window_present(win);
-            settle(win);
+            draw_ms += fdk_time_us() / 1000.0 - t0;
             presented += fdk_window_last_present_pixels(win);
+            shown++;
         }
+        fdk_window_remove_frame_callback(win, clock);
         double ms = fdk_time_ms() - start - first;
-        printf("perf: scene nodes=%d moving=%d frames=%d fps=%.1f first_frame_ms=%.1f "
-               "avg_present_pixels=%lu path=%s renderer=%s pacing=%s\n",
-               NODES, moving, frames, ms > 0 ? frames * 1000.0 / ms : 0.0, first,
-               frames ? presented / (unsigned long)frames : 0,
-               fdk_scene_last_path(sc) == FDK_SCENE_GPU ? "gpu" : "cpu", renderer,
-               paced ? "frame-callback" : "none");
+        fdk_frame_times times;
+        int have_times = fdk_window_frame_times(win, &times);
+        double draw_avg = shown ? draw_ms / shown : 0;
+        printf("perf: scene nodes=%d moving=%d frames=%d fps=%.1f "
+               "draw_ms=%.3f draw_fps=%.1f first_frame_ms=%.1f "
+               "avg_present_pixels=%lu path=%s renderer=%s pacing=%s refresh_hz=",
+               NODES, moving, frames, ms > 0 ? shown * 1000.0 / ms : 0.0, draw_avg,
+               draw_avg > 0 ? 1000.0 / draw_avg : 0.0, first,
+               shown ? presented / (unsigned long)shown : 0,
+               fdk_scene_last_path(sc) == FDK_SCENE_GPU ? "gpu" : "cpu", renderer, pacing);
+        if (have_times == 1 && times.refresh_interval_us > 0)
+            printf("%.2f", 1e6 / (double)times.refresh_interval_us);
+        else
+            printf("unknown");
+        if (missed)
+            printf(" missed=%d", missed);
+        printf("\n");
     }
     fdk_window_destroy(win);
     fdk_scene_destroy(sc);

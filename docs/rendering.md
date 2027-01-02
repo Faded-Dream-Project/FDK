@@ -901,10 +901,18 @@ the depth and layer limits, refused arguments), bounds, change tracking
 and damage, and the canvas drawing against layer compositing done by
 hand. `examples/scene_gallery.c` animates a scene on either path and
 `tests/clients/perf_scene.c` measures both (400 nodes: whole frames with
-every node moving, partial frames with 20; on Wayland it settles each
-present and reports `pacing=frame-callback` on the perf line, while X11
-measures the drawing alone, `pacing=none`; the settle loop waits out a
-16 ms event timeout per frame). The GL path was verified
+every node moving, partial frames with 20). The window's frame clock
+drives it: the nodes move in the frame callback and the loop presents
+on the tick, so on Wayland a frame runs right after the compositor
+answered the one before (`pacing=frame-callback`: the rate is the one
+the compositor shows frames at) and on X11 the clock paces at the
+estimated refresh (`pacing=timer`). The perf line reports that paced
+rate (`fps`), the output's refresh as the clock estimated it
+(`refresh_hz`), and the drawing apart from the pacing (`draw_ms` per
+frame and `draw_fps`, the rate the drawing alone would reach). (An
+earlier version waited after each present with a 16 ms event timeout,
+which no frame callback ends, and so reported at most about 60 fps
+whatever the output's refresh.) The GL path was verified
 under Xvfb with Mesa llvmpipe (software rendering). On 2027-01-01 a
 native Wayland session (labwc 0.8.3 on wlroots 0.18.2, NVIDIA GeForce
 GTX 1050 Ti, driver 550.163.01) passed the CPU canvas path
@@ -929,9 +937,10 @@ reported 3 PASS, 0 failures. X11 equivalents passed
 `path=gpu`, `pacing=frame-callback`, `renderer=NVIDIA GeForce GTX 1050
 Ti/PCIe/SSE2`, 51.7 fps with 400 moving nodes and 49.6 fps with 20
 moving (earlier runs 40.9 and 39.7), below the 144 Hz output's refresh:
-the settle loop waits out a 16 ms FDK event timeout per frame (the frame
-callback produces no FDK event), which bounds the rate before drawing
-time.
+the benchmark then waited after each present with a 16 ms event timeout,
+which no frame callback ends, so its rate was bounded before any drawing
+time. It is driven by the frame clock since (the rate and the drawing
+time are reported apart); that run is still to be made.
 
 ## GL areas
 
