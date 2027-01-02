@@ -1468,12 +1468,29 @@ static int image_decode(unsigned char *buf, size_t n, fdk_image *out, const char
     uint8_t *profile = ok && out->pixels && !(flags & FDK_IMAGE_KEEP_PROFILE)
                            ? fdk__image_profile(buf, n, &profile_len)
                            : NULL;
-    free(buf);
-    if (profile) {
-        if (fdk__icc_matrix_rgb(profile, profile_len))
+    if (profile && profile_len >= 20 && !memcmp(profile + 16, "CMYK", 4) &&
+        n >= 4 && !memcmp(buf, "II", 2)) {
+        /* a CMYK TIFF with a CMYK profile: its inks convert through the
+         * profile, not by their plain inversion */
+        uint8_t *inks = NULL;
+        int iw, ih;
+        if (fdk__tiff_decode_inks(buf, n, &iw, &ih, &inks)) {
+            fdk_image conv;
+            memset(&conv, 0, sizeof conv);
+            if (fdk__icc_apply_cmyk(profile, profile_len, inks, iw, ih, &conv)) {
+                free(out->pixels);
+                *out = conv;
+            } else {
+                fdk_image_free(&conv);
+            }
+            free(inks);
+        }
+    } else if (profile) {
+        if (fdk__icc_applies(profile, profile_len))
             fdk__icc_apply(profile, profile_len, out);
-        free(profile);
     }
+    free(buf);
+    free(profile);
     if (!ok || !out->pixels) {
         if (named) {
             /* the decoder says what is wrong with the file; keep that */

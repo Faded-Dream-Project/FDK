@@ -606,6 +606,13 @@ bool fdk__icc_summary(const uint8_t *p, size_t n, fdk_icc_summary *out);
 bool fdk__icc_description(const uint8_t *p, size_t n, char *out, size_t cap);
 /* Is it a matrix/TRC RGB profile, one fdk__icc_apply converts through? */
 bool fdk__icc_matrix_rgb(const uint8_t *p, size_t n);
+/* Is it a profile fdk__icc_apply converts through (a matrix/TRC RGB, a
+ * grey or a lookup-table RGB profile)? */
+bool fdk__icc_applies(const uint8_t *p, size_t n);
+/* The four inks of a CMYK picture (C, M, Y, K bytes per pixel) through
+ * a CMYK lookup-table profile to an RGB picture. */
+bool fdk__icc_apply_cmyk(const uint8_t *profile, size_t n, const uint8_t *cmyk, int w, int h,
+                         fdk_image *out);
 /* Convert an image's pixels from the profile to sRGB. */
 bool fdk__icc_apply(const uint8_t *profile, size_t n, fdk_image *img);
 bool fdk__jpeg_decode(const uint8_t *p, size_t n, fdk_image *out);
@@ -640,6 +647,7 @@ fdk_anim_image *fdk__webp_decode_anim(const uint8_t *p, size_t n);
 bool fdk__webp_decode(const uint8_t *p, size_t n, fdk_image *out);
 bool fdk__tiff_decode(const uint8_t *p, size_t n, fdk_image *out);
 bool fdk__tiff_decode16(const uint8_t *p, size_t n, fdk_image16 *out);
+bool fdk__tiff_decode_inks(const uint8_t *p, size_t n, int *w, int *h, uint8_t **inks);
 /* zlib streams (RFC 1950) for decoders outside src/image.c */
 bool fdk__inflate_zlib(const unsigned char *in, size_t n, unsigned char **out, size_t *out_n);
 

@@ -37,6 +37,12 @@ import zlib
 
 COLOURS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (200, 100, 30), (1, 2, 3), (128, 128, 128),
            (250, 250, 250), (16, 200, 90)]
+# the inks of the CMYK picture: C, M, Y, K per pixel
+INKS = [(0, 0, 0, 0), (255, 0, 0, 0), (0, 255, 0, 0), (0, 0, 255, 0), (200, 100, 30, 40), (1, 2, 3, 250),
+        (128, 128, 128, 128), (16, 200, 90, 255)]
+# the grey profile's pictures hold grey samples
+GREYS = [(255, 255, 255), (0, 0, 0), (128, 128, 128), (200, 200, 200), (1, 1, 1), (250, 250, 250),
+         (16, 16, 16), (90, 90, 90)]
 W, H = 4, 2
 
 
@@ -167,8 +173,121 @@ class RgbProfile:
         self.m = [[struct.unpack(">i", s15(v))[0] / 65536.0 for v in row] for row in m]
 
 
-GREY = profile([(b"wtpt", xyz(*D50)), (b"kTRC", curv_gamma(2.2)), (b"desc", desc_v2("FDK grey (not applied)"))],
+GREY = profile([(b"wtpt", xyz(*D50)), (b"kTRC", curv_gamma(2.2)), (b"desc", desc_v2("FDK grey"))],
                space=b"GRAY")
+
+
+# ---- lookup-table profiles ------------------------------------------------
+
+D65_TO_D50 = adapt([[1, 0, 0], [0, 1, 0], [0, 0, 1]], D65, D50)
+SRGB_TO_XYZ = prim_matrix(SRGB, (0.3127, 0.3290))
+SRGB_FROM_XYZ = inv3(SRGB_TO_XYZ)
+D50_TO_D65 = adapt([[1, 0, 0], [0, 1, 0], [0, 0, 1]], D50, D65)
+
+
+def xyz_d50(lin):
+    """linear sRGB as XYZ relative to D50 (the profile connection space
+    the lookup tables store)"""
+    xyzd65 = [sum(SRGB_TO_XYZ[k][c] * lin[c] for c in range(3)) for k in range(3)]
+    return [sum(D65_TO_D50[k][c] * xyzd65[c] for c in range(3)) for k in range(3)]
+
+
+def corners(xyz_of, n):
+    """the 2^n grid points of a colour lookup table in their stored
+    order: the first input varies slowest, the last one fastest"""
+    out = []
+    for i0 in range(2):
+        for rest in _product(range(2), repeat=n - 1) if n > 1 else [()]:
+            out.append(xyz_of((i0,) + rest))
+    return out
+
+
+def _product(values, repeat):
+    if repeat == 0:
+        return [()]
+    out = [()]
+    for _ in range(repeat):
+        out = [x + (v,) for x in out for v in values]
+    return out
+
+
+GAMMA22 = [(v / 255.0) ** 2.2 for v in range(256)]
+IDENTITY = [v / 255.0 for v in range(256)]
+
+
+class LutProfile:
+    """an RGB or CMYK profile whose A2B0 tag is a lookup table: input
+    tables of gamma 2.2 (or the identity), a 2-point grid a dimension
+    holding the XYZ of sRGB's linear conversion of the device values,
+    identity output tables. `kind` is 'lut8', 'lut16' or 'mab'."""
+
+    def __init__(self, kind, description, n=3, version=None):
+        self.kind, self.n, self.description = kind, n, description
+        self.in_tables = GAMMA22 if n in (1, 3) else IDENTITY
+        self.eight = kind == "lut8"
+        self.xyz_of = lambda bits: xyz_d50([1 - bits[c] * bits[3] for c in range(3)]) if n == 4 \
+            else xyz_d50([bits[0]] * 3) if n == 1 else xyz_d50([(bits[c]) for c in range(3)])
+        pts = corners(self.xyz_of, n)
+        matrix = b"".join(s15(1 if r == c else 0) for r in range(3) for c in range(3))
+        if kind == "mab":
+            a = b"para" + b"\0" * 4 + be16(0) + be16(1) + s15(2.2)
+            clut = b"".join(be16(2) for _ in range(16)) + bytes([2]) + b"".join(
+                be16(int(round(x * 32768))) for p in pts for x in p)
+            b = b"curv" + b"\0" * 4 + be32(0)
+            # the tag's header is 20 bytes; the offsets count from its start
+            tag = b"mAB " + b"\0" * 4 + bytes([n, 3]) + be16(20 + len(a) + len(clut)) + be16(0) + be16(0) + \
+                be16(20 + len(a)) + be16(20) + a + clut + b
+        elif kind == "lut8":
+            in_tab = bytes(int(round(v * 255)) for c in range(n) for v in self.in_tables)
+            clut = b"".join(bytes(min(255, int(round(x * 128))) for x in p) for p in pts)
+            tag = b"mft1" + b"\0" * 4 + bytes([n, 3, 2, 0]) + matrix + in_tab + clut + bytes(range(256)) * 3
+        else:
+            in_tab = b"".join(be16(int(round(v * 65535))) for c in range(n) for v in self.in_tables)
+            clut = b"".join(be16(int(round(x * 32768))) for p in pts for x in p)
+            out_tab = b"".join(be16(v * 257) for c in range(3) for v in range(256))
+            tag = b"mft2" + b"\0" * 4 + bytes([n, 3, 2, 0]) + matrix + be16(256) + be16(256) + in_tab + clut + out_tab
+        # the evaluation reads the quantized tables back, as a decoder does
+        self.points = []
+        for p in pts:
+            self.points.append([min(255, int(round(x * 128))) / 128.0 for x in p] if kind == "lut8" else
+                               [int(round(x * 32768)) / 32768.0 for x in p])
+        self.a = [int(round(v * 255)) / 255.0 for v in self.in_tables] if kind == "lut8" else \
+            [int(round(v * 65535)) / 65535.0 for v in self.in_tables]
+        self.bytes = profile([(b"wtpt", xyz(*D50)), (b"A2B0", tag), (b"desc", desc_v2(description))],
+                             space=b"RGB " if n == 3 else b"GRAY" if n == 1 else b"CMYK",
+                             version=version or 0x02100000)
+
+    def convert(self, dev):
+        """the device samples (0..255) in sRGB, the Python evaluation of
+        the pipeline: the input tables, the table interpolated as
+        littlecms does (linear over the leading inputs, a tetrahedron over
+        the last three whose vertices are the chain adding those inputs
+        largest place in the cell first), XYZ to sRGB"""
+        v = [self.a[x] for x in dev]
+        n = self.n
+        lead = n - 3 if n >= 3 else n
+        # the tetrahedron's inputs, the largest place in the cell first
+        # (a stable sort: equals keep the input order)
+        order = sorted(range(lead, n), key=lambda c: -v[c])
+        places = [v[c] for c in order]
+        weights = [1 - places[0], places[0] - places[1], places[1] - places[2], places[2]] if n >= 3 else [1.0]
+        out = [0.0, 0.0, 0.0]
+        for corner in range(1 << lead):
+            w = 1.0
+            high = set()
+            for c in range(lead):
+                if (corner >> c) & 1:
+                    w *= v[c]
+                    high.add(c)
+                else:
+                    w *= 1 - v[c]
+            for k in range(len(weights)):
+                index = 0
+                for c in range(n):
+                    index = index * 2 + (1 if c in high or c in order[:k] else 0)
+                for o in range(3):
+                    out[o] += w * weights[k] * self.points[index][o]
+        return xyz_to_srgb(out)
 
 PROFILES = {
     "adobe": RgbProfile(ADOBE, 2.2, "FDK Adobe-like RGB (gamma 2.2)"),
@@ -183,6 +302,13 @@ PROFILES = {
     "para4": RgbProfile(SRGB, (4, [2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045, 0.01, 0.002]),
                         "FDK parametric type 4"),
     "grey": GREY,
+    # a grey profile given as a lookup table of one input, without a kTRC
+    "greylut": LutProfile("lut16", "FDK grey lut16", n=1),
+    # lookup-table RGB profiles of the three kinds, and a CMYK one
+    "lut8": LutProfile("lut8", "FDK lut8 RGB"),
+    "lut16": LutProfile("lut16", "FDK lut16 RGB"),
+    "mab": LutProfile("mab", "FDK lutAtoB RGB (v4)", version=0x04300000),
+    "cmyk": LutProfile("lut8", "FDK CMYK lut8", n=4),
 }
 PNG_ONLY = {"para0", "para1", "para2", "para4"}
 
@@ -209,9 +335,6 @@ def decode(curve, x):
     return curve[lo] + (curve[hi] - curve[lo]) * (i - lo)
 
 
-SRGB_TO_XYZ = prim_matrix(SRGB, (0.3127, 0.3290))
-SRGB_FROM_XYZ = inv3(SRGB_TO_XYZ)
-D50_TO_D65 = adapt([[1, 0, 0], [0, 1, 0], [0, 0, 1]], D50, D65)
 
 
 def convert(p, rgb):
@@ -227,14 +350,62 @@ def convert(p, rgb):
     return out
 
 
+def xyz_to_srgb(xyzd50):
+    """XYZ relative to D50 as sRGB samples"""
+    xyzd65 = [sum(D50_TO_D65[k][c] * xyzd50[c] for c in range(3)) for k in range(3)]
+    lin_srgb = [sum(SRGB_FROM_XYZ[k][c] * xyzd65[c] for c in range(3)) for k in range(3)]
+    out = []
+    for c in lin_srgb:
+        s = 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+        out.append(max(0, min(255, int(round(s * 255)))))
+    return out
+
+
+def convert_grey(v):
+    """a grey sample through the grey profile: the curve, the white point"""
+    return xyz_to_srgb([(v / 255.0) ** 2.2 * w for w in D50])
+
+
+def tiff_cmyk(icc):
+    """a little-endian CMYK TIFF (photometric 5, four 8-bit samples a
+    pixel, one strip) with the profile, on the pattern of tiff()"""
+    pixels = bytes(c for ink in INKS for c in ink)
+    short = lambda *v: struct.pack("<" + "H" * len(v), *v)  # noqa: E731
+    entries = [(256, 3, short(W)), (257, 3, short(H)), (258, 3, short(8, 8, 8, 8)), (259, 3, short(1)),
+               (262, 3, short(5)), (273, 4, None), (277, 3, short(4)), (278, 3, short(H)), (279, 4, None),
+               (34675, 7, icc)]
+    n = len(entries)
+    at = 8 + 2 + 12 * n + 4
+    data = b""
+    body = struct.pack("<H", n)
+    offsets = {}
+    for idx, (tag, typ, value) in enumerate(entries):
+        if tag in (273, 279):
+            offsets[tag] = idx
+            body += struct.pack("<HHI", tag, typ, 1) + b"\0\0\0\0"
+            continue
+        count = len(value) // 2 if typ == 3 else len(value)
+        if len(value) <= 4:
+            body += struct.pack("<HHI", tag, typ, count) + value.ljust(4, b"\0")
+        else:
+            body += struct.pack("<HHI", tag, typ, count) + struct.pack("<I", at + len(data))
+            data += value + b"\0" * (-len(value) % 2)
+    strip_at = at + len(data)
+    for tag, value in ((273, strip_at), (279, len(pixels))):
+        pos = 2 + 12 * offsets[tag] + 8
+        body = body[:pos] + struct.pack("<I", value) + body[pos + 4:]
+    body += struct.pack("<I", 0)
+    return b"II*\0" + struct.pack("<I", 8) + body + data + pixels
+
+
 # ---- containers -----------------------------------------------------------
 
 def png_chunk(kind, data):
     return be32(len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
 
-def png(icc, texts=()):
-    raw = b"".join(b"\0" + bytes(c for x in range(W) for c in COLOURS[y * W + x]) for y in range(H))
+def png(icc, texts=(), colours=COLOURS):
+    raw = b"".join(b"\0" + bytes(c for x in range(W) for c in colours[y * W + x]) for y in range(H))
     chunks = [png_chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))]
     if icc:
         chunks.append(png_chunk(b"iCCP", b"FDK\0\0" + zlib.compress(icc)))
@@ -250,10 +421,10 @@ def png(icc, texts=()):
     return b"\x89PNG\r\n\x1a\n" + b"".join(chunks)
 
 
-def tiff(icc, tags=()):
+def tiff(icc, tags=(), colours=COLOURS):
     """a little-endian RGB TIFF, one strip, with the profile and ASCII tags
     (the entries in the order of their tags, as the format wants)"""
-    pixels = bytes(c for rgb in COLOURS for c in rgb)
+    pixels = bytes(c for rgb in colours for c in rgb)
     short = lambda *v: struct.pack("<" + "H" * len(v), *v)  # noqa: E731
     entries = [(256, 3, short(W)), (257, 3, short(H)), (258, 3, short(8, 8, 8)), (259, 3, short(1)),
                (262, 3, short(2)), (273, 4, None), (277, 3, short(3)), (278, 3, short(H)), (279, 4, None)]
@@ -345,19 +516,28 @@ def main():
     for name, p in PROFILES.items():
         raw = p if isinstance(p, bytes) else p.bytes
         write("profile_%s.icc" % name, raw)
-        files = {"png": png(raw)}
+        if name == "cmyk":
+            write("icc_cmyk.tif", tiff_cmyk(raw))
+            for i, ink in enumerate(INKS):
+                target = p.convert(ink)
+                expect.append("%s %d %d %d %d %d %d %d %d %d" % ("icc_cmyk.tif", i % W, i // W, ink[0], ink[1],
+                                                                     ink[2], ink[3], target[0], target[1], target[2]))
+            continue
+        colours = GREYS if name in ("grey", "greylut") else COLOURS
+        files = {"png": png(raw, colours=colours)}
         if name not in PNG_ONLY:
-            files["tif"] = tiff(raw)
+            files["tif"] = tiff(raw, colours=colours)
             files["jpg"] = jpeg(raw)
-            if name != "grey":
+            if name not in ("grey", "greylut"):
                 files["webp"] = webp(raw)
         for ext, data in files.items():
             fname = "icc_%s.%s" % (name, ext)
             write(fname, data)
             if ext == "jpg":
                 continue  # the coded picture's samples are the decoder's to say
-            for i, rgb in enumerate(COLOURS):
-                target = convert(p, rgb) if name != "grey" else list(rgb)
+            for i, rgb in enumerate(colours):
+                target = convert_grey(rgb[0]) if name == "grey" else \
+                    p.convert(rgb) if isinstance(p, LutProfile) else convert(p, rgb)
                 expect.append("%s %d %d %d %d %d %d %d %d" % (fname, i % W, i // W, rgb[0], rgb[1], rgb[2],
                                                              target[0], target[1], target[2]))
     with open(os.path.join(out, "icc_expect.txt"), "w") as f:
@@ -393,11 +573,19 @@ def main():
             fname = "icc_%s.%s" % (name, ext)
             if not os.path.exists(os.path.join(out, fname)):
                 continue
+            if name == "mab":
+                continue  # littlecms (through Pillow) does not accept the hand-written lutAtoB tag; the generator's own evaluation covers it
+            if name == "cmyk":
+                continue  # the CMYK picture's inks are converted below
             decoded = Image.open(os.path.join(out, fname))
             decoded.load()
-            if decoded.mode != "RGB":
+            if name in ("grey", "greylut"):
+                # the grey profiles convert a grey picture: Pillow's grey
+                # profile transform takes it as L (the samples are r = g = b)
+                decoded = decoded.convert("L")
+            elif decoded.mode != "RGB":
                 decoded = decoded.convert("RGB")
-            if name == "grey":
+            if False:
                 converted = decoded
             else:
                 src = ImageCms.ImageCmsProfile(io.BytesIO(p if isinstance(p, bytes) else p.bytes))
@@ -406,6 +594,15 @@ def main():
             pixels = list(converted.get_flattened_data()) if hasattr(converted, "get_flattened_data") else list(converted.getdata())
             for i, px in enumerate(pixels):
                 lines.append("%s %d %d %d %d %d" % (fname, i % W, i // W, px[0], px[1], px[2]))
+    # the CMYK picture: Pillow converts its inks through the CMYK profile
+    cmyk_profile = PROFILES["cmyk"].bytes
+    im = Image.new("CMYK", (W, H))
+    im.putdata(INKS)
+    src = ImageCms.ImageCmsProfile(io.BytesIO(cmyk_profile))
+    converted = ImageCms.profileToProfile(im, src, srgb, outputMode="RGB", renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC)
+    pixels = list(converted.get_flattened_data()) if hasattr(converted, "get_flattened_data") else list(converted.getdata())
+    for i, px in enumerate(pixels):
+        lines.append("%s %d %d %d %d %d" % ("icc_cmyk.tif", i % W, i // W, px[0], px[1], px[2]))
     path = os.path.join(out, "icc_expect_lcms.txt")
     if os.path.exists(path):
         os.remove(path)

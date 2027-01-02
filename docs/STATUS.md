@@ -102,13 +102,30 @@ Phase 3, done and ticked in this order of work:
 
 Open under Phase 3, in order (the exact next item first):
 
-5. (next) The rest of the image line: the ICC profiles of other
-   shapes — lookup tables (`mft1`, `mft2`, `mAB`), grey (`kTRC`) and
-   CMYK — applied to sRGB at load and compared with littlecms
-   (KNOWN.md gap 5); then the parent box can be ticked. A 16-bit TIFF
-   decodes at full depth through `fdk_image_load16` since the canvas
-   commit (src/tiff.c's `fdk__tiff_decode16`; nine hand-written TIFFs
-   in `tests/gen_depth_images.py`).
+5. The rest of the image line: the ICC profiles of other shapes are
+   applied to sRGB at load — grey (`kTRC`, or a one-input lookup table),
+   lookup tables of the `lut8` (`mft1`), `lut16` (`mft2`) and `lutAtoB`
+   (`mAB `) kinds (input tables or A curves, the pre-matrix, the colour
+   lookup table, the M curves, the 3×4 matrix, the output tables or B
+   curves, to XYZ or L*a*b*), and CMYK on the inks of a CMYK TIFF
+   (photometric 5; src/icc.c, src/tiff.c's `fdk__tiff_decode_inks`). The
+   lookup table is interpolated as littlecms interpolates it — linearly
+   over the leading inputs and tetrahedrally over the last three — a
+   rule measured on littlecms itself (`cmsPipelineEvalFloat` on an
+   indicator table through ctypes; with its optimization off, the
+   formula agrees with `cmsDoTransform` on 400 random CMYK inks to
+   within one level; its default transform resamples the table and
+   differs by up to 13 levels on the fixture's two-point grid).
+   `tests/icc_regression.c` now compares thirteen profiles (240 pixels
+   against the Python evaluation, 234 identical; 280 against littlecms,
+   248 identical, the rest within two levels). The comparison with
+   littlecms had never run: the parser read the reference's six-field
+   lines as stored samples without a target and skipped the check while
+   counting the line as checked. The parent box of the image line is
+   ticked. A 16-bit TIFF decodes at full depth through
+   `fdk_image_load16` since the canvas commit (src/tiff.c's
+   `fdk__tiff_decode16`; nine hand-written TIFFs in
+   `tests/gen_depth_images.py`).
 5. (second half, `c24e1ac`) Vector export: a record as SVG 1.1
    (`fdk_record_export_svg`, src/svg_export.c, `tests/export_regression.c`
    with `tests/export_reference.py` (cairosvg, when installed); the

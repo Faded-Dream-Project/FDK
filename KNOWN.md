@@ -83,9 +83,11 @@ GPU presentation uses optional GL drivers.
   blocks; corrupt inputs rejected cleanly — the generator emits five
   corrupt fixtures and the suite asserts all five rejections), BMP,
   PPM, TGA, save (PPM), PNG encoder round-trip exact; an embedded
-  matrix/TRC RGB ICC profile converts the pixels to sRGB at load
-  (icc.c, byte-exact with littlecms on the suite's 184 reference
-  pixels) and a file's profile and text metadata are read
+  ICC profile — matrix/TRC RGB, grey, or a lookup table of the lut8,
+  lut16 or lutAtoB kind, RGB or CMYK — converts the pixels to sRGB at
+  load (icc.c, within two levels of littlecms on the suite's 280
+  reference pixels, 248 identical) and a file's profile and text
+  metadata are read
   (image_meta.c); a recorded picture exports as SVG 1.1
   (svg_export.c; cairosvg draws it within anti-aliasing of FDK's
   pixels); an image whose bytes arrive in pieces decodes through
@@ -476,12 +478,20 @@ references in the docs.
    0 instances and 0 agree (no variable font installed). The Zawgyi
    fonts of the `mm` sample directory are not Unicode fonts (their cmaps
    are the Zawgyi code points) and are not counted.
-5. **Profiles of other shapes**: the loader converts through
-   matrix/TRC RGB profiles only. A lookup-table profile (`A2B0`,
-   the usual shape of camera and printer profiles), a CMYK one and a
-   grey one are reported by `fdk_image_info_icc_summary` but not
-   applied, so such a picture shows as stored. The conversion is
-   8-bit to 8-bit; nothing is dithered.
+5. **Colour management is 8-bit and has no intents, no gamut mapping
+   and no calibration.** The conversion goes 8-bit samples to 8-bit
+   samples (nothing is dithered); every profile is applied with its
+   media white point and relative colorimetry in mind, whatever
+   rendering intents it declares, and an out-of-gamut colour is clipped
+   to sRGB rather than compressed. A lookup table is interpolated as
+   littlecms interpolates it (linearly over the leading inputs,
+   tetrahedrally over the last three), which the format leaves open and
+   which other colour engines may do differently; an 8-bit table is
+   read at its own precision, where littlecms's default transform
+   resamples it. A profile of a space other than RGB, grey or CMYK (a
+   Duotone or an n-colour one), a grey profile without a curve or a
+   one-input table, and a CMYK profile on anything but a TIFF's inks are
+   reported by `fdk_image_info_icc_summary` but not applied.
 6. **A window's canvas stores 8 bits per channel.** A canvas with 16
    bits per channel (`fdk_canvas_create16`, src/canvas16.c) keeps a
    composition at depth through layers, masks, operators, gradients,

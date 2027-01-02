@@ -350,6 +350,10 @@ static void unpredict_plane(samples *s, int c, int x0, int y0, int cols, int row
 
 /* ----------------------------------------------------------- colour ---- */
 
+/* set while a CMYK picture decodes to its inks (fdk__tiff_decode_inks)
+ * instead of the inverted RGB */
+static bool inks_out;
+
 static uint8_t gray8(uint32_t v, int bits)
 {
     switch (bits) {
@@ -521,6 +525,12 @@ static void to_pixel16(const samples *s, int x, int y, int photo, int alpha_samp
         out[1] = cmap16[1][v];
         out[2] = cmap16[2][v];
         out[3] = 65535;
+        return;
+    }
+    if (photo == 5 && inks_out) {
+        /* the inks themselves, for a CMYK profile to convert */
+        for (int i = 0; i < 4; i++)
+            out[i] = i < s->spp ? gray16(sample_get(s, sample_pos(s, x, y, i), big), bits) : 0;
         return;
     }
     if (photo == 2 || photo == 5 || photo == 6) {
@@ -961,4 +971,38 @@ bool fdk__tiff_decode(const uint8_t *p, size_t n, fdk_image *img)
 bool fdk__tiff_decode16(const uint8_t *p, size_t n, fdk_image16 *img)
 {
     return tiff_decode(p, n, NULL, img);
+}
+
+/* The four inks of a CMYK TIFF (photometric 5, no JPEG compression) as
+ * C, M, Y, K bytes a pixel, for a CMYK colour profile to convert; the
+ * samples of fewer than 16 bits scale as they load at 8. */
+bool fdk__tiff_decode_inks(const uint8_t *p, size_t n, int *w, int *h, uint8_t **inks)
+{
+    tiff t = { p, n, p[0] == 'M' };
+    entry *e = NULL;
+    int ne = 0;
+    uint32_t photo = 0, compression = 1;
+    bool cmyk = read_ifd(&t, &e, &ne) && get_one(&t, find(e, ne, 262), &photo) && photo == 5 &&
+                get_one(&t, find(e, ne, 259), &compression) && compression != 7;
+    free(e);
+    if (!cmyk || n < 8)
+        return false;
+    fdk_image16 img16;
+    inks_out = true;
+    bool ok = tiff_decode(p, n, NULL, &img16) && img16.pixels;
+    inks_out = false;
+    if (!ok)
+        return false;
+    *w = img16.w;
+    *h = img16.h;
+    *inks = malloc((size_t)img16.w * img16.h * 4);
+    if (!*inks) {
+        fdk_image16_free(&img16);
+        return false;
+    }
+    for (size_t i = 0; i < (size_t)img16.w * img16.h; i++)
+        for (int c = 0; c < 4; c++)
+            (*inks)[4 * i + c] = (uint8_t)(img16.pixels[4 * i + c] >> 8);
+    fdk_image16_free(&img16);
+    return true;
 }

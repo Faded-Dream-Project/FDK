@@ -212,19 +212,32 @@ identical, the JPEG within four levels.
 An image carries an ICC profile — the `iCCP` chunk of a PNG (deflate
 compressed), the `ICC_PROFILE\0` APP2 markers of a JPEG (numbered,
 joined in order), the `ICCP` chunk of a WebP, the tag 34675 of a TIFF —
-and `fdk_image_load` converts the pixels to sRGB when the profile is a
-matrix/TRC RGB profile, the shape of sRGB, Adobe RGB, Display P3,
-Rec. 2020 and nearly every display profile: each sample through its
-tone reproduction curve to linear light (a gamma `curv`, a sampled
-`curv` table, or a `para` function of any of the five types, with
-their 1, 3, 4, 5 and 7 parameters), the colourant matrix (`rXYZ`,
-`gXYZ`, `bXYZ`) to XYZ, a Bradford adaptation of the profile's white
-point (`wtpt`) to sRGB's, the inverse sRGB matrix and the sRGB encoding;
-the alpha is kept. `fdk_image_load_ex` with `FDK_IMAGE_KEEP_PROFILE`
-loads the stored samples instead. A profile of another shape (a
-lookup-table profile such as a camera or a CMYK one, or a grey one) is
-reported but not applied: the picture loads as stored, as without
-colour management. The conversion is 8-bit to 8-bit (src/icc.c).
+and `fdk_image_load` converts the pixels to sRGB. A matrix/TRC profile —
+the shape of sRGB, Adobe RGB, Display P3, Rec. 2020 and nearly every
+display profile — takes each sample through its tone reproduction curve
+to linear light (a gamma `curv`, a sampled `curv` table, or a `para`
+function of any of the five types, with their 1, 3, 4, 5 and 7
+parameters), the colourant matrix (`rXYZ`, `gXYZ`, `bXYZ`) to XYZ, a
+Bradford adaptation of the profile's white point (`wtpt`) to sRGB's, the
+inverse sRGB matrix and the sRGB encoding. A grey profile takes the
+sample through its `kTRC` curve scaled by the white point (a coloured
+sample under a grey profile is reduced to its luma first, as Pillow
+does). A lookup-table profile — the `A2B0` tag of the `lut8` (`mft1`),
+`lut16` (`mft2`) or `lutAtoB` (`mAB `) kind, the usual shape of camera,
+printer and scanner profiles — runs the input tables or A curves, the
+optional 3×3 matrix, the colour lookup table, the M curves, the 3×4
+matrix and the output tables or B curves, to XYZ or L*a*b* in the
+profile connection space; the table is interpolated as littlecms
+interpolates it, linearly over the leading inputs and tetrahedrally over
+the last three (the format leaves the method open; the choice shows on
+a CMYK table whose corners are not a linear map). A CMYK profile applies
+to the inks of a CMYK TIFF (photometric 5) and not to RGB pixels. A grey
+profile given as a lookup table of one input works too. The alpha is
+kept. `fdk_image_load_ex` with `FDK_IMAGE_KEEP_PROFILE` loads the stored
+samples instead. A profile of a shape FDK does not read, or one whose
+space does not match the picture, is reported but not applied: the
+picture loads as stored, as without colour management. The conversion is
+8-bit to 8-bit (src/icc.c).
 
 `fdk_image_info_load` reads a file's profile and text without decoding
 its pixels: `fdk_image_info_icc` the profile's bytes,
@@ -242,24 +255,30 @@ The image viewer example shows them in its status line.
 
 Verification: [icc_regression](../tests/icc_regression.c) loads the
 fixtures of [gen_icc_images.py](../tests/gen_icc_images.py), which
-needs no library beyond Python's own: nine hand-written profiles —
+needs no library beyond Python's own: thirteen hand-written profiles —
 Adobe RGB's primaries with a gamma 2.2 curve, Display P3's with the
 sRGB parametric curve and a version 4 multi-language description, the
 other four parametric function types (each with a breakpoint among the
 samples), a 256-entry table curve, the sRGB profile itself (which must
-convert to itself) and a grey profile (which must not be applied) —
-each in a PNG, a TIFF, a JPEG (its profile split over two markers) and
-a WebP around the same eight colours. Every loaded pixel is compared
-with an independent Python evaluation of the conversion (144 colours:
-137 identical, the rest one level apart) and, when Pillow with its
-littlecms binding is installed, with littlecms (184 pixels, all
-identical; the reference file is written into the build directory and
-is not committed). The stored samples come back with
-`FDK_IMAGE_KEEP_PROFILE`; the sRGB-like and the grey profiles leave the
-picture as stored and the others change it. The eleven text entries of
-the four containers are compared with the generator's list, and a
-missing file, a file without a profile and a profile cut short fail
-cleanly. The regression runs clean under the sanitizers.
+convert to itself), a grey profile, lookup-table profiles of the
+`lut8`, `lut16` and `lutAtoB` kinds (a two-point grid holding the XYZ
+of sRGB's linear conversion, gamma 2.2 input tables), a CMYK `lut8`
+profile and a grey `lut16` one — each in a PNG, a TIFF, a JPEG (its
+profile split over two markers) and a WebP around the same eight
+colours (the grey profiles around eight greys, without a WebP; the
+parametric types only a PNG; the CMYK profile in a TIFF of eight inks).
+Every loaded pixel is compared with an independent Python evaluation of
+the conversion (240 pixels: 234 identical, the rest one level apart)
+and, when Pillow with its littlecms binding is installed, with littlecms
+(280 pixels: 248 identical, the rest at most two levels apart; the
+`lutAtoB` profile is compared with the evaluation alone, as littlecms
+does not accept the hand-written tag; the reference file is written into
+the build directory and is not committed). The stored samples come back
+with `FDK_IMAGE_KEEP_PROFILE`; the sRGB-like profiles leave the picture
+as stored and the others change it. The eleven text entries of the four
+containers are compared with the generator's list, and a missing file,
+a file without a profile and a profile cut short fail cleanly. The
+regression runs clean under the sanitizers.
 
 ### 16-bit pictures
 

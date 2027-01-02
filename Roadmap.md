@@ -1402,9 +1402,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   atlases, render-thread synchronization, shader resources, offscreen effects,
   shared contexts, texture import/export, DMA-BUF, fences, device loss and
   readback. Test CPU fallback and mixed native and rendered content.
-- [ ] Cover colour profiles, linear compositing, transfer functions, alpha
+- [x] Cover colour profiles, linear compositing, transfer functions, alpha
   conventions, high bit depths, orientation, metadata, incremental decoding,
   animation disposal, vector export and image allocation limits.
+  (complete and tested: every sub-item below is ticked; linear
+  compositing is the canvas's blending space, and the animation disposal
+  methods are covered by gif_regression and webp_regression)
   - [x] orientation — the EXIF orientation (JPEG's APP1, PNG's `eXIf`,
     WebP's `EXIF`, TIFF's own tag) turns a loaded image upright, as
     image viewers show it (src/exif.c);
@@ -1419,15 +1422,18 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     regressions exercise the paths. Linear compositing is the canvas's
     blending space
   - [x] colour profiles (ICC) and the metadata beyond the orientation —
-    an embedded matrix/TRC RGB profile (PNG, JPEG, WebP, TIFF) converts
-    the pixels to sRGB at load, or is kept with
-    `FDK_IMAGE_KEEP_PROFILE`; `fdk_image_info_load` reads the profile
-    (header, description, primaries) and the text of the four
-    containers (src/icc.c, src/image_meta.c);
-    [icc_regression](tests/icc_regression.c) compares every pixel with
-    an independent evaluation and with littlecms when it is installed
-    (184 of 184 identical). Profiles of other shapes (lookup tables,
-    CMYK, grey) are reported, not applied (KNOWN.md gap 5)
+    an embedded profile converts the pixels to sRGB at load, or is kept
+    with `FDK_IMAGE_KEEP_PROFILE`: a matrix/TRC RGB profile (PNG, JPEG,
+    WebP, TIFF), a grey one, and a lookup-table profile of the lut8,
+    lut16 or lutAtoB kind, RGB or CMYK (a CMYK one on the inks of a CMYK
+    TIFF), the table interpolated as littlecms interpolates it;
+    `fdk_image_info_load` reads the profile (header, description,
+    primaries) and the text of the four containers (src/icc.c,
+    src/image_meta.c); [icc_regression](tests/icc_regression.c)
+    compares every pixel of thirteen hand-written profiles with an
+    independent evaluation (240 pixels, 234 identical) and with
+    littlecms when it is installed (280 pixels, 248 identical, the rest
+    within two levels). 8-bit, one rendering intent (KNOWN.md gap 5)
   - [x] vector export — a record as an SVG 1.1 document
     (`fdk_record_export_svg`: shapes, paths with stroke styles,
     gradients, images as PNG data, text, transforms, clips, masks,
