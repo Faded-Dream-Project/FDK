@@ -34,17 +34,21 @@ Windows cross-linking, Xvfb, the Wayland mock and nested Weston cover
 different paths. Native Windows and macOS, physical GPU drivers beyond the
 X11 and native-Wayland NVIDIA checks, mixed-DPI monitors and a screen reader
 still need testing. The 2027-01-01 X11 run used an NVIDIA GeForce GTX 1050
-Ti (driver 550.163.01, OpenGL 4.6.0) for the GL area. A later native Wayland
-session (labwc 0.8.3, wlroots 0.18.2) on the same GPU passed the
-CPU-presented paths and short GL-presented GL-area runs, but repeated GPU
-presents stalled after a few frames; `gl_area_probe` failed only its X11
-capture, `scene_gpu_probe` lost its first frame (presented before the
-Wayland configure), and `perf_scene` reported the CPU path and zero
-timings (its loop never processed an event). The stall, the lost first
-frame and the benchmark are fixed in code and checked against the mock
-compositor only (no GPU here); Wayland GL remains not fully verified.
+Ti (driver 550.163.01, OpenGL 4.6.0) for the GL area. The follow-up native
+Wayland session (labwc 0.8.3, wlroots 0.18.2, one 1920x1080 output at
+143.996 Hz, scale 1) on the same GPU verified the fixes: the 300-frame GPU
+freeze matrix exited 0 in 15 of 15 runs, `first_frame_probe` and
+`scene_gpu_probe` passed (the latter with one expected skip reading the
+compositor's copy), `gl_area_probe` passed with one expected Wayland
+capture skip, the covered 600-frame `hello_window` run exited 0, and the
+vertical CJK paragraph and `gl_area` pause/resume were confirmed on
+screen. The `hello_window --frames 120` swap diagnostic counted 118–120
+(six of the last eight runs 120, two 119) rather than always 120, and
+`perf_scene` reported `path=gpu`, `pacing=frame-callback` and the NVIDIA
+renderer but only 39.7–51.7 fps on the 144 Hz output; those two checks are
+not fully met. The font sweep found 0 differences over 2,466 fonts.
 
-## Session notes (2027-01-01)
+## Session notes (2027-01-01/02)
 
 Where the Phase 3 and Phase 4 work stands, for the session that
 continues it. The history was rewritten once (`1bc7477` and earlier: every
@@ -128,33 +132,54 @@ Open under Phase 3, in order (the exact next item first):
    tests/qt_canvas.py and tests/clients/perf_canvas.c, and update the two
    tables of docs/rendering.md (Canvas performance, Against Qt's
    painter) with before/after. Then items 7–10.
-The hardware follow-up (2027-01-01, after the labwc report; fixed in
-code, checked against the mock compositor and Xvfb, which have no EGL —
-none of it is verified on the GPU). In the labwc session on the GTX
-1050 Ti, from the FDK directory after `make`:
+The hardware follow-up (2027-01-01/02, after the labwc report; the code
+fixes had been checked against the mock compositor and Xvfb, which have
+no EGL). In the native labwc session on the GTX 1050 Ti (labwc 0.8.3,
+wlroots 0.18.2, driver 550.163.01, one 1920x1080 output at 143.996 Hz,
+scale 1), from the FDK directory at `7bec899`, `make`, `make clients`
+and `make build/paragraph_regression build/cff_regression` succeeded.
+The hardware commands and their results:
 
 - The Wayland GPU stall (KNOWN.md gap 7): `FDK_RENDER=gpu timeout 60
   ./build/examples/hello_window --frames 300` (the same for `gl_area`
-  and `scene_gallery`) must exit on its own with status 0;
-  `FDK_RENDER=gpu FDK_GPU_DEBUG=1 ./build/examples/hello_window
-  --frames 120 2>&1 | grep -c swapped=1` must count 120; and
-  `FDK_RENDER=gpu timeout 60 ./build/examples/hello_window --frames
-  600` must still finish while the window is covered or iconified.
+  and `scene_gallery`) exited 0 in all 15 runs (five each), in
+  5.98–6.99 s. The `--frames 120` diagnostic (`FDK_GPU_DEBUG=1`, grep
+  `swapped=1`) counted 120 in six of the last eight runs and 119 in two
+  (earlier runs 118–120), so it is not consistently 120. With the window
+  covered by another window, `hello_window --frames 600` exited 0 in
+  10.52 s with 119 swaps; the unobstructed run exited 0 in 11.50 s with
+  599 swaps, so the frame count did not run ahead of the compositor.
 - The first frame (gap 7): `./build/clients/first_frame_probe
-  --backend wayland` (three PASS, no FAIL) and `./build/clients/scene_gpu_probe
-  --backend wayland` (no `RESULT: FAIL`, no SKIPPED line about a GL
-  context); under X11 the same two for comparison.
+  --backend wayland` reported 3 PASS, 0 failures.
+  `./build/clients/scene_gpu_probe --backend wayland` reported 0
+  failures and one expected SKIPPED (the window's own pixels cannot be
+  read on this backend; no skipped GL-context line); the GPU frame
+  against the canvas had 54 of 48,000 pixels differ by more than 8
+  (0 by more than 48, worst 32). X11 equivalents were run for
+  comparison: first_frame 3 PASS plus one expected Wayland-only skip,
+  scene_gpu_probe all passed.
 - The GL area probe (gap 7): `FDK_RENDER=gpu ./build/clients/gl_area_probe
-  --backend wayland` — one `RESULT: SKIPPED` (the compositor's copy of
-  the window cannot be read), no FAIL.
+  --backend wayland` reported 0 failures and one expected SKIPPED (the
+  compositor's copy cannot be read on Wayland); `gl_area` ran 300 GPU
+  frames five times, all exiting 0 in 6.89–6.99 s. The user confirmed
+  the pause/resume button stops and resumes the triangle, and stdout
+  printed `gl area: paused` and `gl area: resumed`.
 - The benchmark: `FDK_RENDER=gpu ./build/clients/perf_scene --backend
-  wayland --frames 120` — `path=gpu`, `pacing=frame-callback`, a rate
-  near the display's refresh, and the renderer named.
+  wayland --frames 120` reported `path=gpu`, `pacing=frame-callback`,
+  `renderer=NVIDIA GeForce GTX 1050 Ti/PCIe/SSE2`, 51.7 fps (400 moving
+  nodes) and 49.6 fps (20 moving) in the last run (40.9 and 39.7 earlier).
+  That is not near the 144 Hz output's refresh; the settle loop waits out
+  a 16 ms `fdk_wait_event` timeout per frame (the frame callback produces
+  no FDK event), which bounds the reported rate before drawing time.
 - The fonts: `FDK_TEST_CJK_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
-  ./build/paragraph_regression` (0 failures, 0 skips), `./build/cff_regression`,
-  `./build/examples/paragraph` (the vertical CJK column), and the sweep
-  `./build/clients/otl_compare` over the 2,466 fonts (every script "agree"
-  with the fonts it covers).
+  ./build/paragraph_regression` reported 0 failures, 0 skips;
+  `./build/cff_regression` reported OK; the user confirmed the vertical
+  Japanese/Chinese column including 中文 is visible in
+  `./build/examples/paragraph` on the native Wayland session; and the
+  sweep `./build/clients/otl_compare` over 2,466 fonts found every
+  script in agreement with the covering fonts (0 glyph / cluster /
+  position differences; variable instances: 0 fonts, 0 instances,
+  0 agree).
 
 Items 7–10 of Phase 3 and Phase 4 items 11–20 are not started
 (see Roadmap.md for their lines; every parent box stays unticked

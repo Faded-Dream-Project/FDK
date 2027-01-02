@@ -854,14 +854,20 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   gallery](examples/scene_gallery.c), [benchmark](tests/clients/perf_scene.c)
   (400 nodes: 157 whole frames/s on the canvas and 77 through software GL;
   20 moving nodes: 436 and 177 partial frames/s — Mesa llvmpipe under
-  Xvfb, a software renderer). Verified under ASan+UBSan+LSan. Hardware
-  GPU output and speed remain unverified. Native Wayland CPU scene
-  rendering was checked on 2027-01-01 (labwc 0.8.3, wlroots 0.18.2,
-  NVIDIA GeForce GTX 1050 Ti, driver 550.163.01) with `scene_gallery`
-  at `--frames 30`; the Wayland GL scene path remains unverified:
-  `scene_gpu_probe` presents before the Wayland surface is configured
-  and repeated GPU presents stalled after a few frames. The mock
-  compositor has no EGL; see
+  Xvfb, a software renderer). Verified under ASan+UBSan+LSan. Native
+  Wayland CPU scene rendering was checked on 2027-01-01 (labwc 0.8.3,
+  wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti, driver 550.163.01) with
+  `scene_gallery` at `--frames 30`. On 2027-01-02 at commit `7bec899`,
+  the Wayland GL scene path passed `scene_gpu_probe --backend wayland`
+  (0 failures; one expected SKIPPED for the window's own pixels, which
+  cannot be read on Wayland; the GPU frame against the canvas differed
+  by 54 of 48,000 pixels over 8 levels, none over 48, worst 32) and five
+  300-frame `FDK_RENDER=gpu scene_gallery` runs exited 0. The benchmark
+  on the same 143.996 Hz output reported `path=gpu`,
+  `pacing=frame-callback`, the NVIDIA renderer, 51.7 fps (400 moving
+  nodes) and 49.6 fps (20 moving; earlier 40.9 and 39.7) — not near the
+  refresh, and the settle loop waits out a 16 ms event timeout per
+  frame. The mock compositor has no EGL; see
   [retained scenes](docs/rendering.md#retained-scenes).
 - [x] Render directly into a [dedicated GL window](examples/gl_surface.c)
   and read back cyan pixels on Xvfb and Weston with Mesa llvmpipe, and
@@ -886,15 +892,17 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     session (labwc 0.8.3, wlroots 0.18.2, same NVIDIA GPU and driver)
     passed the CPU-presented path (`gl_area_probe` 37 PASS, 0 FAIL;
     `gl_area` to 100 frames with a captured window) and rendered short
-    GL-presented runs (the probe passed 36 checks and failed only its
-    X11 capture; with `DISPLAY` set it hits Xlib `BadDrawable`), but
-    repeated GPU frames intermittently timed out after a few frames; a
-    debug trace of a hung `hello_window` run showed five EGL swaps and
-    an unanswered Wayland frame callback for the next swap. The Wayland
-    GL-presented path is not fully verified. Speed is unverified; the
-    mock Wayland compositor offers no EGL; see
-    [GL areas](docs/rendering.md#gl-areas). Open: the example's pause/resume
-    button is inert because its loop never calls `fdk_widget_dispatch`.
+    GL-presented runs, but repeated GPU frames intermittently timed out
+    after a few frames; the cause was resolved (GL presents are paced by
+    FDK's frame callback with swap interval 0). On 2027-01-02 at commit
+    `7bec899`, the same native session verified the GL-presented path:
+    `FDK_RENDER=gpu gl_area_probe --backend wayland` reported 0 failures
+    and one expected SKIPPED (the compositor's copy cannot be read on
+    Wayland), and `gl_area --frames 300` exited 0 in five of five runs
+    (6.89–6.99 s). The user confirmed pause/resume stops and resumes the
+    triangle (`gl area: paused` / `resumed`; the example now dispatches
+    widget events). Speed is unverified; the mock Wayland compositor
+    offers no EGL; see [GL areas](docs/rendering.md#gl-areas).
     Vulkan is not involved: it stays optional and is not implemented.)
   - [x] Vulkan stays optional (an additional backend, never required) —
     nothing in FDK requires it: the GL backend is loaded at runtime and
@@ -988,15 +996,15 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       cursive attachment (`curs`) with the chain reversal that keeps
       its attachments a tree (Noto Nastaliq Urdu's line).
   The [sweep](tests/clients/otl_compare.c) over the installed fonts —
-  2,466 fonts here, 86 script groups with several strings each —
-  agrees with libharfbuzz on every string of every script group for
-  2,427 of them: the same glyph ids, clusters, advances and offsets.
-  The 39 that differed are 36 Noto Looped Thai UI faces (one Thai string,
-  a glyph id: 0 against HarfBuzz's 69), the two DejaVu Sans Bold
-  Oblique faces (two Hebrew strings each, mark positions two units
-  apart) and Noto Nastaliq Urdu Bold (four positions of one string);
-  both causes are fixed (KNOWN.md gap 4) and those fonts agree now, the
-  sweep over the 2,466 is to be rerun on that machine. The
+  2,466 fonts here, 86 script groups with several strings each — the
+  2027-01-01 run found 2,427 agreeing with libharfbuzz and 39 differing
+  (36 Noto Looped Thai UI faces on one Thai string, a glyph id: 0
+  against HarfBuzz's 69; the two DejaVu Sans Bold Oblique faces on two
+  Hebrew strings each, mark positions two units apart; Noto Nastaliq
+  Urdu Bold on four positions of one string). Both causes were fixed
+  and the full rerun on 2027-01-02 found all 2,466 agreeing on every
+  string of every script each covers: the same glyph ids, clusters,
+  advances and offsets, 0 differences (KNOWN.md gap 4). The
   regressions:
   [otlayout_regression](tests/otlayout_regression.c),
   [indic_regression](tests/indic_regression.c) on a generated font,
@@ -1006,9 +1014,7 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   [win1256_regression](tests/win1256_regression.c) on a font laid out
   like the Windows-1256 Arabic fonts (the hand-coded table HarfBuzz
   applies on Windows, compared with a build of libharfbuzz that has
-  it). Open: the sweep's 39 differing fonts — Noto Nastaliq Urdu
-  Bold's cursive attachment and the Thai and Hebrew differences
-  (KNOWN.md).
+  it). The sweep's 39 differing fonts are resolved (KNOWN.md gap 4).
 - [x] The device tables of GPOS: the VariationIndex tables (the deltas
   of the item variation store of GDEF 1.3 at the font's coordinates)
   and the hinting tables (formats 1 to 3, keyed by the pixel size) in
@@ -1022,8 +1028,9 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   coordinates (kerning, placements, marks);
   [otl_compare](tests/clients/otl_compare.c) also shapes every
   variable font at its instances; no variable font was installed in
-  the 2027-01-01 run (0 fonts, 0 instances), while an earlier run's
-  installed two-axis Inconsolata agreed on all ten.
+  the 2027-01-01 run or the 2027-01-02 rerun (0 fonts, 0 instances,
+  0 agree), while an earlier run's installed two-axis Inconsolata
+  agreed on all ten.
 - [x] Font fallback across scripts, verified with CJK and emoji: an explicit
   list (`fdk_font_set_fallbacks`) and the system's fonts (probed once per
   file for the scripts they cover, the closest family first, colour emoji
@@ -1168,10 +1175,10 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
       Greek, Cyrillic, Vietnamese and Arabic strings with identical
       glyphs and positions within 1/64 px. The
       [sweep](tests/clients/otl_compare.c) over the installed fonts:
-      2,427 of 2,466 agree on the whole corpus; 36 Noto Looped Thai UI
-      faces differ on one Thai glyph, the two DejaVu Sans Bold Oblique
-      faces on two Hebrew mark positions each, and Noto Nastaliq Urdu
-      Bold on four positions of one string.
+      the 2027-01-02 rerun found all 2,466 agree on the whole corpus
+      (0 glyph, cluster or position differences); the earlier 39
+      differing fonts (Noto Looped Thai UI, DejaVu Sans Bold Oblique,
+      Noto Nastaliq Urdu Bold) are fixed (KNOWN.md gap 4).
 - [x] Extend single-line styled spans to rich paragraphs with attributes, line breaking by Unicode rules, justification, tabs, vertical text
   - [x] rich paragraphs with per-run attributes — `fdk_paragraph` lays
     UTF-8 text out at a wrap width (lazily, after any setting changes):
@@ -1235,9 +1242,11 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
   metrics and vertical writing with a CJK font when one is installed;
   under ASan, UBSan and LSan, with both shapers) and shown by
   [paragraph.c](examples/paragraph.c) (click, drag and arrows on a
-  styled paragraph). The [guide](docs/rendering.md#rich-paragraphs) has
-  the model. Open: the Indic reference comparisons of the built-in
-  shaper (the Arabic ones are in otlayout_regression and the sweep).
+  styled paragraph); on 2027-01-02 the user confirmed the vertical
+  Japanese/Chinese column including 中文 is visible in it on native
+  Wayland. The [guide](docs/rendering.md#rich-paragraphs) has the model.
+  Open: the Indic reference comparisons of the built-in shaper (the
+  Arabic ones are in otlayout_regression and the sweep).
 
 **Images**
 - [x] PNG load and save; BMP, TGA, PPM

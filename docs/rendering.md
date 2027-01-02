@@ -902,23 +902,36 @@ and damage, and the canvas drawing against layer compositing done by
 hand. `examples/scene_gallery.c` animates a scene on either path and
 `tests/clients/perf_scene.c` measures both (400 nodes: whole frames with
 every node moving, partial frames with 20; on Wayland it settles each
-present and its rate is the compositor's, `pacing=frame-callback` on the
-perf line, while X11 measures the drawing alone, `pacing=none`). The GL path was verified
-under Xvfb with Mesa llvmpipe only (software rendering); hardware GPU
-output and performance remain unverified. On 2027-01-01 a native Wayland
-session (labwc 0.8.3 on wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti,
-driver 550.163.01) passed the CPU canvas path (`scene_gallery` at
-`--frames 30` with a dump), but `scene_gpu_probe` failed because its
-first present ran before the Wayland surface was configured (the first
-present was dropped), and repeated GPU presents stalled after a few
-frames; the mock compositor has no EGL. Both causes are fixed in code: a
-present made before the first configure is kept and committed on the
-configure (nothing may be committed before it), and GL presents are
-paced by FDK's own frame callback with a swap interval of 0;
+present and reports `pacing=frame-callback` on the perf line, while X11
+measures the drawing alone, `pacing=none`; the settle loop waits out a
+16 ms event timeout per frame). The GL path was verified
+under Xvfb with Mesa llvmpipe (software rendering). On 2027-01-01 a
+native Wayland session (labwc 0.8.3 on wlroots 0.18.2, NVIDIA GeForce
+GTX 1050 Ti, driver 550.163.01) passed the CPU canvas path
+(`scene_gallery` at `--frames 30` with a dump), but `scene_gpu_probe`
+failed because its first present ran before the Wayland surface was
+configured (the first present was dropped), and repeated GPU presents
+stalled after a few frames; the mock compositor has no EGL. Both causes
+are fixed: a present made before the first configure is kept and
+committed on the configure (nothing may be committed before it), GL
+presents are paced by FDK's own frame callback with swap interval 0, and
 `scene_gpu_probe` waits after each present until nothing is pending
-before it reads a frame back. Neither fix has run on a GPU: the mock
-compositor and Xvfb exercise the CPU path only. The Wayland GL path for
-scenes therefore remains unverified.
+before it reads a frame back. On 2027-01-02 at commit `7bec899`, the
+native labwc session (one 1920x1080 output at 143.996 Hz, scale 1)
+verified them: `scene_gpu_probe --backend wayland` reported 0 failures
+and one expected SKIPPED (the window's own pixels cannot be read on this
+backend); the GPU frame against the canvas differed by 54 of 48,000
+pixels over 8 levels, none over 48, worst 32; five 300-frame GPU
+`scene_gallery` runs exited 0; and `first_frame_probe --backend wayland`
+reported 3 PASS, 0 failures. X11 equivalents passed
+(`first_frame_probe`: 3 PASS plus one expected Wayland-only skip;
+`scene_gpu_probe`: all checks). `perf_scene` in that session reported
+`path=gpu`, `pacing=frame-callback`, `renderer=NVIDIA GeForce GTX 1050
+Ti/PCIe/SSE2`, 51.7 fps with 400 moving nodes and 49.6 fps with 20
+moving (earlier runs 40.9 and 39.7), below the 144 Hz output's refresh:
+the settle loop waits out a 16 ms FDK event timeout per frame (the frame
+callback produces no FDK event), which bounds the rate before drawing
+time.
 
 ## GL areas
 
@@ -984,30 +997,34 @@ and its OpenGL-drawn area). With `FDK_RENDER=gpu`, surfaces initialized
 on the NVIDIA renderer, the example rendered short GL-presented runs and
 `grim` captured the rotating triangle and angle label, and
 `gl_area_probe` passed 36 checks and failed only its X11 `XGetImage`
-capture (`the GL window could be captured`; with `DISPLAY=:0` it fails
+capture (`the GL window could be captured`; with `DISPLAY=:0` it failed
 in Xlib `BadDrawable` from `XGetImage` on resource `0x0` — the probe
 asked X for a Wayland window; it now captures X11 windows only and
 reports on Wayland that the compositor's copy of the window cannot be
-read). Repeated GPU
-frames (five or more in `gl_area` and `hello_window`) intermittently
-timed out; a debug trace of a hung `hello_window` run showed five EGL
-swaps followed by an unanswered Wayland frame callback for the next
-swap. The cause was in FDK: the GL present path left the pacing to the
-driver (swap interval 1 throttles inside `eglSwapBuffers` by waiting for
-a callback of the driver's own, and a compositor withholding it blocked
-the event loop in the swap) where the CPU path paces itself with FDK's
-own frame callback. The Wayland EGL context now uses swap interval 0 and
-the GL path asks for the frame callback before every swap and queues
-the damage while one is owed (src/platform_wayland.c); the mock
-compositor asserts that pacing on the wire. The fix still needs the
-hardware run described in KNOWN.md gap 7, so the Wayland GL-presented
-path is still not fully verified.
+read). Repeated GPU frames (five or more in `gl_area` and `hello_window`)
+intermittently timed out; a debug trace of a hung `hello_window` run
+showed five EGL swaps followed by an unanswered Wayland frame callback
+for the next swap. The cause was in FDK: the GL present path left the
+pacing to the driver (swap interval 1 throttles inside `eglSwapBuffers`
+by waiting for a callback of the driver's own, and a compositor
+withholding it blocked the event loop in the swap) where the CPU path
+paces itself with FDK's own frame callback. The Wayland EGL context now
+uses swap interval 0 and the GL path asks for the frame callback before
+every swap and queues the damage while one is owed
+(src/platform_wayland.c); the mock compositor asserts that pacing on the
+wire. On 2027-01-02 at commit `7bec899`, in the same native labwc
+session, `FDK_RENDER=gpu gl_area_probe --backend wayland` reported 0
+failures and one expected SKIPPED (the compositor's copy cannot be read
+on Wayland); `gl_area` ran 300 GPU frames five times, exiting 0 in all
+five runs (6.89–6.99 s); and the user confirmed the pause/resume button
+stops and resumes the triangle on screen while stdout printed
+`gl area: paused` / `gl area: resumed`.
 The Wayland mock compositor offers no EGL, so the probe reports a skip
-there. The example's pause/resume button did not fire because its
-event loop never called `fdk_widget_dispatch`; it does now, and the
+there. The example's pause/resume button originally did not fire because
+its event loop never called `fdk_widget_dispatch`; it does now, and the
 mock's `glarea` scenario clicks the button twice (the example prints
-`gl area: paused` and `gl area: resumed`; the scenario fails on the
-old loop). The area's input hook itself passes in the probe.
+`gl area: paused` and `gl area: resumed`; the scenario fails on the old
+loop). The area's input hook itself passes in the probe.
 
 ## Colour spaces
 
@@ -1329,25 +1346,26 @@ pseudo-random, a counter) still shapes glyphs inside the font. The
 probe `tests/clients/otl_compare.c` runs the corpus of 86 script
 groups (several strings each: letters with every vowel sign and
 consonant sign, words, the marks stacked) over every installed font
-and prints the fonts that differ: on this machine's 2,466 TTF and OTF
-files, 2,427 agree with libharfbuzz on every string of every script
-they cover — glyph ids, clusters, advances and offsets — including the
-unifont samples (the presentation forms), Noto Nastaliq Urdu Regular
-(cursive attachment with vertical offsets) and FreeSans (the Syriac
-stretch). The 39 that differed are 36 Noto Looped Thai UI faces (one Thai
-string, a glyph id: 0 against HarfBuzz's 69), the two DejaVu Sans Bold
-Oblique faces (two Hebrew strings each, mark positions two units
-apart), and Noto Nastaliq Urdu Bold, whose four positions differ on one
-of the twelve strings of the first group (KNOWN.md). Both causes are
-fixed — the legacy-Thai fallback's PUA look-up took glyph 0 for a glyph
-of the font, and an anchor of format 2 was read through its contour
-point — and on those 39 fonts (downloaded) every script agrees now;
-the sweep over the 2,466 is to be rerun on that machine. A variable font is
-also shaped at its instances (every axis alone at its ends and in the
-middle, all the axes at their ends, each pair of axes at its ends):
-no variable font is installed on this machine, so the sweep reported
-0 variable fonts and 0 instances (an earlier run's two installed
-variable fonts agreed on all 15 instances). The probe shapes at the
+and prints the fonts that differ. The 2027-01-01 run over this machine's
+2,466 TTF and OTF files found 2,427 agreeing with libharfbuzz on every
+string of every script they cover — glyph ids, clusters, advances and
+offsets — including the unifont samples (the presentation forms), Noto
+Nastaliq Urdu Regular (cursive attachment with vertical offsets) and
+FreeSans (the Syriac stretch). The 39 that differed were 36 Noto Looped
+Thai UI faces (one Thai string, a glyph id: 0 against HarfBuzz's 69),
+the two DejaVu Sans Bold Oblique faces (two Hebrew strings each, mark
+positions two units apart), and Noto Nastaliq Urdu Bold, whose four
+positions differed on one of the twelve strings of the first group
+(KNOWN.md). Both causes were fixed — the legacy-Thai fallback's PUA
+look-up took glyph 0 for a glyph of the font, and an anchor of format 2
+was read through its contour point. The 2027-01-02 rerun over all 2,466
+fonts found every script in agreement with every covering font: 0 glyph,
+cluster or position differences. A variable font is also shaped at its
+instances (every axis alone at its ends and in the middle, all the axes
+at their ends, each pair of axes at its ends): no variable font is
+installed on this machine, so the rerun reported 0 variable fonts,
+0 instances and 0 agree (an earlier run's two installed variable fonts
+agreed on all 15 instances). The probe shapes at the
 pixel size set in libharfbuzz too (`hb_font_set_ppem`), as the toolkits
 set it from FreeType's size, so the hinting device tables are compared.
 The shapers without a reference font on the machine are checked
@@ -1650,7 +1668,13 @@ subrs. The second font DICT's Subrs INDEX lies 200 bytes past the end of
 its private DICT — the offset is relative to the DICT's start and is not
 bounded by the DICT's size, which is how Noto Sans CJK's font DICTs keep
 theirs; a binder that bounds the offset by the DICT's size rejects every
-font DICT with subrs and such a font draws nothing.
+font DICT with subrs and such a font draws nothing. On 2027-01-02 the
+reporting machine confirmed the CJK fix in the native Wayland session:
+`paragraph_regression` with
+`FDK_TEST_CJK_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`
+reported 0 failures and 0 skips, `cff_regression` reported OK, and the
+user saw the vertical Japanese/Chinese column including 中文 in
+`examples/paragraph`.
 
 Verification: `tests/varfont_regression.c` sets Noto Serif SC Variable
 (`wght` 200–900, eight named instances) to its extreme weight and

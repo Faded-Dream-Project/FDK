@@ -35,12 +35,12 @@ GPU presentation uses optional GL drivers.
 - Font stack: TrueType + CFF parsing, glyph rasterisation, OpenType
   shaping (otlayout.c and the shapers beside it: Arabic and Syriac,
   Indic, the Universal Shaping Engine, Khmer, Myanmar, Thai and Lao,
-  Hangul, Hebrew — matching libharfbuzz 10.2 on 2,427 of the 2,466
-  installed font files on the 2027-01-01 machine; the 39 that differ
-  are recorded in gap 4; no variable font was installed there, so the
-  sweep's instance check reported 0 fonts and 0 instances, while the
-  generated variable-font regressions pass; libharfbuzz is the test
-  suite's reference only, tests/hbref.h — the library loads nothing).
+  Hangul, Hebrew — matching libharfbuzz 10.2 on all 2,466 installed
+  font files in the 2027-01-02 sweep; no variable font was installed
+  there, so the sweep's instance check reported 0 fonts, 0 instances and
+  0 agree, while the generated variable-font regressions pass;
+  libharfbuzz is the test suite's reference only, tests/hbref.h — the
+  library loads nothing).
 - Wayland via libwayland-client (the protocol
   is marshalled by hand in platform_wayland.c/wayland_client.h —
   including the xdg_toplevel_icon_v1 tables for window icons).
@@ -433,7 +433,9 @@ custom_layout example and the P1 selftest scenario (make check).
 ## The HONEST gaps (each is a bug to fix for the 1.0 release)
 
 Use [Roadmap.md](Roadmap.md) for the active checklist and priorities.
-The platform notes below provide additional context.
+The platform notes below provide additional context. Gaps 4 and 8 were
+resolved and verified on 2027-01-02; their entries stay numbered for the
+references in the docs.
 
 1. **Windows runtime verification** remains open. Test the clipboard,
    drag feedback, tray activation and Explorer context menus on Windows.
@@ -446,11 +448,11 @@ The platform notes below provide additional context.
    honest failures by protocol design (the compositor owns them);
    documented as such in fdk.h — not a bug, a Wayland property. Left
    in this list so nobody "fixes" what cannot be fixed.
-4. **The font sweep against libharfbuzz** (`tests/clients/otl_compare.c`):
-   the 2027-01-01 sweep over 2,466 fonts found 39 differing — 36 Noto
-   Looped Thai UI faces on one Thai string (glyph 10 was 0 against
-   HarfBuzz's 69), the two DejaVu Sans Bold Oblique faces on two
-   Hebrew strings each (mark positions two units apart) and Noto
+4. **The font sweep against libharfbuzz** (`tests/clients/otl_compare.c`)
+   — resolved 2027-01-02. The 2027-01-01 sweep over 2,466 fonts found 39
+   differing — 36 Noto Looped Thai UI faces on one Thai string (glyph 10
+   was 0 against HarfBuzz's 69), the two DejaVu Sans Bold Oblique faces
+   on two Hebrew strings each (mark positions two units apart) and Noto
    Nastaliq Urdu Bold on one of its twelve strings (`سلام لا الله`:
    the first glyph's rise 314 against 123). Both causes are fixed:
    the legacy-Thai fallback (a font without GSUB for the script) took
@@ -465,12 +467,15 @@ The platform notes below provide additional context.
    anchor, and Nastaliq's cursive chain compounds the difference
    (src/otlayout.c). `tests/thai_regression.c` (a generated Thai
    fixture without PUA glyphs) and the Indic fixture's u matra, whose
-   anchor is now of format 2, fail on the old code. Checked here on
-   the 36 Looped Thai UI faces, the two DejaVu files and both Nastaliq
-   weights (159 fonts, every script in agreement); the full 2,466-font
-   sweep is the user's to rerun. The Zawgyi fonts of the `mm` sample
-   directory are not Unicode fonts (their cmaps are the Zawgyi code
-   points) and are not counted.
+   anchor is now of format 2, fail on the old code. Checked here on the
+   36 Looped Thai UI faces, the two DejaVu files and both Nastaliq
+   weights (159 fonts, every script in agreement). The full rerun on the
+   reporting machine on 2027-01-02 covered 2,466 fonts: every script
+   agrees with every covering font (0 glyph, cluster and position
+   differences), and the variable-instance check reported 0 fonts,
+   0 instances and 0 agree (no variable font installed). The Zawgyi
+   fonts of the `mm` sample directory are not Unicode fonts (their cmaps
+   are the Zawgyi code points) and are not counted.
 5. **Profiles of other shapes**: the loader converts through
    matrix/TRC RGB profiles only. A lookup-table profile (`A2B0`,
    the usual shape of camera and printer profiles), a CMYK one and a
@@ -484,15 +489,16 @@ The platform notes below provide additional context.
    pixels, so an HDR or wide-gamut picture does not keep its depth
    through a composition. A 16-bit TIFF loads at 8 bits scaled to 16
    (its decoder keeps the high byte); only PNG decodes at full depth.
-7. **Native Wayland GL presentation** — on 2027-01-01 (labwc 0.8.3,
-   wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti, driver 550.163.01) CPU
-   presentation, `gl_surface`, GL areas and short GL-presented runs
-   worked, but repeated GPU presents (five or more frames in `gl_area`
-   and `hello_window`) intermittently stalled after a few frames; a
-   debug trace of a hung `hello_window` run showed five EGL swaps and an
-   unanswered Wayland frame callback for the next swap. The cause, in
-   FDK's code: the CPU present path paced itself with FDK's own
-   `wl_surface.frame` callback (one commit while a callback is owed,
+7. **Native Wayland GL presentation** — open for the swap-count and
+   frame-rate criteria after the 2027-01-02 hardware follow-up. On
+   2027-01-01 (labwc 0.8.3, wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti,
+   driver 550.163.01) CPU presentation, `gl_surface`, GL areas and short
+   GL-presented runs worked, but repeated GPU presents (five or more
+   frames in `gl_area` and `hello_window`) intermittently stalled after
+   a few frames; a debug trace of a hung `hello_window` run showed five
+   EGL swaps and an unanswered Wayland frame callback for the next swap.
+   The cause, in FDK's code: the CPU present path paced itself with FDK's
+   own `wl_surface.frame` callback (one commit while a callback is owed,
    the rest queued until its answer), but the GL present path never
    asked for or consulted that callback — every `fdk_window_present`
    called `eglSwapBuffers` on a context made with swap interval 1, so
@@ -503,73 +509,79 @@ The platform notes below provide additional context.
    is made with swap interval 0, and the GL path is paced like the CPU
    path — the callback is requested before each swap, presents made
    while it is owed wait in the damage queue and go out on the answer,
-   and a callback asked for when nothing was committed is cancelled.
-   The mock compositor now asserts the pacing on the wire (one callback
-   owed at a time, every commit preceded by its request, no commit while
-   a frame is owed, the client alive while the answer is withheld); the
-   GL branch itself needs EGL, which the mock does not offer, so the
-   fix is **not verified on hardware** — to verify, in the labwc
-   session with the GTX 1050 Ti:
-   `FDK_RENDER=gpu timeout 60 ./build/examples/hello_window --frames 300`
-   (the same for `gl_area` and `scene_gallery`): each must exit on its
-   own with status 0 before the timeout, and
-   `FDK_RENDER=gpu FDK_GPU_DEBUG=1 ./build/examples/hello_window
-   --frames 120 2>&1 | grep -c swapped=1` must count 120 swaps; then
-   run `FDK_RENDER=gpu timeout 60 ./build/examples/hello_window
-   --frames 600` and cover or iconify the window while it runs: it must
-   still exit on its own, and its frame count must not run ahead of the
-   compositor (`FDK_GPU_DEBUG=1` shows one `swapped=1` per answered
-   frame).
-   `perf_scene` on Wayland reported `path=cpu` and zero timings: its
-   loop never processed an event, so the configure never came and
-   every present was dropped or kept, none drawn. It now settles each
-   present (waits, without presenting again, until nothing is pending),
-   so its frames are committed and its rate is the rate the compositor
-   shows them at (`pacing=frame-callback` on the perf line; X11 is
-   unchanged, `pacing=none`); the mock's `perf` scenario checks it
-   against the old loop. Whether the frames go through GL there
-   (`path=gpu`) needs the GPU.
-   Full native Wayland GL verification remains open. (`gl_area_probe` read
-   its GL window back through X11 `XGetImage` whatever the backend —
-   on Wayland that asked X for a window that is not one (a failed
-   capture, or `BadDrawable`/`BadWindow` with `DISPLAY` set); it now
-   captures X11 windows only and reports on Wayland that the
-   compositor's copy of the window cannot be read, there being no
-   screen capture protocol in this build.)
+   and a callback asked for when nothing was committed is cancelled. The
+   mock compositor asserts the pacing on the wire (one callback owed at
+   a time, every commit preceded by its request, no commit while a
+   frame is owed, the client alive while the answer is withheld).
    The first frame: a present made before the compositor's first
    configure was dropped (nothing may be committed before it), so
    `scene_gpu_probe` — which presents before it processes an event —
    read back frames that had never been drawn. The backend now keeps
    such a frame (it counts as pending) and commits it, whole, on the
    configure without another present; `tests/clients/first_frame_probe`
-   and the mock's `firstframe` scenario check it on the wire (the
-   buffer that follows the ack carries the frame; the scenario fails on
-   the old code). `scene_gpu_probe` now waits after each present until
-   nothing is pending, so its frames are drawn and committed before it
-   reads them back (the mock and Xvfb runs pass; its GL checks still
-   need a GPU).
+   and the mock's `firstframe` scenario check it on the wire (the buffer
+   that follows the ack carries the frame; the scenario fails on the old
+   code). `scene_gpu_probe` now waits after each present until nothing
+   is pending, so its frames are drawn and committed before it reads
+   them back.
+   On 2027-01-02, in the native labwc session on the same machine (one
+   1920x1080 output at 143.996 Hz, scale 1, commit `7bec899`), the fixes
+   were verified on the GPU:
+   - the freeze matrix (`FDK_RENDER=gpu`, `--backend wayland`,
+     `--frames 300`, `timeout 60`, five runs each of `hello_window`,
+     `gl_area` and `scene_gallery`) exited 0 in 15 of 15 runs
+     (5.98–6.99 s);
+   - `first_frame_probe --backend wayland` reported 3 PASS, 0 failures;
+     `scene_gpu_probe --backend wayland` and
+     `FDK_RENDER=gpu gl_area_probe --backend wayland` reported 0
+     failures, each with one expected SKIPPED because Wayland has no
+     capture protocol for the window's own pixels; X11 equivalents
+     passed (`first_frame_probe`: 3 PASS plus one expected Wayland-only
+     skip);
+   - `hello_window --frames 600` exited 0 in 10.52 s with 119 swaps
+     while covered by another window (unobstructed: 11.50 s, 599 swaps),
+     so the frame count did not run ahead of the compositor;
+   - `gl_area` pause/resume was fixed (its loop dispatches widget
+     events), the user confirmed it stops and resumes the triangle on
+     screen, and stdout printed `gl area: paused` / `resumed`;
+   - `gl_area_probe` now captures X11 windows only and reports the skip
+     on Wayland instead of asking X for a Wayland window.
+   Two checks of the follow-up did not pass fully:
+   `hello_window --frames 120` with `FDK_GPU_DEBUG=1` counted 118–120
+   `swapped=1` (six of the last eight runs 120, two 119), not always
+   120; and `perf_scene --backend wayland --frames 120` reported
+   `path=gpu`, `pacing=frame-callback` and the NVIDIA renderer but 51.7
+   fps with 400 moving nodes and 49.6 fps with 20 moving (earlier 40.9
+   and 39.7), not near the 144 Hz output's refresh — the benchmark's
+   settle loop waits out a 16 ms FDK event timeout per frame and the
+   frame callback does not produce one. Gap 7 therefore stays open for
+   the swap-count and Wayland frame-rate criteria; the stall and
+   first-frame issues are resolved and verified, and the wrong-backend
+   capture check now skips honestly on Wayland.
 8. **CID-keyed CFF fonts drew nothing** (Noto Sans CJK, Noto Serif CJK
    — their TTCs, every face; reported 2027-01-01 on the installed
-   fonts). The CFF binder bounded each font DICT's Subrs offset by the
-   size of the font DICT's private DICT; the offset is relative to the
-   DICT's start and is not bounded by its size — the INDEX usually
-   follows the DICT, and in Noto Sans CJK's 18 font DICTs it lies
-   hundreds of bytes to a megabyte past it — so the binder rejected
-   every font DICT that had subrs and the whole font rendered blank.
-   Fixed in src/cff.c (the table's own bounds are the limit).
+   fonts) — resolved 2027-01-02. The CFF binder bounded each font DICT's
+   Subrs offset by the size of the font DICT's private DICT; the offset
+   is relative to the DICT's start and is not bounded by its size — the
+   INDEX usually follows the DICT, and in Noto Sans CJK's 18 font DICTs
+   it lies hundreds of bytes to a megabyte past it — so the binder
+   rejected every font DICT that had subrs and the whole font rendered
+   blank. Fixed in src/cff.c (the table's own bounds are the limit).
    `tests/cff_regression.c` loads a generated CID-keyed fixture whose
    font DICT keeps its subrs 200 bytes past its private DICT (fails on
    the old code: no outline, no ink), and `paragraph_regression` run
-   with `FDK_TEST_CJK_FONT=<path>[,face]` must pass with the installed
-   CJK fonts (checked in the sandbox against Debian's
-   `fonts-noto-cjk` 20220127: Noto Sans CJK and Noto Serif CJK, Regular
-   and Bold, faces 0–4, horizontal and vertical ink). The examples and
-   the paragraph regression enumerate every system font (the 512-font
-   cap that hid the families sorting late is gone; the scan itself
-   stops at 4,096 files). To confirm on the machine that reported it:
+   with `FDK_TEST_CJK_FONT=<path>[,face]` passes with the installed CJK
+   fonts (checked in the sandbox against Debian's `fonts-noto-cjk`
+   20220127: Noto Sans CJK and Noto Serif CJK, Regular and Bold, faces
+   0–4, horizontal and vertical ink). The examples and the paragraph
+   regression enumerate every system font (the 512-font cap that hid the
+   families sorting late is gone; the scan itself stops at 4,096 files).
+   On the reporting machine on 2027-01-02,
    `FDK_TEST_CJK_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ./build/paragraph_regression`
-   (0 failures, 0 skips), `./build/cff_regression` (OK), and
-   `./build/examples/paragraph` shows the vertical CJK column.
+   reported 0 failures and 0 skips, `./build/cff_regression` reported
+   OK, and the user confirmed the vertical Japanese/Chinese column
+   including 中文 is visible in `./build/examples/paragraph` in the
+   native Wayland session.
 
 Closed in session 8 (for the record): CFF/OTF font loading (the
 Type 2 decoder's ok-flag and shared-stack bugs), fdk_system_theme_get

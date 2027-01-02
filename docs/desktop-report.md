@@ -104,20 +104,29 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
   CPU-presented paths: `gl_area_probe` (37 PASS, 0 FAIL; it notes the
   GL window presents on the CPU), `gl_area` with frames up to 100 and
   a captured window, `scene_gallery` at `--frames 30`, and
-  `hello_window` frames with dumps. `gl_area_probe` with
-  `FDK_RENDER=gpu` passed 36 checks and failed only its X11
-  `XGetImage` capture (`the GL window could be captured`; with
-  `DISPLAY=:0` it fails in Xlib `BadDrawable` from `XGetImage` on
-  resource `0x0`), because the probe still captures through X11. The
-  example rendered a GL-presented window in short runs and `grim`
-  captured the OpenGL triangle and angle label, but repeated GPU frames
-  (five or more in `gl_area` and `hello_window`) intermittently timed
-  out; a debug trace of a hung `hello_window` run showed five EGL swaps
-  followed by an unanswered Wayland frame callback for the next swap.
-  `scene_gpu_probe` fails because its first present happens before the
-  Wayland surface is configured, and `perf_scene` reports `path=cpu`.
-  Wayland GPU presentation therefore remains unverified beyond short
-  single-window runs.
+  `hello_window` frames with dumps. That first session found defects in
+  the GPU paths: `gl_area_probe` with `FDK_RENDER=gpu` failed only its
+  X11 `XGetImage` capture, the example's pause/resume button did not
+  dispatch, repeated GPU frames (five or more in `gl_area` and
+  `hello_window`) timed out, and `scene_gpu_probe` lost its first frame
+  before the Wayland configure. Those fixes are in commit `7bec899` and
+  were verified on the GPU on 2027-01-02 in the native labwc session
+  (labwc 0.8.3, wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti, driver
+  550.163.01, one 1920x1080 output at 143.996 Hz, scale 1): the
+  300-frame GPU freeze matrix exited 0 in 15 of 15 runs;
+  `first_frame_probe --backend wayland` reported 3 PASS, 0 failures;
+  `scene_gpu_probe --backend wayland` and
+  `FDK_RENDER=gpu gl_area_probe --backend wayland` reported 0 failures,
+  each with one expected SKIPPED because the compositor's copy of the
+  window cannot be read on Wayland; a covered `hello_window --frames
+  600` run exited 0; and the pause/resume button stopped and resumed the
+  triangle (confirmed on screen; stdout printed `gl area: paused` and
+  `gl area: resumed`). The swap-count diagnostic for `hello_window
+  --frames 120` counted 118–120 `swapped=1` (six of the last eight runs
+  120, two 119), not always 120, and `perf_scene` reported `path=gpu`,
+  `pacing=frame-callback`, the NVIDIA renderer but 51.7 fps (400 moving
+  nodes) and 49.6 fps (20 moving) on the 144 Hz output (earlier 40.9 and
+  39.7), not near its refresh; those two criteria remain open.
 - The embeddable GL area is now
   implemented and was run on X11 with a physical NVIDIA GPU (GTX 1050
   Ti, driver 550.163.01); context recovery after driver reset remains
@@ -164,6 +173,16 @@ decoder and settings targets. SVG and AT-SPI still need fuzz targets.
   is still missing. SVG supports a bounded static subset documented in
   the [API reference](api-reference.md). It lacks general transforms,
   arcs, gradients, filters and full CSS.
+- On 2027-01-02 the full `otl_compare` sweep over 2,466 installed fonts
+  found every script in agreement with libharfbuzz (0 glyph, cluster or
+  position differences; no variable fonts installed: 0 fonts, 0
+  instances). With
+  `FDK_TEST_CJK_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`,
+  `paragraph_regression` reported 0 failures and 0 skips and
+  `cff_regression` reported OK; the vertical Japanese/Chinese column
+  including 中文 was confirmed visible in `examples/paragraph` on native
+  Wayland. The earlier 39 differing fonts (36 Noto Looped Thai UI, two
+  DejaVu Sans Bold Oblique, Noto Nastaliq Urdu Bold) are fixed.
 - Chrome metrics, switch styling, popup colours and menu contrast changed.
   Selected menu text went from zero matching foreground pixels to 96 in
   each of three palettes. Separator-only navigation previously timed out.
@@ -223,10 +242,14 @@ Some older APIs still need individual error and ownership contracts.
   macOS runtime were unavailable. On 2027-01-01 the embeddable GL area
   was run on X11 with a physical NVIDIA GeForce GTX 1050 Ti (driver
   550.163.01, OpenGL 4.6.0): a GL-presented window and the GL area
-  probe both rendered on the GPU. A later native Wayland session on
-  the same GPU passed the CPU-presented paths and short GL-presented
-  runs, but repeated GPU presents stalled and the built-in Wayland
-  probes have X11-capture and configure-pumping limits; full Wayland
-  GL verification, physical Mesa testing, real touch and pen devices,
-  mixed-DPI displays and live desktop input methods remain necessary
-  before release.
+  probe both rendered on the GPU. The 2027-01-02 follow-up in native
+  labwc on the same GPU verified the Wayland GPU fixes (15/15 freeze
+  runs exited 0; `first_frame_probe`, `scene_gpu_probe` and
+  `gl_area_probe` passed with the expected Wayland capture skips; the
+  covered 600-frame `hello_window` exited 0; the CJK paragraph and
+  `gl_area` pause/resume were confirmed on screen; the font sweep found
+  0 differences over 2,466 fonts), but the `--frames 120` swap count
+  was 118–120 rather than always 120 and `perf_scene` measured about
+  40–52 fps against a 144 Hz output. Physical Mesa testing, real touch
+  and pen devices, mixed-DPI displays and live desktop input methods
+  remain necessary before release.
