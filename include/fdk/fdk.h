@@ -3799,6 +3799,11 @@ typedef struct {
     uint64_t batches, quads;
     uint64_t textures_created, texture_uploads, texture_bytes;
     uint64_t offscreen_passes;
+    /* the atlas of small path rasters (rasters up to 254 x 254 in pages
+     * of one texture, their quads drawn per page): the sub-image uploads
+     * into the pages, and the calls that drew the quads waiting in a
+     * page. FDK_SCENE_ATLAS=0 turns the atlas off. */
+    uint64_t atlas_uploads, texture_batches;
 } fdk_scene_stats;
 FDK_API bool fdk_scene_get_stats(const fdk_window *, fdk_scene_stats *out);
 

@@ -189,7 +189,27 @@ typedef struct {
     int x0, y0;     /* a raster's origin in window pixels */
     unsigned tex;
     int w, h;
+    unsigned char atlas; /* the raster is in an atlas page: page, class, slot */
+    unsigned char page, cls;
+    unsigned short slot;
 } scene_texture;
+
+/* ------------------------------------------------------------- the atlas ---
+ * Small path rasters (up to 254 x 254) live in pages of one texture, in
+ * square slots of a power-of-two side with a transparent ring of one
+ * texel, and the quads that show them are drawn in one call per page
+ * (flush_tex). A raster that changes is drawn into its slot again — one
+ * sub-image upload, no texture reallocated — while it fits, and takes
+ * another slot when it does not; a raster without a slot keeps a texture
+ * of its own. A page is 1024 x 1024 in four bands: 32-pixel slots (256 of
+ * them), 64 (64), 128 (16) and 256 (4). FDK_SCENE_ATLAS=0 turns it off. */
+#define ATLAS_PAGE 1024
+#define ATLAS_PAGES 4
+#define ATLAS_CLASSES 4
+#define ATLAS_MIN 32
+#define ATLAS_MAX 256
+#define ATLAS_SLOTS(c) (ATLAS_PAGE / atlas_side(c) * (ATLAS_PAGE / ATLAS_CLASSES) / atlas_side(c))
+#define ATLAS_BYTES 32 /* 256 slots of the smallest class, as bits */
 
 typedef struct {
     fdk_node *node;
@@ -230,6 +250,14 @@ typedef struct {
     /* the draw in progress */
     float *verts;
     int n_verts, cap_verts;
+    /* the atlas pages and their slots, and the texture quads waiting */
+    unsigned atlas_tex[ATLAS_PAGES];
+    unsigned char atlas_used[ATLAS_PAGES][ATLAS_CLASSES][ATLAS_BYTES];
+    int use_atlas;
+    float *tex_verts;
+    int tex_n, tex_cap;
+    unsigned tex_batch; /* the page the waiting quads show (0: none) */
+    uint64_t st_atlas_uploads, st_tex_batches;
     int failed;          /* a resource could not be made: the frame goes to the CPU */
     int scissor[4];      /* the clip in the target's pixels, top-left origin */
     fdk_rect area;       /* the window pixels being redrawn this pass:
@@ -242,6 +270,7 @@ typedef struct {
 
 static unsigned new_texture(void);
 static bool device_box(scene_gl *g, fdk_node *n, fdk_rect *out);
+static void atlas_release(scene_gl *g, int page, int cls, int slot);
 
 /* ------------------------------------------------------------ shaders */
 
@@ -532,6 +561,10 @@ static scene_gl *ensure(fdk_window *win)
     if (g)
         return g->loaded ? g : NULL;
     g = calloc(1, sizeof *g);
+    if (g) {
+        const char *atlas = getenv("FDK_SCENE_ATLAS");
+        g->use_atlas = !atlas || strcmp(atlas, "0") != 0;
+    }
     if (!g)
         return NULL;
     g->win = win;
@@ -624,6 +657,11 @@ void fdk__scene_gl_free(fdk_window *win)
         pDeleteProgram(g->tex_prog);
         pDeleteProgram(g->blend_prog);
     }
+    if (g->loaded)
+        for (int p = 0; p < ATLAS_PAGES; p++)
+            if (g->atlas_tex[p])
+                pDeleteTextures(1, &g->atlas_tex[p]);
+    free(g->tex_verts);
     free(g->textures);
     free(g->layers);
     free(g->verts);
@@ -639,7 +677,9 @@ void fdk__scene_gl_forget_node(fdk_window *win, uint64_t serial)
     bool live = g->loaded && fdk_window_gl_make_current(win);
     for (int i = 0; i < g->n_textures;) {
         if (g->textures[i].serial == serial) {
-            if (live)
+            if (g->textures[i].atlas)
+                atlas_release(g, g->textures[i].page, g->textures[i].cls, g->textures[i].slot);
+            else if (live)
                 pDeleteTextures(1, &g->textures[i].tex);
             g->textures[i] = g->textures[--g->n_textures];
         } else {
@@ -806,7 +846,37 @@ static bool reserve_verts(scene_gl *g, int more)
 }
 
 /* the shapes collected so far, in one draw */
-static void flush_batch(scene_gl *g)
+/* the texture quads waiting (atlas rasters of one page) in one call;
+ * the vertices are those of tex_quad */
+static void flush_tex(scene_gl *g)
+{
+    if (!g->tex_n)
+        return;
+    pUseProgram(g->tex_prog);
+    pActiveTexture(GL_TEXTURE0);
+    pBindTexture(GL_TEXTURE_2D, g->tex_batch);
+    pUniform1i(g->tex_sampler, 0);
+    blend_for(false);
+    pBindBuffer(GL_ARRAY_BUFFER, g->vbo);
+    pBufferData(GL_ARRAY_BUFFER, (GLsizeiptr_)(g->tex_n * 8 * (int)sizeof(float)), g->tex_verts,
+                GL_STREAM_DRAW);
+    GLsizei_ stride = 8 * (GLsizei_)sizeof(float);
+    pEnableVertexAttribArray(g->tex_pos);
+    pVertexAttribPointer(g->tex_pos, 2, GL_FLOAT_, 0, stride, (const GLvoid_ *)0);
+    pEnableVertexAttribArray(g->tex_uv);
+    pVertexAttribPointer(g->tex_uv, 2, GL_FLOAT_, 0, stride, (const GLvoid_ *)(2 * sizeof(float)));
+    pEnableVertexAttribArray(g->tex_color);
+    pVertexAttribPointer(g->tex_color, 4, GL_FLOAT_, 0, stride,
+                         (const GLvoid_ *)(4 * sizeof(float)));
+    pDrawArrays(GL_TRIANGLES, 0, g->tex_n);
+    g->st_tex_batches++;
+    g->tex_n = 0;
+    g->tex_batch = 0;
+}
+
+static void flush_batch(scene_gl *g);
+
+static void flush_shapes(scene_gl *g)
 {
     if (!g->n_verts)
         return;
@@ -835,6 +905,13 @@ static void flush_batch(scene_gl *g)
     g->n_verts = 0;
 }
 
+/* everything waiting, in the order it was added */
+static void flush_batch(scene_gl *g)
+{
+    flush_shapes(g);
+    flush_tex(g);
+}
+
 /* a rounded box of half size (hw, hh) and corner radius, centred at
  * (cx, cy) in the node's units; `m` maps them to the target's pixels.
  * The quad is the box grown by a pixel and a half on every side, so
@@ -843,6 +920,7 @@ static void flush_batch(scene_gl *g)
 static void shape_quad(scene_gl *g, const fdk_matrix *m, double cx, double cy, double hw,
                        double hh, double radius, fdk_color color, double opacity)
 {
+    flush_tex(g); /* what waits was drawn before this quad */
     if (!reserve_verts(g, 6))
         return;
     double det = m->a * m->d - m->b * m->c;
@@ -892,15 +970,15 @@ static unsigned new_texture(void)
     return tex;
 }
 
-/* upload an image as premultiplied RGBA (the canvas stores straight
- * ARGB8888: B, G, R, A bytes); rasters are premultiplied here too, the
- * canvas picture is straight */
-static void upload_texture(unsigned tex, const fdk_image *img, int premultiply)
+/* an image as RGBA bytes, premultiplied when asked (the canvas stores
+ * straight ARGB8888: B, G, R, A bytes); rasters and the chrome's picture
+ * are premultiplied on upload */
+static unsigned char *rgba_of(const fdk_image *img, int premultiply)
 {
     size_t n = (size_t)img->w * (size_t)img->h;
     unsigned char *rgba = malloc(n * 4);
     if (!rgba)
-        return;
+        return NULL;
     for (size_t i = 0; i < n; i++) {
         uint32_t c = img->pixels[i];
         unsigned a = (c >> 24) & 255, r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
@@ -915,9 +993,116 @@ static void upload_texture(unsigned tex, const fdk_image *img, int premultiply)
         }
         rgba[4 * i + 3] = (unsigned char)a;
     }
+    return rgba;
+}
+
+/* a whole texture */
+static void flush_tex(scene_gl *g);
+
+static void upload_texture(unsigned tex, const fdk_image *img, int premultiply)
+{
+    unsigned char *rgba = rgba_of(img, premultiply);
+    if (!rgba)
+        return;
     pBindTexture(GL_TEXTURE_2D, tex);
     pTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img->w, img->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     free(rgba);
+}
+
+static int atlas_side(int cls)
+{
+    return ATLAS_MIN << cls;
+}
+
+/* a slot's place in its page */
+static void atlas_place(int cls, int slot, int *x, int *y)
+{
+    int side = atlas_side(cls), cols = ATLAS_PAGE / side;
+    *x = (slot % cols) * side;
+    *y = cls * (ATLAS_PAGE / ATLAS_CLASSES) + (slot / cols) * side;
+}
+
+static bool atlas_bit(const unsigned char *used, int slot)
+{
+    return (used[slot >> 3] >> (slot & 7)) & 1;
+}
+
+static void atlas_set_bit(unsigned char *used, int slot, bool on)
+{
+    if (on)
+        used[slot >> 3] |= (unsigned char)(1u << (slot & 7));
+    else
+        used[slot >> 3] &= (unsigned char)~(1u << (slot & 7));
+}
+
+static void atlas_release(scene_gl *g, int page, int cls, int slot)
+{
+    atlas_set_bit(g->atlas_used[page][cls], slot, false);
+}
+
+/* the page's texture, made on first use and cleared; 0 when it could
+ * not be made */
+static unsigned atlas_page_tex(scene_gl *g, int page)
+{
+    if (g->atlas_tex[page])
+        return g->atlas_tex[page];
+    unsigned tex = new_texture();
+    if (!tex)
+        return 0;
+    /* undefined until written: the slots are cleared as they are taken */
+    pTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ATLAS_PAGE, ATLAS_PAGE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    g->atlas_tex[page] = tex;
+    g->st_textures++;
+    return tex;
+}
+
+/* a slot for a raster of w x h (the ring included): the page, class and
+ * slot, and the texture; false when no page has room, or when the raster
+ * is too large for an atlas. The slot comes cleared. */
+static bool atlas_alloc(scene_gl *g, int w, int h, int *page, int *cls, int *slot, unsigned *tex)
+{
+    int need = (w > h ? w : h) + 2;
+    int c = 0;
+    while (c < ATLAS_CLASSES && atlas_side(c) < need)
+        c++;
+    if (c >= ATLAS_CLASSES)
+        return false;
+    *cls = c;
+    for (int p = 0; p < ATLAS_PAGES; p++) {
+        *tex = atlas_page_tex(g, p);
+        if (!*tex)
+            return false;
+        for (int i = 0; i < ATLAS_SLOTS(c); i++) {
+            if (atlas_bit(g->atlas_used[p][c], i))
+                continue;
+            atlas_set_bit(g->atlas_used[p][c], i, true);
+            *page = p;
+            *slot = i;
+            int x, y;
+            atlas_place(c, i, &x, &y);
+            static const unsigned char zeros[ATLAS_MAX * ATLAS_MAX * 4];
+            pBindTexture(GL_TEXTURE_2D, *tex);
+            pTexSubImage2D(GL_TEXTURE_2D, 0, x, y, atlas_side(c), atlas_side(c), GL_RGBA,
+                           GL_UNSIGNED_BYTE, zeros);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* a raster into its slot's interior (the ring stays transparent) */
+static void atlas_upload(scene_gl *g, const scene_texture *t, const fdk_image *img)
+{
+    unsigned char *rgba = rgba_of(img, 1);
+    if (!rgba)
+        return;
+    int x, y;
+    atlas_place(t->cls, t->slot, &x, &y);
+    flush_tex(g); /* the waiting quads show the slot as it was */
+    pBindTexture(GL_TEXTURE_2D, t->tex);
+    pTexSubImage2D(GL_TEXTURE_2D, 0, x + 1, y + 1, img->w, img->h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    free(rgba);
+    g->st_atlas_uploads++;
 }
 
 /* a textured quad over (x0, y0)..(x1, y1) of a coordinate space, as
@@ -962,6 +1147,44 @@ static void tex_quad(scene_gl *g, unsigned tex, int fbo_tex, const fdk_matrix *m
     pVertexAttribPointer(g->tex_color, 4, GL_FLOAT_, 0, stride,
                          (const GLvoid_ *)(4 * sizeof(float)));
     pDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+/* an atlas raster over (x0, y0)..(x1, y1) of the target, one texel per
+ * pixel: the quad's pixels are the raster's texels, so every sample lands
+ * on a texel's centre and the slot's ring (transparent) and its
+ * neighbours are never mixed in */
+static void atlas_quad(scene_gl *g, const scene_texture *t, int x0, int y0, int x1, int y1,
+                       double opacity)
+{
+    flush_shapes(g); /* drawn before this quad */
+    if (g->tex_n && g->tex_batch != t->tex)
+        flush_tex(g);
+    if (g->tex_n + 6 > g->tex_cap) {
+        int cap = g->tex_cap ? g->tex_cap * 2 : 6 * 64;
+        while (cap < g->tex_n + 6)
+            cap *= 2;
+        float *v = realloc(g->tex_verts, (size_t)cap * 8 * sizeof *v);
+        if (!v)
+            return;
+        g->tex_verts = v;
+        g->tex_cap = cap;
+    }
+    g->tex_batch = t->tex;
+    int sx, sy;
+    atlas_place(t->cls, t->slot, &sx, &sy);
+    double u0 = (sx + 1) / (double)ATLAS_PAGE, v0 = (sy + 1) / (double)ATLAS_PAGE;
+    double u1 = (sx + 1 + t->w) / (double)ATLAS_PAGE, v1 = (sy + 1 + t->h) / (double)ATLAS_PAGE;
+    static const double c[6][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 0, 1 } };
+    float op = (float)opacity;
+    for (int i = 0; i < 6; i++) {
+        float *v = g->tex_verts + (size_t)(g->tex_n + i) * 8;
+        v[0] = (float)(x0 + (x1 - x0) * c[i][0] - g->off_x);
+        v[1] = (float)(y0 + (y1 - y0) * c[i][1] - g->off_y);
+        v[2] = (float)(u0 + (u1 - u0) * c[i][0]);
+        v[3] = (float)(v0 + (v1 - v0) * c[i][1]);
+        v[4] = v[5] = v[6] = v[7] = op;
+    }
+    g->tex_n += 6;
 }
 
 static bool textures_reserve(scene_gl *g)
@@ -1079,17 +1302,59 @@ static scene_texture *raster_texture(scene_gl *g, fdk_node *n, const fdk_matrix 
             g->failed = 1;
             return NULL;
         }
+        t = &g->textures[g->n_textures++];
+        *t = (scene_texture){ .node = n, .serial = n->serial, .raster = 1 };
+    }
+    fdk_image img = { tw, th, fdk_canvas_pixels(cv) };
+    if (t->atlas) {
+        /* its slot again while the raster fits, another one when it does
+         * not, a texture of its own when no page has room */
+        int side = atlas_side(t->cls);
+        if (tw + 2 <= side && th + 2 <= side) {
+            atlas_upload(g, t, &img);
+            fdk_canvas_destroy(cv);
+            t->version = version;
+            t->m = *m;
+            t->x0 = bx0;
+            t->y0 = by0;
+            t->w = tw;
+            t->h = th;
+            return t;
+        }
+        atlas_release(g, t->page, t->cls, t->slot);
+        t->atlas = 0;
+        t->tex = 0;
+    }
+    if (!t->tex && g->use_atlas && tw + 2 <= ATLAS_MAX && th + 2 <= ATLAS_MAX) {
+        int page, cls, slot;
+        unsigned tex;
+        if (atlas_alloc(g, tw, th, &page, &cls, &slot, &tex)) {
+            t->atlas = 1;
+            t->page = (unsigned char)page;
+            t->cls = (unsigned char)cls;
+            t->slot = (unsigned short)slot;
+            t->tex = tex;
+            atlas_upload(g, t, &img);
+            fdk_canvas_destroy(cv);
+            t->version = version;
+            t->m = *m;
+            t->x0 = bx0;
+            t->y0 = by0;
+            t->w = tw;
+            t->h = th;
+            return t;
+        }
+    }
+    if (!t->tex) {
         unsigned tex = new_texture();
         if (!tex) {
             fdk_canvas_destroy(cv);
             g->failed = 1;
             return NULL;
         }
-        t = &g->textures[g->n_textures++];
-        *t = (scene_texture){ .node = n, .serial = n->serial, .raster = 1, .tex = tex };
+        t->tex = tex;
         g->st_textures++;
     }
-    fdk_image img = { tw, th, fdk_canvas_pixels(cv) };
     upload_texture(t->tex, &img, 1);
     g->st_uploads++;
     fdk_canvas_destroy(cv);
@@ -1266,9 +1531,13 @@ static void draw_content(scene_gl *g, fdk_node *n, const fdk_matrix *m, double o
         if (!t)
             break;
         /* the raster is in window pixels: drawn one texel per pixel */
-        fdk_matrix id = fdk_matrix_identity();
-        tex_quad(g, t->tex, 0, &id, t->x0, t->y0, t->x0 + t->w, t->y0 + t->h, 0, 0, 1, 1, opacity,
-                 false);
+        if (t->atlas) {
+            atlas_quad(g, t, t->x0, t->y0, t->x0 + t->w, t->y0 + t->h, opacity);
+        } else {
+            fdk_matrix id = fdk_matrix_identity();
+            tex_quad(g, t->tex, 0, &id, t->x0, t->y0, t->x0 + t->w, t->y0 + t->h, 0, 0, 1, 1,
+                     opacity, false);
+        }
         break;
     }
     case FDK_NODE_IMAGE:
@@ -1616,12 +1885,19 @@ bool fdk_scene_get_stats(const fdk_window *win, fdk_scene_stats *out)
     out->textures_created = g->st_textures;
     out->texture_uploads = g->st_uploads;
     out->offscreen_passes = g->st_offscreen;
+    out->atlas_uploads = g->st_atlas_uploads;
+    out->texture_batches = g->st_tex_batches;
     for (int i = 0; i < g->n_textures; i++)
-        out->texture_bytes += (uint64_t)g->textures[i].w * (uint64_t)g->textures[i].h * 4;
+        if (!g->textures[i].atlas)
+            out->texture_bytes += (uint64_t)g->textures[i].w * (uint64_t)g->textures[i].h * 4;
+    for (int p = 0; p < ATLAS_PAGES; p++)
+        if (g->atlas_tex[p])
+            out->texture_bytes += (uint64_t)ATLAS_PAGE * ATLAS_PAGE * 4;
     for (int i = 0; i < g->n_layers; i++)
         out->texture_bytes += ((uint64_t)g->layers[i].w * (uint64_t)g->layers[i].h * 4) * 2;
     /* read: the counters start again, the held bytes stay what they are */
     g->st_frames = g->st_batches = g->st_quads = g->st_textures = g->st_uploads = g->st_offscreen = 0;
+    g->st_atlas_uploads = g->st_tex_batches = 0;
     win->scene->frames_cpu = 0;
     return true;
 }

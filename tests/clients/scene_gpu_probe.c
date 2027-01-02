@@ -21,6 +21,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* the main window and its reference picture */
+#define PW 240
+#define PH 480
+
 static int fails;
 
 static void check(const char *what, int ok)
@@ -314,6 +318,29 @@ static void build(fdk_scene *sc)
     /* a rounded rectangle */
     fdk_node *rr = fdk_node_create(sc, FDK_NODE_RECT);
     fdk_node_set_rect(rr, 120, 20, 80, 40, 12, 0xff2020ffu);
+    /* six small paths (rasters for the atlas's smallest slots, their
+     * quads drawn together) and one larger than an atlas slot (a
+     * texture of its own) */
+    for (int i = 0; i < 6; i++) {
+        fdk_node *t = fdk_node_create(sc, FDK_NODE_PATH);
+        fdk_path *tri = fdk_path_create();
+        fdk_path_move_to(tri, 0, 10);
+        fdk_path_line_to(tri, 10, 0);
+        fdk_path_line_to(tri, 20, 10);
+        fdk_path_close(tri);
+        fdk_node_set_path(t, tri, i % 2 ? GREEN : RED, BLACK, 1);
+        fdk_path_destroy(tri);
+        fdk_node_set_transform(t, fdk_matrix_translation(150 + i * 14, 140 + (i % 3) * 8));
+    }
+    fdk_node *huge = fdk_node_create(sc, FDK_NODE_PATH);
+    fdk_path *big_path = fdk_path_create();
+    fdk_path_move_to(big_path, 0, 0);
+    fdk_path_line_to(big_path, 230, 0);
+    fdk_path_line_to(big_path, 0, 300);
+    fdk_path_close(big_path);
+    fdk_node_set_path(huge, big_path, 0x80000000u, 0xff00ff00u, 1);
+    fdk_path_destroy(big_path);
+    fdk_node_set_transform(huge, fdk_matrix_translation(5, 200));
     /* an image with transparent pixels, scaled up */
     fdk_node *im = fdk_node_create(sc, FDK_NODE_IMAGE);
     uint32_t pixels[4] = { RED, 0x00000000u, 0x00000000u, RED };
@@ -390,14 +417,25 @@ static void context_checks(fdk_window *win, fdk_scene *sc, const fdk_image *expe
     fdk_scene_stats st;
     bool lost = false, regained = false;
     fdk_event ev;
+    /* the small paths' rasters are in the atlas (a page texture of its
+     * own, a sub-image upload each, their quads drawn per page); the
+     * image and the big path's raster are textures uploaded once. With
+     * FDK_SCENE_ATLAS=0 every raster is a texture of its own. */
+    const char *atlas_env = getenv("FDK_SCENE_ATLAS");
+    bool atlas = !atlas_env || strcmp(atlas_env, "0") != 0;
     check("the statistics read", fdk_scene_get_stats(win, &st) && st.frames_gl >= 2 && st.frames_cpu >= 1 &&
-          st.batches >= st.frames_gl && st.quads >= st.batches && st.textures_created >= 2 &&
-          st.texture_uploads == st.textures_created && st.texture_bytes > 0);
-    printf("INFO: frames %llu/%llu batches %llu quads %llu textures %llu uploads %llu bytes %llu offscreen %llu\n",
+          st.batches >= st.frames_gl && st.quads >= st.batches &&
+          st.textures_created == (atlas ? 3u : 9u) &&
+          st.texture_uploads == (atlas ? 2u : 9u) && st.atlas_uploads == (atlas ? 7u : 0u) &&
+          st.texture_batches >= (atlas ? 1u : 0u) &&
+          st.texture_bytes > (atlas ? (uint64_t)1024 * 1024 * 4 : 0u));
+    printf("INFO: frames %llu/%llu batches %llu quads %llu textures %llu uploads %llu bytes %llu offscreen %llu "
+           "atlas uploads %llu texture batches %llu\n",
                (unsigned long long)st.frames_gl, (unsigned long long)st.frames_cpu, (unsigned long long)st.batches,
                (unsigned long long)st.quads, (unsigned long long)st.textures_created,
                (unsigned long long)st.texture_uploads, (unsigned long long)st.texture_bytes,
-               (unsigned long long)st.offscreen_passes);
+               (unsigned long long)st.offscreen_passes, (unsigned long long)st.atlas_uploads,
+               (unsigned long long)st.texture_batches);
     check("the statistics refuse a NULL window or buffer",
           !fdk_scene_get_stats(NULL, &st) && !fdk_scene_get_stats(win, NULL));
     /* a partial frame: the first node is redrawn where it is; nothing
@@ -409,7 +447,8 @@ static void context_checks(fdk_window *win, fdk_scene *sc, const fdk_image *expe
     check("a partial frame after the statistics were read", fdk_scene_get_stats(win, &st) && st.frames_gl == 1);
     if (st.frames_gl == 1)
         check("the partial frame made and uploaded no texture",
-              st.textures_created == 0 && st.texture_uploads == 0 && st.offscreen_passes <= 1);
+              st.textures_created == 0 && st.texture_uploads == 0 && st.atlas_uploads == 0 &&
+              st.offscreen_passes <= 1);
     /* the fence: polled and waited, signalled after a frame */
     check("the fence is signalled after a frame",
           fdk_window_gl_sync(win, 0) && fdk_window_gl_sync(win, -1) && !fdk_window_gl_sync(NULL, 0));
@@ -439,8 +478,9 @@ static void context_checks(fdk_window *win, fdk_scene *sc, const fdk_image *expe
         compare(&again, expect, "the frame after the recovery against the canvas");
     fdk_image_free(&again);
     check("the statistics count the textures made again",
-          fdk_scene_get_stats(win, &st) && st.frames_gl == 1 && st.textures_created >= 2 &&
-          st.texture_uploads == st.textures_created);
+          fdk_scene_get_stats(win, &st) && st.frames_gl == 1 &&
+          st.textures_created == (atlas ? 3u : 9u) &&
+          st.texture_uploads == (atlas ? 2u : 9u) && st.atlas_uploads == (atlas ? 7u : 0u));
 }
 
 int main(int argc, char **argv)
@@ -453,7 +493,7 @@ int main(int argc, char **argv)
         return 1;
     }
     fdk_set_gpu(1);
-    fdk_window_desc desc = { .width = 240, .height = 200, .title = "FDK scene GPU probe",
+    fdk_window_desc desc = { .width = PW, .height = PH, .title = "FDK scene GPU probe",
                              .csd = FDK_CSD_OFF };
     fdk_window *win = fdk_window_create(&desc);
     if (!win) {
@@ -463,7 +503,7 @@ int main(int argc, char **argv)
     /* the reference: the same scene through the canvas */
     fdk_scene *ref = fdk_scene_create();
     build(ref);
-    fdk_canvas *cv = fdk_canvas_create(240, 200);
+    fdk_canvas *cv = fdk_canvas_create(PW, PH);
     check("the reference draws", fdk_scene_draw(ref, cv));
     fdk_scene_destroy(ref);
 
@@ -482,7 +522,7 @@ int main(int argc, char **argv)
         fdk_image shot;
         if (fdk_scene_readback(sc, win, &shot)) {
             int same = 1;
-            for (int i = 0; i < 240 * 200; i++)
+            for (int i = 0; i < PW * PH; i++)
                 if (shot.pixels[i] != fdk_canvas_pixels(cv)[i])
                     same = 0;
             check("the window's canvas holds the reference picture", same);
@@ -503,22 +543,22 @@ int main(int argc, char **argv)
     present(win);
     check("the frame went through the GPU", fdk_scene_last_path(sc) == FDK_SCENE_GPU);
     fdk_image shot;
-    check("readback", fdk_scene_readback(sc, win, &shot) && shot.w == 240 && shot.h == 200);
+    check("readback", fdk_scene_readback(sc, win, &shot) && shot.w == PW && shot.h == PH);
     if (fails == 0) {
         if (args.dump) {
-            write_ppm(args.dump, shot.pixels, 240, 200);
+            write_ppm(args.dump, shot.pixels, PW, PH);
             char cpu_path[4096];
             snprintf(cpu_path, sizeof cpu_path, "%s.cpu", args.dump);
-            write_ppm(cpu_path, (const uint32_t *)fdk_canvas_pixels(cv), 240, 200);
+            write_ppm(cpu_path, (const uint32_t *)fdk_canvas_pixels(cv), PW, PH);
         }
-        fdk_image reference = { 240, 200, fdk_canvas_pixels(cv) };
+        fdk_image reference = { PW, PH, fdk_canvas_pixels(cv) };
         compare(&shot, &reference, "the GPU frame against the canvas");
         /* what the window shows: on X11 the server's copy of the window
          * must be the frame, row for row (the copy is 1:1) */
         fdk_image shown;
         if (fdk_window_native_id(win) && window_picture(win, &shown)) {
             int differ = 0;
-            for (int i = 0; i < 240 * 200; i++)
+            for (int i = 0; i < PW * PH; i++)
                 if ((shown.pixels[i] & 0xffffff) != (shot.pixels[i] & 0xffffff))
                     differ++;
             check("the window shows the frame", differ == 0);
@@ -566,10 +606,10 @@ int main(int argc, char **argv)
      * instead, inside the group */
     fdk_node *rect = fdk_node_first_child(moved);
     fdk_image before;
-    before.pixels = malloc(240 * 200 * 4);
-    memcpy(before.pixels, shot.pixels, 240 * 200 * 4);
+    before.pixels = malloc(PW * PH * 4);
+    memcpy(before.pixels, shot.pixels, PW * PH * 4);
     before.w = 240;
-    before.h = 200;
+    before.h = PH;
     fdk_node_set_rect(rect, 10, 0, 60, 30, 0, RED);
     present(win);
     check("still through the GPU", fdk_scene_last_path(sc) == FDK_SCENE_GPU);
@@ -577,7 +617,7 @@ int main(int argc, char **argv)
     check("readback after the move", fdk_scene_readback(sc, win, &after));
     if (fails == 0) {
         int unchanged = 0, changed = 0, total = 0;
-        for (int y = 0; y < 200; y++)
+        for (int y = 0; y < PH; y++)
             for (int x = 0; x < 240; x++) {
                 int diff = px(&after, x, y) != px(&before, x, y);
                 total += diff;
@@ -638,7 +678,7 @@ int main(int argc, char **argv)
     check("readback after the fallback", fdk_scene_readback(sc, win, &back));
     if (fails == 0) {
         int differ = 0, x0 = 240, y0 = 200, x1 = -1, y1 = -1;
-        for (int y = 0; y < 200; y++)
+        for (int y = 0; y < PH; y++)
             for (int x = 0; x < 240; x++)
                 if (back.pixels[y * 240 + x] != after.pixels[y * 240 + x]) {
                     differ++;
@@ -662,7 +702,7 @@ int main(int argc, char **argv)
     context_checks(win, sc, &after);
 
     /* a second window shares the scene: the same picture */
-    fdk_window_desc desc2 = { .width = 240, .height = 200, .title = "FDK scene GPU probe 2",
+    fdk_window_desc desc2 = { .width = PW, .height = PH, .title = "FDK scene GPU probe 2",
                               .csd = FDK_CSD_OFF };
     fdk_window *win2 = fdk_window_create(&desc2);
     check("second window", win2 != NULL);

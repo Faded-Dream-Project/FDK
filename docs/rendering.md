@@ -985,10 +985,31 @@ batches flushed and the quads in them (rectangles and circles of a frame
 are a few batches whatever their number), the textures made and the
 image uploads, the bytes the textures hold (images, rasterised paths and
 the layer buffers), and the passes into a layer's or a blended node's
-offscreen buffer. A partial frame with nothing changed in a picture makes
-and uploads no texture: the probe checks it, and the `scene_gallery`
-example prints the line at the end of a run (its pulsing glow is a path
-re-rasterised on every frame, which the upload count shows).
+offscreen buffer, and the atlas below: its sub-image uploads and the
+draws that carried its quads. A partial frame with nothing changed in a
+picture makes and uploads no texture: the probe checks it, and the
+`scene_gallery` example prints the line at the end of a run (its turning
+star is a path re-rasterised on every frame, which the atlas upload count
+shows).
+
+**The atlas.** A path node is rasterised with the canvas at device
+pixels and shown as a textured quad (a rotated texture would be
+resampled and blurred). Rasters up to 254 × 254 live in pages of one
+1024 × 1024 texture — four bands of 32-, 64-, 128- and 256-pixel square
+slots, each with a transparent ring of one texel — and the quads that
+show them are collected per page and drawn in one call, in the scene's
+order (primitive order is kept within a draw, so overlapping paths
+composite as they did). A raster that changes (the gallery's turning
+star) is drawn into its slot again with one sub-image upload — no
+texture is reallocated — while it fits the slot, and takes another slot
+when it does not; a raster larger than a slot, or one that finds no page
+with room (four pages at most), keeps a texture of its own, as images
+and layer buffers always do. The pages are made on first use and counted
+in the texture bytes (4 MiB a page). `FDK_SCENE_ATLAS=0` turns the atlas
+off. The probe (`scene_gpu_probe`) runs with and without it and checks
+that the frames are identical byte for byte; under llvmpipe the gain is
+not in time (the software renderer's draw calls are cheap) but in the
+uploads a real driver no longer sees.
 
 **The fence.** `fdk_window_gl_sync` (and `fdk_gl_area_sync` on an area's
 context) waits for the GPU to finish everything drawn before the call:

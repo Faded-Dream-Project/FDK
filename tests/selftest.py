@@ -593,6 +593,28 @@ def suite_x11():
                         and ("RESULT: SKIPPED: no GL context here" in sr.stdout) != gl_here)
             report(f"x11 scene graph: GL against the canvas ({path}), fallback, lifecycle",
                    scene_ok, sr.stdout[-3000:] + sr.stderr[-2000:])
+            # --- the atlas of small path rasters: a frame drawn with the
+            # rasters in one texture and its quads batched per page must
+            # be the frame drawn without it (FDK_SCENE_ATLAS=0), byte for
+            # byte; the statistics tell the two apart
+            if gl_here:
+                import tempfile as _tf
+                adir = _tf.mkdtemp(prefix="fdk-atlas-")
+                dumps = [os.path.join(adir, n) for n in ("atlas.ppm", "noatlas.ppm")]
+                outs = []
+                for i, extra in enumerate(({}, {"FDK_SCENE_ATLAS": "0"})):
+                    env_a = dict(genv, **extra)
+                    r = subprocess.run([scene, "--backend", "x11", "--dump", dumps[i]], env=env_a,
+                                       capture_output=True, text=True, timeout=120)
+                    outs.append(r)
+                same = (all(r.returncode == 0 and "RESULT: FAIL" not in r.stdout for r in outs)
+                        and all(os.path.exists(d) for d in dumps)
+                        and open(dumps[0], "rb").read() == open(dumps[1], "rb").read()
+                        and "atlas uploads 0 " in outs[1].stdout
+                        and "atlas uploads 0 " not in outs[0].stdout)
+                report("x11 scene atlas: small path rasters in one texture, the frame "
+                       "identical without it, the statistics name the uploads",
+                       same, outs[0].stdout[-1500:] + outs[1].stdout[-1500:])
             # --- GL areas: OpenGL inside a widget window on the CPU and
             # the GL present path, composited at the widget's rectangle,
             # with animation, idle frames, a size change, transparency,

@@ -14,7 +14,9 @@
  * GL after a GPU frame, taken from the canvas after a CPU one).
  *
  * At the end the window's GL statistics are printed (fdk_scene_get_stats:
- * the frames by path, the shape batches, the textures). A GL context the
+ * the frames by path, the shape batches, the textures, the atlas of
+ * small path rasters — the turning star is drawn into its atlas slot
+ * every frame — and the texture batches). A GL context the
  * display loses is reported by FDK_EVENT_GL_CONTEXT_LOST and made again
  * by the window on its own (FDK_EVENT_GL_CONTEXT_REGAINED); the loop
  * prints both. FDK_GL_SIMULATE_LOSS=n makes the n-th context current
@@ -262,11 +264,13 @@ int main(int argc, char **argv)
     fdk_scene_stats st;
     if (fdk_scene_get_stats(win, &st))
         printf("scene: %llu GL frames, %llu canvas frames; %llu batches of %llu quads; "
-               "%llu textures (%llu uploads, %llu bytes held); %llu offscreen passes\n",
+               "%llu textures (%llu uploads, %llu into the atlas, %llu bytes held); "
+               "%llu offscreen passes; %llu texture batches\n",
                (unsigned long long)st.frames_gl, (unsigned long long)st.frames_cpu,
                (unsigned long long)st.batches, (unsigned long long)st.quads,
                (unsigned long long)st.textures_created, (unsigned long long)st.texture_uploads,
-               (unsigned long long)st.texture_bytes, (unsigned long long)st.offscreen_passes);
+               (unsigned long long)st.atlas_uploads, (unsigned long long)st.texture_bytes,
+               (unsigned long long)st.offscreen_passes, (unsigned long long)st.texture_batches);
     /* the final picture: the canvas after a CPU frame, the frame read
      * back from GL after a GPU one */
     if (args.dump) {

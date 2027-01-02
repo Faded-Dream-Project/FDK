@@ -1450,9 +1450,12 @@ Replaces the jobs of Cairo, GSK, Pango and GdkPixbuf, or QPainter.
     goes to the canvas and the next GL frame is whole again; the window's
     own chrome (the canvas) is drawn over every GL frame
     (`scene_gpu_probe`)
-  - [ ] texture atlases — small path rasters in one texture (the gallery's
-    pulsing glow is re-rasterised and uploaded every frame, which
-    `fdk_scene_get_stats` shows)
+  - [x] texture atlases — small path rasters (up to 254 x 254) in pages
+    of one texture, a changed raster drawn into its slot with one
+    sub-image upload, the quads of a page drawn in one call
+    (`fdk_scene_stats.atlas_uploads` and `texture_batches`;
+    `scene_gpu_probe` with and without the atlas, identical frames;
+    `FDK_SCENE_ATLAS=0` turns it off)
   - [ ] render-thread synchronization — the GL scene draws on the UI
     thread; a render thread with fences handing frames to it is open
   - [x] texture import/export — `fdk_gl_area_texture_from_image` (a
