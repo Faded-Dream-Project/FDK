@@ -102,6 +102,12 @@ Phase 3, done and ticked in this order of work:
 
 Open under Phase 3, in order (the exact next item first):
 
+5. (next) The rest of the image line: a 16-bit TIFF at full depth
+   (src/tiff.c keeps the high byte of 16-bit samples; the decoder needs
+   a 16-bit output and `fdk_image_load16` a TIFF path), then the ICC
+   profiles of other shapes — lookup tables (`mft1`, `mft2`, `mAB`),
+   grey (`kTRC`) and CMYK — applied to sRGB at load and compared with
+   littlecms (KNOWN.md gap 5); then the parent box can be ticked.
 5. (second half, `c24e1ac`) Vector export: a record as SVG 1.1
    (`fdk_record_export_svg`, src/svg_export.c, `tests/export_regression.c`
    with `tests/export_reference.py` (cairosvg, when installed); the
@@ -112,9 +118,18 @@ Open under Phase 3, in order (the exact next item first):
 5. (`34ed662`) High bit depths: `fdk_image16` (PNG at full depth, other
    formats scaled, 16-bit resampling and blending on the canvas, 16-bit
    PNG; `tests/depth_regression.c` with `tests/gen_depth_images.py`,
-   the `depth16` example). The canvas's own storage stays 8-bit
-   (KNOWN.md gap 6, an open sub-item of the image line, so the parent
-   box stays unticked).
+   the `depth16` example). A 16-bit canvas followed
+   (`fdk_canvas_create16`, src/canvas16.c, `tests/canvas16_regression.c`,
+   the `canvas16` example): a composition keeps its depth through
+   layers, masks, operators, gradients, shadows and the blur, and a
+   16-bit picture composites onto the samples unquantized; a window's
+   canvas stays 8-bit (KNOWN.md gap 6). On the way the frame clock
+   stopped polling every 2 ms while a present is outstanding (a poll
+   that ran no frame still reported a tick, and a loop drawing on
+   every tick presented frames the compositor had not asked for — the
+   sanitizer build of `perf_scene`, whose frames draw for longer than
+   the refresh interval, drew every second frame for nothing); the
+   benchmark now presents only when its own frame callback ran.
 6. (next) Canvas speed against Qt. Where it stands: the gradient
    (`gradient_round_box`) 67.5 ms against Qt's 5.2 — the per-pixel colour
    in `fdk_canvas_gradient` (src/effects.c) is scalar; strokes

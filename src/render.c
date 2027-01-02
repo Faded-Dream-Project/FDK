@@ -45,6 +45,29 @@ int fdk__canvas_alloc(fdk_canvas *cv, int w, int h)
         fdk__set_error("canvas: %dx%d too large", w, h);
         return -1;
     }
+    if (cv->deep16) {
+        /* the 16-bit buffers (canvas16.c): the samples, the scratch and
+         * the view; the overflow check covers the samples (8 bytes a
+         * pixel) */
+        if ((size_t)w > SIZE_MAX / 8 || (size_t)h > SIZE_MAX / ((size_t)w * 8)) {
+            fdk__set_error("canvas: %dx%d too large", w, h);
+            return -1;
+        }
+        fdk__effects_free(cv);
+        fdk__layers_abandon(cv);
+        fdk__canvas_state_free(cv);
+        cv->blend = FDK_BLEND_SOURCE_OVER;
+        cv->opacity = 1;
+        if (fdk__deep_alloc(cv, w, h) != 0)
+            return -1;
+        cv->clip_x = 0;
+        cv->clip_y = 0;
+        cv->clip_w = w;
+        cv->clip_h = h;
+        cv->dmg_all = true;
+        cv->dmg_n = 0;
+        return 0;
+    }
     size_t bytes = stride * (size_t)h;
     /* A resize must not reinterpret the old rows with the new stride:
      * realloc preserves the byte block, so every row after the first
@@ -92,6 +115,7 @@ void fdk__canvas_free(fdk_canvas *cv)
     fdk__effects_free(cv);
     fdk__layers_free(cv);
     fdk__canvas_state_free(cv);
+    fdk__deep_free(cv);
     free(cv->pixels);
     cv->pixels = NULL;
     cv->w = cv->h = 0;
@@ -101,7 +125,7 @@ void fdk__canvas_free(fdk_canvas *cv)
 int fdk_canvas_width(const fdk_canvas *cv) { return cv ? cv->w : 0; }
 int fdk_canvas_height(const fdk_canvas *cv) { return cv ? cv->h : 0; }
 size_t fdk_canvas_stride(const fdk_canvas *cv) { return cv ? cv->stride / 4 : 0; }
-fdk_color *fdk_canvas_pixels(fdk_canvas *cv) { return cv ? cv->pixels : NULL; }
+fdk_color *fdk_canvas_pixels(fdk_canvas *cv) { return fdk__canvas_view(cv); }
 
 /* ---------------------------------------------------------------- blending */
 
@@ -256,6 +280,12 @@ void fdk__canvas_draw_glyph_lcd(fdk_canvas *cv, int gx, int gy,
                 ag = (ag * ca + 127u) / 255u;
                 ab = (ab * ca + 127u) / 255u;
             }
+            if (cv->deep) {
+                /* per-channel coverage has no single alpha: onto the
+                 * 16-bit samples directly (canvas16.c) */
+                fdk__deep_lcd(cv, (int)x, (int)y, r, g, b, ar, ag, ab);
+                continue;
+            }
             if ((ar & ag & ab) == 255u && !compositing)
                 *d = color;
             else if (compositing)
@@ -268,6 +298,8 @@ void fdk__canvas_draw_glyph_lcd(fdk_canvas *cv, int gx, int gy,
                 *d = blend_lcd(*d, r, g, b, ar, ag, ab);
         }
     }
+    if (cv->deep)
+        fdk__deep_view_dirty(cv, (int)x0, (int)y0, (int)(x1 - x0), (int)(y1 - y0));
     fdk__canvas_damage(cv, (int)x0, (int)y0, (int)(x1 - x0),
                        (int)(y1 - y0));
 }
@@ -295,6 +327,8 @@ void fdk__canvas_damage(fdk_canvas *cv, int x, int y, int w, int h)
 {
     if (!cv)
         return;
+    if (cv->deep)
+        fdk__deep_promote(cv, x, y, w, h); /* the primitive's source, into the samples */
     if (w <= 0 || h <= 0 || cv->dmg_all) {
         cv->dmg_all = true;
         cv->dmg_n = 0;
@@ -422,6 +456,12 @@ void fdk_canvas_clear(fdk_canvas *cv, fdk_color color)
     FDK_REC(cv, FDK_REC_CLEAR, color, color);
     if (!cv || !cv->pixels)
         return;
+    if (cv->deep) {
+        fdk__deep_clear(cv, color);
+        cv->dmg_all = true;
+        cv->dmg_n = 0;
+        return;
+    }
     size_t n = cv->stride / 4 * (size_t)cv->h;
     if (fdk_color_a(color) == 255 && !fdk__compositing(cv)) {
         fdk__fill_span(cv->pixels, color, (int)n);
@@ -824,9 +864,10 @@ int fdk_canvas_write_ppm(const fdk_canvas *cv, const char *path)
     }
     if (fprintf(f, "P6\n%d %d\n255\n", cv->w, cv->h) < 0)
         goto fail;
+    const fdk_color *pixels = fdk__canvas_view((fdk_canvas *)cv);
     size_t row = cv->stride / 4;
     for (int y = 0; y < cv->h; y++) {
-        const fdk_color *line = cv->pixels + (size_t)y * row;
+        const fdk_color *line = pixels + (size_t)y * row;
         for (int x = 0; x < cv->w; x++) {
             unsigned char rgb[3] = {
                 fdk_color_r(line[x]), fdk_color_g(line[x]),

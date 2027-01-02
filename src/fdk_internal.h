@@ -45,7 +45,40 @@ struct fdk_canvas {
     struct fdk_effects *effects;
     struct fdk_record *rec; /* borrowed: records every primitive (record.c) */
     int rec_guard;         /* a shape helper is drawing: its parts are not recorded */
+    /* 16-bit storage (canvas16.c). `deep` is the 16-bit buffer of the
+     * canvas or of the current layer (R, G, B, A samples of 16 bits,
+     * straight), NULL on an 8-bit canvas. The rasterizers then draw
+     * every primitive's source into `pixels` (the scratch) and the
+     * damage mark promotes it into `deep` with the canvas's operator;
+     * `view` is the 8-bit copy fdk_canvas_pixels returns, out of date
+     * over `vdmg` since it was last read; `deep16` keeps the kind
+     * through a resize. */
+    uint16_t *deep;
+    fdk_color *view;
+    bool deep16;
+    int vdmg_n;
+    bool vdmg_all;
+    fdk_rect vdmg[64];
 };
+
+/* ---- 16-bit canvases (canvas16.c) ---- */
+int fdk__deep_alloc(fdk_canvas *cv, int w, int h);
+void fdk__deep_free(fdk_canvas *cv);
+int fdk__deep_layer_buffers(int w, int h, uint16_t **deep, fdk_color **view);
+void fdk__deep_promote(fdk_canvas *cv, int x, int y, int w, int h);
+void fdk__deep_clear(fdk_canvas *cv, fdk_color color);
+void fdk__deep_view_dirty(fdk_canvas *cv, int x, int y, int w, int h);
+void fdk__deep_lcd(fdk_canvas *cv, int x, int y, uint32_t r, uint32_t g,
+                   uint32_t b, unsigned ar, unsigned ag, unsigned ab);
+void fdk__deep_gradient_edge(fdk_canvas *cv, int x, int y, fdk_color color,
+                             double amount);
+fdk_color *fdk__canvas_view(fdk_canvas *cv);
+/* the compositing formulas on 16-bit samples (composite.c) */
+void fdk__deep_composite8(fdk_blend_mode mode, double opacity, uint16_t dst[4],
+                          fdk_color src);
+void fdk__deep_composite16(fdk_blend_mode mode, double opacity, uint16_t dst[4],
+                           uint32_t r, uint32_t g, uint32_t b, uint32_t a);
+unsigned fdk__unit16(double v);
 
 /* ---- recording (record.c) ----
  * One recorded command: the public primitive's arguments. Owned
@@ -220,6 +253,9 @@ bool fdk__soften(uint8_t *alpha, int w, int h, int blur);
 fdk_color fdk__gradient_source(fdk_canvas *cv, fdk_color from, fdk_color to,
                                double t, double amount);
 /* the gradient pixel composited onto dst with the canvas blend state */
+fdk_color fdk__gradient_over_at(fdk_canvas *cv, fdk_color *dst, int x, int y,
+                                fdk_color from, fdk_color to, double t,
+                                double amount);
 fdk_color fdk__gradient_over(fdk_canvas *cv, fdk_color dst, fdk_color from,
                              fdk_color to, double t, double amount);
 

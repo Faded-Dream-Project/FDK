@@ -4570,6 +4570,42 @@ FDK_API void fdk_canvas_draw_image16_at(fdk_canvas *cv, const fdk_image16 *img,
                                         double x, double y, double w, double h);
 FDK_API void fdk_canvas_draw_image16(fdk_canvas *cv, const fdk_image16 *img, int x, int y);
 
+/* ------------------------------------------------------- 16-bit canvases ---
+ * A canvas that stores 16 bits per channel (R, G, B and A samples of
+ * 16 bits, straight alpha, 0..65535) and composites at that depth:
+ * every drawing operation, layer, mask, blend mode and opacity acts on
+ * the 16-bit samples, so a composition keeps the depth of its backdrop
+ * (an 8-bit canvas rounds every intermediate result to 8 bits). The
+ * sources keep their own depth: an 8-bit fill, gradient or text is an
+ * 8-bit source, and a picture with 16-bit samples (fdk_image16) is
+ * composited onto the samples unquantized. The blur runs over the
+ * samples. Subpixel (LCD) text blends per channel as on an 8-bit canvas.
+ * Inside a recorded canvas (fdk_canvas_attach_record) a 16-bit picture
+ * is recorded as an 8-bit one, and so drawn. A 16-bit canvas is for
+ * offscreen rendering: a window's canvas is 8-bit (show a 16-bit
+ * composition through fdk_canvas_pixels' view or fdk_canvas_draw_image16
+ * of fdk_canvas_to_image16's picture). fdk_canvas_pixels returns an
+ * 8-bit view of the samples (each rounded to v / 257), refreshed when
+ * it is called; writes to it do not reach the canvas.
+ */
+typedef enum { FDK_CANVAS_8 = 8, FDK_CANVAS_16 = 16 } fdk_canvas_depth;
+/* As fdk_canvas_create, with 16 bits per channel. */
+FDK_API fdk_canvas *fdk_canvas_create16(int width, int height);
+/* FDK_CANVAS_16 for a canvas made by fdk_canvas_create16, else FDK_CANVAS_8. */
+FDK_API int fdk_canvas_get_depth(const fdk_canvas *cv);
+/* The samples themselves: 4 per pixel (R, G, B, A), w * h pixels of the
+ * canvas or of the current layer (fdk_canvas_width and fdk_canvas_height
+ * say which), valid until the canvas is destroyed or resized. They are
+ * current at every call: each drawing operation composites into them
+ * before it returns. NULL for an 8-bit canvas. */
+FDK_API uint16_t *fdk_canvas_pixels16(fdk_canvas *cv);
+/* A copy of the samples as a picture (free it with fdk_image16_free).
+ * Returns 0 on success, -1 (and fdk_last_error) for an 8-bit canvas. */
+FDK_API int fdk_canvas_to_image16(fdk_canvas *cv, fdk_image16 *out);
+/* The canvas as a PNG with 16-bit samples (colour type 6). Returns 0 on
+ * success, -1 (and fdk_last_error) for an 8-bit canvas or a failed write. */
+FDK_API int fdk_canvas_save_png16(fdk_canvas *cv, const char *path);
+
 /* Asynchronous loading: fdk_image_load_async decodes the file on a
  * thread of its own and reports on the main thread, from the event loop
  * (fdk_wait_event and fdk_next_event poll; fdk_async_poll runs the

@@ -12,6 +12,16 @@
  * pixel buffer, pop_layer composites the buffer back with the blend
  * mode, opacity and mask given at pop time. Mask groups are layers
  * whose coverage comes from a path.
+ *
+ * A canvas with 16 bits per channel (canvas16.c) runs the same formulas
+ * on 16-bit samples: fdk__composite_rgba is the formula itself, on
+ * straight colours in [0, 1], and fdk__composite, fdk__deep_composite8
+ * and fdk__deep_composite16 are its 8-bit and 16-bit packings. On such
+ * a canvas the rasterizers see no operator and no opacity (they draw
+ * each source into a transparent scratch; canvas16.c composites it), so
+ * fdk__compositing is false there and fdk__composite_pixel leaves a
+ * mark where a rasterizer writes a transparent source under an operator
+ * that does not keep the backdrop.
  */
 #include "fdk_internal.h"
 
@@ -20,6 +30,10 @@
 #include <string.h>
 
 #define LAYER_MAX 16
+
+/* the scratch mark of a transparent source written under an operator
+ * that does not keep the backdrop (canvas16.c promotes it) */
+#define DEEP_CLEAR_MARK 0x00000001u
 
 /* ---------------------------------------------------------- blend maths */
 
@@ -53,6 +67,29 @@ static unsigned unit(double v)
 static fdk_color pack(rgba c)
 {
     return FDK_RGBA(unit(c.r), unit(c.g), unit(c.b), unit(c.a));
+}
+
+/* a colour channel in [0, 1] as a 16-bit sample */
+unsigned fdk__unit16(double v)
+{
+    if (!(v > 0))
+        return 0;
+    if (v >= 1)
+        return 65535;
+    return (unsigned)(v * 65535 + .5);
+}
+
+static void pack16(uint16_t *out, rgba c)
+{
+    out[0] = (uint16_t)fdk__unit16(c.r);
+    out[1] = (uint16_t)fdk__unit16(c.g);
+    out[2] = (uint16_t)fdk__unit16(c.b);
+    out[3] = (uint16_t)fdk__unit16(c.a);
+}
+
+static double over65535(uint32_t v)
+{
+    return v / 65535.;
 }
 
 static double b_multiply(double cb, double cs) { return cb * cs; }
@@ -234,6 +271,45 @@ bool fdk__skips_transparent(const fdk_canvas *cv)
     return fdk__transparent_source_keeps_backdrop((fdk_blend_mode)cv->blend);
 }
 
+/* The compositing and blending formulas on straight colours in [0, 1]:
+ * `src` onto `dst` with `mode`, the source alpha scaled by `opacity`
+ * (0..1). Pure; the result is straight and within [0, 1]. */
+static rgba composite_rgba(fdk_blend_mode mode, double opacity, rgba d,
+                           rgba s)
+{
+    if (isfinite(opacity) && opacity < 1)
+        s.a *= opacity > 0 ? opacity : 0;
+    double as = s.a, ab = d.a;
+    double fa, fb;
+    rgba o;
+    if (porter_duff(mode, as, ab, &fa, &fb)) {
+        double ao = as * fa + ab * fb;
+        if (ao <= 0)
+            return (rgba){ 0, 0, 0, 0 };
+        o.r = (as * fa * s.r + ab * fb * d.r) / ao;
+        o.g = (as * fa * s.g + ab * fb * d.g) / ao;
+        o.b = (as * fa * s.b + ab * fb * d.b) / ao;
+        o.a = ao;
+        return o;
+    }
+    double ao = as + ab * (1 - as);
+    if (ao <= 0)
+        return (rgba){ 0, 0, 0, 0 };
+    double k1 = as * (1 - ab), k2 = as * ab, k3 = ab * (1 - as);
+    if (is_nonseparable(mode)) {
+        rgba b = colour_blend(mode, d, s);
+        o.r = (k1 * s.r + k2 * b.r + k3 * d.r) / ao;
+        o.g = (k1 * s.g + k2 * b.g + k3 * d.g) / ao;
+        o.b = (k1 * s.b + k2 * b.b + k3 * d.b) / ao;
+    } else {
+        o.r = (k1 * s.r + k2 * channel_blend(mode, d.r, s.r) + k3 * d.r) / ao;
+        o.g = (k1 * s.g + k2 * channel_blend(mode, d.g, s.g) + k3 * d.g) / ao;
+        o.b = (k1 * s.b + k2 * channel_blend(mode, d.b, s.b) + k3 * d.b) / ao;
+    }
+    o.a = ao;
+    return o;
+}
+
 /* composite `src` onto `dst` (both straight) with `mode`, after scaling
  * the source alpha by `opacity` (0..1). Pure: no canvas state. */
 fdk_color fdk__composite(fdk_blend_mode mode, double opacity, fdk_color dst,
@@ -256,52 +332,47 @@ fdk_color fdk__composite(fdk_blend_mode mode, double opacity, fdk_color dst,
                         unit(channel_blend(mode, d.g, s.g)),
                         unit(channel_blend(mode, d.b, s.b)), 255);
     }
-    rgba s = unpack(src), d = unpack(dst);
-    if (isfinite(opacity) && opacity < 1)
-        s.a *= opacity > 0 ? opacity : 0;
-    double as = s.a, ab = d.a;
-    double fa, fb;
-    rgba o;
-    if (porter_duff(mode, as, ab, &fa, &fb)) {
-        double ao = as * fa + ab * fb;
-        if (ao <= 0)
-            return 0;
-        o.r = (as * fa * s.r + ab * fb * d.r) / ao;
-        o.g = (as * fa * s.g + ab * fb * d.g) / ao;
-        o.b = (as * fa * s.b + ab * fb * d.b) / ao;
-        o.a = ao;
-        return pack(o);
-    }
-    double ao = as + ab * (1 - as);
-    if (ao <= 0)
-        return 0;
-    double k1 = as * (1 - ab), k2 = as * ab, k3 = ab * (1 - as);
-    if (is_nonseparable(mode)) {
-        rgba b = colour_blend(mode, d, s);
-        o.r = (k1 * s.r + k2 * b.r + k3 * d.r) / ao;
-        o.g = (k1 * s.g + k2 * b.g + k3 * d.g) / ao;
-        o.b = (k1 * s.b + k2 * b.b + k3 * d.b) / ao;
-    } else {
-        o.r = (k1 * s.r + k2 * channel_blend(mode, d.r, s.r) + k3 * d.r) / ao;
-        o.g = (k1 * s.g + k2 * channel_blend(mode, d.g, s.g) + k3 * d.g) / ao;
-        o.b = (k1 * s.b + k2 * channel_blend(mode, d.b, s.b) + k3 * d.b) / ao;
-    }
-    o.a = ao;
-    return pack(o);
+    return pack(composite_rgba(mode, opacity, unpack(dst), unpack(src)));
+}
+
+/* the same onto a 16-bit pixel (R, G, B, A samples) with an 8-bit source */
+void fdk__deep_composite8(fdk_blend_mode mode, double opacity, uint16_t dst[4],
+                          fdk_color src)
+{
+    rgba d = { over65535(dst[0]), over65535(dst[1]), over65535(dst[2]),
+               over65535(dst[3]) };
+    pack16(dst, composite_rgba(mode, opacity, d, unpack(src)));
+}
+
+/* the same with a 16-bit source (0..65535, straight) */
+void fdk__deep_composite16(fdk_blend_mode mode, double opacity, uint16_t dst[4],
+                           uint32_t r, uint32_t g, uint32_t b, uint32_t a)
+{
+    rgba d = { over65535(dst[0]), over65535(dst[1]), over65535(dst[2]),
+               over65535(dst[3]) };
+    rgba s = { over65535(r), over65535(g), over65535(b), over65535(a) };
+    pack16(dst, composite_rgba(mode, opacity, d, s));
 }
 
 /* ------------------------------------------------------- canvas state */
 
 bool fdk__compositing(const fdk_canvas *cv)
 {
-    return cv->blend != FDK_BLEND_SOURCE_OVER || cv->opacity < 1;
+    /* a 16-bit canvas applies the operator when it composites the
+     * source the rasterizer leaves behind (canvas16.c): to the
+     * rasterizer every state is plain source-over at full opacity */
+    return !cv->deep && (cv->blend != FDK_BLEND_SOURCE_OVER || cv->opacity < 1);
 }
 
 fdk_color fdk__composite_pixel(const fdk_canvas *cv, fdk_color dst,
                                fdk_color src)
 {
-    if (!fdk__compositing(cv))
+    if (!fdk__compositing(cv)) {
+        if (cv->deep && !fdk_color_a(src) &&
+            !fdk__transparent_source_keeps_backdrop((fdk_blend_mode)cv->blend))
+            return DEEP_CLEAR_MARK; /* written, transparent: see canvas16.c */
         return fdk__blend_pixel(dst, src);
+    }
     return fdk__composite((fdk_blend_mode)cv->blend, cv->opacity, dst, src);
 }
 
@@ -360,6 +431,16 @@ struct fdk_layer {
     fdk_rect dmg[64];
     int dmg_n;
     bool dmg_all;
+    /* a 16-bit canvas: the layer's 16-bit buffer (pixels is its
+     * scratch) and 8-bit view, and the parent's, with the parent's
+     * view damage */
+    uint16_t *deep;
+    fdk_color *view;
+    uint16_t *parent_deep;
+    fdk_color *parent_view;
+    int p_vdmg_n;
+    bool p_vdmg_all;
+    fdk_rect p_vdmg[64];
 };
 
 bool fdk_canvas_push_layer(fdk_canvas *cv, double x, double y, double w,
@@ -457,14 +538,27 @@ bool fdk_canvas_push_layer(fdk_canvas *cv, double x, double y, double w,
         fdk__set_error("push_layer: out of memory for %dx%d", r.w, r.h);
         return false;
     }
+    uint16_t *deep = NULL;
+    fdk_color *view = NULL;
+    if (cv->deep && fdk__deep_layer_buffers(r.w, r.h, &deep, &view) != 0) {
+        free(pixels);
+        return false;
+    }
     struct fdk_layer *l = &cv->layers[cv->layer_n++];
     memset(l, 0, sizeof *l);
     l->pixels = pixels;
+    l->deep = deep;
+    l->view = view;
     l->x = r.x;
     l->y = r.y;
     l->w = r.w;
     l->h = r.h;
     l->parent_pixels = cv->pixels;
+    l->parent_deep = cv->deep;
+    l->parent_view = cv->view;
+    l->p_vdmg_n = cv->vdmg_n;
+    l->p_vdmg_all = cv->vdmg_all;
+    memcpy(l->p_vdmg, cv->vdmg, sizeof l->p_vdmg);
     l->parent_stride = cv->stride;
     l->parent_w = cv->w;
     l->parent_h = cv->h;
@@ -484,6 +578,10 @@ bool fdk_canvas_push_layer(fdk_canvas *cv, double x, double y, double w,
      * (the transform moves the origin), a fresh clip, default
      * compositing and a clean damage list */
     cv->pixels = pixels;
+    cv->deep = deep;
+    cv->view = view;
+    cv->vdmg_n = 0;
+    cv->vdmg_all = false;
     cv->stride = (size_t)r.w * 4;
     cv->w = r.w;
     cv->h = r.h;
@@ -592,6 +690,34 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
                 pre_s[c] = as_u * over255[c];
                 pre_d[c] = fb_u * over255[c];
             }
+        if (cv->deep) {
+            /* the 16-bit layer over the 16-bit parent, the same way */
+            uint16_t *parent = l->parent_deep;
+            bool plain = mode == FDK_BLEND_SOURCE_OVER && opacity >= 1;
+            for (int y = 0; y < l->h; y++) {
+                uint16_t *dst = parent + ((size_t)(l->y + y) * l->parent_w + l->x) * 4;
+                const uint16_t *src = l->deep + (size_t)y * l->w * 4;
+                for (int x = 0; x < l->w; x++, dst += 4, src += 4) {
+                    if (!src[3] && keeps)
+                        continue;
+                    double op = opacity;
+                    if (image_mask)
+                        op *= mask_factor(how, &l->ctm, l->x + x, l->y + y);
+                    if (l->mask)
+                        op *= l->mask[(size_t)y * l->w + x] / 255.;
+                    if (!(op > 0) && keeps)
+                        continue;
+                    if (plain && op >= 1 && src[3] == 65535) {
+                        dst[0] = src[0];
+                        dst[1] = src[1];
+                        dst[2] = src[2];
+                        dst[3] = src[3];
+                        continue;
+                    }
+                    fdk__deep_composite16(mode, op, dst, src[0], src[1], src[2], src[3]);
+                }
+            }
+        } else
         for (int y = 0; y < l->h; y++) {
             fdk_color *dst = l->parent_pixels + (size_t)(l->y + y) * prow + l->x;
             const fdk_color *src = l->pixels + (size_t)y * l->w;
@@ -640,6 +766,19 @@ bool fdk_canvas_pop_layer_ex(fdk_canvas *cv, const fdk_composite *how)
     cv->dmg_all = l->dmg_all;
     cv->dmg_n = l->dmg_n;
     memcpy(cv->dmg, l->dmg, sizeof cv->dmg);
+    if (cv->deep) {
+        /* the parent's buffer and view again; the view is out of date
+         * where the layer was composited */
+        cv->deep = l->parent_deep;
+        cv->view = l->parent_view;
+        cv->vdmg_n = l->p_vdmg_n;
+        cv->vdmg_all = l->p_vdmg_all;
+        memcpy(cv->vdmg, l->p_vdmg, sizeof cv->vdmg);
+        if (l->w > 0)
+            fdk__deep_view_dirty(cv, l->x, l->y, l->w, l->h);
+        free(l->deep);
+        free(l->view);
+    }
     free(l->pixels);
     free(l->mask);
     cv->layer_n--;
@@ -704,9 +843,17 @@ void fdk__layers_abandon(fdk_canvas *cv)
     for (int i = 0; i < cv->layer_n; i++) {
         free(cv->layers[i].pixels);
         free(cv->layers[i].mask);
+        free(cv->layers[i].deep);
+        free(cv->layers[i].view);
     }
     cv->layer_n = 0;
     cv->pixels = root->parent_pixels;
+    if (root->parent_deep) {
+        cv->deep = root->parent_deep;
+        cv->view = root->parent_view;
+        cv->vdmg_n = 0;
+        cv->vdmg_all = true;
+    }
     cv->stride = root->parent_stride;
     cv->w = root->parent_w;
     cv->h = root->parent_h;
@@ -725,24 +872,12 @@ void fdk__layers_free(fdk_canvas *cv)
 
 /* --------------------------------------------------------------- blur */
 
-/* Three separable box passes over premultiplied channels, zero outside
- * the buffer. `radius` is the total support radius in pixels. */
-static bool blur_argb(fdk_color *pixels, int w, int h, int radius)
+/* Three separable box passes over four premultiplied channels held as
+ * floats (two planes of four floats per pixel: the sliding sums
+ * ping-pong), zero outside the buffer. `radius` is the total support
+ * radius in pixels. */
+static void blur_planes(float *data, float *tmp, int w, int h, int radius)
 {
-    size_t n = (size_t)w * h;
-    /* two planes of four floats per pixel: the sliding sums ping-pong */
-    float *data = fdk__mem_alloc(n, 8 * sizeof(float));
-    float *tmp = data ? data + 4 * n : NULL;
-    if (!data)
-        return false;
-    for (size_t i = 0; i < n; i++) {
-        fdk_color c = pixels[i];
-        double a = fdk_color_a(c) / 255.;
-        data[4 * i] = (float)(fdk_color_r(c) * a);
-        data[4 * i + 1] = (float)(fdk_color_g(c) * a);
-        data[4 * i + 2] = (float)(fdk_color_b(c) * a);
-        data[4 * i + 3] = (float)fdk_color_a(c);
-    }
     for (int j = 0; j < 3; j++) {
         int r = (radius + j) / 3;
         if (!r)
@@ -781,6 +916,26 @@ static bool blur_argb(fdk_color *pixels, int w, int h, int radius)
                 }
             }
     }
+}
+
+/* The blur over straight 8-bit pixels: premultiplied into the planes,
+ * blurred, divided back out. */
+static bool blur_argb(fdk_color *pixels, int w, int h, int radius)
+{
+    size_t n = (size_t)w * h;
+    float *data = fdk__mem_alloc(n, 8 * sizeof(float));
+    float *tmp = data ? data + 4 * n : NULL;
+    if (!data)
+        return false;
+    for (size_t i = 0; i < n; i++) {
+        fdk_color c = pixels[i];
+        double a = fdk_color_a(c) / 255.;
+        data[4 * i] = (float)(fdk_color_r(c) * a);
+        data[4 * i + 1] = (float)(fdk_color_g(c) * a);
+        data[4 * i + 2] = (float)(fdk_color_b(c) * a);
+        data[4 * i + 3] = (float)fdk_color_a(c);
+    }
+    blur_planes(data, tmp, w, h, radius);
     for (size_t i = 0; i < n; i++) {
         double a = data[4 * i + 3];
         if (a < .5) {
@@ -793,6 +948,41 @@ static bool blur_argb(fdk_color *pixels, int w, int h, int radius)
         unsigned b = (unsigned)(data[4 * i + 2] * 255 / a + .5);
         pixels[i] = FDK_RGBA(r > 255 ? 255 : r, g > 255 ? 255 : g,
                              b > 255 ? 255 : b, a255);
+    }
+    free(data);
+    return true;
+}
+
+/* The blur over 16-bit samples (straight R, G, B, A), at their depth. */
+static bool blur_rgba16(uint16_t *pixels, int w, int h, int radius)
+{
+    size_t n = (size_t)w * h;
+    float *data = fdk__mem_alloc(n, 8 * sizeof(float));
+    float *tmp = data ? data + 4 * n : NULL;
+    if (!data)
+        return false;
+    for (size_t i = 0; i < n; i++) {
+        const uint16_t *c = pixels + 4 * i;
+        double a = c[3] / 65535.;
+        data[4 * i] = (float)(c[0] / 65535. * a);
+        data[4 * i + 1] = (float)(c[1] / 65535. * a);
+        data[4 * i + 2] = (float)(c[2] / 65535. * a);
+        data[4 * i + 3] = (float)a;
+    }
+    blur_planes(data, tmp, w, h, radius);
+    for (size_t i = 0; i < n; i++) {
+        double a = data[4 * i + 3];
+        uint16_t *p = pixels + 4 * i;
+        if (a < .5 / 65535.) {
+            p[0] = p[1] = p[2] = p[3] = 0;
+            continue;
+        }
+        unsigned a16 = (unsigned)(a * 65535 + .5);
+        for (int k = 0; k < 3; k++) {
+            double v = data[4 * i + k] / a * 65535 + .5;
+            p[k] = (uint16_t)(v > 65535 ? 65535 : v);
+        }
+        p[3] = (uint16_t)a16;
     }
     free(data);
     return true;
@@ -844,6 +1034,44 @@ bool fdk_canvas_blur(fdk_canvas *cv, int x, int y, int w, int h, int radius)
     if (w <= 0 || h <= 0)
         return true;
     if (!radius) {
+        fdk__canvas_damage(cv, x, y, w, h);
+        return true;
+    }
+    if (cv->deep) {
+        /* the 16-bit samples blur at their depth: the whole buffer like
+         * an image, or a region with its border copied in and only the
+         * region written back */
+        bool ok;
+        if (x == 0 && y == 0 && w == cv->w && h == cv->h) {
+            ok = blur_rgba16(cv->deep, w, h, radius);
+        } else {
+            int ex = x - radius < 0 ? 0 : x - radius;
+            int ey = y - radius < 0 ? 0 : y - radius;
+            int ex1 = x + w + radius > cv->w ? cv->w : x + w + radius;
+            int ey1 = y + h + radius > cv->h ? cv->h : y + h + radius;
+            int ew = ex1 - ex, eh = ey1 - ey;
+            uint16_t *region = fdk__mem_alloc((size_t)ew * eh, 4 * sizeof *region);
+            ok = region != NULL;
+            if (ok) {
+                for (int yy = 0; yy < eh; yy++)
+                    memcpy(region + (size_t)yy * ew * 4,
+                           cv->deep + ((size_t)(ey + yy) * cv->w + ex) * 4,
+                           (size_t)ew * 4 * sizeof *region);
+                ok = blur_rgba16(region, ew, eh, radius);
+                if (ok)
+                    for (int yy = 0; yy < h; yy++)
+                        memcpy(cv->deep + ((size_t)(y + yy) * cv->w + x) * 4,
+                               region + ((size_t)(yy + y - ey) * ew + (x - ex)) * 4,
+                               (size_t)w * 4 * sizeof *region);
+                free(region);
+            }
+        }
+        if (!ok) {
+            fdk__set_error("canvas_blur: out of memory");
+            return false;
+        }
+        cv->vdmg_all = true;
+        cv->vdmg_n = 0;
         fdk__canvas_damage(cv, x, y, w, h);
         return true;
     }

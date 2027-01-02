@@ -494,6 +494,28 @@ fdk_color fdk__gradient_over(fdk_canvas *cv, fdk_color dst, fdk_color from,
     return over(e, dst, from, to, t, amount);
 }
 
+/* The blend of a gradient's or a shadow's edge at (x, y): the colour of
+ * the gradient at t, linear-light blended onto the pixel with the
+ * coverage `amount` (fdk__gradient_over). A 16-bit canvas gets it
+ * written onto its samples directly (canvas16.c: the same blend at 16
+ * bits, or the source through the operator), and `dst` is returned as
+ * it is — the rasterizer's pixel is not the one that changed. */
+fdk_color fdk__gradient_over_at(fdk_canvas *cv, fdk_color *dst, int x, int y,
+                                fdk_color from, fdk_color to, double t,
+                                double amount)
+{
+    effects *e = tables(cv);
+    if (!e)
+        return dst ? *dst : 0;
+    if (cv->deep) {
+        fdk__deep_gradient_edge(cv, x, y,
+                                fdk__gradient_source(cv, from, to, t, 1.0),
+                                amount);
+        return dst ? *dst : 0;
+    }
+    return fdk__gradient_over(cv, dst ? *dst : 0, from, to, t, amount);
+}
+
 void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
 {
     if (cv && cv->rec) {
@@ -555,12 +577,17 @@ void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
                     double w = lf[k]*(1-t)+lt[k]*t;
                     c |= (unsigned)e->srgb[(unsigned)(4096*w+.5)] << (16 - 8 * k);
                 }
-                row[x] = over(e, row[x], c, c, 0, amount);
+                if (cv->deep)
+                    fdk__deep_gradient_edge(cv, x, y, c, amount);
+                else
+                    row[x] = over(e, row[x], c, c, 0, amount);
                 continue;
             }
-            row[x] = fdk__gradient_over(cv, row[x], g.from, g.to, t, amount);
+            row[x] = fdk__gradient_over_at(cv, &row[x], x, y, g.from, g.to, t, amount);
         }
     }
+    if (cv->deep)
+        fdk__deep_view_dirty(cv, r.x, r.y, r.w, r.h);
     fdk__canvas_damage(cv,r.x,r.y,r.w,r.h);
 }
 
@@ -604,9 +631,12 @@ bool fdk_canvas_shadow(fdk_canvas *cv, fdk_round_box b, int dx, int dy,
             if (inner)
                 amount = (1-amount)*coverage(&b,x,y);
             if (amount > 0)
-                row[x] = fdk__gradient_over(cv, row[x], color, color, 0, amount);
+                row[x] = fdk__gradient_over_at(cv, &row[x], x, y, color, color, 0,
+                                               amount);
         }
     }
+    if (cv->deep)
+        fdk__deep_view_dirty(cv, r.x, r.y, r.w, r.h);
     fdk__canvas_damage(cv,r.x,r.y,r.w,r.h);
     return true;
 }

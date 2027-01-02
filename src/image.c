@@ -1841,13 +1841,22 @@ static void filtered16(const fdk_image16 *img, footprint x, footprint y, const d
  * arithmetic under the canvas's opacity, quantized once */
 static fdk_color composite16(const fdk_canvas *cv, fdk_color dst, const uint32_t s[4])
 {
+    /* straight source-over: the source and the backdrop weighted by
+     * their alphas (premultiplied), the sum divided by the result alpha
+     * — over an opaque backdrop that alpha is 1 and the division is the
+     * one by 65535; over a translucent one it is not (the colour was
+     * left premultiplied there once) */
     uint64_t a = (uint64_t)llround(cv->opacity * 65535.0) * s[3] / 65535;
     uint64_t ia = 65535 - a;
-    unsigned r = (unsigned)(((uint64_t)s[0] * a + ((dst >> 16) & 255) * 257ull * ia + 32767) / 65535);
-    unsigned g = (unsigned)(((uint64_t)s[1] * a + ((dst >> 8) & 255) * 257ull * ia + 32767) / 65535);
-    unsigned b = (unsigned)(((uint64_t)s[2] * a + (dst & 255) * 257ull * ia + 32767) / 65535);
-    unsigned al = (unsigned)((a * 65535 + ia * ((dst >> 24) & 255) * 257ull + 32767) / 65535);
-    return ((uint32_t)((al + 128) / 257) << 24) | ((uint32_t)((r + 128) / 257) << 16) |
+    uint64_t da = (uint64_t)((dst >> 24) & 255) * 257ull;
+    uint64_t al = a * 65535 + ia * da; /* the result alpha, times 65535 */
+    if (!al)
+        return 0;
+    unsigned r = (unsigned)(((uint64_t)s[0] * a * 65535 + ((dst >> 16) & 255) * 257ull * ia * da + al / 2) / al);
+    unsigned g = (unsigned)(((uint64_t)s[1] * a * 65535 + ((dst >> 8) & 255) * 257ull * ia * da + al / 2) / al);
+    unsigned b = (unsigned)(((uint64_t)s[2] * a * 65535 + (dst & 255) * 257ull * ia * da + al / 2) / al);
+    unsigned alpha = (unsigned)((al + 32767) / 65535);
+    return ((uint32_t)((alpha + 128) / 257) << 24) | ((uint32_t)((r + 128) / 257) << 16) |
            ((uint32_t)((g + 128) / 257) << 8) | (uint32_t)((b + 128) / 257);
 }
 
@@ -1857,7 +1866,9 @@ void fdk_canvas_draw_image16_at(fdk_canvas *cv, const fdk_image16 *img, double x
         !isfinite(x) || !isfinite(y) || !isfinite(x + w) || !isfinite(y + h))
         return;
     bool direct16 = fdk__ctm_identity(cv) || fdk__shift_doubles(cv, &x, &y);
-    bool blend16 = cv->blend == FDK_BLEND_SOURCE_OVER;
+    /* a 16-bit canvas composites every operator at 16 bits (the source
+     * goes onto the samples themselves, below) */
+    bool blend16 = cv->deep || cv->blend == FDK_BLEND_SOURCE_OVER;
     if (!direct16 || !blend16 || cv->rec) {
         /* the 8-bit path: rounded, recorded, transformed or blended */
         fdk_image img8;
@@ -1882,8 +1893,10 @@ void fdk_canvas_draw_image16_at(fdk_canvas *cv, const fdk_image16 *img, double x
     if (!direct)
         for (int i = 0; i < span; i++)
             fx[i] = sample_axis((int)l + i, x, w, img->w);
+    uint16_t *deep = cv->deep ? cv->deep + (size_t)(int)t * cv->w * 4 : NULL;
     for (int py = (int)t; py < (int)b; py++) {
         fdk_color *dst = cv->pixels + (size_t)py * (cv->stride / 4);
+        uint16_t *drow = deep ? deep + (size_t)(py - (int)t) * cv->w * 4 : NULL;
         footprint fy = sample_axis(py, y, h, img->h);
         double dy[64];
         const double *dyv = NULL;
@@ -1902,10 +1915,17 @@ void fdk_canvas_draw_image16_at(fdk_canvas *cv, const fdk_image16 *img, double x
             } else {
                 filtered16(img, fx[px - (int)l], fy, dyv, s);
             }
-            if (s[3] || !skip)
-                dst[px] = composite16(cv, dst[px], s);
+            if (s[3] || !skip) {
+                if (drow)
+                    fdk__deep_composite16((fdk_blend_mode)cv->blend, cv->opacity,
+                                          drow + 4 * px, s[0], s[1], s[2], s[3]);
+                else
+                    dst[px] = composite16(cv, dst[px], s);
+            }
         }
     }
+    if (deep)
+        fdk__deep_view_dirty(cv, (int)l, (int)t, (int)(r - l), (int)(b - t));
     fdk__canvas_damage(cv, (int)l, (int)t, (int)(r - l), (int)(b - t));
     if (fx != stack_fx)
         free(fx);

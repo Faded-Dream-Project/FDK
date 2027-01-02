@@ -307,6 +307,75 @@ brightest values). The regression runs clean under the sanitizers; the
 `depth16` example writes a ramp of one 16-bit step per pixel and draws
 it reduced.
 
+### 16-bit canvases
+
+`fdk_canvas_create16` makes a canvas that stores 16 bits per channel —
+R, G, B and A samples of 16 bits, straight alpha — and composites at
+that depth. Every drawing operation acts on the samples with the
+canvas's blend mode and opacity, layers have samples of their own and
+composite at pop with the mask and opacity of the pop, the blur runs
+over the samples, and a picture with 16-bit samples
+(`fdk_canvas_draw_image16`) is composited onto them unquantized. The
+sources keep their own depth: an 8-bit fill, stroke, gradient or text
+is an 8-bit source (a gradient's stops are 8-bit colours and its
+interpolation is encoded at 8 bits before it is composited); what the
+depth keeps is the *backdrop* — every intermediate result that an
+8-bit canvas rounds to 8 bits.
+
+How it works: the rasterizers work in 8 bits, so on a 16-bit canvas they
+draw each primitive into a transparent 8-bit scratch buffer with the
+canvas's operator withheld from them; what a primitive leaves there is
+its source alone. The damage mark that ends every primitive composites
+the scratch into the samples — the formulas of
+[Compositing](#compositing) in double precision, stored at 16 bits —
+and clears it. A pixel of the scratch a primitive did not write keeps
+its backdrop under every operator; a transparent source a rasterizer
+writes under an operator that does not keep the backdrop (clear,
+source, source-in, ...) clears it, as on an 8-bit canvas. The edges of
+gradients and the pixels of shadows blend in linear light, as they do
+on an 8-bit canvas, evaluated on the samples; subpixel text has a
+coverage per channel and blends onto the samples directly.
+
+`fdk_canvas_pixels` returns an 8-bit view of the samples (each rounded
+to v / 257; a pixel whose alpha rounds to 0 reads as 0), refreshed for
+the rectangles changed since it was last read. It is a copy: writes to
+it do not reach the canvas. `fdk_canvas_pixels16` returns the samples
+themselves (4 per pixel, the canvas's or the current layer's;
+`fdk_canvas_width` and `fdk_canvas_height` say which);
+`fdk_canvas_to_image16` copies them into a picture and
+`fdk_canvas_save_png16` writes a PNG with 16-bit samples;
+`fdk_canvas_write_ppm` writes the view and `fdk_canvas_get_depth` says
+which kind a canvas is. A 16-bit canvas is for offscreen rendering: a
+window's canvas is 8-bit, so an application shows a 16-bit composition
+through the view, or through `fdk_canvas_draw_image16` of a picture
+copied from the canvas (one quantization, at the end). Inside a
+recorded canvas a 16-bit picture is recorded as an 8-bit one.
+
+The difference shows where an 8-bit canvas rounds too often. Grey 128
+at alpha 2 over black, filled 400 times, converges to grey 128 (the
+fixed point of the fills); the 8-bit canvas stalls near 65, where each
+fill adds less than half a level and is rounded away, while the
+16-bit canvas follows the approach (31485 of 32896 after 400 fills).
+The `canvas16` example draws this next to a composition of translucent
+layers, a blur and a 16-bit picture, and writes the 16-bit canvas, its
+8-bit view and the 8-bit canvas as PNGs.
+
+Verification: [canvas16_regression](../tests/canvas16_regression.c)
+checks the samples of every kind of operation against expectations
+evaluated independently in double precision (opaque, translucent and
+opacity-scaled fills, blend modes, the operators that clear, a layer
+with an operator of its own at half opacity, nested layers, path
+masks, translucent, scaled and operated 16-bit pictures, the blur of
+the whole buffer, a region and a layer, translucent clears, grey and
+subpixel text, gradients and shadows), the precision case above, the
+16-bit PNG round trip, a record replayed onto a second 16-bit canvas,
+and the agreement of the 8-bit view with an 8-bit canvas given the
+same 600-step random sequence of primitives (within 3 levels; the
+8-bit canvas's own rounding is the difference). A fault found on the
+way is fixed in the 8-bit path too: a 16-bit picture drawn over a
+translucent 8-bit pixel kept its colour premultiplied (the division by
+the result alpha was missing).
+
 ### JPEG decoding
 
 `fdk_image_load` decodes JPEG in-tree (ISO/IEC 10918-1): baseline and

@@ -482,13 +482,16 @@ references in the docs.
    grey one are reported by `fdk_image_info_icc_summary` but not
    applied, so such a picture shows as stored. The conversion is
    8-bit to 8-bit; nothing is dithered.
-6. **The canvas stores 8 bits per channel.** A 16-bit picture
-   (`fdk_image16`) is resampled and blended at 16 bits and quantized
-   once as it is drawn, but everything the canvas composes afterwards
-   — layers, effects, gradients, further draws — happens in its 8-bit
-   pixels, so an HDR or wide-gamut picture does not keep its depth
-   through a composition. A 16-bit TIFF loads at 8 bits scaled to 16
-   (its decoder keeps the high byte); only PNG decodes at full depth.
+6. **A window's canvas stores 8 bits per channel.** A canvas with 16
+   bits per channel (`fdk_canvas_create16`, src/canvas16.c) keeps a
+   composition at depth through layers, masks, operators, gradients,
+   shadows and the blur, and composites a 16-bit picture
+   (`fdk_image16`) onto its samples unquantized; it is offscreen, and a
+   16-bit composition reaches an 8-bit window through one quantization
+   (its 8-bit view, or `fdk_canvas_draw_image16` of a picture copied
+   from it). Gradients and text are 8-bit sources. A 16-bit TIFF loads
+   at 8 bits scaled to 16 (its decoder keeps the high byte); only PNG
+   decodes at full depth.
 7. **Native Wayland GL presentation** — open for the swap-count and
    frame-rate criteria after the 2027-01-02 hardware follow-up. On
    2027-01-01 (labwc 0.8.3, wlroots 0.18.2, NVIDIA GeForce GTX 1050 Ti,

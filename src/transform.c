@@ -577,11 +577,13 @@ void fdk__xform_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
             v -= g.y0;
             double t = g.radial ? sqrt((u * u + v * v) / length2)
                                 : (u * dx + v * dy) / length2;
-            line[x] = fdk__gradient_over(cv, line[x], g.from, g.to,
-                                         fmin(1, fmax(0, t)), amount);
+            line[x] = fdk__gradient_over_at(cv, &line[x], x, y, g.from, g.to,
+                                            fmin(1, fmax(0, t)), amount);
         }
     }
     free(alpha);
+    if (cv->deep)
+        fdk__deep_view_dirty(cv, area.x, area.y, area.w, area.h);
     fdk__canvas_damage(cv, area.x, area.y, area.w, area.h);
 }
 
@@ -661,12 +663,14 @@ bool fdk__xform_shadow(fdk_canvas *cv, fdk_round_box b, int dx, int dy,
                 amount = (1 - amount) * solid[(size_t)(y - area.y) * area.w +
                                               x - area.x] / 255.;
             if (amount > 0)
-                line[x] = fdk__gradient_over(cv, line[x], color, color, 0,
-                                             amount);
+                line[x] = fdk__gradient_over_at(cv, &line[x], x, y, color, color,
+                                                0, amount);
         }
     }
     free(alpha);
     free(solid);
+    if (cv->deep)
+        fdk__deep_view_dirty(cv, area.x, area.y, area.w, area.h);
     fdk__canvas_damage(cv, area.x, area.y, area.w, area.h);
     return true;
 }
