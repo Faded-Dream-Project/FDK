@@ -590,6 +590,23 @@ const char *fdk__simd_name(void);
 /* an opaque solid-color span */
 void fdk__fill_span(fdk_color *dst, fdk_color c, int n);
 
+/* A span of a gradient whose stops are opaque and whose pixels are fully
+ * covered: the colour at t (the two stops interpolated in linear light,
+ * encoded through the 4097-entry srgb table) per pixel. The kernel forms
+ * are the same double operations four pixels at a time (avx2) or one
+ * (scalar), so the pixels are identical; the table is read four bytes at
+ * an index (up to 4096) and must hold 4100. */
+typedef struct fdk_grad_kernel {
+    const uint8_t *srgb;
+    const double *lf, *lt; /* the stops in linear light, three each */
+    double x0, y0;         /* the gradient's origin */
+    double dx, dy;         /* its direction */
+    double length2;
+    bool radial;
+} fdk_grad_kernel;
+void fdk__gradient_span(fdk_color *dst, int n, int x, int y, const fdk_grad_kernel *k);
+void fdk__gradient_span_scalar(fdk_color *dst, int n, int x, int y, const fdk_grad_kernel *k);
+
 /* ------------------------------------------------------------------ events */
 
 bool fdk__png_decode(const unsigned char *, size_t, fdk_image *);

@@ -981,8 +981,81 @@ static void test_save_layer_nesting(void)
     fdk_canvas_destroy(cv);
 }
 
+/* A gallery of gradients — linear and radial, both directions, origins
+ * on and off the canvas, boxes with and without rounded corners, widths
+ * that leave a tail of one to three pixels, translucent stops, a layer
+ * and a 16-bit canvas — drawn with the scalar gradient span and with the
+ * vector one (the SIMD dispatch selected again through FDK_SIMD): the
+ * pixels must be identical, as the kernel runs the scalar operations
+ * four lanes at a time. */
+static void gradient_gallery(fdk_canvas *cv)
+{
+    fdk_canvas_clear(cv, 0xFFFFFFFFu);
+    static const fdk_gradient gradients[] = {
+        { 0, 0, 120, 90, 0xFFFF0000u, 0xFF0000FFu, false },
+        { -20, 0, 140, 0, 0xFF00C000u, 0xFFFFE000u, false },
+        { 100, 50, 10, 50, 0xFF102030u, 0xFFF0E0D0u, false },
+        { 60, 45, 60, 85, 0xFFFFFFFFu, 0xFF000000u, true },
+        { -15, 95, 20, 95, 0xFF3366FFu, 0xFF66FF33u, true },
+        { 0, 0, 7, 3, 0xFF8040C0u, 0xFFC04080u, false },
+        { 30, 10, 30, 80, 0x80FF0000u, 0x400000FFu, false },
+    };
+    static const fdk_round_box boxes[] = {
+        { 5.5, 7.25, 100, 70, { 12, 12, 12, 12 } },
+        { 0, 0, 120, 90, { 0, 0, 0, 0 } },
+        { 10.5, 20.5, 37, 41, { 8, 0, 6, 20 } },
+        { -10, -10, 140, 110, { 30, 30, 30, 30 } },
+        { 100.25, 60.75, 40, 40, { 4, 4, 4, 4 } },
+    };
+    for (size_t g = 0; g < sizeof gradients / sizeof gradients[0]; g++)
+        for (size_t b = 0; b < sizeof boxes / sizeof boxes[0]; b++)
+            fdk_canvas_gradient(cv, boxes[b], gradients[g]);
+    assert(fdk_canvas_push_layer(cv, 20, 15, 80, 60));
+    fdk_canvas_gradient(cv, boxes[0], gradients[0]);
+    fdk_canvas_gradient(cv, boxes[2], gradients[3]);
+    assert(fdk_canvas_pop_layer(cv));
+}
+
+static void test_gradient_kernels(void)
+{
+    const char *pin = getenv("FDK_SIMD");
+    char *saved = pin ? strdup(pin) : NULL;
+    fdk_canvas *canvases[2];
+    fdk_canvas *deep[2];
+    for (int form = 0; form < 2; form++) {
+        setenv("FDK_SIMD", form ? "avx2" : "scalar", 1);
+        fdk__simd_init();
+        canvases[form] = fdk_canvas_create(120, 90);
+        deep[form] = fdk_canvas_create16(120, 90);
+        assert(canvases[form] && deep[form]);
+        gradient_gallery(canvases[form]);
+        gradient_gallery(deep[form]);
+    }
+    if (saved)
+        setenv("FDK_SIMD", saved, 1);
+    else
+        unsetenv("FDK_SIMD");
+    free(saved);
+    fdk__simd_init();
+    /* the gallery is a gradient: many colours, not one flat fill */
+    unsigned long colours = 0;
+    for (int y = 0; y < 90; y++)
+        for (int x = 0; x < 120; x++)
+            colours += px(canvases[0], x, y) != px(canvases[0], x == 0 ? 1 : x - 1, y);
+    assert(colours > 300);
+    assert(same_pixels(canvases[0], canvases[1]));
+    assert(fdk_canvas_width(deep[0]) == 120 && fdk_canvas_height(deep[0]) == 90);
+    assert(memcmp(fdk_canvas_pixels16(deep[0]), fdk_canvas_pixels16(deep[1]),
+                  (size_t)120 * 90 * 4 * sizeof(uint16_t)) == 0);
+    for (int form = 0; form < 2; form++) {
+        fdk_canvas_destroy(canvases[form]);
+        fdk_canvas_destroy(deep[form]);
+    }
+}
+
 int main(void)
 {
+    test_gradient_kernels();
     test_blend_modes();
     test_opacity();
     test_blend_other_primitives();

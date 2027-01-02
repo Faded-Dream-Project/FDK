@@ -29,7 +29,7 @@ typedef struct fdk_effects {
     mask masks[8];
     uint64_t clock;
     double linear[256];
-    uint8_t srgb[4097];
+    uint8_t srgb[4100];   /* read four bytes at an index by the avx2 gradient span */
     bool tables_ready;
     clip_layer stack[16];
     int depth;
@@ -554,24 +554,33 @@ void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
             lf[k] = e->linear[(g.from >> (16 - 8 * k)) & 255];
             lt[k] = e->linear[(g.to >> (16 - 8 * k)) & 255];
         }
+    const fdk_grad_kernel kernel = { e->srgb, lf, lt, g.x0, g.y0, dx, dy, length2, g.radial };
+    bool spans = opaque && !fdk__compositing(cv);
     for (int y = r.y; y < r.y+r.h; y++) {
         fdk_color *row = cv->pixels+(size_t)y*(cv->stride/4);
-        for (int x = r.x; x < r.x+r.w; x++) {
-            double u = x+.5-g.x0, v = y+.5-g.y0;
-            double t = g.radial ? sqrt((u*u+v*v)/length2) : (u*dx+v*dy)/length2;
-            t = fmin(1, fmax(0, t));
-            double amount = m ? m->alpha[(size_t)(y-oy)*m->w+x-ox]/255.
-                              : coverage(&b,x,y);
-            if (opaque && amount >= 1 && !fdk__compositing(cv)) {
-                fdk_color c = 0xFF000000u;
-                for (int k = 0; k < 3; k++) {
-                    double w = lf[k]*(1-t)+lt[k]*t;
-                    c |= (unsigned)e->srgb[(unsigned)(4096*w+.5)] << (16 - 8 * k);
-                }
-                row[x] = c;
+        /* alpha[x] is the mask's coverage of (x, y) */
+        const uint8_t *alpha = m ? m->alpha+(size_t)(y-oy)*m->w-ox : NULL;
+        int x = r.x;
+        while (x < r.x+r.w) {
+            double amount = m ? alpha[x]/255. : coverage(&b,x,y);
+            if (spans && amount >= 1) {
+                /* the run of fully covered pixels from here through the
+                 * kernel; a pixel of the rim (or a translucent stop, a
+                 * compositing layer, a 16-bit canvas's edge) blends */
+                int end = r.x+r.w, n = 1;
+                if (m)
+                    while (x+n < end && alpha[x+n] == 255)
+                        n++;
+                else
+                    n = end-x;
+                fdk__gradient_span(row+x, n, x, y, &kernel);
+                x += n;
                 continue;
             }
-            if (opaque && !fdk__compositing(cv)) {
+            if (spans) {
+                double u = x+.5-g.x0, v = y+.5-g.y0;
+                double t = g.radial ? sqrt((u*u+v*v)/length2) : (u*dx+v*dy)/length2;
+                t = fmin(1, fmax(0, t));
                 fdk_color c = 0xFF000000u;
                 for (int k = 0; k < 3; k++) {
                     double w = lf[k]*(1-t)+lt[k]*t;
@@ -581,9 +590,16 @@ void fdk_canvas_gradient(fdk_canvas *cv, fdk_round_box b, fdk_gradient g)
                     fdk__deep_gradient_edge(cv, x, y, c, amount);
                 else
                     row[x] = over(e, row[x], c, c, 0, amount);
+                x++;
                 continue;
             }
-            row[x] = fdk__gradient_over_at(cv, &row[x], x, y, g.from, g.to, t, amount);
+            {
+                double u = x+.5-g.x0, v = y+.5-g.y0;
+                double t = g.radial ? sqrt((u*u+v*v)/length2) : (u*dx+v*dy)/length2;
+                t = fmin(1, fmax(0, t));
+                row[x] = fdk__gradient_over_at(cv, &row[x], x, y, g.from, g.to, t, amount);
+            }
+            x++;
         }
     }
     if (cv->deep)
